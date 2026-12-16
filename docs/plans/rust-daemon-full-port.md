@@ -232,8 +232,12 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   Providers: `mock`, plus the test fakes under `FROGG_RS_FAKE_PROVIDERS=1`, which
   `run-parity.mjs` sets for the `rust:agents` mode. Codex app-server (`agents/codex/`, binary
   `FROGG_CODEX_BIN` or `codex`): threads, turns, timeline mapping, approvals, interrupt, history
-  via `thread/read`, per-agent `CODEX_HOME` accounts; not yet its plan mode, slash commands,
-  sub-agent routing, rewind or model listing. Pi and OMP (`agents/pi.rs`, `PI_COMMAND` /
+  via `thread/read`, per-agent `CODEX_HOME` accounts, plan mode with its approval card (the
+  implementation turn runs inside the same manager turn), sub-agent child-thread routing
+  (`provider_subagent` events, curated log), `localImage` prompts, MCP servers and tool policy
+  in the Codex `config`, `/compact`, skills and `prompts:*`, `model/list` models, `close` and
+  config.json specs (id, `env` with the `OPENAI_BASE_URL` model provider, `command`); not yet
+  goals, fast mode, terminal interactions, the legacy `codex/event/*` channel or rewind. Pi and OMP (`agents/pi.rs`, `PI_COMMAND` /
   `OMP_COMMAND`): one RPC process per agent, timeline mapping, extension UI dialogs and OMP tool
   approvals as permissions, abort, session-file resume and history; not yet slash commands, steer,
   compaction commands, rewind, MCP config, the Frogg extension or usage polling. ACP

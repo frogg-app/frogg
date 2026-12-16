@@ -2,8 +2,9 @@
 """A scripted stand-in for `codex app-server` (no model, no network).
 
 Prompts pick the script: "approve" asks a command approval, "hang" waits for
-turn/interrupt, anything else runs a full turn. Every received frame is appended
-to $FAKE_CODEX_LOG as one JSON line.
+turn/interrupt, "spawn" runs a sub-agent on a child thread, a plan-mode turn
+proposes a plan, anything else runs a full turn. Every received frame is
+appended to $FAKE_CODEX_LOG as one JSON line (initialize also logs the env).
 """
 import json
 import os
@@ -68,6 +69,29 @@ def approval_turn(thread, turn):
     note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
 
 
+def plan_turn(thread, turn):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    note("item/completed", {"threadId": thread, "item": {"type": "plan", "id": "p-1", "text": "1. Do it\n2. Check it"}})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
+def spawn_turn(thread, turn):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    # A child notification ahead of its tool call is buffered, then replayed.
+    note("turn/started", {"threadId": "child-1", "turn": {"id": "ct-1"}})
+    call = {"type": "collabAgentToolCall", "id": "sa-1", "tool": "spawnAgent", "status": "inProgress",
+            "prompt": "Fix tests", "receiverThreadIds": ["child-1"]}
+    note("item/started", {"threadId": thread, "item": call})
+    note("item/agentMessage/delta", {"threadId": "child-1", "itemId": "cm-1", "delta": "child says hi"})
+    note("item/completed", {"threadId": "child-1", "item": {"type": "agentMessage", "id": "cm-1", "text": "child says hi"}})
+    cmd = {"type": "commandExecution", "id": "ccmd-1", "status": "completed", "command": "ls", "aggregatedOutput": "a\n", "exitCode": 0}
+    note("item/completed", {"threadId": "child-1", "item": cmd})
+    note("turn/completed", {"threadId": "child-1", "turn": {"id": "ct-1", "status": "completed"}})
+    note("item/completed", {"threadId": thread, "item": dict(call, status="completed",
+                                                             agentsStates={"child-1": {"status": "completed"}})})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
 def hang_turn(thread, turn):
     note("turn/started", {"threadId": thread, "turn": {"id": turn}})
     while True:
@@ -87,7 +111,33 @@ while True:
     if fid is None:
         continue
     if method == "initialize":
+        if LOG:
+            with open(LOG, "a") as f:
+                f.write(json.dumps({"env": {k: os.environ.get(k) for k in ("OPENAI_BASE_URL", "CODEX_HOME")}}) + "\n")
         send({"id": fid, "result": {"userAgent": "fake"}})
+    elif method == "collaborationMode/list":
+        send({"id": fid, "result": {"data": [
+            {"name": "Default", "mode": "default"},
+            {"name": "Plan", "mode": "plan", "developer_instructions": "Plan first."}]}})
+    elif method == "model/list":
+        send({"id": fid, "result": {"data": [
+            {"id": "gpt-5", "displayName": "gpt-5", "isDefault": True, "defaultReasoningEffort": "medium",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": "Fast"},
+                                           {"reasoningEffort": "medium"}]},
+            {"id": "gpt-5-mini", "displayName": "gpt-5-mini", "description": "Small"}]}})
+    elif method == "getUserSavedConfig":
+        send({"id": fid, "result": {"config": {"model": "gpt-5-mini"}}})
+    elif method == "config/read":
+        send({"id": fid, "result": {"config": {"model_reasoning_effort": "high"}}})
+    elif method == "skills/list":
+        send({"id": fid, "result": {"data": [{"cwd": "/", "skills": [
+            {"name": "review", "description": "Review code", "path": "/skills/review/SKILL.md"},
+            {"name": "off", "description": "Disabled", "path": "/x", "enabled": False}]}]}})
+    elif method == "thread/compact/start":
+        send({"id": fid, "result": {}})
+        thread = params.get("threadId")
+        note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
+        note("item/completed", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
     elif method == "thread/resume":
         if params.get("threadId") == "thread-known":
             send({"id": fid, "result": {"thread": {"id": "thread-known"}}})
@@ -105,10 +155,15 @@ while True:
         turn = "turn-%d" % turns
         thread = params.get("threadId")
         send({"id": fid, "result": {"turn": {"id": turn}}})
-        text = params["input"][0]["text"]
-        if "approve" in text:
+        text = " ".join(i.get("text", "") for i in params["input"])
+        plan = (params.get("collaborationMode") or {}).get("mode") == "plan"
+        if plan:
+            plan_turn(thread, turn)
+        elif text.startswith("spawn"):
+            spawn_turn(thread, turn)
+        elif "please approve" in text:
             approval_turn(thread, turn)
-        elif "hang" in text:
+        elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:
             full_turn(thread, turn)

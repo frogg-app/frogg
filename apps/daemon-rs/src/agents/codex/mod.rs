@@ -8,14 +8,22 @@
 //! sends `turn/start` and maps the app-server's notifications to timeline items
 //! until `turn/completed`. Approval requests become permission prompts.
 //!
-//! Binary: `FROGG_CODEX_BIN` when set, else `codex` on PATH.
+//! Binary: `FROGG_CODEX_BIN` when set, else `codex` on PATH; a configured
+//! provider's `command` replaces it and its `env` is merged in.
 //!
-//! Not ported yet: plan mode and its synthetic approval, slash commands and
-//! skills, goals, sub-agent thread routing (child-thread notifications are
-//! dropped), terminal interactions, the legacy `codex/event/*` channel, MCP
-//! server injection, custom providers, model listing and rewind.
+//! Plan mode (`featureValues.plan_mode`) runs turns in Codex's plan
+//! collaboration mode and ends them with a plan approval card; approving it
+//! turns plan mode off for the agent and runs the implementation turn inside
+//! the same manager turn (the seam has no follow-up prompts). Sub-agent child
+//! threads fold into their tool call (see `subagents`). `/compact`, skills and
+//! `prompts:*` run as TS runs them.
+//!
+//! Not ported yet: goals (`/goal`), terminal interactions, the legacy
+//! `codex/event/*` channel, fast mode, auto-review version gating and rewind.
 
+pub mod commands;
 pub mod mapper;
+pub mod subagents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,10 +33,18 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::provider::{BoxFut, Provider, ProviderEvent, TurnInput};
+use std::future::Future;
+use std::pin::Pin;
+
+use super::provider::{
+    BoxFut, BoxResult, BoxValue, ImageInput, Provider, ProviderEvent, TurnInput,
+};
 use super::rpc::{Incoming, Launch, RpcProcess};
 
+/// The implementation id: `providerAccounts` and the default provider id.
 const PROVIDER: &str = "codex";
+const PLAN_PREFIX: &str =
+    "The user approved the plan. Implement it now. Do not restate or revise the plan unless blocked.";
 const TURN_START_TIMEOUT: Duration = Duration::from_secs(90);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -72,9 +88,112 @@ struct Policy {
     approval: Option<&'static str>,
     sandbox: Option<String>,
     reviewer: Option<&'static str>,
-    /// `buildCodexInnerConfig`: the provider options passed through as `config`.
+    /// `buildCodexInnerConfig`: provider options, the custom model provider,
+    /// MCP servers and the tool policy, passed through as `config`.
     config: Option<Value>,
     workspace_write: Value,
+    /// `config.systemPrompt` as `developerInstructions`.
+    developer: Option<String>,
+    /// `collaborationMode` for `turn/start`.
+    collab: Option<Value>,
+    /// Replaces the prompt-built `input` items (skills, follow-ups).
+    items: Option<Value>,
+}
+
+/// `composeSystemPromptParts`.
+fn compose(parts: &[Option<&str>]) -> Option<String> {
+    let joined = parts
+        .iter()
+        .flatten()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// `toCodexMcpConfig`.
+fn codex_mcp_config(server: &Value) -> Value {
+    let mut out = Map::new();
+    let mut put = |k: &str, v: Option<&Value>| {
+        if let Some(v) = v.filter(|v| !v.is_null()) {
+            out.insert(k.into(), v.clone());
+        }
+    };
+    match server.get("type").and_then(Value::as_str) {
+        Some("http" | "sse") => {
+            put("url", server.get("url"));
+            put("http_headers", server.get("headers"));
+        }
+        _ => {
+            put("command", server.get("command"));
+            put("args", server.get("args"));
+            put("env", server.get("env"));
+        }
+    }
+    Value::Object(out)
+}
+
+/// `buildCodexInnerConfig`.
+fn inner_config(input: &TurnInput, custom: Option<&Value>) -> Option<Value> {
+    let mut config = input
+        .provider_options
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(Value::Object(c)) = custom {
+        config.extend(c.clone());
+    }
+    if let Some(Value::Object(servers)) = &input.mcp_servers {
+        let mapped: Map<String, Value> = servers
+            .iter()
+            .map(|(name, s)| (name.clone(), codex_mcp_config(s)))
+            .collect();
+        config.insert("mcp_servers".into(), Value::Object(mapped));
+    }
+    // `applyCodexToolPolicy`: preapproved MCP tools.
+    if let Some(grants) = input
+        .config
+        .pointer("/toolPolicy/preapproved")
+        .and_then(Value::as_array)
+    {
+        let mut by_server: Vec<(String, Vec<String>)> = Vec::new();
+        for g in grants {
+            let (Some(server), Some(tool)) = (
+                g.get("server").and_then(Value::as_str),
+                g.get("tool").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            match by_server.iter_mut().find(|(s, _)| s == server) {
+                Some((_, tools)) => tools.push(tool.into()),
+                None => by_server.push((server.into(), vec![tool.into()])),
+            }
+        }
+        let mut servers = config
+            .get("mcp_servers")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (server, tools) in by_server {
+            let mut entry = servers
+                .get(&server)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let approvals: Map<String, Value> = tools
+                .iter()
+                .map(|t| (t.clone(), json!({ "approval_mode": "approve" })))
+                .collect();
+            entry.insert("enabled_tools".into(), json!(tools));
+            entry.insert("default_tools_approval_mode".into(), json!("prompt"));
+            entry.insert("tools".into(), Value::Object(approvals));
+            servers.insert(server, Value::Object(entry));
+        }
+        config.insert("mcp_servers".into(), Value::Object(servers));
+    }
+    (!config.is_empty()).then_some(Value::Object(config))
 }
 
 fn policy(input: &TurnInput) -> Policy {
@@ -96,8 +215,113 @@ fn policy(input: &TurnInput) -> Policy {
         sandbox,
         reviewer: preset.and_then(|p| p.2),
         workspace_write: opt("sandbox_workspace_write").unwrap_or(json!({})),
-        config: options,
+        config: inner_config(input, None),
+        developer: compose(&[input.config.get("systemPrompt").and_then(Value::as_str)]),
+        collab: None,
+        items: None,
     }
+}
+
+/// `findCollaborationMode`.
+fn find_collab_mode(modes: &[Value], plan: bool) -> Option<&Value> {
+    let name = |m: &Value| {
+        m.get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let planish = |n: &str| n.contains("plan") || n.contains("read");
+    if plan {
+        return modes.iter().find(|m| planish(&name(m)));
+    }
+    modes
+        .iter()
+        .find(|m| {
+            let n = name(m);
+            n.contains("auto") || n.contains("code")
+        })
+        .or_else(|| modes.iter().find(|m| !planish(&name(m))))
+        .or_else(|| modes.first())
+}
+
+/// `resolveCollaborationMode`: `{ mode, settings }` for `turn/start`.
+fn collab_mode(modes: &[Value], plan: bool, input: &TurnInput) -> Option<Value> {
+    let found = find_collab_mode(modes, plan)?;
+    let str_of = |k: &str| {
+        found
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    let mut settings = Map::new();
+    if let Some(m) = input.model.as_deref().or_else(|| str_of("model")) {
+        settings.insert("model".into(), json!(m));
+    }
+    let effort = input
+        .thinking_option_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != "default")
+        .or_else(|| str_of("reasoning_effort"));
+    if let Some(e) = effort {
+        settings.insert("reasoning_effort".into(), json!(e));
+    }
+    if let Some(d) = compose(&[
+        str_of("developer_instructions"),
+        input.config.get("systemPrompt").and_then(Value::as_str),
+    ]) {
+        settings.insert("developer_instructions".into(), json!(d));
+    }
+    Some(json!({ "mode": str_of("mode").unwrap_or("code"), "settings": settings }))
+}
+
+/// `materializeProviderImage`: a content-addressed temp file for an image the
+/// manager did not save.
+fn materialize_image(image: &ImageInput) -> Result<String, String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.trim())
+        .map_err(|e| e.to_string())?;
+    let ext = match image.mime_type.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let dir = std::env::temp_dir().join("frogg-codex-images");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let hash = sha2::Sha256::digest(&bytes);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!("{hex}.{ext}"));
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn text_input(text: &str) -> Value {
+    json!({ "type": "text", "text": text, "text_elements": [] })
+}
+
+/// `codexAppServerTurnInputFromPrompt`: the text, then each image as a
+/// `localImage` (the manager's saved copy, else a temp file).
+fn user_input(input: &TurnInput) -> Value {
+    let mut items = Vec::new();
+    if !input.prompt.is_empty() || input.images.is_empty() {
+        items.push(text_input(&input.prompt));
+    }
+    for image in &input.images {
+        let path = match &image.path {
+            Some(p) if std::path::Path::new(p).is_file() => Ok(p.clone()),
+            _ => materialize_image(image),
+        };
+        items.push(match path {
+            Ok(path) => json!({ "type": "localImage", "path": path }),
+            Err(e) => text_input(&format!(
+                "User attached image (failed to write temp file): {e}"
+            )),
+        });
+    }
+    Value::Array(items)
 }
 
 fn thread_start_params(input: &TurnInput, policy: &Policy) -> Value {
@@ -117,6 +341,9 @@ fn thread_start_params(input: &TurnInput, policy: &Policy) -> Value {
     if let (Some(mode), false) = (input.mode_id.as_deref(), explicit_sandbox) {
         p.insert("sandbox".into(), json!(mode_preset(mode).1));
     }
+    if let Some(d) = &policy.developer {
+        p.insert("developerInstructions".into(), json!(d));
+    }
     if let Some(c) = &policy.config {
         p.insert("config".into(), c.clone());
     }
@@ -131,7 +358,7 @@ fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Val
     p.insert("threadId".into(), json!(thread_id));
     p.insert(
         "input".into(),
-        json!([{ "type": "text", "text": input.prompt, "text_elements": [] }]),
+        policy.items.clone().unwrap_or_else(|| user_input(input)),
     );
     if let Some(a) = policy.approval {
         p.insert("approvalPolicy".into(), json!(a));
@@ -156,19 +383,57 @@ fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Val
     if let Some(e) = effort {
         p.insert("effort".into(), json!(e));
     }
+    if let Some(c) = &policy.collab {
+        p.insert("collaborationMode".into(), c.clone());
+    }
     p.insert("cwd".into(), json!(input.cwd));
+    if let Some(d) = &policy.developer {
+        p.insert("developerInstructions".into(), json!(d));
+    }
     if let Some(c) = &policy.config {
         p.insert("config".into(), c.clone());
     }
     Value::Object(p)
 }
 
-fn event(kind: &str) -> Value {
-    json!({ "type": kind, "provider": PROVIDER })
+fn event(provider: &str, kind: &str) -> Value {
+    json!({ "type": kind, "provider": provider })
 }
 
-fn timeline(item: Value) -> Value {
-    json!({ "type": "timeline", "provider": PROVIDER, "item": item })
+fn timeline(provider: &str, item: Value) -> Value {
+    json!({ "type": "timeline", "provider": provider, "item": item })
+}
+
+/// `planStepsToMarkdown`.
+fn plan_steps_markdown(plan: &[Value]) -> String {
+    let lines: Vec<String> = plan
+        .iter()
+        .filter_map(|e| e.get("step").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|step| {
+            let listed = step.starts_with("- ")
+                || step.starts_with("* ")
+                || step.starts_with("+ ")
+                || step.trim_start_matches('#').starts_with(' ') && step.starts_with('#')
+                || step
+                    .split_once(". ")
+                    .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if listed {
+                step.to_string()
+            } else {
+                format!("- {step}")
+            }
+        })
+        .collect();
+    lines
+        .join("\n")
+        .split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Maps one turn's app-server notifications to stream events
@@ -176,12 +441,21 @@ fn timeline(item: Value) -> Value {
 pub struct TurnMapper {
     pub thread_id: String,
     pub turn_id: Option<String>,
+    /// The provider id stamped on events.
+    pub provider: String,
+    /// Plan mode: plans wait for approval instead of rendering.
+    pub plan_mode: bool,
     cwd: Option<String>,
     agent_messages: HashMap<String, String>,
     reasoning: HashMap<String, String>,
     boundary: bool,
     started: HashSet<String>,
     usage: Option<Value>,
+    /// `latestPlanResult`.
+    plan: Option<String>,
+    /// The plan to ask approval for, set when a plan-mode turn completes.
+    pub plan_ready: Option<String>,
+    pub subs: subagents::SubAgents,
 }
 
 /// What a notification did to the turn.
@@ -197,12 +471,17 @@ impl TurnMapper {
         Self {
             thread_id: thread_id.into(),
             turn_id: None,
+            provider: PROVIDER.into(),
+            plan_mode: false,
             cwd: cwd.map(str::to_owned),
             agent_messages: HashMap::new(),
             reasoning: HashMap::new(),
             boundary: false,
             started: HashSet::new(),
             usage: None,
+            plan: None,
+            plan_ready: None,
+            subs: subagents::SubAgents::default(),
         }
     }
 
@@ -211,6 +490,15 @@ impl TurnMapper {
         self.reasoning.clear();
         self.boundary = false;
         self.started.clear();
+        self.plan = None;
+    }
+
+    fn event(&self, kind: &str) -> Value {
+        event(&self.provider, kind)
+    }
+
+    fn timeline(&self, item: Value) -> Value {
+        timeline(&self.provider, item)
     }
 
     pub fn on_notification(
@@ -219,28 +507,31 @@ impl TurnMapper {
         params: &Value,
         out: &mut Vec<Value>,
     ) -> Outcome {
-        // Child threads belong to sub-agents, which are not routed yet.
-        if let Some(thread) = params.get("threadId").and_then(Value::as_str) {
-            if thread != self.thread_id && method != "thread/started" {
+        // Child threads belong to sub-agents.
+        let thread = params.get("threadId").and_then(Value::as_str).or_else(|| {
+            (method == "thread/started")
+                .then(|| params.pointer("/thread/id").and_then(Value::as_str))
+                .flatten()
+        });
+        if let Some(thread) = thread {
+            if thread != self.thread_id {
+                let thread = thread.to_string();
+                self.on_child_notification(&thread, method, params, out);
                 return Outcome::Continue;
             }
         }
         match method {
             "thread/started" => {
-                if let Some(id) = params.pointer("/thread/id").and_then(Value::as_str) {
-                    if id == self.thread_id {
-                        let mut e = event("thread_started");
-                        e["sessionId"] = json!(id);
-                        out.push(e);
-                    }
-                }
+                let mut e = self.event("thread_started");
+                e["sessionId"] = json!(self.thread_id);
+                out.push(e);
             }
             "turn/started" => {
                 if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_id = Some(id.into());
                 }
                 self.reset();
-                out.push(event("turn_started"));
+                out.push(self.event("turn_started"));
             }
             "turn/completed" => {
                 let status = params
@@ -253,13 +544,16 @@ impl TurnMapper {
                             .pointer("/turn/error/message")
                             .and_then(Value::as_str)
                             .unwrap_or("Codex turn failed");
-                        json!({ "type": "turn_failed", "provider": PROVIDER, "error": message })
+                        json!({ "type": "turn_failed", "provider": self.provider, "error": message })
                     }
                     "interrupted" => {
-                        json!({ "type": "turn_canceled", "provider": PROVIDER, "reason": "interrupted" })
+                        json!({ "type": "turn_canceled", "provider": self.provider, "reason": "interrupted" })
                     }
                     _ => {
-                        let mut e = event("turn_completed");
+                        if self.plan_mode {
+                            self.plan_ready = self.plan.take();
+                        }
+                        let mut e = self.event("turn_completed");
                         if let Some(u) = &self.usage {
                             e["usage"] = u.clone();
                         }
@@ -267,6 +561,7 @@ impl TurnMapper {
                     }
                 };
                 self.reset();
+                self.subs.clear_pending();
                 out.push(e);
                 return Outcome::Done;
             }
@@ -276,12 +571,20 @@ impl TurnMapper {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                out.push(timeline(mapper::plan_update_to_todo(&plan)));
+                if self.plan_mode {
+                    // Older builds report plan-mode proposals here.
+                    let text = plan_steps_markdown(&plan);
+                    if !text.is_empty() {
+                        self.plan = Some(text);
+                    }
+                } else {
+                    out.push(self.timeline(mapper::plan_update_to_todo(&plan)));
+                }
             }
             "thread/tokenUsage/updated" => {
                 self.usage = params.get("tokenUsage").and_then(mapper::to_agent_usage);
                 if let Some(u) = &self.usage {
-                    let mut e = event("usage_updated");
+                    let mut e = self.event("usage_updated");
                     e["usage"] = u.clone();
                     out.push(e);
                 }
@@ -304,7 +607,7 @@ impl TurnMapper {
                 if first {
                     self.boundary = false;
                 }
-                out.push(timeline(
+                out.push(self.timeline(
                     json!({ "type": "assistant_message", "messageId": item, "text": text }),
                 ));
             }
@@ -319,10 +622,13 @@ impl TurnMapper {
                     .entry(item.into())
                     .or_default()
                     .push_str(delta);
-                out.push(timeline(json!({ "type": "reasoning", "text": delta })));
+                out.push(self.timeline(json!({ "type": "reasoning", "text": delta })));
             }
             "item/started" => self.item_started(params, out),
-            "item/completed" => self.item_completed(params, out),
+            "item/completed" => {
+                let children = self.item_completed(params, out);
+                self.replay(&children, out);
+            }
             _ => {}
         }
         Outcome::Continue
@@ -336,9 +642,10 @@ impl TurnMapper {
             mapper::normalize_item_type(item.get("type").and_then(Value::as_str).unwrap_or(""));
         let id = item.get("id").and_then(Value::as_str);
         if kind == "contextCompaction" {
-            out.push(timeline(
-                json!({ "type": "compaction", "status": "loading" }),
-            ));
+            out.push(self.timeline(json!({ "type": "compaction", "status": "loading" })));
+            return;
+        }
+        if self.registered_activity(item, out) {
             return;
         }
         let Some(row) = mapper::thread_item_to_timeline(item, false, self.cwd.as_deref()) else {
@@ -347,21 +654,22 @@ impl TurnMapper {
         if row.get("type").and_then(Value::as_str) != Some("tool_call") {
             return;
         }
-        if let Some(id) = id {
-            if !self.started.insert(id.to_string()) {
-                return;
-            }
+        let children = self.register_sub(&row, item, None, out);
+        let row = self.with_sub_log(row);
+        let fresh = id.map_or(true, |id| self.started.insert(id.to_string()));
+        if fresh {
+            out.push(self.timeline(row));
         }
-        out.push(timeline(row));
+        self.replay(&children, out);
     }
 
-    fn item_completed(&mut self, params: &Value, out: &mut Vec<Value>) {
+    /// Returns the child threads a sub-agent call registered.
+    fn item_completed(&mut self, params: &Value, out: &mut Vec<Value>) -> Vec<String> {
         let Some(item) = params.get("item") else {
-            return;
+            return Vec::new();
         };
-        let Some(mut row) = mapper::thread_item_to_timeline(item, false, self.cwd.as_deref())
-        else {
-            return;
+        let Some(row) = mapper::thread_item_to_timeline(item, false, self.cwd.as_deref()) else {
+            return Vec::new();
         };
         let id = item.get("id").and_then(Value::as_str).map(str::to_owned);
         let kind = row
@@ -369,6 +677,22 @@ impl TurnMapper {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let children = if kind == "tool_call" {
+            self.register_sub(&row, item, None, out)
+        } else {
+            Vec::new()
+        };
+        let mut row = self.with_sub_log(row);
+        if row.pointer("/detail/type").and_then(Value::as_str) == Some("plan") {
+            self.plan = row
+                .pointer("/detail/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            // In plan mode the approval card owns the visible plan.
+            if self.plan_mode {
+                return children;
+            }
+        }
         if let Some(id) = &id {
             self.started.remove(id);
             // `consumeStreamedTextCompletion`: deltas already streamed the text;
@@ -387,21 +711,22 @@ impl TurnMapper {
                 if let Some(suffix) = full.strip_prefix(streamed.as_str()) {
                     if !suffix.is_empty() {
                         row["text"] = json!(suffix);
-                        out.push(timeline(row));
+                        out.push(self.timeline(row));
                     }
                 } else {
-                    out.push(timeline(row));
+                    out.push(self.timeline(row));
                 }
                 if kind == "assistant_message" {
                     self.boundary = true;
                 }
-                return;
+                return children;
             }
         }
-        out.push(timeline(row));
+        out.push(self.timeline(row));
         if kind == "assistant_message" {
             self.boundary = true;
         }
+        children
     }
 }
 
@@ -411,16 +736,75 @@ struct Session {
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
     /// The thread loaded in this process, once resumed or started.
     thread_id: Mutex<Option<String>>,
-    /// The account overlay this process was launched with.
+    /// The env overlay this process was launched with.
     env: Vec<(String, String)>,
+    /// `collaborationMode/list`.
+    modes: Vec<Value>,
+    /// Sub-agent routes, kept across turns.
+    subs: Mutex<subagents::SubAgents>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CodexLaunch {
     pub command: String,
     pub args: Vec<String>,
     /// `$FROGG_HOME`, for `config.json`'s `providerAccounts.codex`.
     pub frogg_home: Option<PathBuf>,
+    /// The provider id agents carry; empty is `codex`.
+    pub id: String,
+    /// A configured provider's `env`, under the account overlay.
+    pub env: Vec<(String, String)>,
+    /// `buildCodexCustomProviderConfig`: the `model_provider` config of a
+    /// derived provider pointed at `OPENAI_BASE_URL`.
+    pub custom: Option<Value>,
+}
+
+impl CodexLaunch {
+    fn provider_id(&self) -> &str {
+        if self.id.is_empty() {
+            PROVIDER
+        } else {
+            &self.id
+        }
+    }
+}
+
+/// `normalizeOpenAICompatibleBaseUrl`.
+fn openai_base_url(value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(if trimmed.ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    })
+}
+
+/// `buildCodexCustomProviderConfig`.
+pub fn custom_provider_config(spec: &crate::agents::provider::ProviderSpec) -> Option<Value> {
+    if spec.extends != PROVIDER || spec.id == PROVIDER {
+        return None;
+    }
+    let base = openai_base_url(spec.env.get("OPENAI_BASE_URL")?)?;
+    let mut provider = json!({
+        "name": spec.label.clone().unwrap_or_else(|| spec.id.clone()),
+        "base_url": base,
+        "wire_api": "responses",
+    });
+    if spec
+        .env
+        .get("OPENAI_API_KEY")
+        .is_some_and(|k| !k.trim().is_empty())
+    {
+        provider["env_key"] = json!("OPENAI_API_KEY");
+        provider["requires_openai_auth"] = json!(false);
+    }
+    Some(json!({
+        "model_provider": spec.id,
+        "model_providers": { spec.id.clone(): provider },
+    }))
 }
 
 /// `resolveAgentProviderAccountEnv` for Codex (an env-mode capability on
@@ -491,6 +875,7 @@ impl CodexLaunch {
             command,
             args: vec!["app-server".into()],
             frogg_home: crate::daemon_config::resolve_home(),
+            ..Self::default()
         }
     }
 }
@@ -498,17 +883,29 @@ impl CodexLaunch {
 pub struct CodexProvider {
     launch: CodexLaunch,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    /// Agents whose plan was approved: plan mode stays off for them until
+    /// their stored `plan_mode` is seen off (the seam cannot rewrite config).
+    plan_off: Arc<Mutex<HashSet<String>>>,
 }
 
 impl CodexProvider {
-    /// A configured Codex: `command` replaces the binary, `app-server` follows.
+    /// A configured Codex: its id, `env` (with the `OPENAI_BASE_URL` custom
+    /// model provider) and `command`, which replaces the binary (`app-server`
+    /// follows). Codex has no disallowed-tools option, as in TS.
     pub fn from_spec(spec: &crate::agents::provider::ProviderSpec) -> Self {
         let mut launch = CodexLaunch::from_env();
-        if let Some(command) = &spec.command {
+        if let Some(command) = spec.command.as_ref().filter(|c| !c.is_empty()) {
             launch.command = command[0].clone();
             launch.args = command[1..].to_vec();
             launch.args.push("app-server".into());
         }
+        launch.id = spec.id.clone();
+        launch.env = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        launch.custom = custom_provider_config(spec);
         Self::new(launch)
     }
 
@@ -516,6 +913,7 @@ impl CodexProvider {
         Self {
             launch,
             sessions: Arc::default(),
+            plan_off: Arc::default(),
         }
     }
 }
@@ -525,6 +923,13 @@ impl Drop for CodexProvider {
         // `kill_on_drop` reaps each child once its last handle goes.
         self.sessions.lock().unwrap().clear();
     }
+}
+
+/// The launch env: the configured provider's env, then the account overlay.
+fn launch_env(launch: &CodexLaunch, account: &Option<Option<String>>) -> Vec<(String, String)> {
+    let mut env = launch.env.clone();
+    env.extend(account_env(launch.frogg_home.as_deref(), account));
+    env
 }
 
 async fn connect(
@@ -561,11 +966,25 @@ async fn connect(
         return Err(format!("Codex app-server initialize failed: {e}"));
     }
     rpc.notify("initialized", json!({})).await?;
+    // `loadCollaborationModes`: plan mode needs Codex's plan mode.
+    let modes = match rpc
+        .request("collaborationMode/list", json!({}), Some(REQUEST_TIMEOUT))
+        .await
+    {
+        Ok(r) => r
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
     Ok(Session {
         rpc,
         incoming: tokio::sync::Mutex::new(incoming),
         thread_id: Mutex::new(None),
         env,
+        modes,
+        subs: Mutex::default(),
     })
 }
 
@@ -655,7 +1074,12 @@ enum PermissionKind {
 
 /// The `AgentPermissionRequest` for a server request, or `None` for methods
 /// answered directly.
-fn permission_request(method: &str, params: &Value, cwd: &str) -> Option<(Value, PermissionKind)> {
+fn permission_request(
+    provider: &str,
+    method: &str,
+    params: &Value,
+    cwd: &str,
+) -> Option<(Value, PermissionKind)> {
     let str_of = |k: &str| params.get(k).and_then(Value::as_str);
     let item = str_of("itemId").unwrap_or("");
     let metadata =
@@ -677,7 +1101,7 @@ fn permission_request(method: &str, params: &Value, cwd: &str) -> Option<(Value,
                 input.insert("cwd".into(), json!(c));
             }
             let mut request = json!({
-                "id": format!("permission-{item}"), "provider": PROVIDER, "name": "CodexBash",
+                "id": format!("permission-{item}"), "provider": provider, "name": "CodexBash",
                 "kind": "tool",
                 "title": command.map(|c| format!("Run command: {c}")).unwrap_or_else(|| "Run command".into()),
                 "input": input, "detail": detail, "metadata": metadata,
@@ -689,7 +1113,7 @@ fn permission_request(method: &str, params: &Value, cwd: &str) -> Option<(Value,
         }
         "item/fileChange/requestApproval" => {
             let mut request = json!({
-                "id": format!("permission-{item}"), "provider": PROVIDER, "name": "CodexFileChange",
+                "id": format!("permission-{item}"), "provider": provider, "name": "CodexFileChange",
                 "kind": "tool", "title": "Apply file changes",
                 "detail": { "type": "unknown", "input": { "reason": str_of("reason") }, "output": null },
                 "metadata": metadata,
@@ -705,7 +1129,7 @@ fn permission_request(method: &str, params: &Value, cwd: &str) -> Option<(Value,
             let mut metadata = metadata;
             metadata["questions"] = json!(questions);
             let request = json!({
-                "id": format!("permission-{item}"), "provider": PROVIDER, "name": "request_user_input",
+                "id": format!("permission-{item}"), "provider": provider, "name": "request_user_input",
                 "kind": "question", "title": "Question",
                 "detail": { "type": "plain_text", "text": mapper::format_questions(&questions), "icon": "brain" },
                 "input": { "questions": questions }, "metadata": metadata,
@@ -714,7 +1138,7 @@ fn permission_request(method: &str, params: &Value, cwd: &str) -> Option<(Value,
         }
         "mcpServer/elicitation/request" => {
             let request = json!({
-                "id": format!("permission-{}", uuid::Uuid::new_v4()), "provider": PROVIDER,
+                "id": format!("permission-{}", uuid::Uuid::new_v4()), "provider": provider,
                 "name": "CodexMcpElicitation", "kind": "tool",
                 "title": format!("MCP approval: {}", str_of("serverName").unwrap_or("")),
                 "description": str_of("message"),
@@ -743,6 +1167,7 @@ fn auto_response(method: &str, params: &Value) -> Option<Value> {
 
 /// Asks the client, then answers Codex (and records denials and answers).
 fn spawn_permission(
+    provider: String,
     rpc: Arc<RpcProcess>,
     out: mpsc::Sender<ProviderEvent>,
     id: Value,
@@ -760,7 +1185,9 @@ fn spawn_permission(
             .to_string();
         if let PermissionKind::Question(questions) = &kind {
             let row = mapper::question_tool_call(&item_id, questions, "running", None, None);
-            let _ = out.send(ProviderEvent::Stream(timeline(row))).await;
+            let _ = out
+                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .await;
         }
         let asked = out
             .send(ProviderEvent::Permission {
@@ -791,7 +1218,9 @@ fn spawn_permission(
                 "error": { "message": message }, "detail": request["detail"],
                 "metadata": { "permissionRequestId": request_id, "denied": true },
             });
-            let _ = out.send(ProviderEvent::Stream(timeline(row))).await;
+            let _ = out
+                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .await;
         }
         let result = match &kind {
             PermissionKind::Command | PermissionKind::File => {
@@ -823,7 +1252,9 @@ fn spawn_permission(
                         Some(&answers),
                         None,
                     );
-                    let _ = out.send(ProviderEvent::Stream(timeline(row))).await;
+                    let _ = out
+                        .send(ProviderEvent::Stream(timeline(&provider, row)))
+                        .await;
                     let wire: Map<String, Value> = answers
                         .into_iter()
                         .map(|(k, v)| (k, json!({ "answers": v })))
@@ -842,7 +1273,9 @@ fn spawn_permission(
                         None,
                         Some(json!({ "message": message })),
                     );
-                    let _ = out.send(ProviderEvent::Stream(timeline(row))).await;
+                    let _ = out
+                        .send(ProviderEvent::Stream(timeline(&provider, row)))
+                        .await;
                     json!({ "answers": {} })
                 }
             }
@@ -856,95 +1289,86 @@ async fn until_canceled(cancel: &mut watch::Receiver<bool>) {
     let _ = cancel.wait_for(|c| *c).await.map(|_| ());
 }
 
-async fn run(
+/// What the provider shares with each turn.
+#[derive(Clone)]
+struct Ctx {
     launch: CodexLaunch,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    input: TurnInput,
-    out: mpsc::Sender<ProviderEvent>,
-    mut cancel: watch::Receiver<bool>,
-) {
-    let fail = |message: String| {
-        let out = out.clone();
-        async move {
-            let _ = out
-                .send(ProviderEvent::Stream(json!({
-                    "type": "turn_failed", "provider": PROVIDER, "error": message,
-                })))
-                .await;
-        }
-    };
-    let env = account_env(launch.frogg_home.as_deref(), &input.provider_account_id);
-    // A switched account needs a process launched on its CODEX_HOME.
-    let existing = sessions
-        .lock()
-        .unwrap()
-        .get(&input.agent_id)
-        .filter(|s| s.env == env)
-        .cloned();
-    let session = match existing {
-        Some(s) => s,
-        None => match connect(&launch, &input.cwd, env).await {
-            Ok(s) => {
-                let s = Arc::new(s);
-                sessions
-                    .lock()
-                    .unwrap()
-                    .insert(input.agent_id.clone(), s.clone());
-                s
-            }
-            Err(e) => return fail(e).await,
-        },
-    };
-    let drop_session = || {
-        sessions.lock().unwrap().remove(&input.agent_id);
-    };
-    let policy = policy(&input);
-    let thread_id = match ensure_thread(&session, &input, &policy).await {
-        Ok(id) => id,
-        Err(e) => {
-            drop_session();
-            session.rpc.kill().await;
-            return fail(e).await;
-        }
-    };
-    let mut started = event("thread_started");
-    started["sessionId"] = json!(thread_id);
-    let _ = out.send(ProviderEvent::Stream(started)).await;
+    plan_off: Arc<Mutex<HashSet<String>>>,
+}
 
-    if *cancel.borrow() {
-        let _ = out
-            .send(ProviderEvent::Stream(
-                json!({ "type": "turn_canceled", "provider": PROVIDER, "reason": "interrupted" }),
-            ))
-            .await;
-        return;
-    }
-    let mut incoming = session.incoming.lock().await;
-    let mut mapper = TurnMapper::new(&thread_id, Some(&input.cwd));
-    let response = session
-        .rpc
-        .request(
-            "turn/start",
-            turn_start_params(&input, &policy, &thread_id),
-            Some(TURN_START_TIMEOUT),
-        )
-        .await;
-    match response {
-        Ok(r) => {
-            if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
-                mapper.turn_id = Some(id.into());
-            }
-        }
-        Err(e) => return fail(e).await,
-    }
+/// How one `turn/start` ended.
+enum Driven {
+    /// The terminal event, not sent yet.
+    Terminal(Value),
+    /// A plan-mode turn completed with a plan: ask before sending `terminal`.
+    Plan { text: String, terminal: Value },
+    /// Already reported (process exit, closed stream).
+    Stopped,
+}
 
+/// `buildPlanPermissionActions`.
+fn plan_actions() -> Value {
+    json!([
+        { "id": "dismiss", "label": "Dismiss", "behavior": "deny", "variant": "danger", "intent": "dismiss" },
+        { "id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary", "intent": "implement" },
+    ])
+}
+
+/// `emitSyntheticPlanApprovalRequest`.
+fn plan_request(provider: &str, text: &str) -> Value {
+    json!({
+        "id": format!("permission-{}", uuid::Uuid::new_v4()),
+        "provider": provider, "name": "CodexPlanApproval", "kind": "plan", "title": "Plan",
+        "description": "Review the proposed plan before implementation starts.",
+        "input": { "plan": text }, "actions": plan_actions(),
+        "metadata": { "planText": text, "source": "codex_plan_approval" },
+    })
+}
+
+/// `buildCodexPlanImplementationPrompt`.
+fn plan_implementation_prompt(plan: &str) -> String {
+    let plan = plan.trim();
+    if plan.is_empty() {
+        return format!("{PLAN_PREFIX} Make the required code changes and verify them.");
+    }
+    [
+        PLAN_PREFIX,
+        "Approved plan:",
+        plan,
+        "Carry out the work, make the necessary code changes, and verify the result.",
+    ]
+    .join("\n\n")
+}
+
+fn plan_mode_feature(input: &TurnInput) -> bool {
+    input.config.pointer("/featureValues/plan_mode") == Some(&Value::Bool(true))
+}
+
+/// Reads one turn's notifications until it ends, answering server requests.
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    session: &Session,
+    incoming: &mut mpsc::UnboundedReceiver<Incoming>,
+    mapper: &mut TurnMapper,
+    out: &mpsc::Sender<ProviderEvent>,
+    cancel: &mut watch::Receiver<bool>,
+    cwd: &str,
+    thread_id: &str,
+    drop_session: &(dyn Fn() + Sync),
+) -> Driven {
+    let provider = mapper.provider.clone();
+    let canceled =
+        || json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" });
+    let fail =
+        |message: String| json!({ "type": "turn_failed", "provider": provider, "error": message });
     let mut interrupted = false;
     let grace = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
     tokio::pin!(grace);
     loop {
         let message = tokio::select! {
             m = incoming.recv() => m,
-            _ = until_canceled(&mut cancel), if !interrupted => {
+            _ = until_canceled(cancel), if !interrupted => {
                 interrupted = true;
                 grace.as_mut().reset(tokio::time::Instant::now() + INTERRUPT_GRACE);
                 if let Some(turn) = mapper.turn_id.clone() {
@@ -956,36 +1380,48 @@ async fn run(
                 }
                 continue;
             }
-            _ = &mut grace, if interrupted => {
-                let _ = out.send(ProviderEvent::Stream(json!({
-                    "type": "turn_canceled", "provider": PROVIDER, "reason": "interrupted",
-                }))).await;
-                return;
-            }
+            _ = &mut grace, if interrupted => return Driven::Terminal(canceled()),
         };
         match message {
             Some(Incoming::Notification { method, params }) => {
                 let mut events = Vec::new();
                 let outcome = mapper.on_notification(&method, &params, &mut events);
-                for mut e in events {
-                    if outcome == Outcome::Done && interrupted && super::provider::is_terminal(&e) {
-                        e = json!({ "type": "turn_canceled", "provider": PROVIDER, "reason": "interrupted" });
-                    }
+                let terminal = if outcome == Outcome::Done {
+                    events.pop()
+                } else {
+                    None
+                };
+                for e in events {
                     if out.send(ProviderEvent::Stream(e)).await.is_err() {
-                        return;
+                        return Driven::Stopped;
                     }
                 }
-                if outcome == Outcome::Done {
-                    return;
+                if let Some(terminal) = terminal {
+                    if interrupted {
+                        return Driven::Terminal(canceled());
+                    }
+                    return match mapper.plan_ready.take() {
+                        Some(text) if terminal["type"] == "turn_completed" => {
+                            Driven::Plan { text, terminal }
+                        }
+                        _ => Driven::Terminal(terminal),
+                    };
                 }
             }
             Some(Incoming::Request { id, method, params }) => {
                 if let Some(result) = auto_response(&method, &params) {
                     let _ = session.rpc.respond(id, result).await;
                 } else if let Some((request, kind)) =
-                    permission_request(&method, &params, &input.cwd)
+                    permission_request(&provider, &method, &params, cwd)
                 {
-                    spawn_permission(session.rpc.clone(), out.clone(), id, request, kind);
+                    spawn_permission(
+                        provider.clone(),
+                        session.rpc.clone(),
+                        out.clone(),
+                        id,
+                        request,
+                        kind,
+                    );
                 } else {
                     let _ = session
                         .rpc
@@ -994,7 +1430,6 @@ async fn run(
                 }
             }
             Some(Incoming::Exit { status, stderr }) => {
-                drop(incoming);
                 drop_session();
                 let tail = stderr.trim();
                 let message = if tail.is_empty() {
@@ -1002,14 +1437,303 @@ async fn run(
                 } else {
                     format!("Codex app-server exited ({status}): {tail}")
                 };
-                return fail(message).await;
+                let _ = out.send(ProviderEvent::Stream(fail(message))).await;
+                return Driven::Stopped;
             }
             None => {
-                drop(incoming);
                 drop_session();
-                return fail("Codex app-server closed".into()).await;
+                let _ = out
+                    .send(ProviderEvent::Stream(fail(
+                        "Codex app-server closed".into(),
+                    )))
+                    .await;
+                return Driven::Stopped;
             }
         }
+    }
+}
+
+/// `/compact`: `thread/compact/start`, then the compaction's own items.
+async fn compact(
+    session: &Session,
+    mapper: &mut TurnMapper,
+    out: &mpsc::Sender<ProviderEvent>,
+    thread_id: &str,
+) {
+    let provider = mapper.provider.clone();
+    let started = session
+        .rpc
+        .request(
+            "thread/compact/start",
+            json!({ "threadId": thread_id }),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await;
+    if let Err(e) = started {
+        let text = format!(
+            "Failed to compact context: {}\n\n",
+            e.trim_end_matches('\n')
+        );
+        let row = json!({ "type": "assistant_message", "text": text });
+        let _ = out
+            .send(ProviderEvent::Stream(timeline(&provider, row)))
+            .await;
+    } else {
+        let mut incoming = session.incoming.lock().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        while let Ok(Some(message)) = tokio::time::timeout_at(deadline, incoming.recv()).await {
+            match message {
+                Incoming::Notification { method, params } => {
+                    let done = method == "thread/compacted"
+                        || method == "item/completed"
+                            && params.pointer("/item/type").and_then(Value::as_str)
+                                == Some("contextCompaction");
+                    let mut events = Vec::new();
+                    mapper.on_notification(&method, &params, &mut events);
+                    for e in events {
+                        let _ = out.send(ProviderEvent::Stream(e)).await;
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                Incoming::Request { id, method, .. } => {
+                    let _ = session
+                        .rpc
+                        .respond_error(id, -32601, &format!("Unsupported request: {method}"))
+                        .await;
+                }
+                Incoming::Exit { .. } => break,
+            }
+        }
+    }
+    let _ = out
+        .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
+        .await;
+}
+
+/// The enabled skills `skills/list` reports for `cwd`, or None when it fails.
+async fn session_skills(rpc: &RpcProcess, cwd: &str) -> Option<Vec<(String, String, String)>> {
+    rpc.request(
+        "skills/list",
+        json!({ "cwds": [cwd] }),
+        Some(REQUEST_TIMEOUT),
+    )
+    .await
+    .ok()
+    .map(|r| commands::app_server_skills(&r))
+}
+
+async fn run(
+    ctx: Ctx,
+    input: TurnInput,
+    out: mpsc::Sender<ProviderEvent>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let provider = ctx.launch.provider_id().to_string();
+    let fail = |message: String| {
+        let out = out.clone();
+        let provider = provider.clone();
+        async move {
+            let _ = out
+                .send(ProviderEvent::Stream(json!({
+                    "type": "turn_failed", "provider": provider, "error": message,
+                })))
+                .await;
+        }
+    };
+    let env = launch_env(&ctx.launch, &input.provider_account_id);
+    // A switched account needs a process launched on its CODEX_HOME.
+    let existing = ctx
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&input.agent_id)
+        .filter(|s| s.env == env)
+        .cloned();
+    let session = match existing {
+        Some(s) => s,
+        None => match connect(&ctx.launch, &input.cwd, env).await {
+            Ok(s) => {
+                let s = Arc::new(s);
+                ctx.sessions
+                    .lock()
+                    .unwrap()
+                    .insert(input.agent_id.clone(), s.clone());
+                s
+            }
+            Err(e) => return fail(e).await,
+        },
+    };
+    let sessions = ctx.sessions.clone();
+    let agent_id = input.agent_id.clone();
+    let drop_session = move || {
+        sessions.lock().unwrap().remove(&agent_id);
+    };
+    let mut policy = policy(&input);
+    policy.config = inner_config(&input, ctx.launch.custom.as_ref());
+    let thread_id = match ensure_thread(&session, &input, &policy).await {
+        Ok(id) => id,
+        Err(e) => {
+            drop_session();
+            session.rpc.kill().await;
+            return fail(e).await;
+        }
+    };
+    let mut started = event(&provider, "thread_started");
+    started["sessionId"] = json!(thread_id);
+    let _ = out.send(ProviderEvent::Stream(started)).await;
+
+    if *cancel.borrow() {
+        let _ = out
+            .send(ProviderEvent::Stream(
+                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" }),
+            ))
+            .await;
+        return;
+    }
+    let cwd = input.cwd.clone();
+    let new_mapper = |plan_mode: bool, subs: subagents::SubAgents| {
+        let mut m = TurnMapper::new(&thread_id, Some(&cwd));
+        m.provider = provider.clone();
+        m.plan_mode = plan_mode;
+        m.subs = subs;
+        m
+    };
+
+    // Slash commands (`tryHandleOutOfBand`, `resolveSlashCommandInvocation`).
+    let mut input = input;
+    if let Some((name, args)) =
+        commands::parse_slash(&input.prompt).filter(|_| input.images.is_empty())
+    {
+        if name == "compact" {
+            let mut mapper = new_mapper(false, std::mem::take(&mut *session.subs.lock().unwrap()));
+            compact(&session, &mut mapper, &out, &thread_id).await;
+            *session.subs.lock().unwrap() = mapper.subs;
+            return;
+        }
+        if let Some(prompt) = name.strip_prefix("prompts:") {
+            let file = commands::codex_home(&session.env)
+                .join("prompts")
+                .join(format!("{prompt}.md"));
+            if let Ok(raw) = std::fs::read_to_string(file) {
+                let (_, body) = commands::parse_front_matter(&raw);
+                input.prompt = commands::expand_prompt(&body, args.as_deref());
+            }
+        } else if let Some(skills) = session_skills(&session.rpc, &input.cwd).await {
+            if let Some((skill, _, path)) = skills.into_iter().find(|(n, _, _)| *n == name) {
+                let text = match args.as_deref() {
+                    Some(a) => format!("${skill} {a}"),
+                    None => format!("${skill}"),
+                };
+                policy.items = Some(json!([
+                    { "type": "skill", "name": skill, "path": path },
+                    text_input(&text),
+                ]));
+            }
+        }
+    }
+
+    // Plan mode, unless an approved plan turned it off for this agent.
+    let feature = plan_mode_feature(&input);
+    if !feature {
+        ctx.plan_off.lock().unwrap().remove(&input.agent_id);
+    }
+    let mut plan_mode = feature && !ctx.plan_off.lock().unwrap().contains(&input.agent_id);
+
+    let mut incoming = session.incoming.lock().await;
+    loop {
+        policy.collab = collab_mode(&session.modes, plan_mode, &input);
+        let mut mapper = new_mapper(
+            plan_mode,
+            std::mem::take(&mut *session.subs.lock().unwrap()),
+        );
+        let response = session
+            .rpc
+            .request(
+                "turn/start",
+                turn_start_params(&input, &policy, &thread_id),
+                Some(TURN_START_TIMEOUT),
+            )
+            .await;
+        match response {
+            Ok(r) => {
+                if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
+                    mapper.turn_id = Some(id.into());
+                }
+            }
+            Err(e) => {
+                *session.subs.lock().unwrap() = mapper.subs;
+                return fail(e).await;
+            }
+        }
+        let driven = drive(
+            &session,
+            &mut incoming,
+            &mut mapper,
+            &out,
+            &mut cancel,
+            &input.cwd,
+            &thread_id,
+            &drop_session,
+        )
+        .await;
+        *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
+        let (text, terminal) = match driven {
+            Driven::Stopped => return,
+            Driven::Terminal(t) => {
+                let _ = out.send(ProviderEvent::Stream(t)).await;
+                return;
+            }
+            Driven::Plan { text, terminal } => (text, terminal),
+        };
+        // The plan approval card; the turn waits on it.
+        let request = plan_request(&provider, &text);
+        let request_id = request["id"].as_str().unwrap_or("").to_string();
+        let (tx, rx) = oneshot::channel();
+        let asked = out
+            .send(ProviderEvent::Permission { request, reply: tx })
+            .await;
+        if asked.is_err() {
+            return;
+        }
+        let answer = tokio::select! {
+            a = rx => a.ok(),
+            _ = until_canceled(&mut cancel) => None,
+        };
+        let allowed = answer
+            .as_ref()
+            .and_then(|a| a.get("behavior"))
+            .and_then(Value::as_str)
+            == Some("allow");
+        if !allowed {
+            // `resolvePlanPermission`: a denial is recorded in the transcript.
+            let row = json!({
+                "type": "tool_call", "callId": request_id, "name": "plan_approval",
+                "status": "completed", "error": null,
+                "detail": { "type": "plan", "text": text }, "metadata": { "approved": false },
+            });
+            let _ = out
+                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .await;
+            let terminal = if answer.is_none() {
+                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
+            } else {
+                terminal
+            };
+            let _ = out.send(ProviderEvent::Stream(terminal)).await;
+            return;
+        }
+        // `preparePlanImplementation`: plan mode off, then the follow-up turn.
+        plan_mode = false;
+        ctx.plan_off.lock().unwrap().insert(input.agent_id.clone());
+        input.prompt = plan_implementation_prompt(&text);
+        input.images.clear();
+        policy.items = None;
+        let row = json!({ "type": "user_message", "text": input.prompt });
+        let _ = out
+            .send(ProviderEvent::Stream(timeline(&provider, row)))
+            .await;
     }
 }
 
@@ -1022,13 +1746,9 @@ fn read_history(launch: CodexLaunch, thread_id: String) -> Vec<Value> {
             .build()
             .ok()?;
         runtime.block_on(async move {
-            let session = connect(
-                &launch,
-                "",
-                account_env(launch.frogg_home.as_deref(), &None),
-            )
-            .await
-            .ok()?;
+            let session = connect(&launch, "", launch_env(&launch, &None))
+                .await
+                .ok()?;
             let response = session
                 .rpc
                 .request(
@@ -1063,9 +1783,21 @@ pub fn history_items(response: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// A short-lived app-server for one-off requests (models, draft commands).
+async fn with_scratch<T>(
+    launch: &CodexLaunch,
+    cwd: &str,
+    f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+) -> Result<T, String> {
+    let session = connect(launch, cwd, launch_env(launch, &None)).await?;
+    let result = f(&session).await;
+    session.rpc.kill().await;
+    Ok(result)
+}
+
 impl Provider for CodexProvider {
     fn id(&self) -> &str {
-        PROVIDER
+        self.launch.provider_id()
     }
 
     /// `CODEX_APP_SERVER_CAPABILITIES`, less rewind (not ported).
@@ -1108,17 +1840,103 @@ impl Provider for CodexProvider {
         read_history(self.launch.clone(), session_id.to_string())
     }
 
+    /// Kills the agent's app-server.
+    fn close(&self, agent_id: &str) -> BoxResult {
+        let session = self.sessions.lock().unwrap().remove(agent_id);
+        self.plan_off.lock().unwrap().remove(agent_id);
+        Box::pin(async move {
+            if let Some(s) = session {
+                s.rpc.kill().await;
+            }
+            Ok(())
+        })
+    }
+
+    /// `listCommands`: `/compact`, skills from `skills/list` (the agent's
+    /// app-server, else a scratch one; the filesystem when that fails) and
+    /// `$CODEX_HOME/prompts`. Goals (`/goal`) are not ported.
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, _config: Value) -> BoxValue {
+        let session = agent_id.and_then(|id| self.sessions.lock().unwrap().get(id).cloned());
+        let launch = self.launch.clone();
+        let cwd = cwd.to_string();
+        Box::pin(async move {
+            let (skills, env) = match session {
+                Some(s) => (session_skills(&s.rpc, &cwd).await, s.env.clone()),
+                None => {
+                    let dir = cwd.clone();
+                    let skills = with_scratch(&launch, &cwd, move |s| {
+                        Box::pin(async move { session_skills(&s.rpc, &dir).await })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    (skills, launch_env(&launch, &None))
+                }
+            };
+            let home = commands::codex_home(&env);
+            Ok(commands::command_list(
+                skills,
+                std::path::Path::new(&cwd),
+                &home,
+            ))
+        })
+    }
+
+    /// `listModels`: `model/list` with the configured defaults.
+    fn models(&self, cwd: &str) -> BoxValue {
+        let launch = self.launch.clone();
+        let cwd = cwd.to_string();
+        Box::pin(async move {
+            let provider = launch.provider_id().to_string();
+            with_scratch(&launch, &cwd, |s| {
+                Box::pin(async move {
+                    let list = s
+                        .rpc
+                        .request("model/list", json!({}), Some(REQUEST_TIMEOUT))
+                        .await?;
+                    let saved = s
+                        .rpc
+                        .request("getUserSavedConfig", json!({}), Some(REQUEST_TIMEOUT))
+                        .await
+                        .ok();
+                    let (model, effort) = commands::configured_defaults(saved.as_ref(), None);
+                    let read = if model.is_some() && effort.is_some() {
+                        None
+                    } else {
+                        s.rpc
+                            .request("config/read", json!({}), Some(REQUEST_TIMEOUT))
+                            .await
+                            .ok()
+                    };
+                    let (model, effort) =
+                        commands::configured_defaults(saved.as_ref(), read.as_ref());
+                    Ok(commands::model_definitions(
+                        &provider,
+                        &list,
+                        model.as_deref(),
+                        effort.as_deref(),
+                    ))
+                })
+            })
+            .await?
+        })
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
         out: mpsc::Sender<ProviderEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFut {
-        let sessions = self.sessions.clone();
-        let launch = self.launch.clone();
+        let ctx = Ctx {
+            launch: self.launch.clone(),
+            sessions: self.sessions.clone(),
+            plan_off: self.plan_off.clone(),
+        };
         Box::pin(async move {
             let agent = input.agent_id.clone();
-            run(launch, sessions.clone(), input, out, cancel).await;
+            let sessions = ctx.sessions.clone();
+            run(ctx, input, out, cancel).await;
             // One-shot internal turns get a fresh agent id each time: reap them.
             if agent.starts_with("internal-") {
                 let session = sessions.lock().unwrap().remove(&agent);
