@@ -475,11 +475,12 @@ fn UserMessage(
     let message_id = StoredValue::new(message_id);
     move || {
         if let Some(m) = peer.get() {
-            return view! { <PeerBubble msg=m /> }.into_any();
+            let legacy = origin::legacy_peer(&m);
+            return view! { <PeerBubble msg=m legacy=legacy /> }.into_any();
         }
         match relay.get() {
         // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
-        Some(r) => view! { <PeerBubble msg=peer_of(r) /> }.into_any(),
+        Some(r) => view! { <PeerBubble msg=peer_of(r) legacy=true /> }.into_any(),
         None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued left=left /> }
             .into_any(),
     }
@@ -586,7 +587,11 @@ fn UserBubble(
 /// A message from another agent: a left-hand bubble (the other side from the user's own) under
 /// its avatar and "{name} · agent" label (opens the sender's session), clamped to two lines.
 #[component]
-fn PeerBubble(msg: PeerMessage) -> impl IntoView {
+fn PeerBubble(
+    msg: PeerMessage,
+    /// No daemon sender stamp (the old prefix, or a bare wrapper): labelled "Legacy message".
+    legacy: bool,
+) -> impl IntoView {
     // The label never shows a raw agent id: the sender's title, else the s_ session it gave.
     let name = msg
         .name
@@ -611,6 +616,7 @@ fn PeerBubble(msg: PeerMessage) -> impl IntoView {
                             {move || if expanded.get() { "less" } else { "more" }}
                         </button>
                     })}
+                    {legacy.then(|| view! { <span class="tl-peer-legacy">"Legacy message"</span> })}
                 </div>
             </div>
         </div>

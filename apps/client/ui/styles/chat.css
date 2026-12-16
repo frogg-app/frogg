@@ -2014,3 +2014,12 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+/* A message from another agent with no daemon sender stamp. */
+.tl-peer-legacy {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(var(--label-size) * var(--text-scale));
+  letter-spacing: var(--label-tracking);
+  text-transform: var(--label-transform);
+  color: var(--faint);
+}

@@ -522,6 +522,9 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await page.locator(".tl-out").last().scrollIntoViewIfNeeded();
     await shot(page, "10-message-origins");
     await page.setViewportSize({ width: 1440, height: 900 });
+    // The legacy-prefixed message carries no daemon sender stamp.
+    await page.locator(".tl-peer-legacy").last().scrollIntoViewIfNeeded();
+    await shot(page, "11-legacy-label");
   });
   await step(page, "project menu", async () => {
     await showColumn(page);
