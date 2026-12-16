@@ -1,0 +1,878 @@
+//! OpenCode events and stored messages to timeline items: `translateOpenCodeEvent`,
+//! `mapOpencodeToolCall` / `deriveOpencodeToolDetail` and
+//! `buildOpenCodeReplayTimelineEvents` in `providers/opencode-agent.ts` and
+//! `providers/opencode/`.
+//!
+//! Live user messages are not emitted: the Rust manager records the prompt row
+//! itself. Sub-agent (child session) presentation is not ported.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{json, Map, Value};
+
+use super::PROVIDER;
+use crate::agents::codex::mapper::normalize_status;
+
+fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn ne<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    s(v, key).filter(|t| !t.trim().is_empty())
+}
+
+fn first_ne(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| ne(v, k)).map(str::to_owned)
+}
+
+fn positive(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+}
+
+pub fn timeline(item: Value) -> Value {
+    json!({ "type": "timeline", "provider": PROVIDER, "item": item })
+}
+
+fn event(kind: &str) -> Value {
+    json!({ "type": kind, "provider": PROVIDER })
+}
+
+// ---------------------------------------------------------------------------
+// Tool calls
+
+fn path_of(v: &Value) -> Option<String> {
+    first_ne(v, &["path", "file_path", "filePath"])
+}
+
+/// `ToolShellInputSchema` + `toShellToolDetail`.
+fn shell_detail(input: &Value, output: &Value) -> Option<Value> {
+    let command = match input.get("command").or_else(|| input.get("cmd"))? {
+        Value::String(c) if !c.trim().is_empty() => c.clone(),
+        Value::Array(parts) => {
+            let joined = parts
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if joined.trim().is_empty() {
+                return None;
+            }
+            joined
+        }
+        _ => return None,
+    };
+    let mut d = json!({ "type": "shell", "command": command });
+    if let Some(cwd) = first_ne(input, &["cwd", "workdir", "directory"]) {
+        d["cwd"] = json!(cwd);
+    }
+    let text = match output {
+        Value::String(t) => Some(t.clone()),
+        Value::Object(_) => first_ne(output, &["output", "stdout", "text"]),
+        _ => None,
+    };
+    if let Some(t) = text.filter(|t| !t.is_empty()) {
+        d["output"] = json!(t);
+    }
+    if let Some(code) = output
+        .get("exitCode")
+        .or_else(|| output.get("exit_code"))
+        .and_then(Value::as_i64)
+    {
+        d["exitCode"] = json!(code);
+    }
+    Some(d)
+}
+
+fn read_detail(input: &Value, output: &Value) -> Option<Value> {
+    let file = path_of(input).or_else(|| path_of(output))?;
+    let mut d = json!({ "type": "read", "filePath": file });
+    if let Some(c) = first_ne(output, &["content", "text"]) {
+        d["content"] = json!(c);
+    }
+    if let Some(o) = input.get("offset").and_then(Value::as_f64) {
+        d["offset"] = json!(o);
+    }
+    if let Some(l) = input.get("limit").and_then(Value::as_f64) {
+        d["limit"] = json!(l);
+    }
+    Some(d)
+}
+
+fn write_detail(input: &Value, output: &Value) -> Option<Value> {
+    let file = path_of(input).or_else(|| path_of(output))?;
+    let mut d = json!({ "type": "write", "filePath": file });
+    if let Some(c) = first_ne(input, &["content", "new_content", "newContent"]) {
+        d["content"] = json!(c);
+    }
+    Some(d)
+}
+
+fn edit_detail(input: &Value, output: &Value) -> Option<Value> {
+    let file = path_of(input).or_else(|| path_of(output))?;
+    let mut d = json!({ "type": "edit", "filePath": file });
+    if let Some(o) = first_ne(input, &["old_string", "oldString", "old_str"]) {
+        d["oldString"] = json!(o);
+    }
+    if let Some(n) = first_ne(input, &["new_string", "newString", "new_str", "content"]) {
+        d["newString"] = json!(n);
+    }
+    if let Some(diff) = first_ne(input, &["patch", "diff", "unified_diff", "unifiedDiff"])
+        .or_else(|| first_ne(output, &["diff", "patch"]))
+    {
+        d["unifiedDiff"] = json!(crate::agents::codex::mapper::truncate_diff(&diff));
+    }
+    Some(d)
+}
+
+fn search_detail(name: &str, input: &Value) -> Option<Value> {
+    let query = first_ne(input, &["pattern", "query", "q"])?;
+    Some(json!({ "type": "search", "query": query, "toolName": name }))
+}
+
+/// `deriveOpencodeToolDetail`, less the `task` (sub-agent) detail.
+pub fn tool_detail(name: &str, input: &Value, output: &Value) -> Value {
+    let derived = match name {
+        "shell" | "bash" | "exec_command" => shell_detail(input, output),
+        "read" | "read_file" => read_detail(input, output),
+        "write" | "write_file" | "create_file" => write_detail(input, output),
+        "edit" | "multiedit" | "apply_patch" | "apply_diff" => edit_detail(input, output),
+        "grep" | "glob" | "search" | "websearch" | "web_search" => search_detail(name, input),
+        _ => None,
+    };
+    derived.unwrap_or_else(|| json!({ "type": "unknown", "input": input, "output": output }))
+}
+
+/// A `tool` part to a `tool_call` item (`mapOpencodeToolCall`).
+pub fn tool_call(part: &Value) -> Option<Value> {
+    let name = ne(part, "tool")?.trim().to_string();
+    let call_id = ne(part, "callID")
+        .or_else(|| ne(part, "id"))?
+        .trim()
+        .to_string();
+    let state = part.get("state").cloned().unwrap_or(Value::Null);
+    let input = state.get("input").cloned().unwrap_or(Value::Null);
+    let output = state.get("output").cloned().unwrap_or(Value::Null);
+    let error = state.get("error").cloned().unwrap_or(Value::Null);
+    let status = normalize_status(s(&state, "status"), &error, &output);
+    let detail = tool_detail(&name, &input, &output);
+    let mut item = json!({
+        "type": "tool_call", "callId": call_id, "name": name, "status": status,
+        "detail": detail, "error": Value::Null,
+    });
+    if status == "failed" {
+        item["error"] = if error.is_null() {
+            json!({ "message": "Tool call failed" })
+        } else {
+            error
+        };
+    }
+    if let Some(m) = state.get("metadata").filter(|m| m.is_object()) {
+        item["metadata"] = m.clone();
+    }
+    Some(item)
+}
+
+fn is_todo_write(part: &Value) -> bool {
+    s(part, "type") == Some("tool")
+        && s(part, "tool").map(|t| t.trim().to_lowercase()) == Some("todowrite".into())
+}
+
+fn todo_items(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::String(t) => serde_json::from_str::<Value>(t)
+            .ok()
+            .and_then(|v| todo_items(&v)),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter(|e| ne(e, "content").is_some())
+                .cloned()
+                .collect(),
+        ),
+        Value::Object(_) => todo_items(value.get("todos")?),
+        _ => None,
+    }
+}
+
+/// `mapOpenCodeTodosToTimelineItems`.
+pub fn todo_item(todos: &[Value]) -> Value {
+    let items: Vec<Value> = todos
+        .iter()
+        .filter_map(|t| {
+            let text = ne(t, "content")?;
+            let raw = s(t, "status");
+            let status = match raw {
+                Some("completed") => "completed",
+                Some("in_progress" | "inProgress") => "in_progress",
+                _ => "pending",
+            };
+            Some(json!({ "text": text, "status": status, "completed": raw == Some("completed") }))
+        })
+        .collect();
+    json!({ "type": "todo", "items": items })
+}
+
+// ---------------------------------------------------------------------------
+// Permissions
+
+const COMMAND_KEYS: &[&str] = &["command", "cmd", "shellCommand"];
+const CWD_KEYS: &[&str] = &["cwd", "directory", "path", "workdir"];
+const REASON_KEYS: &[&str] = &["reason", "purpose", "description", "message"];
+pub const ALLOW_ONCE: &str = "allow_once";
+pub const ALLOW_ALWAYS: &str = "allow_always";
+
+/// `toHumanReadablePermissionTitle`.
+pub fn permission_title(permission: &str) -> String {
+    let mapped = match permission {
+        "external_directory" => Some("Access external directory"),
+        "bash" => Some("Run shell command"),
+        "read" | "read_file" => Some("Read files"),
+        "write" | "write_file" | "create_file" => Some("Write files"),
+        "edit" | "apply_patch" | "apply_diff" => Some("Edit files"),
+        _ => None,
+    };
+    if let Some(m) = mapped {
+        return m.into();
+    }
+    let words: Vec<String> = permission
+        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            let first = c.next().map(|f| f.to_uppercase().to_string());
+            format!("{}{}", first.unwrap_or_default(), c.as_str())
+        })
+        .collect();
+    if words.is_empty() {
+        "Permission request".into()
+    } else {
+        words.join(" ")
+    }
+}
+
+fn permission_field(metadata: &Value, keys: &[&str]) -> Option<String> {
+    first_ne(metadata, keys).or_else(|| first_ne(metadata.get("input")?, keys))
+}
+
+/// `buildOpenCodePermissionActions`.
+pub fn permission_actions() -> Value {
+    json!([
+        { "id": "deny", "label": "Deny", "behavior": "deny", "variant": "danger", "intent": "dismiss" },
+        { "id": ALLOW_ALWAYS, "label": "Allow always", "behavior": "allow", "variant": "secondary" },
+        { "id": ALLOW_ONCE, "label": "Allow once", "behavior": "allow", "variant": "primary" },
+    ])
+}
+
+/// The `AgentPermissionRequest` for a `permission.asked` event.
+pub fn permission_request(props: &Value) -> Value {
+    let permission = s(props, "permission").unwrap_or("");
+    let metadata = props.get("metadata").filter(|m| m.is_object());
+    let meta = metadata.cloned().unwrap_or(Value::Null);
+    let tool = props.get("tool").filter(|m| m.is_object());
+    let patterns: Vec<String> = props
+        .get("patterns")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let command = permission_field(&meta, COMMAND_KEYS);
+    let cwd = permission_field(&meta, CWD_KEYS);
+    let reason = permission_field(&meta, REASON_KEYS);
+    let mut input = Map::new();
+    if !patterns.is_empty() {
+        input.insert("patterns".into(), json!(patterns));
+    }
+    if let Some(m) = metadata {
+        input.insert("metadata".into(), m.clone());
+    }
+    if let Some(t) = tool {
+        input.insert("tool".into(), t.clone());
+    }
+    if let Some(c) = &command {
+        input.insert("command".into(), json!(c));
+    }
+    let detail = match &command {
+        Some(c) => {
+            let mut d = json!({ "type": "shell", "command": c });
+            if let Some(cwd) = &cwd {
+                d["cwd"] = json!(cwd);
+            }
+            d
+        }
+        None => {
+            let mut i = Map::new();
+            i.insert("permission".into(), json!(permission));
+            i.extend(input.clone());
+            json!({ "type": "unknown", "input": i, "output": null })
+        }
+    };
+    let mut parts = Vec::new();
+    if let Some(r) = reason {
+        parts.push(r);
+    }
+    if !patterns.is_empty() {
+        parts.push(format!("Scope: {}", patterns.join(", ")));
+    }
+    let mut request = json!({
+        "id": s(props, "id").unwrap_or(""), "provider": PROVIDER, "name": permission,
+        "kind": "tool", "title": permission_title(permission),
+        "input": input, "detail": detail, "actions": permission_actions(),
+    });
+    if !parts.is_empty() {
+        request["description"] = json!(parts.join(" - "));
+    }
+    request
+}
+
+/// The `AgentPermissionRequest` for a `question.asked` event, or None when no
+/// question is usable.
+pub fn question_request(props: &Value) -> Option<Value> {
+    let questions: Vec<Value> = props
+        .get("questions")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|q| {
+            let question = ne(q, "question")?;
+            let header = ne(q, "header")?;
+            let options: Vec<Value> = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|o| {
+                    o.iter()
+                        .map(|o| {
+                            let mut v =
+                                json!({ "label": o.get("label").cloned().unwrap_or(Value::Null) });
+                            if let Some(d) = ne(o, "description") {
+                                v["description"] = json!(d);
+                            }
+                            v
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut v = json!({ "question": question, "header": header, "options": options });
+            if q.get("multiple").and_then(Value::as_bool) == Some(true) {
+                v["multiSelect"] = json!(true);
+            }
+            v["allowOther"] = json!(true);
+            Some(v)
+        })
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    let mut metadata = json!({ "source": "opencode_question" });
+    if let Some(Value::Object(tool)) = props.get("tool") {
+        for (k, v) in tool {
+            metadata[k] = v.clone();
+        }
+    }
+    Some(json!({
+        "id": s(props, "id").unwrap_or(""), "provider": PROVIDER, "name": "question",
+        "kind": "question", "title": "Question", "input": { "questions": questions },
+        "metadata": metadata,
+    }))
+}
+
+/// `resolveOpenCodePermissionReply`.
+pub fn permission_reply(answer: &Value) -> &'static str {
+    if s(answer, "behavior") != Some("allow") {
+        "reject"
+    } else if s(answer, "selectedActionId") == Some(ALLOW_ALWAYS) {
+        "always"
+    } else {
+        "once"
+    }
+}
+
+/// The `answers` of `question.reply`: per question, the comma-split answer
+/// keyed by its header.
+pub fn question_answers(request: &Value, answer: &Value) -> Value {
+    let given = answer.pointer("/updatedInput/answers");
+    let questions = request
+        .pointer("/input/questions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows: Vec<Value> = questions
+        .iter()
+        .map(|q| {
+            let raw = ne(q, "header")
+                .and_then(|h| given.and_then(|g| ne(g, h)))
+                .unwrap_or("");
+            json!(raw
+                .split(',')
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .collect::<Vec<_>>())
+        })
+        .collect();
+    json!(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Live events
+
+/// A `/global/event` record's inner event (`unwrapOpenCodeGlobalEvent`).
+pub fn unwrap_global(record: &Value) -> Option<Value> {
+    if let Some(p) = record.get("payload").filter(|p| s(p, "type").is_some()) {
+        return Some(p.clone());
+    }
+    s(record, "type").map(|_| record.clone())
+}
+
+struct Materialized {
+    message_id: String,
+    emitted: String,
+    closed: bool,
+}
+
+/// What a translated event asks the turn runner to do besides streaming.
+#[derive(Debug)]
+pub enum Action {
+    Stream(Value),
+    /// A `permission.asked` / `question.asked` request for the client.
+    Permission(Value),
+}
+
+/// `OpenCodeEventTranslationState`, for one session.
+pub struct Translator {
+    pub session_id: String,
+    message_roles: HashMap<String, String>,
+    part_types: HashMap<String, String>,
+    materialized: HashMap<String, Materialized>,
+    compaction_messages: HashSet<String>,
+    compaction_parts: HashSet<String>,
+    structured_messages: HashSet<String>,
+    usage: Map<String, Value>,
+    session_cost: Option<f64>,
+}
+
+impl Translator {
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.into(),
+            message_roles: HashMap::new(),
+            part_types: HashMap::new(),
+            materialized: HashMap::new(),
+            compaction_messages: HashSet::new(),
+            compaction_parts: HashSet::new(),
+            structured_messages: HashSet::new(),
+            usage: Map::new(),
+            session_cost: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.part_types.clear();
+        self.compaction_messages.clear();
+        self.compaction_parts.clear();
+    }
+
+    fn mine(&self, v: &Value) -> bool {
+        s(v, "sessionID") == Some(self.session_id.as_str())
+    }
+
+    fn usage(&self) -> Option<Value> {
+        (!self.usage.is_empty()).then(|| Value::Object(self.usage.clone()))
+    }
+
+    fn completed(&mut self) -> Value {
+        self.reset();
+        let mut e = event("turn_completed");
+        if let Some(u) = self.usage() {
+            e["usage"] = u;
+        }
+        e
+    }
+
+    /// `translateOpenCodeEvent`.
+    pub fn translate(&mut self, ev: &Value) -> Vec<Action> {
+        let mut out = Vec::new();
+        let props = ev.get("properties").cloned().unwrap_or(Value::Null);
+        match s(ev, "type").unwrap_or("") {
+            "session.created" | "session.updated" => {
+                let info = props.get("info").cloned().unwrap_or(Value::Null);
+                if s(&info, "id") == Some(self.session_id.as_str()) {
+                    if let Some(cost) = positive(info.get("cost")) {
+                        let total = self.session_cost.map_or(cost, |c| c.max(cost));
+                        self.session_cost = Some(total);
+                        self.usage.insert("totalCostUsd".into(), json!(total));
+                    }
+                }
+            }
+            "message.updated" => self.message_updated(&props, &mut out),
+            "message.part.updated" => self.part_updated(&props, &mut out),
+            "message.part.delta" => self.part_delta(&props, &mut out),
+            "permission.asked" if self.mine(&props) => {
+                out.push(Action::Permission(permission_request(&props)));
+            }
+            "question.asked" if self.mine(&props) => {
+                if let Some(r) = question_request(&props) {
+                    out.push(Action::Permission(r));
+                }
+            }
+            "todo.updated" if self.mine(&props) => {
+                let todos = props
+                    .get("todos")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                out.push(Action::Stream(timeline(todo_item(&todos))));
+            }
+            "session.compacted" if self.mine(&props) => {
+                out.push(Action::Stream(timeline(
+                    json!({ "type": "compaction", "status": "completed" }),
+                )));
+            }
+            "session.idle" if self.mine(&props) => {
+                let e = self.completed();
+                out.push(Action::Stream(e));
+            }
+            "session.error" if self.mine(&props) => {
+                self.reset();
+                let error = props.get("error").cloned().unwrap_or(Value::Null);
+                if s(&error, "name") == Some("MessageAbortedError") {
+                    let mut e = event("turn_canceled");
+                    e["reason"] = json!("interrupted");
+                    out.push(Action::Stream(e));
+                } else {
+                    let mut e = event("turn_failed");
+                    e["error"] = json!(error_message(&error));
+                    out.push(Action::Stream(e));
+                }
+            }
+            "session.status" if self.mine(&props) => {
+                let status = props.get("status").cloned().unwrap_or(Value::Null);
+                match s(&status, "type") {
+                    Some("idle") => {
+                        let e = self.completed();
+                        out.push(Action::Stream(e));
+                    }
+                    Some("retry") => {
+                        let attempt = status.get("attempt").cloned().unwrap_or(Value::Null);
+                        let attempt = match attempt {
+                            Value::String(a) => a,
+                            other => other.to_string(),
+                        };
+                        let message = s(&status, "message").map(str::trim).unwrap_or("");
+                        let text = if message.is_empty() {
+                            format!("Provider retry (attempt {attempt})")
+                        } else {
+                            format!("Provider retry (attempt {attempt}): {message}")
+                        };
+                        out.push(Action::Stream(timeline(
+                            json!({ "type": "error", "message": text }),
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn message_updated(&mut self, props: &Value, out: &mut Vec<Action>) {
+        let info = props.get("info").unwrap_or(&Value::Null);
+        if !self.mine(info) {
+            return;
+        }
+        let id = s(info, "id").unwrap_or("").to_string();
+        let role = s(info, "role").unwrap_or("").to_string();
+        self.message_roles.insert(id.clone(), role.clone());
+        if role != "assistant" {
+            return;
+        }
+        if is_compaction_summary(info) {
+            self.compaction_messages.insert(id);
+            return;
+        }
+        if self.structured_messages.contains(&id) || info.pointer("/time/completed").is_none() {
+            return;
+        }
+        if let Some(text) = structured_text(info.get("structured")) {
+            self.structured_messages.insert(id.clone());
+            out.push(Action::Stream(timeline(
+                json!({ "type": "assistant_message", "text": text, "messageId": id }),
+            )));
+        }
+    }
+
+    fn part_updated(&mut self, props: &Value, out: &mut Vec<Action>) {
+        let part = props.get("part").unwrap_or(&Value::Null);
+        if is_todo_write(part) || !self.mine(part) {
+            return;
+        }
+        let id = s(part, "id").unwrap_or("").to_string();
+        let message = s(part, "messageID").unwrap_or("").to_string();
+        let kind = s(part, "type").unwrap_or("").to_string();
+        self.part_types.insert(id.clone(), kind.clone());
+        if self.compaction_messages.contains(&message) {
+            return;
+        }
+        let role = self.message_roles.get(&message).map(String::as_str);
+        match kind.as_str() {
+            "text" | "reasoning" => {
+                if role == Some("user") || part.pointer("/time/end").is_none() {
+                    return;
+                }
+                let text = s(part, "text").unwrap_or("");
+                let suffix = match self.materialized.get(&id) {
+                    Some(m) if m.closed => return,
+                    Some(m) if m.message_id == message => {
+                        if !text.starts_with(&m.emitted) {
+                            return;
+                        }
+                        text[m.emitted.len()..].to_string()
+                    }
+                    _ => text.to_string(),
+                };
+                self.materialized.insert(
+                    id,
+                    Materialized {
+                        message_id: message.clone(),
+                        emitted: text.into(),
+                        closed: true,
+                    },
+                );
+                if !suffix.is_empty() {
+                    let item = if kind == "text" {
+                        json!({ "type": "assistant_message", "text": suffix, "messageId": message })
+                    } else {
+                        json!({ "type": "reasoning", "text": suffix })
+                    };
+                    out.push(Action::Stream(timeline(item)));
+                }
+            }
+            "tool" => {
+                if let Some(item) = tool_call(part) {
+                    out.push(Action::Stream(timeline(item)));
+                }
+            }
+            "compaction" => {
+                if self.compaction_parts.insert(id) {
+                    let trigger = if part.get("auto").and_then(Value::as_bool) == Some(true) {
+                        "auto"
+                    } else {
+                        "manual"
+                    };
+                    out.push(Action::Stream(timeline(
+                        json!({ "type": "compaction", "status": "loading", "trigger": trigger }),
+                    )));
+                }
+            }
+            "step-finish" => {
+                if let Some(cost) = positive(part.get("cost")) {
+                    self.session_cost = Some(self.session_cost.unwrap_or(0.0) + cost);
+                }
+                self.merge_step_usage(part);
+                if let Some(u) = self.usage() {
+                    let mut e = event("usage_updated");
+                    e["usage"] = u;
+                    out.push(Action::Stream(e));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `mergeOpenCodeStepFinishUsage`.
+    fn merge_step_usage(&mut self, part: &Value) {
+        let tokens = part.get("tokens").cloned().unwrap_or(Value::Null);
+        let input = positive(tokens.get("input"));
+        let output = positive(tokens.get("output"));
+        let reasoning = positive(tokens.get("reasoning"));
+        let cache_read = positive(tokens.pointer("/cache/read"));
+        let cache_write = positive(tokens.pointer("/cache/write"));
+        let total = [input, output, reasoning, cache_read, cache_write]
+            .iter()
+            .map(|v| v.unwrap_or(0.0))
+            .sum::<f64>();
+        for (key, v) in [
+            ("inputTokens", input),
+            ("cachedInputTokens", cache_read),
+            ("outputTokens", output),
+        ] {
+            if let Some(n) = v {
+                self.usage.insert(key.into(), json!(n));
+            }
+        }
+        if total > 0.0 {
+            self.usage
+                .insert("contextWindowUsedTokens".into(), json!(total));
+        }
+        if let Some(cost) = positive(part.get("cost")) {
+            let previous = self
+                .usage
+                .get("totalCostUsd")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let value = self.session_cost.unwrap_or(previous + cost);
+            self.usage.insert("totalCostUsd".into(), json!(value));
+        }
+    }
+
+    fn part_delta(&mut self, props: &Value, out: &mut Vec<Action>) {
+        if !self.mine(props) {
+            return;
+        }
+        let (Some(field), Some(delta)) = (ne(props, "field"), s(props, "delta")) else {
+            return;
+        };
+        if delta.is_empty() {
+            return;
+        }
+        let message = s(props, "messageID").unwrap_or("").to_string();
+        let part = s(props, "partID").map(str::to_owned);
+        let reasoning = field == "reasoning"
+            || part
+                .as_ref()
+                .and_then(|p| self.part_types.get(p))
+                .is_some_and(|t| t == "reasoning");
+        if !message.is_empty() && self.compaction_messages.contains(&message) {
+            return;
+        }
+        if reasoning {
+            if self.materialize(part.as_deref(), &message, delta) {
+                out.push(Action::Stream(timeline(
+                    json!({ "type": "reasoning", "text": delta }),
+                )));
+            }
+            return;
+        }
+        if field != "text" || self.message_roles.get(&message).map(String::as_str) == Some("user") {
+            return;
+        }
+        let target = if message.is_empty() {
+            part.clone().unwrap_or_default()
+        } else {
+            message
+        };
+        if target.is_empty() {
+            return;
+        }
+        if self.materialize(part.as_deref(), &target, delta) {
+            out.push(Action::Stream(timeline(
+                json!({ "type": "assistant_message", "text": delta, "messageId": target }),
+            )));
+        }
+    }
+
+    fn materialize(&mut self, part: Option<&str>, message: &str, delta: &str) -> bool {
+        let Some(part) = part else { return true };
+        let previous = self.materialized.get(part);
+        if previous.is_some_and(|m| m.closed) {
+            return false;
+        }
+        let emitted = format!("{}{delta}", previous.map_or("", |m| m.emitted.as_str()));
+        self.materialized.insert(
+            part.into(),
+            Materialized {
+                message_id: message.into(),
+                emitted,
+                closed: false,
+            },
+        );
+        true
+    }
+}
+
+/// `toDiagnosticErrorMessage` for OpenCode's `{ name, data: { message } }` errors.
+pub fn error_message(error: &Value) -> String {
+    match error {
+        Value::String(t) => t.clone(),
+        Value::Null => "OpenCode session failed".into(),
+        _ => error
+            .pointer("/data/message")
+            .and_then(Value::as_str)
+            .or_else(|| s(error, "message"))
+            .or_else(|| s(error, "name"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string()),
+    }
+}
+
+fn is_compaction_summary(info: &Value) -> bool {
+    s(info, "role") == Some("assistant")
+        && (info.get("summary").and_then(Value::as_bool) == Some(true)
+            || s(info, "mode") == Some("compaction")
+            || s(info, "agent") == Some("compaction"))
+}
+
+/// `stringifyStructuredAssistantMessage`.
+fn structured_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(t) => (!t.trim().is_empty()).then(|| t.clone()),
+        other => serde_json::to_string_pretty(other).ok(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// History
+
+/// `buildOpenCodeReplayTimelineEvents` over `session.messages`: timeline items,
+/// oldest first (replay timestamps are not carried).
+pub fn history_items(messages: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for message in messages.as_array().into_iter().flatten() {
+        let info = message.get("info").unwrap_or(&Value::Null);
+        let parts = message
+            .get("parts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if is_compaction_summary(info) {
+            continue;
+        }
+        let id = s(info, "id").unwrap_or("");
+        if s(info, "role") == Some("user") {
+            let text: String = parts
+                .iter()
+                .filter(|p| s(p, "type") == Some("text"))
+                .filter_map(|p| s(p, "text"))
+                .collect();
+            if !text.is_empty() {
+                out.push(json!({ "type": "user_message", "text": text, "messageId": id }));
+            }
+            continue;
+        }
+        let mut had_text = false;
+        for part in &parts {
+            let text = ne(part, "text");
+            let item = match s(part, "type") {
+                Some("text") if text.is_some() => {
+                    had_text = true;
+                    Some(json!({ "type": "assistant_message", "text": text, "messageId": id }))
+                }
+                Some("reasoning") if text.is_some() => {
+                    Some(json!({ "type": "reasoning", "text": text }))
+                }
+                Some("tool") if is_todo_write(part) => {
+                    let state = part.get("state").unwrap_or(&Value::Null);
+                    ["input", "output", "metadata"]
+                        .iter()
+                        .find_map(|k| todo_items(state.get(*k)?))
+                        .map(|t| todo_item(&t))
+                }
+                Some("tool") => tool_call(part),
+                _ => None,
+            };
+            if let Some(item) = item {
+                out.push(item);
+            }
+        }
+        if !had_text {
+            if let Some(text) = structured_text(info.get("structured")) {
+                out.push(json!({ "type": "assistant_message", "text": text, "messageId": id }));
+            }
+        }
+    }
+    out
+}

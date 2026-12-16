@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""A scripted stand-in for `opencode serve --port N`, for the Rust provider tests.
+
+Speaks the parts of OpenCode's HTTP API the provider uses: session create/get,
+prompt_async, abort, messages, permission and question replies, and the
+`/global/event` SSE stream. The prompt text picks the script:
+
+  hello      text deltas, a completed text part, a tool part, usage, idle
+  perm       permission.asked; on reply "once"/"always" a tool runs, "reject" fails it
+  ask        question.asked; the answers come back as assistant text
+  fail       session.error with a provider error
+  hang       stays busy until /abort, then MessageAbortedError
+
+Every request is appended to $FAKE_OPENCODE_LOG (JSON lines) when set.
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+LOCK = threading.Lock()
+SUBSCRIBERS = []
+SESSIONS = {}  # id -> list of {info, parts}
+PENDING = {}  # request id -> (session, kind)
+ABORTS = {}  # session -> threading.Event
+COUNTER = [0]
+
+
+def next_id(prefix):
+    with LOCK:
+        COUNTER[0] += 1
+        return f"{prefix}_{COUNTER[0]:04d}"
+
+
+def log(entry):
+    path = os.environ.get("FAKE_OPENCODE_LOG")
+    if path:
+        with open(path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def publish(kind, props):
+    record = {"directory": "/x", "payload": {"type": kind, "properties": props}}
+    with LOCK:
+        subs = list(SUBSCRIBERS)
+    for q in subs:
+        q.put(record)
+
+
+def assistant(session, text, extra_parts=()):
+    mid = next_id("msg")
+    info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
+    publish("message.updated", {"info": info})
+    parts = []
+    pid = next_id("prt")
+    half = len(text) // 2
+    publish("message.part.delta", {"sessionID": session, "messageID": mid, "partID": pid,
+                                    "field": "text", "delta": text[:half]})
+    publish("message.part.delta", {"sessionID": session, "messageID": mid, "partID": pid,
+                                    "field": "text", "delta": text[half:]})
+    part = {"id": pid, "sessionID": session, "messageID": mid, "type": "text", "text": text,
+            "time": {"start": 1, "end": 2}}
+    publish("message.part.updated", {"part": part})
+    parts.append(part)
+    for p in extra_parts:
+        p = dict(p, sessionID=session, messageID=mid)
+        publish("message.part.updated", {"part": p})
+        parts.append(p)
+    info = dict(info, time={"created": 1, "completed": 3})
+    publish("message.updated", {"info": info})
+    SESSIONS[session].append({"info": info, "parts": parts})
+
+
+def idle(session):
+    publish("session.status", {"sessionID": session, "status": {"type": "idle"}})
+    publish("session.idle", {"sessionID": session})
+
+
+def run_prompt(session, text):
+    uid = next_id("msg")
+    user_info = {"id": uid, "sessionID": session, "role": "user", "time": {"created": 1}}
+    SESSIONS[session].append({"info": user_info, "parts": [
+        {"id": next_id("prt"), "type": "text", "text": text, "sessionID": session, "messageID": uid}]})
+    publish("message.updated", {"info": user_info})
+    publish("session.status", {"sessionID": session, "status": {"type": "busy"}})
+    if text.startswith("hello"):
+        tool = {"id": "prt_tool", "callID": "call_1", "type": "tool", "tool": "bash",
+                "state": {"status": "completed", "input": {"command": "ls"}, "output": "a.txt"}}
+        step = {"id": next_id("prt"), "type": "step-finish", "cost": 0.01,
+                "tokens": {"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 2, "write": 0}}}
+        assistant(session, "Hello there", [tool, step])
+        idle(session)
+    elif text.startswith("perm"):
+        rid = next_id("per")
+        PENDING[rid] = (session, "permission")
+        publish("permission.asked", {"id": rid, "sessionID": session, "permission": "bash",
+                                     "patterns": ["rm *"], "metadata": {"command": "rm -rf build"}})
+    elif text.startswith("ask"):
+        rid = next_id("que")
+        PENDING[rid] = (session, "question")
+        publish("question.asked", {"id": rid, "sessionID": session, "questions": [
+            {"question": "Which colour?", "header": "Colour",
+             "options": [{"label": "Red"}, {"label": "Blue"}]}]})
+    elif text.startswith("fail"):
+        publish("session.error", {"sessionID": session, "error": {
+            "name": "ProviderAuthError", "data": {"message": "bad key"}}})
+    elif text.startswith("hang"):
+        ev = threading.Event()
+        ABORTS[session] = ev
+        ev.wait(30)
+        publish("session.error", {"sessionID": session, "error": {"name": "MessageAbortedError"}})
+        publish("session.status", {"sessionID": session, "status": {"type": "idle"}})
+    else:
+        assistant(session, "ok")
+        idle(session)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def body(self):
+        n = int(self.headers.get("content-length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        return json.loads(raw) if raw else None
+
+    def reply(self, status, value=None):
+        data = b"" if value is None else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def route(self, method):
+        url = urlparse(self.path)
+        path = url.path
+        query = parse_qs(url.query)
+        body = self.body() if method == "POST" else None
+        log({"method": method, "path": path, "directory": query.get("directory", [None])[0],
+             "body": body})
+        parts = path.strip("/").split("/")
+        if method == "GET" and path == "/global/event":
+            return self.stream()
+        if method == "POST" and path == "/session":
+            sid = next_id("ses")
+            SESSIONS[sid] = []
+            return self.reply(200, {"id": sid, "directory": query.get("directory", [""])[0]})
+        if parts[0] == "session" and len(parts) >= 2:
+            sid = parts[1]
+            if sid not in SESSIONS:
+                return self.reply(404, {"name": "NotFoundError", "data": {"message": "no session"}})
+            if method == "GET" and len(parts) == 2:
+                return self.reply(200, {"id": sid})
+            if method == "GET" and parts[2:] == ["message"]:
+                return self.reply(200, SESSIONS[sid])
+            if method == "POST" and parts[2:] == ["prompt_async"]:
+                text = "".join(p.get("text", "") for p in body.get("parts", []))
+                threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
+                return self.reply(204)
+            if method == "POST" and parts[2:] == ["abort"]:
+                ev = ABORTS.pop(sid, None)
+                if ev:
+                    ev.set()
+                return self.reply(200, True)
+        if method == "POST" and parts[0] in ("permission", "question") and len(parts) == 3:
+            rid = parts[1]
+            session, kind = PENDING.pop(rid, (None, None))
+            if session is None:
+                return self.reply(404, {"name": "NotFoundError"})
+            self.reply(200, True)
+            if kind == "permission":
+                ok = body.get("reply") in ("once", "always")
+                state = ({"status": "completed", "input": {"command": "rm -rf build"}, "output": "done"}
+                         if ok else {"status": "error", "input": {"command": "rm -rf build"},
+                                     "error": "rejected"})
+                tool = {"id": "prt_rm", "callID": "call_rm", "type": "tool", "tool": "bash",
+                        "state": state}
+                assistant(session, "reply " + body.get("reply"), [tool])
+            elif parts[2] == "reply":
+                assistant(session, "answers " + json.dumps(body.get("answers")))
+            else:
+                assistant(session, "rejected")
+            return idle(session)
+        return self.reply(404, {"name": "NotFound"})
+
+    def stream(self):
+        q = queue.Queue()
+        with LOCK:
+            SUBSCRIBERS.append(q)
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        self.send_header("transfer-encoding", "chunked")
+        self.end_headers()
+
+        def send(record):
+            data = f"data: {json.dumps(record)}\n\n".encode()
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+            self.wfile.flush()
+
+        try:
+            send({"payload": {"type": "server.connected", "properties": {}}})
+            while True:
+                try:
+                    send(q.get(timeout=1))
+                except queue.Empty:
+                    continue
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            with LOCK:
+                SUBSCRIBERS.remove(q)
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+
+def main():
+    args = sys.argv[1:]
+    port = int(args[args.index("--port") + 1])
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    print(f"opencode server listening on http://127.0.0.1:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
