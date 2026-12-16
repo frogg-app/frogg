@@ -494,6 +494,8 @@ pub fn Composer(
     let atts = RwSignal::new(draft.atts);
     let stash = RwSignal::new(draft.stash);
     let sending = RwSignal::new(false);
+    // A send pressed while files upload (`Some(cut)`), fired once they finish.
+    let send_after_upload = RwSignal::new(None::<bool>);
     // dragenter/dragleave fire for every child crossed: a depth count keeps the highlight steady.
     let drag_depth = RwSignal::new(0i32);
     let drop_over = Memo::new(move |_| drag_depth.get() > 0);
@@ -792,13 +794,12 @@ pub fn Composer(
         if cut && cut_blocked.get_untracked().is_some() {
             return;
         }
+        // Sent mid-upload: hold the send and fire it once the files land.
         if uploading() {
-            crate::state::get().toasts.push(
-                crate::shell::toast::Toast::new(ToastKind::Info, "Still uploading")
-                    .detail("Send once the files finish uploading."),
-            );
+            send_after_upload.set(Some(cut));
             return;
         }
+        send_after_upload.set(None);
         if let Some(f) = on_send {
             restore();
             f.run(t);
@@ -837,6 +838,13 @@ pub fn Composer(
             sending.try_set(false);
         });
     };
+    Effect::new(move |_| {
+        if send_after_upload.get().is_some() && !uploading() {
+            if let Some(cut) = send_after_upload.get_untracked() {
+                submit(cut);
+            }
+        }
+    });
     let stop = move || {
         let Some(c) = client_or_toast() else {
             return;
