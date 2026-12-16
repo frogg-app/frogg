@@ -7,7 +7,7 @@
 // The release reuses that run's artifacts only when all of these hold; otherwise it builds as it
 // always did, so a mismatch costs time, never correctness:
 //
-//   - the run is a frogg-next.yml push or manual (scope=minimal) run on the frogg-next branch of
+//   - the run is a frogg-next.yml push or manual (scope=minimal or minimal-mac) run on the frogg-next branch of
 //     this repository;
 //   - its gating jobs passed (its `cut frogg next` job ran and has not failed);
 //   - its commit is the code the tag was cut from (streams.mjs tested-chain);

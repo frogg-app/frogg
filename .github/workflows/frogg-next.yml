@@ -28,16 +28,17 @@ on:
     branches: [frogg-next]
   # On any branch: runs the push pipeline (stamped builds included). On frogg-next it also cuts
   # and releases, like a push. `scope: minimal` builds the daemon for linux-x64 and linux-arm64
-  # only (the release still carries every Frogg Next client: Windows, macOS, Linux, Android):
+  # only (the release still carries every Frogg Next client: Windows, macOS, Linux, Android);
+  # `scope: minimal-mac` adds the darwin-arm64 and darwin-x64 daemons:
   #   gh workflow run frogg-next.yml --ref frogg-next -f scope=minimal
   workflow_dispatch:
     inputs:
       scope:
-        description: "full: daemon for every target. minimal: linux daemon only."
+        description: "full: daemon for every target. minimal: linux daemon only. minimal-mac: linux and macOS daemons."
         required: false
         default: full
         type: choice
-        options: [full, minimal]
+        options: [full, minimal, minimal-mac]
 
 # A pull request cancels its own older run. Pushes and manual runs each get a group of their own,
 # so a manual release never queues behind push CI and a push never waits for an older run's late
@@ -122,6 +123,11 @@ jobs:
           minimal='{"include":[
             {"runner":"ubuntu-latest","target":"linux-x64"},
             {"runner":"ubuntu-latest","target":"linux-arm64"}]}'
+          minimal_mac='{"include":[
+            {"runner":"ubuntu-latest","target":"linux-x64"},
+            {"runner":"ubuntu-latest","target":"linux-arm64"},
+            {"runner":"macos-latest","target":"darwin-arm64"},
+            {"runner":"macos-latest","target":"darwin-x64"}]}'
           full='{"include":[
             {"runner":"ubuntu-latest","target":"linux-x64"},
             {"runner":"ubuntu-latest","target":"linux-arm64"},
@@ -130,6 +136,7 @@ jobs:
             {"runner":"ubuntu-latest","target":"win-x64"},
             {"runner":"ubuntu-latest","target":"win-arm64"}]}'
           if [ "$SCOPE" = minimal ]; then full="$minimal"; fi
+          if [ "$SCOPE" = minimal-mac ]; then full="$minimal_mac"; fi
           # Linux daemon bundles cross-link glibc 2.28 with zig, so the self-hosted host's glibc is moot.
           full=${full//'"runner":"ubuntu-latest","target":"linux-'/'"runner":"'$LINUX_RUNNER'","target":"linux-'}
           echo "targets=$(tr -d '\n ' <<<"$full")" >> "$GITHUB_OUTPUT"
@@ -272,6 +279,6 @@ jobs:
         if: steps.cut.outputs.cut == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORMS: ${{ inputs.scope == 'minimal' && 'minimal' || 'all' }}
+          PLATFORMS: ${{ (inputs.scope == 'minimal' || inputs.scope == 'minimal-mac') && inputs.scope || 'all' }}
           TAG: v${{ steps.cut.outputs.version }}
         run: gh workflow run release.yml --ref frogg-next -f platforms="$PLATFORMS" -f tag="$TAG" -f ci-run="$GITHUB_RUN_ID"

@@ -147,6 +147,7 @@ It runs the push pipeline with the daemon matrix cut to `linux-x64` and `linux-a
 next `-next.N` and dispatches the release with `platforms: minimal`. The Linux client stays in:
 `release.json` names `frogg-next-latest-linux.yml`, and without it the release fails
 verification and Linux installs lose their update feed.
+`-f scope=minimal-mac` does the same and adds the `darwin-arm64` and `darwin-x64` daemons.
 
 A manual run with `platforms: default` or `only: android` skips `updater-manifest` and `publish`,
 so its release stays a draft.
