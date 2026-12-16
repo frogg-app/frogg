@@ -1,4 +1,3 @@
-import { brand } from "@frogg/branding";
 import { Gift } from "lucide-react-native";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,14 +15,13 @@ import {
 } from "@/desktop/updates/resolve-update-callout";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { openExternalUrl } from "@/utils/open-external-url";
 
+import { UpdateNotesSheet } from "./update-notes-sheet";
 import { UpdateToast } from "./update-toast";
 import { updateToastVersion } from "./update-toast-state";
 import { describeAppUpdateProgress } from "./app-update-progress";
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
-const CHANGELOG_URL = brand.distribution.releaseBase;
 
 function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation>["t"]): ReactNode {
   if (body.kind === "installing") return t("desktop.updates.callout.installingDescription");
@@ -71,8 +69,16 @@ export function UpdateCalloutSource() {
   });
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const [notesOpen, setNotesOpen] = useState(false);
   const openChangelog = useStableEvent(() => {
-    void openExternalUrl(CHANGELOG_URL);
+    setNotesOpen(true);
+  });
+  const closeChangelog = useStableEvent(() => {
+    setNotesOpen(false);
+  });
+  const installFromNotes = useStableEvent(() => {
+    setNotesOpen(false);
+    void installUpdate();
   });
   const install = useStableEvent(() => {
     void installUpdate();
@@ -144,7 +150,22 @@ export function UpdateCalloutSource() {
     toastVersion,
   ]);
 
-  if (!toastVersion) return null;
+  const canInstall = availableUpdate?.readyToInstall === true;
+  let installLabel = t("desktop.updates.section.downloadAndInstall");
+  if (isInstalling) installLabel = t("desktop.updates.callout.installingAction");
+  else if (status === "error") installLabel = t("common.actions.retry");
+  const notesSheet = (
+    <UpdateNotesSheet
+      visible={notesOpen}
+      onClose={closeChangelog}
+      version={availableUpdate?.latestVersion ?? null}
+      installLabel={installLabel}
+      installDisabled={isInstalling || !canInstall}
+      onInstall={installFromNotes}
+    />
+  );
+
+  if (!toastVersion) return notesSheet;
   const descriptor = resolveUpdateCalloutDescriptor({
     isDesktopApp,
     status,
@@ -152,11 +173,7 @@ export function UpdateCalloutSource() {
     availableUpdate,
     errorMessage,
   });
-  if (!descriptor) return null;
-  const canInstall = availableUpdate?.readyToInstall === true;
-  let installLabel = t("desktop.updates.section.downloadAndInstall");
-  if (isInstalling) installLabel = t("desktop.updates.callout.installingAction");
-  else if (status === "error") installLabel = t("common.actions.retry");
+  if (!descriptor) return notesSheet;
   const toastActions: SidebarCalloutAction[] = [
     { label: t("desktop.updates.callout.whatsNew"), onPress: openChangelog },
     {
@@ -174,13 +191,16 @@ export function UpdateCalloutSource() {
     description = t("desktop.updates.section.noAsset");
   }
   return (
-    <UpdateToast
-      title={descriptor.title}
-      description={description}
-      variant={descriptor.variant}
-      actions={toastActions}
-      onDismiss={dismissToast}
-    />
+    <>
+      {notesSheet}
+      <UpdateToast
+        title={descriptor.title}
+        description={description}
+        variant={descriptor.variant}
+        actions={toastActions}
+        onDismiss={dismissToast}
+      />
+    </>
   );
 }
 

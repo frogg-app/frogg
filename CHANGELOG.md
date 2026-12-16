@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Release notes in the app.** **What's new** on the desktop update prompt shows the new
+  version's notes in a sheet with **Download & install** and **View on web**, instead of opening
+  the releases page. **Settings → About → Version history** lists every version's notes, newest
+  first, with the running version marked. Notes are read from `CHANGELOG.md` on GitHub.
+
 - **macOS updates install themselves.** The Mac app now checks each update against Frogg's own
   signing key, replaces itself after it quits and reopens. Before, updates downloaded but could
   not install, because macOS's built-in updater needs an Apple-signed app. Install this version by

@@ -156,6 +156,12 @@ from an older release asks for administrator approval once while it moves to you
 - AppImage installs do not update on quit; download the new AppImage.
 - A release can require a manual upgrade from very old clients; the app says so.
 - Unpackaged development builds never update.
+- **What's new** on the update prompt opens the new version's release notes in the app, with
+  **Download & install** and a **View on web** link. Notes come from `CHANGELOG.md` on the
+  repository's `main` branch, read when you open them. A version without its own changelog
+  section yet (most betas) shows the Unreleased section, and says so.
+- **Settings → About → Version history** lists every version's notes, newest first, with the
+  running version marked. Without a connection it shows the error and a Retry button.
 
 ### Install frogg beta from frogg
 
