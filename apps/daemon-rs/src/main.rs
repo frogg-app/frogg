@@ -78,7 +78,8 @@ struct AppState {
     hostname: String,
     listen: String,
     web_ui_dist: Option<std::path::PathBuf>,
-    native_terminals: bool,
+    /// Every native terminal in the daemon; None when native terminals are off.
+    terminal_registry: Option<Arc<terminals::Registry>>,
     native_workspaces: bool,
     /// Native file explorer (`files.rs`), set when `FROGG_RS_NATIVE_STORE` is on.
     files: Option<Arc<files::FilesCtx>>,
@@ -150,7 +151,9 @@ async fn main() -> anyhow::Result<()> {
         http_proxy: http_proxy::HttpProxy::new(),
         auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
         web_ui_dist: config.web_ui_dist.clone(),
-        native_terminals: config.native_terminals,
+        terminal_registry: config
+            .native_terminals
+            .then(|| terminals::Registry::new(home.clone())),
         native_workspaces: config.native_workspaces,
         files: home
             .as_deref()
@@ -850,9 +853,13 @@ enum Link {
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
     // Frames produced locally (native terminal output) rather than by upstream.
-    let (local_tx, mut local_rx) = mpsc::channel::<Vec<u8>>(256);
-    let mut terminals = (state.native_terminals && client.role.is_some())
-        .then(|| terminals::Terminals::new(local_tx));
+    let (local_tx, mut local_rx) = mpsc::channel::<terminals::Out>(256);
+    let registry = state
+        .terminal_registry
+        .clone()
+        .filter(|_| client.role.is_some());
+    let mut terminal_changes = registry.as_ref().map(|r| r.changes());
+    let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
@@ -945,8 +952,30 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             // Frames from natively-owned terminals.
-            Some(bytes) = local_rx.recv() => {
-                if socket.send(Message::Binary(bytes)).await.is_err() {
+            Some(out) = local_rx.recv() => {
+                let message = match out {
+                    terminals::Out::Frame(bytes) => Message::Binary(bytes),
+                    terminals::Out::Text(text) => Message::Text(text),
+                };
+                if socket.send(message).await.is_err() {
+                    break;
+                }
+            }
+            // Daemon-wide terminal changes: exits and list changes for this client.
+            change = recv_terminal_change(&mut terminal_changes), if terminal_changes.is_some() => {
+                let Some(change) = change else {
+                    terminal_changes = None;
+                    continue;
+                };
+                let texts = terminals.as_mut().map(|t| t.on_change(&change)).unwrap_or_default();
+                let mut ok = true;
+                for text in texts {
+                    if socket.send(Message::Text(text)).await.is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
                     break;
                 }
             }
@@ -976,7 +1005,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     }
                 };
                 let message = match frame {
-                    proxy::Frame::Text(text) => Message::Text(text),
+                    // Node's terminal lists get ours merged in.
+                    proxy::Frame::Text(text) => match terminals.as_mut().and_then(|t| t.merge_from_node(&text)) {
+                        Some(merged) => Message::Text(merged),
+                        None => Message::Text(text),
+                    },
                     proxy::Frame::Binary(bytes) => Message::Binary(bytes),
                 };
                 if socket.send(message).await.is_err() {
@@ -1044,7 +1077,7 @@ async fn handle_text(
     text: &str,
     socket: &mut WebSocket,
     upstream: &mut Link,
-    terminals: Option<&mut terminals::Terminals>,
+    terminals: Option<&mut terminals::Attachments>,
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
     files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
     session: &mut session::SessionState,
@@ -1097,16 +1130,37 @@ async fn handle_text(
             }
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
-                if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
-                    let role = role.unwrap_or(auth::Role::Viewer);
-                    if let Some(reply) = native_terminal_reply(&message, terminals, role) {
-                        return socket.send(Message::Text(reply.to_string())).await.is_ok();
+                if raw.get().contains("terminal") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let node = !matches!(upstream, Link::Absent);
+                        match terminals.request(&message, node) {
+                            terminals::Action::Reply(reply) => {
+                                return socket.send(Message::Text(reply.to_string())).await.is_ok();
+                            }
+                            terminals::Action::Done => return true,
+                            terminals::Action::Forward => {}
+                        }
                     }
                 }
             }
             forward(text, upstream).await
         }
         _ => forward(text, upstream).await,
+    }
+}
+
+async fn recv_terminal_change(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<terminals::Change>>,
+) -> Option<terminals::Change> {
+    let rx = rx.as_mut()?;
+    loop {
+        match rx.recv().await {
+            Ok(change) => return Some(change),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!(dropped = n, "terminal change notifications lagged");
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -1228,116 +1282,12 @@ fn spawn_native_suggestions(
     Some(true)
 }
 
-/// Serves terminal create/subscribe natively when native terminals are on.
-/// Returns None for anything we do not own, which then goes upstream.
-fn native_terminal_reply(
-    message: &serde_json::Value,
-    terminals: &mut terminals::Terminals,
-    role: auth::Role,
-) -> Option<serde_json::Value> {
-    let request_id = message.get("requestId")?.as_str()?.to_string();
-    match message.get("type")?.as_str()? {
-        // `create_terminal_request` is an operator RPC in `authorization/roles.ts`.
-        "create_terminal_request" if role < auth::Role::Operator => Some(json!({
-            "type": "session",
-            "message": {
-                "type": "create_terminal_response",
-                "payload": {
-                    "terminal": null,
-                    "error": "This device's role does not allow creating terminals.",
-                    "requestId": request_id,
-                }
-            }
-        })),
-        "create_terminal_request" => {
-            let cwd = message.get("cwd").and_then(|c| c.as_str());
-            let size = message.get("size");
-            let rows = size.and_then(|s| s.get("rows")?.as_u64()).unwrap_or(24) as u16;
-            let cols = size.and_then(|s| s.get("cols")?.as_u64()).unwrap_or(80) as u16;
-
-            let str_field = |key: &str| message.get(key).and_then(|v| v.as_str());
-            let args: Vec<String> = message
-                .get("args")
-                .and_then(|a| a.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let launch = terminals::resolve_launch_for_host(
-                str_field("command"),
-                &args,
-                str_field("startCommand"),
-            );
-
-            let payload = match terminals.create(cwd, rows, cols, &launch) {
-                Ok((id, _slot)) => json!({
-                    "terminal": {
-                        "id": id,
-                        "name": "terminal",
-                        "cwd": cwd.unwrap_or("/"),
-                        "workspaceId": message.get("workspaceId").and_then(|w| w.as_str()),
-                    },
-                    "error": null,
-                    "requestId": request_id,
-                }),
-                Err(err) => json!({
-                    "terminal": null,
-                    "error": err.to_string(),
-                    "requestId": request_id,
-                }),
-            };
-            Some(json!({ "type": "session", "message": {
-                "type": "create_terminal_response", "payload": payload } }))
-        }
-        // Kill and capture: only ids this connection created; Node's go upstream.
-        "kill_terminal_request" => {
-            let terminal_id = message.get("terminalId")?.as_str()?;
-            terminals.kill(terminal_id)?;
-            Some(json!({ "type": "session", "message": {
-                "type": "kill_terminal_response",
-                "payload": { "terminalId": terminal_id, "success": true, "requestId": request_id }
-            } }))
-        }
-        "capture_terminal_request" => {
-            let terminal_id = message.get("terminalId")?.as_str()?;
-            let line = |key: &str| message.get(key).and_then(|v| v.as_i64());
-            let (lines, total) = terminals.capture(terminal_id, line("start"), line("end"))?;
-            Some(json!({ "type": "session", "message": {
-                "type": "capture_terminal_response",
-                "payload": {
-                    "terminalId": terminal_id,
-                    "lines": lines,
-                    "totalLines": total,
-                    "requestId": request_id,
-                }
-            } }))
-        }
-        "subscribe_terminal_request" => {
-            let terminal_id = message.get("terminalId")?.as_str()?;
-            // Only ours: ids the Node daemon issued must go upstream.
-            let slot = terminals.slot_for(terminal_id)?;
-            Some(json!({ "type": "session", "message": {
-                "type": "subscribe_terminal_response",
-                "payload": {
-                    "terminalId": terminal_id,
-                    "slot": slot,
-                    "error": null,
-                    "requestId": request_id,
-                }
-            } }))
-        }
-        _ => None,
-    }
-}
-
 /// Terminal I/O and file transfers. Decoded only far enough to log the route;
 /// the payload is relayed intact.
 async fn handle_binary(
     bytes: Vec<u8>,
     upstream: &mut Link,
-    terminals: Option<&mut terminals::Terminals>,
+    terminals: Option<&mut terminals::Attachments>,
     role: Option<auth::Role>,
 ) -> bool {
     match frames::decode(&bytes) {
@@ -1362,7 +1312,7 @@ async fn handle_binary(
                     return true;
                 }
                 let payload = payload.to_vec();
-                if terminals.handle(opcode, slot, &payload).await {
+                if terminals.frame(opcode, slot, &payload) {
                     return true;
                 }
             }
@@ -1463,7 +1413,7 @@ mod tests {
             hostname: "test-host".into(),
             listen: "127.0.0.1:0".into(),
             web_ui_dist: None,
-            native_terminals: false,
+            terminal_registry: None,
             native_workspaces: false,
             files: None,
             http_proxy: http_proxy::HttpProxy::new(),

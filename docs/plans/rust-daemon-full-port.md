@@ -115,6 +115,12 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   Node over an internal channel carrying the session context. That replaces today's raw
   frame proxy.
 - Default-on native terminals (list/kill/capture too) and the auth rate limiter.
+  - **Landed:** `terminals.rs` keeps one terminal registry per daemon; terminals outlive
+    connections and several clients can stream one. Create, subscribe, unsubscribe, input,
+    kill, capture and rename are native for Rust-created terminals, and list and
+    `terminals_changed` merge Node's terminals with Rust's. Default on;
+    `FROGG_RS_NATIVE_TERMINALS=0` hands terminals back to Node. Node keeps the terminals
+    it creates (workspace scripts, provider sign-in) and every id it issued.
 - **Parity:** `session.lifecycle-boundary`, `websocket-server.*` origin, liveness and
   relay-reconnect tests run over the wire. `authorization/index.test.ts` gets a Rust twin.
 
