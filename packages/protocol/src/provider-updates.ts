@@ -7,7 +7,12 @@
  * assuming npm everywhere.
  */
 
-export type ProviderDistributionKind = "npm" | "unmanaged";
+/**
+ * `npm`: installed and updated with `npm install -g`. `native`: installed by the
+ * vendor's own script (`nativeInstall`), with no registry to compare against.
+ * `unmanaged`: Frogg only reports the version.
+ */
+export type ProviderDistributionKind = "npm" | "native" | "unmanaged";
 
 export interface ProviderUpdateDescriptor {
   /** Provider id as used everywhere else (matches AgentProviderDefinition.id). */
@@ -95,6 +100,23 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     manualInstallUrl: "https://github.com/google-gemini/gemini-cli",
   },
   {
+    provider: "hermes",
+    binaryNames: ["hermes"],
+    versionArgs: NPM_VERSION_ARGS,
+    kind: "native",
+    manualInstallUrl: "https://hermesagent.com/docs/getting-started/installation",
+    nativeInstall: {
+      // Non-interactive: sign-in runs afterwards in the app. The second step adds
+      // the ACP extra that `hermes acp` needs.
+      unix:
+        "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --skip-browser" +
+        ' && cd "$HOME/.hermes/hermes-agent" && python -c "import pm; pm.sync_venv([\'acp\'], explicit=True)"',
+      windows:
+        "& ([scriptblock]::Create((irm https://hermesagent.com/install.ps1))) -NonInteractive -SkipBrowser",
+    },
+    nativeBinDirs: [".local/bin"],
+  },
+  {
     provider: "pi",
     binaryNames: ["pi"],
     versionArgs: NPM_VERSION_ARGS,
@@ -116,5 +138,21 @@ export function getProviderUpdateDescriptor(
 
 /** Providers Frogg can install or upgrade on the user's behalf. */
 export function isProviderUpdatable(descriptor: ProviderUpdateDescriptor): boolean {
+  if (descriptor.kind === "native") return Boolean(descriptor.nativeInstall);
   return descriptor.kind === "npm" && Boolean(descriptor.npmPackage);
+}
+
+/**
+ * The exact command a user can run on the host to install the provider by hand,
+ * shown with a Copy button when Frogg cannot install it itself.
+ */
+export function providerInstallCommand(
+  descriptor: ProviderUpdateDescriptor,
+  platform: NodeJS.Platform,
+): string | null {
+  const native = descriptor.nativeInstall;
+  const script = native ? ((platform === "win32" ? native.windows : native.unix) ?? null) : null;
+  if (descriptor.kind === "native") return script;
+  if (descriptor.npmPackage) return `npm install -g ${descriptor.npmPackage}@latest`;
+  return script;
 }

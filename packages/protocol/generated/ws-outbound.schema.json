@@ -55100,6 +55100,12 @@
                               "null"
                             ]
                           },
+                          "installCommand": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "error": {
                             "type": [
                               "string",
@@ -55291,6 +55297,12 @@
                             ]
                           },
                           "manualInstallUrl": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "installCommand": {
                             "type": [
                               "string",
                               "null"

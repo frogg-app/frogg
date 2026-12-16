@@ -502,6 +502,7 @@ fn AccountRow(
             provider: p,
             account_id: Some(id),
             account_name: None,
+            install_first: false,
         });
     });
     view! {

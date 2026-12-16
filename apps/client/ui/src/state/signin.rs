@@ -6,12 +6,15 @@ use std::cell::Cell;
 use leptos::prelude::*;
 
 /// An account on a host to sign in, or a provider's account by name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SignInTarget {
     pub host_id: Option<String>,
     pub provider: String,
     pub account_id: Option<String>,
     pub account_name: Option<String>,
+    /// Check the host for the provider's CLI first and offer to install it (Add a provider,
+    /// a not-installed row) before signing in, in the same sheet.
+    pub install_first: bool,
 }
 
 #[derive(Clone, Copy)]
