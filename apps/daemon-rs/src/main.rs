@@ -28,6 +28,7 @@ mod netclass;
 mod pidlock;
 mod proxy;
 mod pty;
+mod scripts;
 mod sdnotify;
 mod search;
 mod session;
