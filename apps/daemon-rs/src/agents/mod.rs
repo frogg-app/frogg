@@ -73,6 +73,8 @@ pub const CLAIMED: &[&str] = &[
     "agent.cancel_auto_resume.request",
     "agent.provider_account.transfer.request",
     "list_commands_request",
+    "agent.provider_subagents.list.request",
+    "agent.provider_subagents.timeline.get.request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -98,6 +100,8 @@ pub enum EventKind {
     Stream,
     /// Everyone (permission prompts and resolutions).
     All,
+    /// `agent.provider_subagents.update`: clients with the capability.
+    Subagents,
 }
 
 /// Per-connection agent subscription state.
@@ -107,6 +111,8 @@ pub struct Conn {
     pub front: String,
     pub subscribed: bool,
     pub selective: bool,
+    /// `provider_subagents` client capability.
+    pub provider_subagents: bool,
     pub viewed: HashSet<String>,
 }
 
@@ -116,6 +122,7 @@ impl Conn {
             EventKind::Update => self.subscribed,
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
+            EventKind::Subagents => self.provider_subagents,
         }
     }
     /// From the client's `hello`: `selective_agent_timeline` in capabilities.
@@ -126,9 +133,12 @@ impl Conn {
         let caps = value
             .get("capabilities")
             .or_else(|| value.pointer("/message/capabilities"));
-        self.selective = caps
-            .and_then(|c| c.get("selective_agent_timeline"))
-            .is_some_and(|v| v.as_bool().unwrap_or(!v.is_null()));
+        let on = |name: &str| {
+            caps.and_then(|c| c.get(name))
+                .is_some_and(|v| v.as_bool().unwrap_or(!v.is_null()))
+        };
+        self.selective = on("selective_agent_timeline");
+        self.provider_subagents = on("provider_subagents");
     }
 }
 
@@ -205,6 +215,21 @@ struct Registry {
 struct State {
     agents: BTreeMap<String, Agent>,
     sync_seq: u64,
+    /// Provider-reported subagents (`ProviderSubagentStore`), by (parent, id).
+    subagents: BTreeMap<(String, String), Subagent>,
+}
+
+struct Subagent {
+    descriptor: Value,
+    timeline: timeline::Timeline,
+}
+
+fn new_timeline() -> timeline::Timeline {
+    timeline::Timeline {
+        epoch: uuid::Uuid::new_v4().to_string(),
+        rows: Vec::new(),
+        next_seq: 1,
+    }
 }
 
 pub struct Hub {
@@ -270,6 +295,7 @@ impl Hub {
             state: Mutex::new(State {
                 agents,
                 sync_seq: 0,
+                subagents: BTreeMap::new(),
             }),
             events,
             home: home.to_path_buf(),
@@ -860,6 +886,10 @@ impl Hub {
                 reply(json!({ "type": "fetch_agent_response", "payload": out }))
             }
             "fetch_agent_timeline_request" => reply(self.fetch_timeline(message, &request_id)),
+            "agent.provider_subagents.list.request"
+            | "agent.provider_subagents.timeline.get.request" => {
+                reply(self.provider_subagents(message))
+            }
             "send_agent_message_request" => {
                 let result = self.send(&agent_key, message);
                 let (agent_id, error) = match result {
@@ -1599,6 +1629,26 @@ impl Hub {
 
     fn apply_stream(&self, id: &str, turn_id: &str, mut event: Value) {
         let mut state = self.state.lock().unwrap();
+        if event.get("type").and_then(Value::as_str) == Some("provider_subagent") {
+            let provider = event
+                .get("provider")
+                .cloned()
+                .unwrap_or_else(|| json!(state.agents.get(id).and_then(|a| a.str("provider"))));
+            let update = Self::apply_subagent(
+                &mut state,
+                id,
+                &provider,
+                event.get("event").unwrap_or(&Value::Null),
+            );
+            if let Some(payload) = update {
+                self.emit(
+                    id,
+                    EventKind::Subagents,
+                    json!({ "type": "agent.provider_subagents.update", "payload": payload }),
+                );
+            }
+            return;
+        }
         let Some(agent) = state.agents.get_mut(id) else {
             return;
         };
@@ -2611,6 +2661,21 @@ impl Hub {
         let mut state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key)?;
         let agent = state.agents.remove(&id).unwrap();
+        let removed: Vec<String> = state
+            .subagents
+            .keys()
+            .filter(|(p, _)| p == &id)
+            .map(|(_, s)| s.clone())
+            .collect();
+        for sub in removed {
+            state.subagents.remove(&(id.clone(), sub.clone()));
+            self.emit(
+                &id,
+                EventKind::Subagents,
+                json!({ "type": "agent.provider_subagents.update", "payload": {
+                    "kind": "remove", "parentAgentId": id, "subagentId": sub }}),
+            );
+        }
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
@@ -2639,6 +2704,158 @@ impl Hub {
             Ok(())
         })?;
         Ok((id, at))
+    }
+
+    /// `ProviderSubagentStore.apply`: the update payload to send, if any.
+    fn apply_subagent(
+        state: &mut State,
+        parent: &str,
+        provider: &Value,
+        event: &Value,
+    ) -> Option<Value> {
+        let sub_id = event.get("id")?.as_str()?.to_string();
+        let key = (parent.to_string(), sub_id.clone());
+        match event.get("type")?.as_str()? {
+            "remove" => {
+                state.subagents.remove(&key);
+                Some(json!({ "kind": "remove", "parentAgentId": parent, "subagentId": sub_id }))
+            }
+            "timeline" => {
+                let entry = state.subagents.entry(key).or_insert_with(|| Subagent {
+                    descriptor: Value::Null,
+                    timeline: new_timeline(),
+                });
+                let seq = entry.timeline.next_seq;
+                let timestamp = event
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(now);
+                let item = event.get("item").cloned().unwrap_or(Value::Null);
+                entry.timeline.rows.push(timeline::Row {
+                    seq,
+                    timestamp: timestamp.clone(),
+                    item: item.clone(),
+                    turn_id: None,
+                    provider_message_id: None,
+                });
+                entry.timeline.next_seq += 1;
+                Some(
+                    json!({ "kind": "timeline", "parentAgentId": parent, "subagentId": sub_id,
+                    "provider": provider, "item": item, "timestamp": timestamp, "seq": seq,
+                    "epoch": entry.timeline.epoch }),
+                )
+            }
+            "upsert" => {
+                let entry = state.subagents.entry(key).or_insert_with(|| Subagent {
+                    descriptor: Value::Null,
+                    timeline: new_timeline(),
+                });
+                let previous = entry.descriptor.clone();
+                let timestamp = event
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(now);
+                // Sticky fields: omitted keeps, explicit null clears.
+                let sticky = |field: &str| match event.get(field) {
+                    Some(v) => v.clone(),
+                    None => previous.get(field).cloned().unwrap_or(Value::Null),
+                };
+                let descriptor = json!({
+                    "id": sub_id, "parentAgentId": parent, "provider": provider,
+                    "title": sticky("title"), "description": sticky("description"),
+                    "status": event.get("status").cloned()
+                        .or_else(|| previous.get("status").cloned())
+                        .unwrap_or(json!("running")),
+                    "createdAt": previous.get("createdAt").cloned().unwrap_or(json!(timestamp)),
+                    "updatedAt": timestamp,
+                    "toolCallId": sticky("toolCallId"), "cwd": sticky("cwd"),
+                    "subtitle": sticky("subtitle"), "parentSubagentId": sticky("parentSubagentId"),
+                });
+                entry.descriptor = descriptor.clone();
+                Some(json!({ "kind": "upsert", "subagent": descriptor }))
+            }
+            _ => None,
+        }
+    }
+
+    /// `agent.provider_subagents.list.request` / `.timeline.get.request`.
+    fn provider_subagents(&self, message: &Value) -> Value {
+        let state = self.state.lock().unwrap();
+        let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
+        let parent = message
+            .get("parentAgentId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let parent_ok = Self::resolve(&state, parent).map(|_| ());
+        let descriptors = || {
+            let mut list: Vec<Value> = state
+                .subagents
+                .iter()
+                .filter(|((p, _), s)| p == parent && !s.descriptor.is_null())
+                .map(|(_, s)| s.descriptor.clone())
+                .collect();
+            list.sort_by(|a, b| a["createdAt"].as_str().cmp(&b["createdAt"].as_str()));
+            list
+        };
+        if message["type"] == "agent.provider_subagents.list.request" {
+            let (subagents, error) = match parent_ok {
+                Ok(()) => (descriptors(), Value::Null),
+                Err(e) => (Vec::new(), json!(e)),
+            };
+            return json!({ "type": "agent.provider_subagents.list.response", "payload": {
+                "requestId": request_id, "parentAgentId": parent, "subagents": subagents,
+                "error": error }});
+        }
+        let sub_id = message
+            .get("subagentId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let direction = message.get("direction").and_then(Value::as_str).unwrap_or(
+            if message.get("cursor").is_some() {
+                "after"
+            } else {
+                "tail"
+            },
+        );
+        let found = parent_ok.and_then(|()| {
+            state
+                .subagents
+                .get(&(parent.to_string(), sub_id.to_string()))
+                .filter(|s| !s.descriptor.is_null())
+                .ok_or_else(|| "Provider subagent not found".to_string())
+        });
+        let mut payload = match found {
+            Ok(sub) => {
+                let limit = message
+                    .get("limit")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(if direction == "after" { 0.0 } else { 200.0 });
+                let options = timeline::FetchOptions {
+                    direction: serde_json::from_value(json!(direction)).ok(),
+                    cursor: message
+                        .get("cursor")
+                        .and_then(|c| serde_json::from_value(c.clone()).ok()),
+                    limit: Some(limit),
+                };
+                let result = sub.timeline.fetch(&options);
+                json!({ "provider": sub.descriptor["provider"], "epoch": result.epoch,
+                    "reset": result.reset, "staleCursor": result.stale_cursor, "gap": result.gap,
+                    "window": result.window, "hasOlder": result.has_older, "hasNewer": result.has_newer,
+                    "rows": result.rows.iter().map(|r| json!({
+                        "item": r.item, "timestamp": r.timestamp, "seq": r.seq })).collect::<Vec<_>>(),
+                    "error": null })
+            }
+            Err(e) => json!({ "provider": null, "epoch": "", "reset": false, "staleCursor": false,
+                "gap": false, "window": { "minSeq": 0, "maxSeq": 0, "nextSeq": 0 },
+                "hasOlder": false, "hasNewer": false, "rows": [], "error": e }),
+        };
+        payload["requestId"] = request_id;
+        payload["parentAgentId"] = json!(parent);
+        payload["subagentId"] = json!(sub_id);
+        payload["direction"] = json!(direction);
+        json!({ "type": "agent.provider_subagents.timeline.get.response", "payload": payload })
     }
 
     /// Stops what the agent's provider holds for it (process, session).

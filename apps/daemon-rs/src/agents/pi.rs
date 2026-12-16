@@ -2480,7 +2480,8 @@ async fn run_command(
             };
             let result = loop {
                 tokio::select! {
-                    result = &mut request => break result,
+                    // Events first: they precede the reply on the wire.
+                    biased;
                     Some(event) = events.recv() => match str_of(&event, "type") {
                         Some("compaction_start") => {
                             started = true;
@@ -2492,6 +2493,7 @@ async fn run_command(
                         }
                         _ => {}
                     },
+                    result = &mut request => break result,
                 }
             };
             // Events sent just before the reply.

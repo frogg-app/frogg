@@ -611,3 +611,72 @@ async fn auto_archive_after_the_first_turn() {
     assert!(state.agents[&id].record["archivedAt"].is_string());
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn provider_subagents_are_stored_listed_and_streamed() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let mut events = hub.subscribe();
+    hub.apply_stream(
+        &id,
+        "t",
+        json!({ "type": "provider_subagent", "provider": "mock",
+                "event": { "type": "upsert", "id": "c1", "title": "Child", "toolCallId": "tc" } }),
+    );
+    hub.apply_stream(
+        &id,
+        "t",
+        json!({ "type": "provider_subagent", "provider": "mock",
+                "event": { "type": "timeline", "id": "c1",
+                           "item": { "type": "assistant_message", "text": "hi" } } }),
+    );
+    // A partial upsert keeps the fields it omits.
+    hub.apply_stream(
+        &id,
+        "t",
+        json!({ "type": "provider_subagent", "provider": "mock",
+                "event": { "type": "upsert", "id": "c1", "status": "completed" } }),
+    );
+    let listed = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.provider_subagents.list.request", "requestId": "l", "parentAgentId": id }),
+    )
+    .await;
+    let sub = &listed["payload"]["subagents"][0];
+    assert_eq!(sub["title"], "Child");
+    assert_eq!(sub["toolCallId"], "tc");
+    assert_eq!(sub["status"], "completed");
+    let tl = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.provider_subagents.timeline.get.request", "requestId": "t",
+                "parentAgentId": id, "subagentId": "c1" }),
+    )
+    .await;
+    assert_eq!(tl["payload"]["rows"][0]["item"]["text"], "hi", "{tl}");
+    assert_eq!(tl["payload"]["error"], Value::Null);
+    let mut kinds = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        assert_eq!(event.kind, EventKind::Subagents);
+        let frame: Value = serde_json::from_str(&event.frame).unwrap();
+        kinds.push(
+            frame["message"]["payload"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert_eq!(kinds, ["upsert", "timeline", "upsert"]);
+    let mut c = Conn::default();
+    let event = Event {
+        agent_id: id.clone(),
+        kind: EventKind::Subagents,
+        frame: String::new(),
+    };
+    assert!(!c.accepts(&event));
+    c.observe_hello(r#"{"type":"hello","capabilities":{"provider_subagents":true}}"#);
+    assert!(c.accepts(&event));
+    std::fs::remove_dir_all(home).ok();
+}
