@@ -61,6 +61,9 @@ export function openRoots(state) {
     if (!e?.agentId || e.closed) return false;
     const mine = (replies.get(r) ?? []).map((id) => ledger[id]);
     if (live(e) || mine.some(live)) return true;
+    // An interim progress card with no outcome after it ("I'll post when it lands") is still open,
+    // whatever an older item in the thread was marked.
+    if (state.progressCard?.[e.threadId ?? r]) return true;
     return time(e.deliveredAt) > Math.max(time(e.at), ...mine.map((x) => time(x?.at)));
   };
   return Object.keys(ledger).filter(open);

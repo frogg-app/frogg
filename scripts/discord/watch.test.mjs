@@ -146,3 +146,13 @@ test("openRoots: a reply delivered after the thread's last mark reopens it", () 
   assert.deepEqual(openRoots({ ledger, items: { r1: { root: "c" } } }), ["d"]);
   assert.deepEqual(openRoots({ ledger, items: {} }).sort(), ["c", "d"]);
 });
+
+test("openRoots: a thread with an open progress card is open even if marked needs-user", () => {
+  const state = {
+    ledger: {
+      p: { agentId: "x", threadId: "t", status: "needs-user", at: "2026-01-01T00:00:00Z" },
+    },
+    progressCard: { t: "m1" },
+  };
+  assert.deepEqual(openRoots(state), ["p"]);
+});
