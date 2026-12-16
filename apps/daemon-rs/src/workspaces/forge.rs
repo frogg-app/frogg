@@ -1803,7 +1803,9 @@ mod tests {
         /// `rules`: (substring of the joined args, exit code, stdout, stderr).
         fn new(rules: &[(&str, i32, &str, &str)]) -> Self {
             let dir = temp_dir();
-            let mut script = String::from("#!/bin/sh\nlog=\"$(dirname \"$0\")/args.log\"\nfor a in \"$@\"; do printf '%s\\037' \"$a\" >> \"$log\"; done\nprintf '\\036' >> \"$log\"\nall=\"$*\"\n");
+            // Concurrent calls (issue + pr search run in parallel) must not interleave
+            // their args, so each call appends its whole record in one write.
+            let mut script = String::from("#!/bin/sh\nlog=\"$(dirname \"$0\")/args.log\"\nrec=\"\"\nfor a in \"$@\"; do rec=\"$rec$a$(printf '\\037')\"; done\nprintf '%s\\036' \"$rec\" >> \"$log\"\nall=\"$*\"\n");
             for (i, (needle, code, out, err)) in rules.iter().enumerate() {
                 std::fs::write(dir.join(format!("out{i}")), out).unwrap();
                 std::fs::write(dir.join(format!("err{i}")), err).unwrap();
