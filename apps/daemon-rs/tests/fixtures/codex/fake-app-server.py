@@ -2,8 +2,10 @@
 """A scripted stand-in for `codex app-server` (no model, no network).
 
 Prompts pick the script: "approve" asks a command approval, "hang" waits for
-turn/interrupt, "spawn" runs a sub-agent on a child thread, a plan-mode turn
-proposes a plan, anything else runs a full turn. Every received frame is
+turn/interrupt, "steer" waits for turn/steer, "spawn" runs a sub-agent on a
+child thread, a plan-mode turn proposes a plan, anything else runs a full turn.
+`--version` prints $FAKE_CODEX_VERSION (default 0.130.0). Threads named
+"rw-*" read back two user turns (paginated when "rw-paged*") for rewind. Every received frame is
 appended to $FAKE_CODEX_LOG as one JSON line (initialize also logs the env).
 """
 import json
@@ -11,6 +13,10 @@ import os
 import sys
 
 LOG = os.environ.get("FAKE_CODEX_LOG")
+
+if "--version" in sys.argv[1:]:
+    print("codex-cli " + os.environ.get("FAKE_CODEX_VERSION", "0.130.0"))
+    sys.exit(0)
 
 
 def send(frame):
@@ -73,6 +79,26 @@ def plan_turn(thread, turn):
     note("turn/started", {"threadId": thread, "turn": {"id": turn}})
     note("item/completed", {"threadId": thread, "item": {"type": "plan", "id": "p-1", "text": "1. Do it\n2. Check it"}})
     note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
+def steer_turn(thread, turn):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    while True:
+        frame = read()
+        if frame.get("method") == "turn/steer":
+            p = frame["params"]
+            if p.get("expectedTurnId") != turn:
+                send({"id": frame["id"], "error": {"code": -32600, "message": "expected active turn id `%s` but found `%s`" % (p.get("expectedTurnId"), turn)}})
+                continue
+            send({"id": frame["id"], "result": {"turnId": turn}})
+            text = " ".join(i.get("text", "") for i in p["input"])
+            note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-s", "delta": "steered=" + text})
+            note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+            return
+        if frame.get("method") == "turn/interrupt":
+            send({"id": frame["id"], "result": {}})
+            note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "interrupted"}})
+            return
 
 
 def spawn_turn(thread, turn):
@@ -139,13 +165,27 @@ while True:
         note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
         note("item/completed", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
     elif method == "thread/resume":
-        if params.get("threadId") == "thread-known":
-            send({"id": fid, "result": {"thread": {"id": "thread-known"}}})
+        if params.get("threadId") == "thread-known" or str(params.get("threadId")).startswith(("rw-", "fork-of-")):
+            send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
         else:
             send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
     elif method == "thread/start":
         send({"id": fid, "result": {"thread": {"id": THREAD}}})
         note("thread/started", {"thread": {"id": THREAD}})
+    elif method == "thread/read" and str(params.get("threadId")).startswith("rw-"):
+        tid = params.get("threadId")
+        thread = {"id": tid, "turns": [
+            {"id": "t1", "items": [{"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "one"}]}]},
+            {"id": "t2", "items": [{"type": "userMessage", "id": "u2", "content": [{"type": "text", "text": "two"}]}]}]}
+        if tid.startswith("rw-paged"):
+            thread["historyMode"] = "paginated"
+        send({"id": fid, "result": {"thread": thread}})
+    elif method == "thread/fork":
+        send({"id": fid, "result": {"thread": {"id": "fork-of-" + params.get("threadId")}}})
+    elif method == "thread/rollback":
+        send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
+    elif method in ("thread/goal/set", "thread/goal/clear"):
+        send({"id": fid, "result": {}})
     elif method == "thread/read":
         send({"id": fid, "result": {"thread": {"id": params.get("threadId"), "turns": [{"id": "t1", "items": [
             {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hi"}]},
@@ -163,6 +203,8 @@ while True:
             spawn_turn(thread, turn)
         elif "please approve" in text:
             approval_turn(thread, turn)
+        elif text.startswith("steer"):
+            steer_turn(thread, turn)
         elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:

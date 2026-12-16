@@ -353,10 +353,13 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   Cursor, custom `extends: "acp"`), OpenCode (`opencode/`), Pi and OMP (`pi.rs`), and Claude
   through the Node sidecar `agent/provider-sidecar.js`, which ships next to the worker in the
   daemon bundle and builds its client through the TS provider registry. Each takes images,
-  MCP servers, slash commands, models, close and its config spec. Known differences: Codex
-  plan approval runs the implementation inside the same manager turn; steering a running
-  turn interrupts and queues (no steer hook); OMP subagent history replay, OpenCode child
-  recovery across turns and Codex goals/fast mode/rewind are not ported. None of the real
+  MCP servers, slash commands, models, close and its config spec. Codex steers running
+  turns (`turn/steer`), runs `/goal` (0.128.0+), fast mode and conversation rewind (thread
+  fork/rollback), and leaves its plan approval card open on the idle agent as a deferred
+  permission whose approval patches `featureValues` and starts the implementation turn;
+  `set_agent_feature_request` and snapshot `features` are native. Known differences: steering
+  is Codex-only; OMP subagent history replay and OpenCode child recovery across turns are not
+  ported. None of the real
   providers has run against real credentials; that check is left for a live run.
 
 ### Phase 5: MCP, relay, push, voice (L)

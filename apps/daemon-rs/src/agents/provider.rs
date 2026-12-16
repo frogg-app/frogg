@@ -81,6 +81,8 @@ pub struct TurnInput {
     pub config: Value,
     /// Image blocks sent with the prompt.
     pub images: Vec<ImageInput>,
+    /// The client's `messageId` of the prompt, when it sent one (rewind targets).
+    pub message_id: Option<String>,
     /// The MCP servers for this agent (`McpServerConfig` map): the stored
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
@@ -96,6 +98,27 @@ pub enum ProviderEvent {
         request: Value,
         reply: oneshot::Sender<Value>,
     },
+    /// A prompt that outlives its turn (Codex's plan approval card): the provider
+    /// ends the turn right after sending it, and the manager keeps it pending
+    /// while the agent is idle, so the agent does not show as running. Allowing
+    /// it applies `follow_up` (see [`FollowUp`]); denying it (the client, a new
+    /// prompt or a cancel) appends `on_deny` to the timeline when set. Either way
+    /// the provider is not called back: the follow-up turn is an ordinary turn.
+    DeferredPermission {
+        request: Value,
+        follow_up: FollowUp,
+        on_deny: Option<Value>,
+    },
+}
+
+/// What allowing a [`ProviderEvent::DeferredPermission`] does: merge
+/// `feature_values` into the agent's stored `config.featureValues`, then run
+/// `prompt` as a new turn (recorded as a user message), as Node's
+/// `AgentPermissionResult.followUpPrompt` does.
+#[derive(Debug, Clone, Default)]
+pub struct FollowUp {
+    pub prompt: String,
+    pub feature_values: serde_json::Map<String, Value>,
 }
 
 pub trait Provider: Send + Sync {
@@ -154,6 +177,27 @@ pub trait Provider: Send + Sync {
     /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.
     fn rewind(&self, _session_id: &str, _message_id: &str, _mode: &str) -> BoxResult {
         Box::pin(async { Err("This provider cannot rewind.".to_string()) })
+    }
+    /// The conversation id a successful [`Provider::rewind`] of `session_id` moved
+    /// the agent to, when the rewind forked a new one (Codex): the manager stores
+    /// it as the agent's `persistence.sessionId` before reloading history.
+    fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+    /// `AgentFeature[]` for an agent's snapshot (`features`), from its stored
+    /// config; None when the provider has none.
+    fn features(&self, _agent_id: &str, _config: &Value) -> Option<Value> {
+        None
+    }
+    /// `setFeature` validation: Err rejects `set_agent_feature_request` before
+    /// the value is stored in `config.featureValues`.
+    fn check_feature(
+        &self,
+        _config: &Value,
+        _feature_id: &str,
+        _value: &Value,
+    ) -> Result<(), String> {
+        Ok(())
     }
     /// True when [`Provider::steer`] can deliver a prompt into a running turn.
     fn supports_steer(&self) -> bool {

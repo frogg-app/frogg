@@ -532,6 +532,7 @@ mod tests {
                     events.push(json!({ "type": "permission", "request": request }));
                     let _ = reply.send(json!({ "behavior": "allow" }));
                 }
+                ProviderEvent::DeferredPermission { .. } => {}
             }
         }
         task.await.unwrap();

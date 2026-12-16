@@ -806,3 +806,175 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
     assert_eq!(users, ["first", "also this"]);
     std::fs::remove_dir_all(home).ok();
 }
+
+/// Ends a "plan" turn with a deferred approval card; records every other turn.
+#[derive(Default)]
+struct Planner {
+    inputs: Mutex<Vec<TurnInput>>,
+}
+
+impl Provider for Planner {
+    fn id(&self) -> &str {
+        "planner"
+    }
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        let on = config.pointer("/featureValues/plan_mode") == Some(&json!(true));
+        Some(json!([{ "type": "toggle", "id": "plan_mode", "value": on }]))
+    }
+    fn check_feature(&self, _config: &Value, id: &str, _value: &Value) -> Result<(), String> {
+        (id == "plan_mode")
+            .then_some(())
+            .ok_or_else(|| format!("Unknown feature: {id}"))
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let plan = input.prompt == "plan";
+        self.inputs.lock().unwrap().push(input);
+        Box::pin(async move {
+            if plan {
+                let mut feature_values = Map::new();
+                feature_values.insert("plan_mode".into(), json!(false));
+                let _ = out
+                    .send(ProviderEvent::DeferredPermission {
+                        request: json!({ "id": "card", "kind": "plan", "name": "Plan" }),
+                        follow_up: provider::FollowUp {
+                            prompt: "IMPLEMENT".into(),
+                            feature_values,
+                        },
+                        on_deny: Some(json!({ "type": "tool_call", "callId": "card",
+                                              "name": "plan_approval", "metadata": { "approved": false } })),
+                    })
+                    .await;
+            }
+            let _ = out
+                .send(ProviderEvent::Stream(json!({ "type": "turn_completed" })))
+                .await;
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_deferred_permission_outlives_its_turn_and_runs_its_follow_up() {
+    let home = temp_home();
+    let provider = Arc::new(Planner::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "planner", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let c = conn();
+
+    // Features are stored through set_agent_feature_request and validated.
+    let set = call(
+        &hub,
+        &c,
+        json!({ "type": "set_agent_feature_request", "requestId": "f", "agentId": id,
+                "featureId": "plan_mode", "value": true }),
+    )
+    .await;
+    assert_eq!(set["type"], "set_agent_feature_response");
+    assert_eq!(set["payload"]["accepted"], true, "{set}");
+    let bad = call(
+        &hub,
+        &c,
+        json!({ "type": "set_agent_feature_request", "requestId": "f2", "agentId": id,
+                "featureId": "nope", "value": true }),
+    )
+    .await;
+    assert_eq!(bad["payload"]["accepted"], false);
+    assert_eq!(bad["payload"]["error"], "Unknown feature: nope");
+
+    let idle_with_card = |hub: &Arc<Hub>| {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        agent.status == "idle" && agent.permissions.len() == 1
+    };
+    let send = |text: &str| json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id, "text": text });
+    call(&hub, &c, send("plan")).await;
+    for _ in 0..200 {
+        if idle_with_card(&hub) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(idle_with_card(&hub), "the card stays open on an idle agent");
+    let fetched = call(
+        &hub,
+        &c,
+        json!({ "type": "fetch_agent_request", "requestId": "g", "agentId": id }),
+    )
+    .await;
+    let agent = &fetched["payload"]["agent"];
+    assert_eq!(agent["status"], "idle", "{fetched}");
+    assert_eq!(agent["pendingPermissions"][0]["id"], "card");
+    assert_eq!(agent["attentionReason"], "permission");
+    assert_eq!(
+        agent["features"],
+        json!([{ "type": "toggle", "id": "plan_mode", "value": true }])
+    );
+
+    // Approving patches the features and runs the follow-up as a new turn.
+    hub.handle(
+        &json!({ "type": "agent_permission_response", "agentId": id, "requestId": "card",
+                 "response": { "behavior": "allow" } }),
+        &c,
+    )
+    .await;
+    let done = call(
+        &hub,
+        &c,
+        json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    assert_eq!(done["payload"]["status"], "idle", "{done}");
+    {
+        let inputs = provider.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[1].prompt, "IMPLEMENT");
+        assert_eq!(inputs[1].config["featureValues"]["plan_mode"], false);
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert!(agent.permissions.is_empty());
+        assert!(agent
+            .timeline
+            .rows
+            .iter()
+            .any(|r| r.item["type"] == "user_message" && r.item["text"] == "IMPLEMENT"));
+    }
+
+    // A new prompt denies an open card and records the denial.
+    call(&hub, &c, send("plan")).await;
+    for _ in 0..200 {
+        if idle_with_card(&hub) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    run(&hub, &id, json!({ "text": "other" })).await;
+    let inputs: Vec<String> = provider
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| i.prompt.clone())
+        .collect();
+    assert_eq!(inputs, ["plan", "IMPLEMENT", "plan", "other"]);
+    let state = hub.state.lock().unwrap();
+    let agent = &state.agents[&id];
+    assert!(agent.permissions.is_empty());
+    assert!(agent
+        .timeline
+        .rows
+        .iter()
+        .any(|r| r.item["name"] == "plan_approval" && r.item["metadata"]["approved"] == false));
+    drop(state);
+    std::fs::remove_dir_all(home).ok();
+}

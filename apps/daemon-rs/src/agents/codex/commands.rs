@@ -172,13 +172,70 @@ pub fn compact_command() -> Value {
     )
 }
 
+/// The `/goal` built-in, listed when the binary supports goals.
+pub fn goal_command() -> Value {
+    command(
+        "goal",
+        "Set, pause, resume, or clear the agent's goal",
+        "[<objective>|pause|resume|clear]",
+        "command",
+    )
+}
+
+/// `parseGoalSubcommand`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Goal {
+    Set(String),
+    Pause,
+    Resume,
+    Clear,
+    Usage,
+}
+
+pub fn parse_goal(args: Option<&str>) -> Goal {
+    let trimmed = args.unwrap_or("").trim();
+    match trimmed.to_lowercase().as_str() {
+        "" => Goal::Usage,
+        "pause" => Goal::Pause,
+        "resume" => Goal::Resume,
+        "clear" => Goal::Clear,
+        _ => Goal::Set(trimmed.to_string()),
+    }
+}
+
+/// `codexVersionAtLeast`: the first `x.y.z` in `output` against `min`.
+pub fn version_at_least(output: &str, min: (u64, u64, u64)) -> bool {
+    let bytes = output.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_digit()) {
+            let parts: Vec<&str> = output[i..]
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .collect();
+            if parts.len() >= 3 && parts[..3].iter().all(|p| !p.is_empty()) {
+                let n = |k: usize| parts[k].parse::<u64>().unwrap_or(0);
+                return (n(0), n(1), n(2)) >= min;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// `listCommands`: built-ins, skills (app-server, else filesystem) and prompts.
 pub fn command_list(
     skills: Option<Vec<(String, String, String)>>,
     cwd: &Path,
     home: &Path,
+    goals: bool,
 ) -> Value {
     let mut out = vec![compact_command()];
+    if goals {
+        out.push(goal_command());
+    }
     match skills {
         Some(skills) => out.extend(
             skills

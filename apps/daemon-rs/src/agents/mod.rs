@@ -80,6 +80,7 @@ pub const CLAIMED: &[&str] = &[
     "list_commands_request",
     "agent.provider_subagents.list.request",
     "agent.provider_subagents.timeline.get.request",
+    "set_agent_feature_request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -157,8 +158,16 @@ pub enum Dispatch {
 
 struct PendingPermission {
     request: Value,
-    reply: oneshot::Sender<Value>,
+    /// The turn waiting on the answer; None for a deferred prompt.
+    reply: Option<oneshot::Sender<Value>>,
+    /// A [`ProviderEvent::DeferredPermission`]: its follow-up and denial row.
+    deferred: Option<(provider::FollowUp, Option<Value>)>,
 }
+
+/// How a steered prompt answers the turn's open permission prompts (Node's
+/// `clearPendingPermissionsForSteer`).
+const STEER_DENIAL: &str =
+    "The user answered with a message instead of approving. Their message follows.";
 
 struct Agent {
     /// The persisted record (`STORED_AGENT_SCHEMA` keys).
@@ -190,6 +199,7 @@ struct Agent {
 struct Queued {
     text: String,
     images: Vec<provider::ImageInput>,
+    message_id: Option<String>,
 }
 
 struct AutoResume {
@@ -513,6 +523,12 @@ impl Hub {
             "availableModes".into(),
             provider.as_ref().map(|p| p.modes()).unwrap_or(json!([])),
         );
+        if let Some(features) = provider
+            .as_ref()
+            .and_then(|p| p.features(agent.str("id").unwrap_or(""), &config))
+        {
+            s.insert("features".into(), features);
+        }
         s.insert(
             "pendingPermissions".into(),
             Value::Array(
@@ -1032,7 +1048,7 @@ impl Hub {
                               "payload": { "agentIds": ids, "requestId": request_id }}))
             }
             "agent_permission_response" => {
-                if let Err(error) = self.answer_permission(&agent_key, message) {
+                if let Err(error) = self.clone().answer_permission(&agent_key, message) {
                     tracing::debug!(%error, "permission response ignored");
                 }
                 Vec::new()
@@ -1060,6 +1076,38 @@ impl Hub {
                     Ok(())
                 });
                 reply(action_response(response, &request_id, &agent_key, result))
+            }
+            "set_agent_feature_request" => {
+                let feature = message
+                    .get("featureId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let value = message.get("value").cloned().unwrap_or(Value::Null);
+                let result = self.mutate(&agent_key, |agent| {
+                    if feature.is_empty() {
+                        return Err("featureId is required".into());
+                    }
+                    let provider = self.provider(agent.str("provider").unwrap_or(""));
+                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                    if let Some(p) = provider {
+                        p.check_feature(config, &feature, &value)?;
+                    }
+                    if let Some(config) = config.as_object_mut() {
+                        let values = config.entry("featureValues").or_insert_with(|| json!({}));
+                        if !values.is_object() {
+                            *values = json!({});
+                        }
+                        values[feature.as_str()] = value.clone();
+                    }
+                    Ok(())
+                });
+                reply(action_response(
+                    "set_agent_feature_response",
+                    &request_id,
+                    &agent_key,
+                    result,
+                ))
             }
             "update_agent_request" => {
                 let name = message
@@ -1545,16 +1593,16 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
-        // Answering a prompt clears the prompts it supersedes.
-        for pending in agent.permissions.drain(..) {
-            drop(pending.reply);
-        }
         agent.queue.push_back(Queued {
             text: match summary {
                 Some(summary) => prepend_clean_cut_summary(&text, &summary),
                 None => text,
             },
             images,
+            message_id: message
+                .get("messageId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         });
         let running = agent.status == "running";
         // Steer by default, as Node does: an interrupt cancels the turn and its
@@ -1566,6 +1614,10 @@ impl Hub {
             && self
                 .provider(agent.str("provider").unwrap_or(""))
                 .is_some_and(|p| p.supports_steer());
+        // Answering a prompt clears the prompts it supersedes; a steered one
+        // denies them with its reason, as Node does.
+        let answer = steer.then(|| json!({ "behavior": "deny", "message": STEER_DENIAL }));
+        self.clear_permissions(agent, &id, false, answer);
         if steer {
             let queued = agent.queue.pop_back().expect("just queued");
             self.persist(agent);
@@ -1699,6 +1751,7 @@ impl Hub {
                 let Some(Queued {
                     text: prompt,
                     images,
+                    message_id,
                 }) = agent.queue.pop_front()
                 else {
                     // Canceled before the provider started: settle the turn.
@@ -1750,6 +1803,7 @@ impl Hub {
                         .cloned(),
                     config: agent.record.get("config").cloned().unwrap_or(json!({})),
                     images,
+                    message_id,
                     mcp_servers: self.mcp_servers(&id, agent.record.get("config")),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
@@ -1776,7 +1830,15 @@ impl Hub {
                         self.apply_stream(&id, &turn_id, event);
                     }
                     ProviderEvent::Permission { request, reply } => {
-                        self.add_permission(&id, &turn_id, request, reply);
+                        self.add_permission(&id, &turn_id, request, Some(reply), None);
+                    }
+                    ProviderEvent::DeferredPermission {
+                        request,
+                        follow_up,
+                        on_deny,
+                    } => {
+                        let deferred = Some((follow_up, on_deny));
+                        self.add_permission(&id, &turn_id, request, None, deferred);
                     }
                 }
             }
@@ -1860,7 +1922,8 @@ impl Hub {
         id: &str,
         turn_id: &str,
         request: Value,
-        reply: oneshot::Sender<Value>,
+        reply: Option<oneshot::Sender<Value>>,
+        deferred: Option<(provider::FollowUp, Option<Value>)>,
     ) {
         let mut state = self.state.lock().unwrap();
         let Some(agent) = state.agents.get_mut(id) else {
@@ -1869,6 +1932,7 @@ impl Hub {
         agent.permissions.push(PendingPermission {
             request: request.clone(),
             reply,
+            deferred,
         });
         self.raise_attention(agent, "permission", Some(request.clone()));
         // wait_for_finish returns `permission` while a prompt is open.
@@ -1897,7 +1961,7 @@ impl Hub {
         self.publish(&mut state, id);
     }
 
-    fn answer_permission(&self, key: &str, message: &Value) -> Result<(), String> {
+    fn answer_permission(self: Arc<Self>, key: &str, message: &Value) -> Result<(), String> {
         let request_id = message
             .get("requestId")
             .and_then(Value::as_str)
@@ -1915,7 +1979,20 @@ impl Hub {
             .position(|p| p.request.get("id").and_then(Value::as_str) == Some(request_id))
             .ok_or_else(|| format!("No pending permission {request_id}"))?;
         let pending = agent.permissions.remove(index);
-        let _ = pending.reply.send(response.clone());
+        let allowed = response.get("behavior").and_then(Value::as_str) == Some("allow");
+        let mut follow_up = None;
+        if let Some(reply) = pending.reply {
+            let _ = reply.send(response.clone());
+        }
+        if let Some((plan, on_deny)) = pending.deferred {
+            if allowed {
+                follow_up = Some(plan);
+            } else if let Some(row) = on_deny {
+                let turn = agent.active_turn.as_ref().map(|t| t.0.clone());
+                let frame = self.append_row(agent, &id, row, turn);
+                self.emit(&id, EventKind::Stream, frame);
+            }
+        }
         if agent.permissions.is_empty() {
             agent
                 .record
@@ -1937,8 +2014,84 @@ impl Hub {
             json!({ "type": "agent_permission_resolved", "payload": {
                 "agentId": id, "requestId": request_id, "resolution": response }}),
         );
+        // An allowed deferred prompt: patch the features, then run its follow-up.
+        if let Some(follow_up) = follow_up {
+            Self::patch_features(agent, &follow_up.feature_values);
+            self.persist(agent);
+            self.publish(&mut state, &id);
+            drop(state);
+            self.send(&id, &json!({ "text": follow_up.prompt }))?;
+            return Ok(());
+        }
         self.publish(&mut state, &id);
         Ok(())
+    }
+
+    /// Merges `values` into `config.featureValues`.
+    fn patch_features(agent: &mut Agent, values: &Map<String, Value>) {
+        if values.is_empty() {
+            return;
+        }
+        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+        if let Some(config) = config.as_object_mut() {
+            let current = config.entry("featureValues").or_insert_with(|| json!({}));
+            if !current.is_object() {
+                *current = json!({});
+            }
+            if let Some(current) = current.as_object_mut() {
+                current.extend(values.clone());
+            }
+        }
+    }
+
+    /// Settles an agent's open permission prompts: turn prompts get `answer`
+    /// (dropped when None, which the provider reads as an interrupt); deferred
+    /// ones are kept with `keep_deferred`, else denied and their denial row
+    /// recorded.
+    fn clear_permissions(
+        &self,
+        agent: &mut Agent,
+        id: &str,
+        keep_deferred: bool,
+        answer: Option<Value>,
+    ) {
+        let provider = agent.str("provider").unwrap_or("").to_string();
+        for pending in std::mem::take(&mut agent.permissions) {
+            match pending.deferred {
+                Some(deferred) if keep_deferred => agent.permissions.push(PendingPermission {
+                    request: pending.request,
+                    reply: None,
+                    deferred: Some(deferred),
+                }),
+                Some((_, on_deny)) => {
+                    if let Some(row) = on_deny {
+                        let turn = agent.active_turn.as_ref().map(|t| t.0.clone());
+                        let frame = self.append_row(agent, id, row, turn);
+                        self.emit(id, EventKind::Stream, frame);
+                    }
+                    let request_id = pending.request.get("id").cloned().unwrap_or(Value::Null);
+                    let resolution = json!({ "behavior": "deny", "message": "Superseded" });
+                    self.emit(
+                        id,
+                        EventKind::Stream,
+                        json!({ "type": "agent_stream", "payload": { "agentId": id, "timestamp": now(),
+                            "event": { "type": "permission_resolved", "provider": provider,
+                                       "requestId": request_id, "resolution": resolution }}}),
+                    );
+                    self.emit(
+                        id,
+                        EventKind::All,
+                        json!({ "type": "agent_permission_resolved", "payload": {
+                            "agentId": id, "requestId": request_id, "resolution": resolution }}),
+                    );
+                }
+                None => {
+                    if let (Some(reply), Some(answer)) = (pending.reply, answer.as_ref()) {
+                        let _ = reply.send(answer.clone());
+                    }
+                }
+            }
+        }
     }
 
     /// Queues a resume prompt when a turn ended on a provider usage limit
@@ -2101,8 +2254,22 @@ impl Hub {
         if let Err(error) = provider.rewind(&session, message_id, mode).await {
             return response(&id, Some(error));
         }
+        let moved = provider.session_after_rewind(&session);
         let mut state = self.state.lock().unwrap();
         if let Some(agent) = state.agents.get_mut(&id) {
+            if let Some(Value::Object(persistence)) = moved
+                .as_ref()
+                .and_then(|_| agent.record.get_mut("persistence"))
+            {
+                let moved = moved.clone().unwrap_or_default();
+                persistence.insert("sessionId".into(), json!(moved));
+                persistence.insert("nativeHandle".into(), json!(moved));
+                if let Some(Value::Object(metadata)) = persistence.get_mut("metadata") {
+                    if metadata.contains_key("threadId") {
+                        metadata.insert("threadId".into(), json!(moved));
+                    }
+                }
+            }
             if mode != "files" {
                 agent.timeline = timeline::Timeline {
                     epoch: uuid::Uuid::new_v4().to_string(),
@@ -2641,9 +2808,9 @@ impl Hub {
             .and_then(|t| t.get("type"))
             .and_then(Value::as_str)
             .unwrap_or("turn_completed");
-        for pending in agent.permissions.drain(..) {
-            drop(pending.reply);
-        }
+        // A deferred prompt (plan approval) stays open on the idle agent.
+        self.clear_permissions(agent, id, true, None);
+        let awaiting = !agent.permissions.is_empty();
         agent.cancel = None;
         self.refresh_persistence(agent);
         agent.last_message = Some(std::mem::take(&mut agent.turn_text)).filter(|t| !t.is_empty());
@@ -2674,6 +2841,13 @@ impl Hub {
                     agent.record.insert("attentionTimestamp".into(), json!(at));
                 }
                 "turn_canceled" => agent.status = "idle",
+                _ if awaiting => {
+                    agent.status = "idle";
+                    agent.record.insert("requiresAttention".into(), json!(true));
+                    agent
+                        .record
+                        .insert("attentionReason".into(), json!("permission"));
+                }
                 _ => {
                     agent.status = "idle";
                     agent.record.insert("requiresAttention".into(), json!(true));
@@ -2692,6 +2866,7 @@ impl Hub {
             match kind {
                 "turn_failed" => self.raise_attention(agent, "error", None),
                 "turn_canceled" => {}
+                _ if awaiting => {}
                 _ => self.raise_attention(agent, "finished", None),
             }
         }
@@ -2872,9 +3047,7 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
-        for pending in agent.permissions.drain(..) {
-            drop(pending.reply);
-        }
+        self.clear_permissions(agent, &id, false, None);
         let snapshot = self.snapshot(agent);
         Ok((id, snapshot))
     }
@@ -3289,6 +3462,7 @@ async fn one_shot(
                     let _ = reply.send(json!({ "behavior": "deny",
                         "message": "Tools are unavailable. Answer from the transcript alone." }));
                 }
+                ProviderEvent::DeferredPermission { .. } => {}
                 ProviderEvent::Stream(event) => match event.get("type").and_then(Value::as_str) {
                     Some("timeline")
                         if event.pointer("/item/type") == Some(&json!("assistant_message")) =>

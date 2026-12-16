@@ -979,6 +979,7 @@ async fn run(
                     },
                     false,
                 ),
+                other => (other, false),
             };
             if out.send(event).await.is_err() {
                 break;

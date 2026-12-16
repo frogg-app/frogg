@@ -485,6 +485,7 @@ mod fake_agent {
                             let _ = reply.send(answer);
                         }
                     }
+                    Some(ProviderEvent::DeferredPermission { .. }) => {}
                     None => break,
                 },
                 _ = &mut deadline => panic!("turn timed out: {events:#?}"),

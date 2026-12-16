@@ -289,9 +289,7 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
-        for pending in agent.permissions.drain(..) {
-            drop(pending.reply);
-        }
+        self.clear_permissions(agent, id, false, None);
         agent.status = "closed";
         agent.active_turn = None;
         for waiter in agent.waiters.drain(..) {

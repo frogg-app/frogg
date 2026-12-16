@@ -99,6 +99,7 @@ async fn collect(
                 events.push(json!({ "type": "permission", "request": request }));
                 let _ = reply.send(answer.clone());
             }
+            ProviderEvent::DeferredPermission { .. } => {}
         }
     }
     task.await.unwrap();

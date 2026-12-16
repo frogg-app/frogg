@@ -12,14 +12,19 @@
 //! provider's `command` replaces it and its `env` is merged in.
 //!
 //! Plan mode (`featureValues.plan_mode`) runs turns in Codex's plan
-//! collaboration mode and ends them with a plan approval card; approving it
-//! turns plan mode off for the agent and runs the implementation turn inside
-//! the same manager turn (the seam has no follow-up prompts). Sub-agent child
-//! threads fold into their tool call (see `subagents`). `/compact`, skills and
+//! collaboration mode. A turn that proposes a plan ends with the plan approval
+//! card left open as a deferred permission (the agent is idle); approving it
+//! turns the stored `plan_mode` off and runs the implementation prompt as a new
+//! turn. Fast mode (`featureValues.fast_mode`) sends `serviceTier: "fast"` on
+//! models that support it. Prompts sent mid-turn steer it (`turn/steer`).
+//! Rewind forks the thread (and rolls the fork back on legacy-history
+//! threads), moving the agent to the fork. Goals (`/goal`) are on when
+//! `codex --version` is 0.128.0 or newer, as in TS. Sub-agent child threads
+//! fold into their tool call (see `subagents`). `/compact`, skills and
 //! `prompts:*` run as TS runs them.
 //!
-//! Not ported yet: goals (`/goal`), terminal interactions, the legacy
-//! `codex/event/*` channel, fast mode, auto-review version gating and rewind.
+//! Not ported yet: terminal interactions, the legacy `codex/event/*` channel
+//! and auto-review version gating.
 
 pub mod commands;
 pub mod mapper;
@@ -37,7 +42,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::provider::{
-    BoxFut, BoxResult, BoxValue, ImageInput, Provider, ProviderEvent, TurnInput,
+    BoxFut, BoxResult, BoxSteer, BoxValue, FollowUp, ImageInput, Provider, ProviderEvent, TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -51,6 +56,51 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for Codex to confirm the interrupt.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 const ASSISTANT_BOUNDARY: &str = "\n\n---\n\n";
+/// `CODEX_GOALS_MIN_VERSION`: older binaries reject `--enable goals`.
+const GOALS_MIN_VERSION: (u64, u64, u64) = (0, 128, 0);
+/// `CODEX_FAST_MODE_SUPPORTED_MODEL_PREFIXES`.
+const FAST_MODE_MODEL_PREFIXES: &[&str] = &["gpt-5", "gpt-4.1", "o3", "o4-mini"];
+
+/// `codexModelSupportsFastMode`.
+pub fn model_supports_fast_mode(model: Option<&str>) -> bool {
+    let model = model.map(str::trim).unwrap_or("");
+    !model.is_empty()
+        && FAST_MODE_MODEL_PREFIXES
+            .iter()
+            .any(|p| model.starts_with(p))
+}
+
+fn feature_on(config: &Value, id: &str) -> bool {
+    config.pointer(&format!("/featureValues/{id}")) == Some(&Value::Bool(true))
+}
+
+/// `serviceTier`: "fast" when fast mode is on for a model that supports it.
+fn service_tier(input: &TurnInput) -> Option<&'static str> {
+    (feature_on(&input.config, "fast_mode") && model_supports_fast_mode(input.model.as_deref()))
+        .then_some("fast")
+}
+
+/// `buildCodexFeatures`.
+pub fn codex_features(config: &Value, plan_available: bool) -> Value {
+    let model = config.get("model").and_then(Value::as_str);
+    let mut features = Vec::new();
+    if model_supports_fast_mode(model) {
+        features.push(json!({
+            "type": "toggle", "id": "fast_mode", "label": "Fast",
+            "description": "Priority inference at 2x usage", "tooltip": "Toggle fast mode",
+            "icon": "zap", "value": feature_on(config, "fast_mode"),
+        }));
+    }
+    if plan_available {
+        features.push(json!({
+            "type": "toggle", "id": "plan_mode", "label": "Plan",
+            "description": "Switch Codex into planning-only collaboration mode",
+            "tooltip": "Toggle plan mode", "icon": "list-todo",
+            "value": feature_on(config, "plan_mode"),
+        }));
+    }
+    Value::Array(features)
+}
 
 /// `MODE_PRESETS`: (approval policy, sandbox, approvals reviewer).
 fn mode_preset(mode: &str) -> (&'static str, &'static str, Option<&'static str>) {
@@ -382,6 +432,9 @@ fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Val
         .filter(|t| !t.is_empty() && *t != "default");
     if let Some(e) = effort {
         p.insert("effort".into(), json!(e));
+    }
+    if let Some(tier) = service_tier(input) {
+        p.insert("serviceTier".into(), json!(tier));
     }
     if let Some(c) = &policy.collab {
         p.insert("collaborationMode".into(), c.clone());
@@ -742,6 +795,10 @@ struct Session {
     modes: Vec<Value>,
     /// Sub-agent routes, kept across turns.
     subs: Mutex<subagents::SubAgents>,
+    /// The running turn's native id, for `turn/steer`.
+    active_turn: Mutex<Option<String>>,
+    /// Launched with `--enable goals`.
+    goals: bool,
 }
 
 #[derive(Clone, Default)]
@@ -883,9 +940,12 @@ impl CodexLaunch {
 pub struct CodexProvider {
     launch: CodexLaunch,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    /// Agents whose plan was approved: plan mode stays off for them until
-    /// their stored `plan_mode` is seen off (the seam cannot rewrite config).
-    plan_off: Arc<Mutex<HashSet<String>>>,
+    /// `resolveGoalsEnabled`, probed once.
+    goals: Arc<tokio::sync::OnceCell<bool>>,
+    /// Client message id -> the Codex turn it started (rewind targets).
+    turns: Arc<Mutex<HashMap<String, String>>>,
+    /// Rewound conversation -> the thread it forked to.
+    rewound: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl CodexProvider {
@@ -913,9 +973,44 @@ impl CodexProvider {
         Self {
             launch,
             sessions: Arc::default(),
-            plan_off: Arc::default(),
+            goals: Arc::default(),
+            turns: Arc::default(),
+            rewound: Arc::default(),
         }
     }
+}
+
+/// `resolveBinaryVersion` of the launch command (its argv less `app-server`).
+async fn probe_version(launch: &CodexLaunch, env: &[(String, String)]) -> Option<String> {
+    let mut args: Vec<String> = launch.args.clone();
+    if args.last().map(String::as_str) == Some("app-server") {
+        args.pop();
+    }
+    let mut command = tokio::process::Command::new(&launch.command);
+    command
+        .args(&args)
+        .arg("--version")
+        .envs(env.iter().cloned())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Some(text)
+}
+
+/// Goals are on for Codex 0.128.0 and newer; false when the probe fails.
+async fn goals_enabled(launch: &CodexLaunch, cell: &tokio::sync::OnceCell<bool>) -> bool {
+    *cell
+        .get_or_init(|| async {
+            probe_version(launch, &launch.env)
+                .await
+                .is_some_and(|v| commands::version_at_least(&v, GOALS_MIN_VERSION))
+        })
+        .await
 }
 
 impl Drop for CodexProvider {
@@ -936,10 +1031,15 @@ async fn connect(
     launch: &CodexLaunch,
     cwd: &str,
     env: Vec<(String, String)>,
+    goals: bool,
 ) -> Result<Session, String> {
     let dir = PathBuf::from(cwd);
     let skills = crate::skills::launch_policy();
     let mut args = launch.args.clone();
+    if goals {
+        args.push("--enable".into());
+        args.push("goals".into());
+    }
     if let Some(config) = skills.as_ref().and_then(disabled_skills_config) {
         args.push("-c".into());
         args.push(config);
@@ -1005,6 +1105,8 @@ async fn connect(
         env,
         modes,
         subs: Mutex::default(),
+        active_turn: Mutex::default(),
+        goals,
     })
 }
 
@@ -1314,7 +1416,8 @@ async fn until_canceled(cancel: &mut watch::Receiver<bool>) {
 struct Ctx {
     launch: CodexLaunch,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    plan_off: Arc<Mutex<HashSet<String>>>,
+    goals: Arc<tokio::sync::OnceCell<bool>>,
+    turns: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// How one `turn/start` ended.
@@ -1362,7 +1465,53 @@ fn plan_implementation_prompt(plan: &str) -> String {
 }
 
 fn plan_mode_feature(input: &TurnInput) -> bool {
-    input.config.pointer("/featureValues/plan_mode") == Some(&Value::Bool(true))
+    feature_on(&input.config, "plan_mode")
+}
+
+/// `executeGoalSubcommand`: the status line to show.
+async fn run_goal(rpc: &RpcProcess, thread_id: &str, goal: commands::Goal) -> String {
+    use commands::Goal;
+    let (method, params, done) = match goal {
+        Goal::Usage => return "Usage: /goal <objective>|pause|resume|clear".into(),
+        Goal::Set(objective) => (
+            "thread/goal/set",
+            json!({ "threadId": thread_id, "objective": objective, "status": "active" }),
+            format!("Goal set: {objective}"),
+        ),
+        Goal::Pause => (
+            "thread/goal/set",
+            json!({ "threadId": thread_id, "status": "paused" }),
+            "Goal paused.".into(),
+        ),
+        Goal::Resume => (
+            "thread/goal/set",
+            json!({ "threadId": thread_id, "status": "active" }),
+            "Goal resumed.".into(),
+        ),
+        Goal::Clear => (
+            "thread/goal/clear",
+            json!({ "threadId": thread_id }),
+            "Goal cleared.".into(),
+        ),
+    };
+    match rpc.request(method, params, Some(REQUEST_TIMEOUT)).await {
+        Ok(_) => done,
+        Err(e) => format!("Failed to update goal: {e}"),
+    }
+}
+
+/// `isDefinitiveCodexSteerRejection`, by message (codes are not kept).
+fn steer_rejected(message: &str) -> bool {
+    let expected = message
+        .strip_prefix("expected active turn id `")
+        .is_some_and(|rest| rest.contains("` but found `") && rest.ends_with('`'));
+    expected
+        || matches!(
+            message,
+            "no active turn to steer" | "active turn uses a different output schema"
+        )
+        || message.starts_with("unknown ")
+        || message.contains("Method not found")
 }
 
 /// Reads one turn's notifications until it ends, answering server requests.
@@ -1573,7 +1722,14 @@ async fn run(
         .cloned();
     let session = match existing {
         Some(s) => s,
-        None => match connect(&ctx.launch, &input.cwd, env).await {
+        None => match connect(
+            &ctx.launch,
+            &input.cwd,
+            env,
+            goals_enabled(&ctx.launch, &ctx.goals).await,
+        )
+        .await
+        {
             Ok(s) => {
                 let s = Arc::new(s);
                 ctx.sessions
@@ -1632,6 +1788,18 @@ async fn run(
             *session.subs.lock().unwrap() = mapper.subs;
             return;
         }
+        if name == "goal" && session.goals {
+            let goal = commands::parse_goal(args.as_deref());
+            let status = run_goal(&session.rpc, &thread_id, goal).await;
+            let row = json!({ "type": "assistant_message", "text": format!("{}\n\n", status.trim_end_matches('\n')) });
+            let _ = out
+                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .await;
+            let _ = out
+                .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
+                .await;
+            return;
+        }
         if let Some(prompt) = name.strip_prefix("prompts:") {
             let file = commands::codex_home(&session.env)
                 .join("prompts")
@@ -1654,107 +1822,191 @@ async fn run(
         }
     }
 
-    // Plan mode, unless an approved plan turned it off for this agent.
-    let feature = plan_mode_feature(&input);
-    if !feature {
-        ctx.plan_off.lock().unwrap().remove(&input.agent_id);
-    }
-    let mut plan_mode = feature && !ctx.plan_off.lock().unwrap().contains(&input.agent_id);
-
+    let plan_mode = plan_mode_feature(&input);
     let mut incoming = session.incoming.lock().await;
-    loop {
-        policy.collab = collab_mode(&session.modes, plan_mode, &input);
-        let mut mapper = new_mapper(
-            plan_mode,
-            std::mem::take(&mut *session.subs.lock().unwrap()),
-        );
-        let response = session
-            .rpc
-            .request(
-                "turn/start",
-                turn_start_params(&input, &policy, &thread_id),
-                Some(TURN_START_TIMEOUT),
-            )
-            .await;
-        match response {
-            Ok(r) => {
-                if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
-                    mapper.turn_id = Some(id.into());
-                }
-            }
-            Err(e) => {
-                *session.subs.lock().unwrap() = mapper.subs;
-                return fail(e).await;
-            }
-        }
-        let driven = drive(
-            &session,
-            &mut incoming,
-            &mut mapper,
-            &out,
-            &mut cancel,
-            &input.cwd,
-            &thread_id,
-            &drop_session,
+    policy.collab = collab_mode(&session.modes, plan_mode, &input);
+    let mut mapper = new_mapper(
+        plan_mode,
+        std::mem::take(&mut *session.subs.lock().unwrap()),
+    );
+    let response = session
+        .rpc
+        .request(
+            "turn/start",
+            turn_start_params(&input, &policy, &thread_id),
+            Some(TURN_START_TIMEOUT),
         )
         .await;
-        *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
-        let (text, terminal) = match driven {
-            Driven::Stopped => return,
-            Driven::Terminal(t) => {
-                let _ = out.send(ProviderEvent::Stream(t)).await;
-                return;
+    match response {
+        Ok(r) => {
+            if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
+                mapper.turn_id = Some(id.into());
+                *session.active_turn.lock().unwrap() = Some(id.into());
+                if let Some(message) = &input.message_id {
+                    ctx.turns
+                        .lock()
+                        .unwrap()
+                        .insert(message.clone(), id.to_string());
+                }
             }
-            Driven::Plan { text, terminal } => (text, terminal),
-        };
-        // The plan approval card; the turn waits on it.
-        let request = plan_request(&provider, &text);
-        let request_id = request["id"].as_str().unwrap_or("").to_string();
-        let (tx, rx) = oneshot::channel();
-        let asked = out
-            .send(ProviderEvent::Permission { request, reply: tx })
-            .await;
-        if asked.is_err() {
-            return;
         }
-        let answer = tokio::select! {
-            a = rx => a.ok(),
-            _ = until_canceled(&mut cancel) => None,
-        };
-        let allowed = answer
-            .as_ref()
-            .and_then(|a| a.get("behavior"))
-            .and_then(Value::as_str)
-            == Some("allow");
-        if !allowed {
+        Err(e) => {
+            *session.subs.lock().unwrap() = mapper.subs;
+            return fail(e).await;
+        }
+    }
+    let driven = drive(
+        &session,
+        &mut incoming,
+        &mut mapper,
+        &out,
+        &mut cancel,
+        &input.cwd,
+        &thread_id,
+        &drop_session,
+    )
+    .await;
+    *session.active_turn.lock().unwrap() = None;
+    *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
+    match driven {
+        Driven::Stopped => {}
+        Driven::Terminal(t) => {
+            let _ = out.send(ProviderEvent::Stream(t)).await;
+        }
+        Driven::Plan { text, terminal } => {
+            // The approval card outlives the turn (`emitSyntheticPlanApprovalRequest`);
+            // approving runs `preparePlanImplementation`'s prompt with plan mode off.
+            let request = plan_request(&provider, &text);
+            let request_id = request["id"].clone();
+            let mut feature_values = Map::new();
+            feature_values.insert("plan_mode".into(), json!(false));
+            let follow_up = FollowUp {
+                prompt: plan_implementation_prompt(&text),
+                feature_values,
+            };
             // `resolvePlanPermission`: a denial is recorded in the transcript.
-            let row = json!({
+            let on_deny = json!({
                 "type": "tool_call", "callId": request_id, "name": "plan_approval",
                 "status": "completed", "error": null,
                 "detail": { "type": "plan", "text": text }, "metadata": { "approved": false },
             });
             let _ = out
-                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .send(ProviderEvent::DeferredPermission {
+                    request,
+                    follow_up,
+                    on_deny: Some(on_deny),
+                })
                 .await;
-            let terminal = if answer.is_none() {
-                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
-            } else {
-                terminal
-            };
             let _ = out.send(ProviderEvent::Stream(terminal)).await;
-            return;
         }
-        // `preparePlanImplementation`: plan mode off, then the follow-up turn.
-        plan_mode = false;
-        ctx.plan_off.lock().unwrap().insert(input.agent_id.clone());
-        input.prompt = plan_implementation_prompt(&text);
-        input.images.clear();
-        policy.items = None;
-        let row = json!({ "type": "user_message", "text": input.prompt });
-        let _ = out
-            .send(ProviderEvent::Stream(timeline(&provider, row)))
-            .await;
     }
+}
+
+/// `revertCodexConversation` on `session`'s app-server: the thread id the
+/// agent continues on. `known_turn` is the Codex turn a live prompt with this
+/// client message id started; history rows carry Codex's own item ids.
+async fn rewind_thread(
+    session: &Session,
+    thread_id: &str,
+    message_id: &str,
+    known_turn: Option<String>,
+) -> Result<String, String> {
+    let rpc = &session.rpc;
+    let read = rpc
+        .request(
+            "thread/read",
+            json!({ "threadId": thread_id, "includeTurns": true }),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await?;
+    let thread = read
+        .get("thread")
+        .ok_or("Codex thread/read did not return thread metadata")?;
+    let paginated = match thread.get("historyMode").and_then(Value::as_str) {
+        None | Some("legacy") => false,
+        Some("paginated") => true,
+        Some(other) => {
+            return Err(format!(
+                "Codex thread/read returned unknown history mode {other}"
+            ))
+        }
+    };
+    // The user-message turns, oldest first (`userMessageTurnIndexes`).
+    let user_turns: Vec<&Value> = thread
+        .get("turns")
+        .and_then(Value::as_array)
+        .map(|turns| {
+            turns
+                .iter()
+                .filter(|t| {
+                    t.get("items")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| {
+                            items.iter().any(|i| {
+                                i.get("type").and_then(Value::as_str) == Some("userMessage")
+                            })
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let holds = |turn: &Value| {
+        known_turn
+            .as_deref()
+            .is_some_and(|k| turn.get("id").and_then(Value::as_str) == Some(k))
+            || turn
+                .get("items")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i.get("type").and_then(Value::as_str) == Some("userMessage")
+                            && ["id", "clientId", "client_id", "clientUserMessageId"]
+                                .iter()
+                                .any(|k| i.get(*k).and_then(Value::as_str) == Some(message_id))
+                    })
+                })
+    };
+    let index = user_turns.iter().position(|t| holds(t)).ok_or_else(|| {
+        format!("Codex could not find user message {message_id} in the current thread")
+    })?;
+    let num_turns = user_turns.len() - index;
+    let mut fork = json!({
+        "threadId": thread_id, "cwd": null, "model": null, "serviceTier": null,
+        "excludeTurns": false, "persistExtendedHistory": true,
+    });
+    if paginated {
+        let turn = user_turns[index]
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                format!("Codex could not find the turn containing user message {message_id}")
+            })?;
+        fork["beforeTurnId"] = json!(turn);
+    }
+    let forked = rpc
+        .request("thread/fork", fork, Some(REQUEST_TIMEOUT))
+        .await?;
+    let forked = forked
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .ok_or("Codex thread/fork did not return a thread id")?
+        .to_string();
+    if paginated {
+        return Ok(forked);
+    }
+    // Codex rollback is chat-only: file edits from rewound turns stay on disk.
+    let rolled = rpc
+        .request(
+            "thread/rollback",
+            json!({ "threadId": forked, "numTurns": num_turns }),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await?;
+    Ok(rolled
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .unwrap_or(&forked)
+        .to_string())
 }
 
 /// `thread/read` through a short-lived app-server, on its own thread so the
@@ -1766,7 +2018,7 @@ fn read_history(launch: CodexLaunch, thread_id: String) -> Vec<Value> {
             .build()
             .ok()?;
         runtime.block_on(async move {
-            let session = connect(&launch, "", launch_env(&launch, &None))
+            let session = connect(&launch, "", launch_env(&launch, &None), false)
                 .await
                 .ok()?;
             let response = session
@@ -1809,7 +2061,7 @@ async fn with_scratch<T>(
     cwd: &str,
     f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
 ) -> Result<T, String> {
-    let session = connect(launch, cwd, launch_env(launch, &None)).await?;
+    let session = connect(launch, cwd, launch_env(launch, &None), false).await?;
     let result = f(&session).await;
     session.rpc.kill().await;
     Ok(result)
@@ -1824,7 +2076,7 @@ impl Provider for CodexProvider {
         crate::agents::provider::on_path(&self.launch.command)
     }
 
-    /// `CODEX_APP_SERVER_CAPABILITIES`, less rewind (not ported).
+    /// `CODEX_APP_SERVER_CAPABILITIES`: conversation rewind only.
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,
@@ -1834,10 +2086,163 @@ impl Provider for CodexProvider {
             "supportsMcpServers": true,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
-            "supportsRewindConversation": false,
+            "supportsRewindConversation": true,
             "supportsRewindFiles": false,
             "supportsRewindBoth": false,
         })
+    }
+
+    /// `features`: fast mode on models that support it, plan mode unless the
+    /// agent's app-server lacks Codex's plan collaboration mode.
+    fn features(&self, agent_id: &str, config: &Value) -> Option<Value> {
+        let plan = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .map(|s| find_collab_mode(&s.modes, true).is_some())
+            .unwrap_or(true);
+        Some(codex_features(config, plan))
+    }
+
+    /// `setFeature`.
+    fn check_feature(&self, config: &Value, feature_id: &str, value: &Value) -> Result<(), String> {
+        let on = match value {
+            Value::Bool(b) => *b,
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Number(n) => n.as_f64() != Some(0.0),
+            _ => true,
+        };
+        match feature_id {
+            "fast_mode" => {
+                let model = config.get("model").and_then(Value::as_str);
+                if on && !model_supports_fast_mode(model) {
+                    return Err(format!(
+                        "Codex fast mode is not available for model '{}'",
+                        model.unwrap_or("default")
+                    ));
+                }
+                Ok(())
+            }
+            "plan_mode" => Ok(()),
+            other => Err(format!("Unknown Codex feature: {other}")),
+        }
+    }
+
+    /// `listDraftFeatures`: the features of a session on the draft config.
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        let launch = self.launch.clone();
+        let (cwd, config) = (cwd.to_string(), config.clone());
+        Some(Box::pin(async move {
+            let plan = with_scratch(&launch, &cwd, |s| {
+                Box::pin(async move { find_collab_mode(&s.modes, true).is_some() })
+            })
+            .await?;
+            Ok(codex_features(&config, plan))
+        }))
+    }
+
+    fn supports_steer(&self) -> bool {
+        true
+    }
+
+    /// `steerActiveTurn`: `turn/steer` into the agent's running turn. Slash
+    /// commands are not steered.
+    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+        let session = self.sessions.lock().unwrap().get(agent_id).cloned();
+        Box::pin(async move {
+            let Some(session) = session else {
+                return Ok(false);
+            };
+            if commands::parse_slash(&prompt).is_some() && images.is_empty() {
+                return Ok(false);
+            }
+            let thread = session.thread_id.lock().unwrap().clone();
+            let turn = session.active_turn.lock().unwrap().clone();
+            let (Some(thread), Some(turn)) = (thread, turn) else {
+                return Ok(false);
+            };
+            let input = user_input(&TurnInput {
+                prompt,
+                images,
+                ..TurnInput::default()
+            });
+            let response = session
+                .rpc
+                .request(
+                    "turn/steer",
+                    json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
+                    Some(TURN_START_TIMEOUT),
+                )
+                .await;
+            match response {
+                Ok(r) => {
+                    let acked = r
+                        .get("turnId")
+                        .or_else(|| r.pointer("/turn/id"))
+                        .and_then(Value::as_str);
+                    if acked == Some(turn.as_str()) {
+                        Ok(true)
+                    } else {
+                        Err("Codex returned an invalid steer acknowledgement".into())
+                    }
+                }
+                Err(e) if steer_rejected(&e) => Ok(false),
+                Err(e) => Err(e),
+            }
+        })
+    }
+
+    /// `revertConversation`: fork the thread before the target turn
+    /// (paginated history), or fork and roll the fork back (legacy history).
+    /// File edits stay; Codex rewinds the conversation only.
+    fn rewind(&self, session_id: &str, message_id: &str, mode: &str) -> BoxResult {
+        let live = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.thread_id.lock().unwrap().as_deref() == Some(session_id))
+            .cloned();
+        let launch = self.launch.clone();
+        let known_turn = self.turns.lock().unwrap().get(message_id).cloned();
+        let rewound = self.rewound.clone();
+        let (session_id, message_id, mode) = (
+            session_id.to_string(),
+            message_id.to_string(),
+            mode.to_string(),
+        );
+        Box::pin(async move {
+            if mode != "conversation" {
+                return Err("Codex can only rewind the conversation.".into());
+            }
+            if session_id.is_empty() {
+                return Err("Codex thread is not ready for rewind".into());
+            }
+            let scratch = match &live {
+                Some(_) => None,
+                None => Some(connect(&launch, "", launch_env(&launch, &None), false).await?),
+            };
+            let result = match (&live, &scratch) {
+                (Some(s), _) => rewind_thread(s, &session_id, &message_id, known_turn).await,
+                (None, Some(s)) => rewind_thread(s, &session_id, &message_id, known_turn).await,
+                (None, None) => unreachable!(),
+            };
+            if let Some(s) = scratch {
+                s.rpc.kill().await;
+            }
+            let thread = result?;
+            if let Some(s) = &live {
+                *s.thread_id.lock().unwrap() = Some(thread.clone());
+            }
+            rewound.lock().unwrap().insert(session_id, thread);
+            Ok(())
+        })
+    }
+
+    fn session_after_rewind(&self, session_id: &str) -> Option<String> {
+        self.rewound.lock().unwrap().remove(session_id)
     }
 
     /// `CODEX_MODES`.
@@ -1867,7 +2272,6 @@ impl Provider for CodexProvider {
     /// Kills the agent's app-server.
     fn close(&self, agent_id: &str) -> BoxResult {
         let session = self.sessions.lock().unwrap().remove(agent_id);
-        self.plan_off.lock().unwrap().remove(agent_id);
         Box::pin(async move {
             if let Some(s) = session {
                 s.rpc.kill().await;
@@ -1878,12 +2282,17 @@ impl Provider for CodexProvider {
 
     /// `listCommands`: `/compact`, skills from `skills/list` (the agent's
     /// app-server, else a scratch one; the filesystem when that fails) and
-    /// `$CODEX_HOME/prompts`. Goals (`/goal`) are not ported.
+    /// `$CODEX_HOME/prompts`, and `/goal` when the binary supports goals.
     fn list_commands(&self, agent_id: Option<&str>, cwd: &str, _config: Value) -> BoxValue {
         let session = agent_id.and_then(|id| self.sessions.lock().unwrap().get(id).cloned());
         let launch = self.launch.clone();
+        let goals_cell = self.goals.clone();
         let cwd = cwd.to_string();
         Box::pin(async move {
+            let goals = match &session {
+                Some(s) => s.goals,
+                None => goals_enabled(&launch, &goals_cell).await,
+            };
             let (skills, env) = match session {
                 Some(s) => (session_skills(&s.rpc, &cwd).await, s.env.clone()),
                 None => {
@@ -1902,6 +2311,7 @@ impl Provider for CodexProvider {
                 skills,
                 std::path::Path::new(&cwd),
                 &home,
+                goals,
             ))
         })
     }
@@ -1955,7 +2365,8 @@ impl Provider for CodexProvider {
         let ctx = Ctx {
             launch: self.launch.clone(),
             sessions: self.sessions.clone(),
-            plan_off: self.plan_off.clone(),
+            goals: self.goals.clone(),
+            turns: self.turns.clone(),
         };
         Box::pin(async move {
             let agent = input.agent_id.clone();

@@ -61,6 +61,7 @@ async fn turn(
                     events.push(json!({ "type": "permission", "request": request }));
                     let _ = reply.send(answer.clone().unwrap_or(json!({ "behavior": "deny" })));
                 }
+                ProviderEvent::DeferredPermission { .. } => {}
             }
         }
         events

@@ -152,6 +152,15 @@ async fn collect(
                     let _ = reply.send(answer);
                 }
             }
+            ProviderEvent::DeferredPermission {
+                request,
+                follow_up,
+                on_deny,
+            } => events.push(json!({
+                "type": "deferred_permission", "request": request,
+                "prompt": follow_up.prompt, "featureValues": follow_up.feature_values,
+                "onDeny": on_deny,
+            })),
         }
     }
     events
@@ -400,63 +409,294 @@ fn plan_input(agent: &str, prompt: &str) -> TurnInput {
 }
 
 #[tokio::test]
-async fn plan_mode_asks_approval_then_implements_in_code_mode() {
+async fn plan_mode_ends_the_turn_with_a_deferred_approval_card() {
     if !has_python() {
         return;
     }
     let (provider, log) = logged("codex", &[]);
-    let mut asked = Vec::new();
-    let events = turn(&provider, plan_input("plan-a", "make a plan"), |r| {
-        asked.push(r);
-        Some(json!({ "behavior": "allow" }))
+    let events = turn(&provider, plan_input("plan-a", "make a plan"), |_| {
+        panic!("the plan card is not a turn permission")
     })
     .await;
-    assert_eq!(asked.len(), 1);
-    let card = &asked[0];
+    let cards: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "deferred_permission")
+        .collect();
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0]["request"];
     assert_eq!(card["kind"], "plan");
     assert_eq!(card["name"], "CodexPlanApproval");
     assert_eq!(card["input"]["plan"], "1. Do it\n2. Check it");
     assert_eq!(card["metadata"]["source"], "codex_plan_approval");
     assert_eq!(card["actions"][1]["id"], "implement");
-    let rows = items(&events);
-    // The plan renders only as the card.
-    assert!(!rows.iter().any(|r| r["detail"]["type"] == "plan"));
-    let follow = rows.iter().find(|r| r["type"] == "user_message").unwrap();
-    assert!(follow["text"]
-        .as_str()
-        .unwrap()
-        .starts_with("The user approved the plan."));
-    assert!(follow["text"].as_str().unwrap().contains("1. Do it"));
-    // One terminal for the whole manager turn, after the implementation.
-    let terminals: Vec<_> = events
-        .iter()
-        .filter(|e| super::super::provider::is_terminal(e))
-        .collect();
-    assert_eq!(terminals.len(), 1, "{events:#?}");
+    // Approval turns plan mode off and runs the implementation prompt.
+    assert_eq!(cards[0]["featureValues"], json!({ "plan_mode": false }));
+    let prompt = cards[0]["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("The user approved the plan."));
+    assert!(prompt.contains("1. Do it"));
+    let deny = &cards[0]["onDeny"];
+    assert_eq!(deny["name"], "plan_approval");
+    assert_eq!(deny["metadata"]["approved"], false);
+    assert_eq!(deny["callId"], card["id"]);
+    // The plan renders only as the card, and the turn ends after it.
+    assert!(!items(&events).iter().any(|r| r["detail"]["type"] == "plan"));
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
     let starts = turn_starts(&log);
+    assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["collaborationMode"]["mode"], "plan");
     assert_eq!(
         starts[0]["collaborationMode"]["settings"]["developer_instructions"],
         "Plan first.\n\nBe brief."
     );
     assert_eq!(starts[0]["developerInstructions"], "Be brief.");
-    assert_eq!(starts[1]["collaborationMode"]["mode"], "default");
-    // Plan mode stays off after approval, though the stored flag is still on.
-    turn(&provider, plan_input("plan-a", "next"), |_| None).await;
-    assert_eq!(turn_starts(&log)[2]["collaborationMode"]["mode"], "default");
-
-    // Dismissing records the plan and ends the turn.
-    let events = turn(&provider, plan_input("plan-b", "make a plan"), |_| {
-        Some(json!({ "behavior": "deny", "message": "no" }))
-    })
-    .await;
-    let rows = items(&events);
-    let denied = rows.iter().find(|r| r["name"] == "plan_approval").unwrap();
-    assert_eq!(denied["metadata"]["approved"], false);
-    assert_eq!(denied["detail"]["text"], "1. Do it\n2. Check it");
+    // The follow-up turn the manager runs has plan mode off in its config.
+    let mut next = plan_input("plan-a", prompt);
+    next.config["featureValues"]["plan_mode"] = json!(false);
+    let events = turn(&provider, next, |_| None).await;
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
-    assert_eq!(turn_starts(&log).len(), 4);
+    assert_eq!(turn_starts(&log)[1]["collaborationMode"]["mode"], "default");
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn fast_mode_and_features_follow_the_model() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let mut fast = input("fast-a", "", "hello", Some("auto"));
+    fast.model = Some("gpt-5-codex".into());
+    fast.config = json!({ "featureValues": { "fast_mode": true } });
+    turn(&provider, fast.clone(), |_| None).await;
+    fast.model = Some("other-model".into());
+    turn(&provider, fast, |_| None).await;
+    let starts = turn_starts(&log);
+    assert_eq!(starts[0]["serviceTier"], "fast");
+    assert!(starts[1].get("serviceTier").is_none());
+
+    let config = json!({ "model": "gpt-5", "featureValues": { "fast_mode": true } });
+    let features = provider.features("fast-a", &config).unwrap();
+    assert_eq!(features[0]["id"], "fast_mode");
+    assert_eq!(features[0]["value"], true);
+    assert_eq!(features[1]["id"], "plan_mode");
+    assert_eq!(features[1]["value"], false);
+    let other = provider
+        .features("none", &json!({ "model": "llama" }))
+        .unwrap();
+    assert_eq!(other.as_array().unwrap().len(), 1);
+    assert!(provider
+        .check_feature(&json!({ "model": "llama" }), "fast_mode", &json!(true))
+        .unwrap_err()
+        .contains("not available for model 'llama'"));
+    assert!(provider
+        .check_feature(&config, "fast_mode", &json!(true))
+        .is_ok());
+    assert!(provider
+        .check_feature(&config, "nope", &json!(true))
+        .is_err());
+    let draft = provider
+        .draft_features("/", &config)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(draft, features);
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn steer_reaches_the_running_turn() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let provider = Arc::new(provider);
+    assert!(provider.supports_steer());
+    // No session yet: the manager falls back to interrupt-and-queue.
+    assert!(!provider.steer("steer-a", "x".into(), vec![]).await.unwrap());
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let handle =
+        tokio::spawn(provider.run_turn(input("steer-a", "", "steer me", None), tx, cancel));
+    // Wait for the turn to start.
+    let mut events = Vec::new();
+    while provider
+        .sessions
+        .lock()
+        .unwrap()
+        .get("steer-a")
+        .map_or(true, |s| s.active_turn.lock().unwrap().is_none())
+    {
+        if let Ok(Some(ProviderEvent::Stream(e))) =
+            tokio::time::timeout(Duration::from_millis(50), rx.recv()).await
+        {
+            events.push(e);
+        }
+    }
+    // Slash commands are not steered.
+    assert!(!provider
+        .steer("steer-a", "/compact".into(), vec![])
+        .await
+        .unwrap());
+    assert!(provider
+        .steer("steer-a", "also this".into(), vec![])
+        .await
+        .unwrap());
+    events.extend(collect(&mut rx, |_| None).await);
+    handle.await.unwrap();
+    let text: String = items(&events)
+        .iter()
+        .filter(|i| i["type"] == "assistant_message")
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(text, "steered=also this");
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    let steer = frames(&log)
+        .into_iter()
+        .find(|f| f["method"] == "turn/steer")
+        .unwrap();
+    assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
+    assert_eq!(steer["params"]["threadId"], "thread-new");
+    // The turn is over: nothing to steer.
+    assert!(!provider
+        .steer("steer-a", "late".into(), vec![])
+        .await
+        .unwrap());
+    assert!(steer_rejected("expected active turn id `a` but found `b`"));
+    assert!(steer_rejected("no active turn to steer"));
+    assert!(!steer_rejected("timed out"));
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn goals_follow_the_codex_version() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let list = provider.list_commands(None, "/", json!({})).await.unwrap();
+    assert!(list.as_array().unwrap().iter().any(|c| c["name"] == "goal"));
+    for (prompt, reply) in [
+        ("/goal ship it", "Goal set: ship it\n\n"),
+        ("/goal pause", "Goal paused.\n\n"),
+        ("/goal resume", "Goal resumed.\n\n"),
+        ("/goal clear", "Goal cleared.\n\n"),
+        ("/goal", "Usage: /goal <objective>|pause|resume|clear\n\n"),
+    ] {
+        let events = turn(&provider, input("goal-a", "", prompt, None), |_| None).await;
+        assert_eq!(items(&events)[0]["text"], reply, "{prompt}");
+        assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    }
+    let sets: Vec<Value> = frames(&log)
+        .into_iter()
+        .filter(|f| {
+            f["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("thread/goal/"))
+        })
+        .map(|f| json!([f["method"], f["params"]]))
+        .collect();
+    assert_eq!(
+        sets,
+        vec![
+            json!(["thread/goal/set", { "threadId": "thread-new", "objective": "ship it", "status": "active" }]),
+            json!(["thread/goal/set", { "threadId": "thread-new", "status": "paused" }]),
+            json!(["thread/goal/set", { "threadId": "thread-new", "status": "active" }]),
+            json!(["thread/goal/clear", { "threadId": "thread-new" }]),
+        ]
+    );
+    assert!(turn_starts(&log).is_empty());
+    let _ = std::fs::remove_file(&log);
+
+    // Older binaries: no `--enable goals`, no /goal (it goes to Codex as text).
+    let (old, log) = logged("codex", &[("FAKE_CODEX_VERSION", "0.127.9")]);
+    let list = old.list_commands(None, "/", json!({})).await.unwrap();
+    assert!(!list.as_array().unwrap().iter().any(|c| c["name"] == "goal"));
+    turn(&old, input("goal-b", "", "/goal x", None), |_| None).await;
+    assert_eq!(turn_starts(&log).len(), 1);
+    let _ = std::fs::remove_file(&log);
+
+    assert!(commands::version_at_least(
+        "codex-cli 0.128.0",
+        GOALS_MIN_VERSION
+    ));
+    assert!(commands::version_at_least("v1.0.0-beta", GOALS_MIN_VERSION));
+    assert!(!commands::version_at_least(
+        "codex-cli 0.99.1",
+        GOALS_MIN_VERSION
+    ));
+    assert!(!commands::version_at_least("unknown", GOALS_MIN_VERSION));
+}
+
+#[tokio::test]
+async fn rewind_forks_and_rolls_back_the_thread() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    assert_eq!(provider.capabilities()["supportsRewindConversation"], true);
+    // Legacy history, no live session: fork, then roll back from the target on.
+    provider
+        .rewind("rw-legacy", "u1", "conversation")
+        .await
+        .unwrap();
+    assert_eq!(
+        provider.session_after_rewind("rw-legacy").as_deref(),
+        Some("fork-of-rw-legacy")
+    );
+    assert_eq!(provider.session_after_rewind("rw-legacy"), None);
+    let all = frames(&log);
+    let fork = all.iter().find(|f| f["method"] == "thread/fork").unwrap();
+    assert_eq!(fork["params"]["threadId"], "rw-legacy");
+    assert!(fork["params"].get("beforeTurnId").is_none());
+    let rollback = all
+        .iter()
+        .find(|f| f["method"] == "thread/rollback")
+        .unwrap();
+    assert_eq!(
+        rollback["params"],
+        json!({ "threadId": "fork-of-rw-legacy", "numTurns": 2 })
+    );
+
+    // A live agent on a paginated thread, targeted by the client message id of
+    // the prompt that started turn t2 (recorded from turn/start).
+    let mut live = input("rw-agent", "rw-paged", "hello", None);
+    live.message_id = Some("client-1".into());
+    turn(&provider, live, |_| None).await;
+    provider
+        .turns
+        .lock()
+        .unwrap()
+        .insert("client-1".into(), "t2".into());
+    provider
+        .rewind("rw-paged", "client-1", "conversation")
+        .await
+        .unwrap();
+    assert_eq!(
+        provider.session_after_rewind("rw-paged").as_deref(),
+        Some("fork-of-rw-paged")
+    );
+    let fork = frames(&log)
+        .into_iter()
+        .rfind(|f| f["method"] == "thread/fork")
+        .unwrap();
+    assert_eq!(fork["params"]["beforeTurnId"], "t2");
+    // The agent's next turn runs on the fork.
+    turn(
+        &provider,
+        input("rw-agent", "rw-paged", "again", None),
+        |_| None,
+    )
+    .await;
+    assert_eq!(
+        turn_starts(&log).last().unwrap()["threadId"],
+        "fork-of-rw-paged"
+    );
+
+    let missing = provider.rewind("rw-legacy", "nope", "conversation").await;
+    assert!(missing
+        .unwrap_err()
+        .contains("could not find user message nope"));
+    assert!(provider.rewind("rw-legacy", "u1", "files").await.is_err());
     let _ = std::fs::remove_file(&log);
 }
 
@@ -589,10 +829,10 @@ async fn commands_models_compact_skills_and_close() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["compact", "prompts:greet", "review"]);
-    let greet = &list[1];
+    assert_eq!(names, vec!["compact", "goal", "prompts:greet", "review"]);
+    let greet = &list[2];
     assert_eq!(greet["argumentHint"], "NAME");
-    assert_eq!(list[2]["kind"], "skill");
+    assert_eq!(list[3]["kind"], "skill");
 
     let models = provider.models("/").await.unwrap();
     assert_eq!(models[0]["label"], "GPT-5");
