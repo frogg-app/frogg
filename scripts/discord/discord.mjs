@@ -755,6 +755,18 @@ async function reply(args) {
           .then((m) => cardStatus(tid, m, "clear"))
           .catch(() => {});
     if (!loadState().ledger[doneId]?.status) mark(doneId, ask ? "needs-user" : "done");
+    // A closing reply also settles the thread's earlier held items (an interim `hold` the agent later
+    // answered under a newer message), so the watch doesn't nudge a finished thread.
+    if (!ask) {
+      const st = loadState();
+      const held = (id) => {
+        const e = st.ledger[id];
+        return e && (e.status === "in-progress" || (!e.status && e.open));
+      };
+      for (const [id, it] of Object.entries(st.items ?? {}))
+        if (id !== doneId && (it.root === msgId || id === msgId) && held(id))
+          mark(id, "done", "closed by thread reply");
+    }
     // The reply card is the outcome, so the item's status react is cleared rather than turned into ✅.
     await react(doneId === msgId ? [msgId, "clear"] : [doneId, "clear", "--in", msgId]);
     // The final reply closes the whole thread's burst: any other message in it still showing a working
