@@ -1,4 +1,5 @@
 import { compare, compareSync } from "bcryptjs";
+import { resolveFrontDecision } from "./front-channel.js";
 import {
   createHash,
   createHmac,
@@ -38,6 +39,8 @@ export interface DaemonAuthConfig {
    * daemon's home, which a remote peer never can.
    */
   localToken?: { matches(token: string | null | undefined): boolean };
+  /** The Rust front's channel secret; see `front-channel.ts`. */
+  frontSecret?: string;
 }
 
 export interface BearerAuthRejectContext {
@@ -236,7 +239,7 @@ export type BearerDecision =
   | { ok: true; principal: BearerPrincipal }
   | { ok: false; reason: "unclaimed" | "missing_token" | "invalid_token" | "rate_limited" };
 
-type RequestLike = Pick<IncomingMessage, "headers" | "socket">;
+export type RequestLike = Pick<IncomingMessage, "headers" | "socket">;
 
 /**
  * Does this request need a bearer at all? Always: every device registers with
@@ -471,7 +474,9 @@ export function createRequireBearerMiddleware(
     void (async () => {
       try {
         const token = extractHttpBearerToken(req.header("authorization"));
-        const decision = await authorizeBearerAsync(auth, req, token);
+        // Behind the Rust front, its check is the only one (front-channel.ts).
+        const decision =
+          resolveFrontDecision(auth, req, token) ?? (await authorizeBearerAsync(auth, req, token));
         if (!decision.ok) {
           onReject?.({ path: req.path, method: req.method, hasToken: token !== null });
           if (decision.reason === "rate_limited") {

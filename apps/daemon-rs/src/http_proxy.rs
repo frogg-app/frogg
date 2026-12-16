@@ -37,6 +37,9 @@ pub struct HttpProxy {
     client: Client<HttpConnector, Body>,
 }
 
+pub const FRONT_SECRET_HEADER: &str = "x-frogg-front-secret";
+pub const FRONT_VIA_HEADER: &str = "x-frogg-front-via";
+
 impl HttpProxy {
     pub fn new() -> Self {
         Self {
@@ -54,8 +57,9 @@ impl HttpProxy {
         upstream_ws_url: &str,
         request: Request<Body>,
         client_ip: &str,
+        front: Option<(&str, crate::auth::Via)>,
     ) -> Response<Body> {
-        self.forward_with(upstream_ws_url, request, client_ip, false)
+        self.forward_with(upstream_ws_url, request, client_ip, false, front)
             .await
     }
 
@@ -69,7 +73,7 @@ impl HttpProxy {
         request: Request<Body>,
         client_ip: &str,
     ) -> Response<Body> {
-        self.forward_with(upstream_ws_url, request, client_ip, true)
+        self.forward_with(upstream_ws_url, request, client_ip, true, None)
             .await
     }
 
@@ -79,6 +83,7 @@ impl HttpProxy {
         mut request: Request<Body>,
         client_ip: &str,
         keep_host: bool,
+        front: Option<(&str, crate::auth::Via)>,
     ) -> Response<Body> {
         let Some(base) = http_base_from_ws(upstream_ws_url) else {
             return status(StatusCode::BAD_GATEWAY);
@@ -92,6 +97,19 @@ impl HttpProxy {
             return status(StatusCode::BAD_GATEWAY);
         };
         *request.uri_mut() = uri;
+        // The channel headers are the front's alone: whatever a client sent is
+        // dropped, and only the front's own stamp goes upstream.
+        request.headers_mut().remove(FRONT_SECRET_HEADER);
+        request.headers_mut().remove(FRONT_VIA_HEADER);
+        if let Some((secret, via)) = front {
+            if let Ok(value) = secret.parse() {
+                request.headers_mut().insert(FRONT_SECRET_HEADER, value);
+                request.headers_mut().insert(
+                    FRONT_VIA_HEADER,
+                    axum::http::HeaderValue::from_static(via.as_header()),
+                );
+            }
+        }
         if !keep_host {
             // Host must match the upstream, or its origin checks reject us.
             request.headers_mut().remove(axum::http::header::HOST);

@@ -1,4 +1,5 @@
 import { brandIdentity } from "@frogg/branding";
+import { resolveFrontDecision } from "./front-channel.js";
 import { CHAT_SUPPORTED_PROVIDERS } from "./agent/chat-profile.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
@@ -1049,7 +1050,9 @@ export class VoiceAssistantWebSocketServer {
   ): Promise<void> {
     const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
     const token = extractWsBearerToken(protocol);
-    const decision = authorizeBearerSync(auth, request, token);
+    // Behind the Rust front, its check is the only one (front-channel.ts).
+    const decision =
+      resolveFrontDecision(auth, request, token) ?? authorizeBearerSync(auth, request, token);
     if (!decision.ok) {
       const requestMetadata = extractSocketRequestMetadata(request);
       const reason = describeAuthCloseReason(decision.reason);

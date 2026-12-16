@@ -39,6 +39,25 @@ pub struct AuthConfig {
     pub claim_mode: bool,
 }
 
+/// How an admitted bearer authenticated, for the front's session channel to Node
+/// (`front-channel.ts`): Node trusts this and does not check the bearer again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Device,
+    LocalToken,
+    Password,
+}
+
+impl Via {
+    pub fn as_header(self) -> &'static str {
+        match self {
+            Via::Device => "device",
+            Via::LocalToken => "local_token",
+            Via::Password => "password",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     /// Admitted, carrying the role the connection acts with.
@@ -130,6 +149,24 @@ impl AuthConfig {
     }
 
     /// A device credential or the loopback-only local token.
+    /// Which credential admitted `token`. Only meaningful after `authorize`
+    /// returned `Ok` for it: a token that is neither a device nor the local
+    /// token can only have passed as the password, so the slow hash is not rerun.
+    pub fn via(&self, client: Locality, token: &str) -> Via {
+        if match_device(token, &self.devices).is_some() {
+            return Via::Device;
+        }
+        let local = self
+            .local_token
+            .as_deref()
+            .is_some_and(|l| bool::from(l.as_bytes().ct_eq(token.as_bytes())));
+        if local && client == Locality::Loopback {
+            Via::LocalToken
+        } else {
+            Via::Password
+        }
+    }
+
     fn known_credential(&self, client: Locality, token: &str) -> Option<Role> {
         if let Some(role) = match_device(token, &self.devices) {
             return Some(role);
@@ -168,6 +205,33 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, ()> {
 
 /// `extractWsBearerProtocol` + `extractWsBearerToken`: the token rides in
 /// `Sec-WebSocket-Protocol` as `frogg.bearer.<token>`.
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+
+    #[test]
+    fn via_names_the_credential_that_passed() {
+        let token = "device-secret";
+        let config = AuthConfig {
+            devices: vec![Device {
+                sha256: Sha256::digest(token.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+                role: Role::Viewer,
+            }],
+            local_token: Some("local".into()),
+            ..AuthConfig::default()
+        };
+        assert_eq!(config.via(Locality::Public, token), Via::Device);
+        assert_eq!(config.via(Locality::Loopback, "local"), Via::LocalToken);
+        // The local token never counts from off the machine.
+        assert_eq!(config.via(Locality::Public, "local"), Via::Password);
+        assert_eq!(config.via(Locality::Public, "pw"), Via::Password);
+        assert_eq!(Via::LocalToken.as_header(), "local_token");
+    }
+}
+
 pub fn extract_ws_bearer_token(header: Option<&str>) -> Option<String> {
     let header = header?;
     for protocol in header.split(',') {

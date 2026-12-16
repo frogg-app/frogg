@@ -83,6 +83,9 @@ struct AppState {
     native_workspaces: bool,
     /// Native file explorer (`files.rs`), set when `FROGG_RS_NATIVE_STORE` is on.
     files: Option<Arc<files::FilesCtx>>,
+    /// Set when this front supervises the worker: proxied requests carry it and
+    /// how the client authenticated, and the worker skips its own check.
+    channel_secret: Option<String>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
 }
@@ -160,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
             .filter(|_| store::native_store_enabled())
             .map(|home| Arc::new(files::FilesCtx::load(home))),
         validate_protocol: config.validate_protocol,
+        channel_secret: supervised.as_ref().map(|s| s.channel_secret.clone()),
     });
 
     let app = build_router(state.clone());
@@ -266,6 +270,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 struct Supervision {
+    /// The per-daemon secret the worker trusts this front's session context by.
+    channel_secret: String,
     supervisor: supervisor::Supervisor,
     upstream: supervisor::UpstreamUrl,
     stop: supervisor::StopHandle,
@@ -303,8 +309,14 @@ fn prepare_supervision(
             .filter(|n| *n > 0)
             .unwrap_or(3),
     );
+    let channel_secret = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
     let (supervisor, upstream, stop) = supervisor::Supervisor::new(
         supervisor::WorkerSpec {
+            channel_secret: channel_secret.clone(),
             node: spec.node,
             node_args: spec.node_args,
             entry: spec.worker,
@@ -314,6 +326,7 @@ fn prepare_supervision(
         log,
     );
     Ok(Supervision {
+        channel_secret,
         supervisor,
         upstream,
         stop,
@@ -395,12 +408,31 @@ async fn web_ui_handler(
         {
             return response;
         }
+        // Only routes the gate above authorized carry the front's word;
+        // bearer-free routes authenticate themselves in Node.
+        let front = state
+            .channel_secret
+            .as_deref()
+            .filter(|_| {
+                uri.path().starts_with("/api/")
+                    && !http_routes::bypasses_bearer(request.method().as_str(), uri.path())
+            })
+            .zip(auth::extract_http_bearer_token(header(
+                &headers,
+                "authorization",
+            )))
+            .map(|(secret, token)| {
+                (
+                    secret,
+                    state.auth.current().via(state.locality(peer), &token),
+                )
+            });
         let upstream = state.upstream.borrow().clone();
         return match upstream {
             Some(url) => {
                 state
                     .http_proxy
-                    .forward(&url, request, &peer.ip().to_string())
+                    .forward(&url, request, &peer.ip().to_string(), front)
                     .await
             }
             // A supervised worker that is (re)starting: tell the client to retry.
@@ -787,8 +819,12 @@ async fn ws_upgrade(
     };
 
     let ws = select_protocol(ws, protocol_header.as_deref());
+    let via = role
+        .and(token.as_deref())
+        .map(|t| state.auth.current().via(state.locality(peer), t));
     let client = Client {
         role,
+        via,
         bearer: token,
         ip: peer.ip().to_string(),
         browser: origin.is_some(),
@@ -828,6 +864,8 @@ struct Client {
     /// `None`: the front could not authorize it and Node decides. Nothing is served
     /// natively on such a connection.
     role: Option<auth::Role>,
+    /// How the bearer passed, when it did; sent to Node with the channel secret.
+    via: Option<auth::Via>,
     bearer: Option<String>,
     ip: String,
     /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
@@ -891,6 +929,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         let bearer = client.bearer.clone();
         let ip = client.ip.clone();
         let browser = client.browser;
+        let front = state.channel_secret.clone().zip(client.via);
         tokio::spawn(async move {
             let result = async {
                 let url = tokio::time::timeout(UPSTREAM_WAIT, upstream.wait_for(Option::is_some))
@@ -899,7 +938,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     .map_err(|_| anyhow::anyhow!("daemon worker supervisor stopped"))?
                     .clone()
                     .unwrap_or_default();
-                proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser).await
+                let front = front.as_ref().map(|(secret, via)| (secret.as_str(), *via));
+                proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser, front).await
             }
             .await;
             let _ = connected_tx.send(result);
@@ -1414,6 +1454,7 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             web_ui_dist: None,
             terminal_registry: None,
+            channel_secret: None,
             native_workspaces: false,
             files: None,
             http_proxy: http_proxy::HttpProxy::new(),

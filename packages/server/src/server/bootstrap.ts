@@ -1,4 +1,5 @@
 import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
+import { takeFrontChannelSecret } from "./front-channel.js";
 import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard, promptImagesRoot } from "./file-explorer/daemon-home-guard.js";
@@ -931,6 +932,7 @@ export async function createFroggDaemon(
     ...config.auth,
     limiter: authFailureLimiter,
     localToken,
+    frontSecret: takeFrontChannelSecret(),
     access: createAccessPolicy({
       claimStore,
       getTrustedProxies: () => daemonConfigStore.get().trustedProxies ?? ["loopback"],

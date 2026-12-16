@@ -119,6 +119,7 @@ impl Upstream {
         bearer: Option<&str>,
         client_ip: &str,
         browser: bool,
+        front: Option<(&str, crate::auth::Via)>,
     ) -> Result<Self> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = url
@@ -133,6 +134,15 @@ impl Upstream {
         }
         if browser {
             headers.insert(BROWSER_HEADER, "1".parse()?);
+        }
+        // The session channel: Node takes this front's authentication as final
+        // (`front-channel.ts`) instead of checking the bearer again.
+        if let Some((secret, via)) = front {
+            headers.insert(crate::http_proxy::FRONT_SECRET_HEADER, secret.parse()?);
+            headers.insert(
+                crate::http_proxy::FRONT_VIA_HEADER,
+                via.as_header().parse()?,
+            );
         }
         if let Some(token) = bearer {
             headers.insert(
@@ -235,9 +245,10 @@ mod tests {
             got
         });
 
-        let mut upstream = Upstream::connect(&format!("ws://{addr}/ws"), None, "127.0.0.1", false)
-            .await
-            .unwrap();
+        let mut upstream =
+            Upstream::connect(&format!("ws://{addr}/ws"), None, "127.0.0.1", false, None)
+                .await
+                .unwrap();
         assert_eq!(
             upstream.send(Frame::Text(request.to_owned())).await,
             SendOutcome::Delivered

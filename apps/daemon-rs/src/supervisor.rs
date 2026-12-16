@@ -40,6 +40,9 @@ pub struct WorkerSpec {
     pub args: Vec<String>,
     /// The address clients reach, which the worker reports as its own.
     pub public_listen: String,
+    /// The session channel secret (`front-channel.ts`); the worker reads it once
+    /// and removes it from its environment.
+    pub channel_secret: String,
 }
 
 /// Where the supervised worker is, for the proxy. `None` while it is starting or restarting.
@@ -379,6 +382,10 @@ impl Supervisor {
             // worker walk past that header into anything a client wrote.
             .env(crate::branding::env_key("TRUSTED_PROXIES"), "loopback")
             .env(crate::branding::env_key("RS_FRONT"), "1")
+            .env(
+                crate::branding::env_key("RS_CHANNEL_SECRET"),
+                &self.spec.channel_secret,
+            )
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
