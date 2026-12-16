@@ -6,11 +6,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
-use super::mentions::{markdown_text, AgentText};
+use super::mentions::{markdown_text, AgentText, SenderChip};
 use super::queued::QueuedRows;
-use super::relay::{
-    parse_peer_message, parse_relay, resolve_sender, split_images, PeerMessage, Piece, Relay,
-};
+use super::relay::{parse_peer_message, parse_relay, split_images, PeerMessage, Piece, Relay};
 use super::reveal::RevealReply;
 use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
@@ -557,42 +555,19 @@ fn UserBubble(
 /// its avatar and "{name} · agent" label (opens the sender's session), clamped to two lines.
 #[component]
 fn PeerBubble(msg: PeerMessage) -> impl IntoView {
-    let app = crate::state::get();
-    let want = msg.agent_id.clone();
-    let sender = Memo::new(move |_| {
-        let want = want.clone()?;
-        let ids: Vec<String> = app.sessions().into_iter().map(|s| s.agent.id).collect();
-        ids.iter()
-            .find(|i| **i == want)
-            .cloned()
-            .or_else(|| resolve_sender(&want, ids.iter().map(String::as_str)))
-    });
-    let open = move |_| {
-        if let Some(id) = sender.get_untracked() {
-            app.ui.open_chat(id);
-        }
-    };
+    // The label never shows a raw agent id: the sender's title, else the s_ session it gave.
     let name = msg
         .name
         .clone()
         .or_else(|| msg.session.clone())
-        .or_else(|| msg.agent_id.clone())
-        .unwrap_or_else(|| "Another".to_owned());
+        .unwrap_or_else(|| "Another agent".to_owned());
     let hue = super::sender::person_hue(msg.agent_id.as_deref().unwrap_or(&name));
     let expanded = RwSignal::new(false);
     let long = msg.body.lines().count() > 2 || msg.body.chars().count() > 160;
     view! {
         <div class="tl-msg theirs first last tl-peer m-enter" style=format!("--who:{hue}")>
             <div class="tl-msg-name">
-                <button
-                    class="tl-peer-name"
-                    class:link=move || sender.with(Option::is_some)
-                    disabled=move || sender.with(Option::is_none)
-                    title=move || sender.with(Option::is_some).then_some("Open its session")
-                    on:click=open
-                >
-                    {name.clone()}
-                </button>
+                <SenderChip agent_id=msg.agent_id.clone() session=msg.session.clone() fallback=name.clone() />
                 <span class="tl-peer-kind">" · agent"</span>
             </div>
             <div class="tl-msg-row">
@@ -610,36 +585,18 @@ fn PeerBubble(msg: PeerMessage) -> impl IntoView {
     }
 }
 
+/// A message another agent relayed ("From the X agent (id): …"): the sender as a chip (title and
+/// s_ ID, opens it) when its session is on this host, else the name the message gave.
 #[component]
 fn RelayMessage(relay: Relay) -> impl IntoView {
-    let app = crate::state::get();
-    let short = relay.id.clone();
-    let sender = Memo::new(move |_| {
-        let ids: Vec<String> = app.sessions().into_iter().map(|s| s.agent.id).collect();
-        resolve_sender(&short, ids.iter().map(String::as_str))
-    });
-    let open = move |_| {
-        if let Some(id) = sender.get_untracked() {
-            app.ui.select(Some(id));
-        }
-    };
-    let label = format!("From the {} agent", relay.name);
     view! {
         <div class="tl-relay m-enter">
-            <button
-                class="tl-relay-from"
-                class:link=move || sender.with(Option::is_some)
-                disabled=move || sender.with(Option::is_none)
-                aria-label=move || if sender.with(Option::is_some) { format!("{label}, open its session") } else { label.clone() }
-                on:click=open
-            >
+            <div class="tl-relay-from">
                 <Icon ico=Ico::Bot size=13.0 class="tl-relay-bot" />
                 <span class="tl-relay-label">"From"</span>
-                <span class="tl-relay-name">{relay.name.clone()}</span>
-                <span class="tl-relay-id t-mono">{relay.id.clone()}</span>
+                <SenderChip agent_id=Some(relay.id.clone()) session=None fallback=relay.name.clone() />
                 {relay.place.clone().map(|w| view! { <span class="tl-relay-where t-mono">{w}</span> })}
-                {move || sender.with(Option::is_some).then(|| view! { <Icon ico=Ico::ArrowUpRight size=13.0 class="tl-relay-go" /> })}
-            </button>
+            </div>
             <div class="tl-relay-body">
                 <Markdown text=relay.body.clone() on_link=on_link() text_view=markdown_text() />
             </div>

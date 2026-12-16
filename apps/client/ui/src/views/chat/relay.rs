@@ -140,22 +140,6 @@ pub fn parse_peer_message(text: &str) -> Option<PeerMessage> {
     })
 }
 
-/// The session whose id starts with the relay's short id, when exactly one does.
-pub fn resolve_sender<'a>(id: &str, ids: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let want = id.to_lowercase();
-    let mut hit = None;
-    for x in ids {
-        if !x.to_lowercase().starts_with(&want) {
-            continue;
-        }
-        if hit.is_some() {
-            return None;
-        }
-        hit = Some(x.to_owned());
-    }
-    hit
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {
     Text(String),
@@ -243,13 +227,6 @@ mod tests {
         assert!(
             parse_peer_message("hello <cross-session-message>x</cross-session-message>").is_none()
         );
-    }
-
-    #[test]
-    fn sender_is_unique_prefix() {
-        let ids = ["abc123", "abd999", "abc777"];
-        assert_eq!(resolve_sender("abd", ids), Some("abd999".into()));
-        assert_eq!(resolve_sender("abc", ids), None);
     }
 
     #[test]

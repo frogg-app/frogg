@@ -359,6 +359,64 @@ pub fn AgentChip(raw: String, target: Target) -> impl IntoView {
     }
 }
 
+/// The session that sent a relayed message: by its `s_…` session ID, else (internally only,
+/// never shown) by the agent id or unique id prefix the message carries.
+pub fn resolve_sender(
+    agent_id: Option<&str>,
+    session: Option<&str>,
+    known: &[Known],
+) -> Option<Known> {
+    if let Some(k) = session.or(agent_id).and_then(|s| resolve(s, known)) {
+        return Some(k.clone());
+    }
+    let want = agent_id?.trim().to_ascii_lowercase();
+    if want.len() < 4 {
+        return None;
+    }
+    let mut hits = known
+        .iter()
+        .filter(|k| k.id.to_ascii_lowercase().starts_with(&want));
+    let first = hits.next()?;
+    hits.next().is_none().then(|| first.clone())
+}
+
+/// A message sender: the session's title and its `s_…` ID as a chip that opens it, or just the
+/// name the message gave when the session is not on this host.
+#[component]
+pub fn SenderChip(
+    agent_id: Option<String>,
+    session: Option<String>,
+    fallback: String,
+) -> impl IntoView {
+    let found = Memo::new(move |_| {
+        resolve_sender(agent_id.as_deref(), session.as_deref(), &known_sessions())
+    });
+    move || match found.get() {
+        Some(k) => {
+            let sid = session_id(&k.id);
+            let title = format!("Open {} ({sid})", k.title);
+            let target = Target::Local(k.clone());
+            view! {
+                <button
+                    class="agent-chip sender-chip"
+                    title=title.clone()
+                    aria-label=title
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        open(&target);
+                    }
+                >
+                    <Icon ico=Ico::Bot size=11.0 class="agent-chip-ico" />
+                    <span class="agent-chip-name">{k.title.clone()}</span>
+                    <span class="agent-chip-sid t-mono">{sid}</span>
+                </button>
+            }
+            .into_any()
+        }
+        None => view! { <span class="sender-name">{fallback.clone()}</span> }.into_any(),
+    }
+}
+
 /// Plain text with its agent references as chips. Text with no candidate never reads the
 /// session list.
 #[component]
@@ -528,6 +586,19 @@ mod tests {
             ("hey @s_SYC9SR8H ".into(), 16)
         );
         assert_eq!(apply_mention("@g there", 0, 2, "x"), ("@x there".into(), 3));
+    }
+
+    #[test]
+    fn senders_resolve_by_session_then_internal_id() {
+        let ks = sample();
+        let by_sid = resolve_sender(None, Some("s_SYC9SR8H"), &ks).unwrap();
+        assert_eq!(by_sid.title, "Google Suite");
+        assert_eq!(
+            resolve_sender(Some("cf989ce"), None, &ks).unwrap().title,
+            "Google Suite"
+        );
+        assert_eq!(resolve_sender(Some("ab12"), None, &ks), None);
+        assert_eq!(resolve_sender(Some("zz99"), None, &ks), None);
     }
 
     #[test]

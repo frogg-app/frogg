@@ -525,3 +525,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.agent-chip-sid {
+  flex-shrink: 0;
+  font-size: 0.88em;
+  color: var(--faint);
+}
+.sender-chip {
+  font-size: 1em;
+}
+.sender-name {
+  font-weight: 600;
+}
