@@ -236,8 +236,15 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   sub-agent routing, rewind or model listing. Pi and OMP (`agents/pi.rs`, `PI_COMMAND` /
   `OMP_COMMAND`): one RPC process per agent, timeline mapping, extension UI dialogs and OMP tool
   approvals as permissions, abort, session-file resume and history; not yet slash commands, steer,
-  compaction commands, rewind, MCP config, the Frogg extension or usage polling. Not yet: the other real providers, clean-cut of child
-  agents, cheapest-model summary selection, workspace creation for new agents.
+  compaction commands, rewind, MCP config, the Frogg extension or usage polling. ACP
+  (`agents/acp.rs`): Copilot, Cursor and generic ACP agents. OpenCode (`agents/opencode/`,
+  `FROGG_OPENCODE_BIN`): one `opencode serve` per provider, SSE mapping, permissions, abort,
+  history. Claude: the Node sidecar `agent/provider-sidecar.js` (next to the worker, or
+  `FROGG_RS_PROVIDER_SIDECAR`) hosts the TS Agent SDK client over JSON-RPC stdio. Not yet:
+  custom providers from config.json, per-agent MCP servers, image prompts, slash commands,
+  provider process cleanup on agent delete, clean-cut of child agents, cheapest-model summary
+  selection, workspace creation for new agents. None of the real providers has run against
+  real credentials.
 
 ### Phase 5: MCP, relay, push, voice (L)
 
