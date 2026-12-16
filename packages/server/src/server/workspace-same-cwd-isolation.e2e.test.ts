@@ -279,7 +279,7 @@ async function waitForPermission(client: DaemonClient, agentId: string) {
   return parked;
 }
 
-test("daemon bootstrap migrates cwd-only legacy agents before same-cwd workspaces are added", async () => {
+test("daemon bootstrap migrates cwd-only legacy agents; a new workspace on their folder joins the owner", async () => {
   const { froggHomeRoot, cwd } = await seedWorkspaceWithLegacyAgent();
   const daemon = await createTestFroggDaemon({ froggHomeRoot });
   const client = new DaemonClient({
@@ -298,24 +298,16 @@ test("daemon bootstrap migrates cwd-only legacy agents before same-cwd workspace
       source: { kind: "directory", path: cwd, projectId: "prj_legacy_agent" },
       title: "Fresh same-cwd workspace",
     });
-    const createdWorkspaceId = created.workspace?.id;
-    if (!createdWorkspaceId) {
-      throw new Error(created.error ?? "Expected same-cwd workspace to be created");
-    }
 
-    // The migrated legacy agent stays owned by LEGACY_OWNER. The freshly created
-    // same-cwd workspace owns nothing, so its status is done — status is per id,
-    // never shared across same-cwd workspaces.
+    // One workspace per folder: creating one on the legacy agent's cwd returns its owner, which
+    // keeps the agent, its running status and its title.
+    expect(created.workspace?.id).toBe(LEGACY_OWNER_WORKSPACE);
     expect(await legacyAgentWorkspaceId(client)).toBe(LEGACY_OWNER_WORKSPACE);
     expect(await agentIdsOwnedByWorkspace(client, LEGACY_OWNER_WORKSPACE)).toEqual([
       "legacy-cwd-only-agent",
     ]);
-    expect(await agentIdsOwnedByWorkspace(client, createdWorkspaceId)).toEqual([]);
     expect(await statusByWorkspaceId(client)).toEqual(
-      new Map([
-        [LEGACY_OWNER_WORKSPACE, "running"],
-        [createdWorkspaceId, "done"],
-      ]),
+      new Map([[LEGACY_OWNER_WORKSPACE, "running"]]),
     );
   } finally {
     await client.close().catch(() => undefined);

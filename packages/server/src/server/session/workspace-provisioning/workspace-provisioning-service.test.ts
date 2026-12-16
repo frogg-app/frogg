@@ -505,15 +505,53 @@ test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when n
   expect(created?.title).toBe("My Title");
 });
 
-test("createWorkspaceForDirectory always mints a fresh workspace even when one already occupies the cwd", async () => {
+test("createWorkspaceForDirectory joins the folder's existing workspace: one w_ per folder", async () => {
   const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
 
-  const first = await provisioning.createWorkspaceForDirectory(repo);
-  const second = await provisioning.createWorkspaceForDirectory(repo);
+  const first = await provisioning.createWorkspaceForDirectory(repo, "First");
+  expect(provisioning.reusedExistingWorkspace(first)).toBe(false);
+  const second = await provisioning.createWorkspaceForDirectory(`${repo}${path.sep}`, "Second");
 
-  expect(second.workspaceId).not.toBe(first.workspaceId);
-  expect(await workspaceRegistry.list()).toHaveLength(2);
+  expect(second.workspaceId).toBe(first.workspaceId);
+  expect(second.title).toBe("First");
+  expect(provisioning.reusedExistingWorkspace(second)).toBe(true);
+  expect(await workspaceRegistry.list()).toHaveLength(1);
+});
+
+test("persisted duplicates on one folder are kept; new sessions join the oldest", async () => {
+  const dir = path.join(tmpDir, "dup");
+  const project = await provisioning.findOrCreateProjectForDirectory(tmpDir);
+  const record = (workspaceId: string, createdAt: string) =>
+    createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: project.projectId,
+      cwd: dir,
+      kind: "local_checkout",
+      displayName: "dup",
+      createdAt,
+      updatedAt: createdAt,
+    });
+  await workspaceRegistry.upsert(record("wks_newer", "2026-02-01T00:00:00.000Z"));
+  await workspaceRegistry.upsert(record("wks_older", "2026-01-01T00:00:00.000Z"));
+
+  const joined = await provisioning.createWorkspaceForDirectory(dir);
+
+  expect(joined.workspaceId).toBe("wks_older");
+  expect((await workspaceRegistry.list()).map((w) => w.workspaceId).sort()).toEqual([
+    "wks_newer",
+    "wks_older",
+  ]);
+});
+
+test("an archived workspace on the folder is not joined", async () => {
+  const dir = path.join(tmpDir, "gone");
+  const first = await provisioning.createWorkspaceForDirectory(dir);
+  await workspaceRegistry.upsert({ ...first, archivedAt: ARCHIVED_AT });
+
+  const next = await provisioning.createWorkspaceForDirectory(dir);
+
+  expect(next.workspaceId).not.toBe(first.workspaceId);
 });
 
 test("directory creation persists the live branch and a trimmed title", async () => {

@@ -1663,7 +1663,8 @@ export async function createFroggDaemon(
       cwd,
       resolveFirstAgentPromptTitle(firstAgentContext),
     );
-    if (firstAgentContext) {
+    // A folder's existing workspace keeps its name; only a new one is named from the prompt.
+    if (firstAgentContext && !workspaceProvisioning.reusedExistingWorkspace(workspace)) {
       workspaceAutoName.scheduleForDirectory({
         workspaceId: workspace.workspaceId,
         cwd: workspace.cwd,
