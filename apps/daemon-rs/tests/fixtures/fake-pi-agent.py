@@ -11,7 +11,17 @@ Prompts:
 - contains "hang": streams one chunk and waits for abort, then ends aborted.
 - contains "fail": ends with an assistant errorMessage.
 - contains "noturn": acks with agentInvoked false and runs no turn.
+- contains "launch": answers with its argv, the --mcp-config contents, whether
+  the --extension file exists, the images it got and the queued steers.
+- contains "askuser": an ask_user tool whose select allows a comment; answers
+  with what the select and its follow-up inputs got.
+- contains "omp extras": a task tool with subagent progress, todos, a notice
+  and a system-notice custom message.
+- "/hello": a slash command that prints output and runs no turn, without
+  saying so in its ack.
 - anything else: reasoning, two text chunks, a bash tool call, then agent_end.
+
+Session files made without --session go in $FAKE_PI_DIR (the tests remove it).
 """
 import json
 import os
@@ -31,12 +41,21 @@ def flag(name):
 mode = flag("--mode") or "rpc"
 session_file = flag("--session")
 if not session_file:
-    fd, session_file = tempfile.mkstemp(prefix="fake-pi-", suffix=".json")
+    fd, session_file = tempfile.mkstemp(prefix="fake-pi-", suffix=".json", dir=os.environ.get("FAKE_PI_DIR"))
     os.close(fd)
     with open(session_file, "w") as f:
         json.dump([], f)
 session_id = "pi-" + os.path.basename(session_file).split(".")[0]
-state = {"model": flag("--model"), "thinking": flag("--thinking")}
+state = {"model": flag("--model"), "thinking": flag("--thinking"), "autocompact": True,
+         "steers": [], "last_prompt": None}
+
+
+def model_info():
+    if not state["model"]:
+        return None
+    provider, _, model_id = state["model"].partition("/")
+    return {"provider": provider, "id": model_id,
+            "input": ["text"] if "textonly" in model_id else ["text", "image"]}
 
 
 def send(msg):
@@ -86,8 +105,19 @@ def text(delta):
     return {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": delta}}
 
 
+def finish(user, reply):
+    send(text(reply))
+    done = {"role": "assistant", "content": [{"type": "text", "text": reply}], "stopReason": "stop"}
+    send({"type": "agent_end", "messages": [user, done]})
+
+
 def run_prompt(cmd):
     prompt = cmd.get("message", "")
+    state["last_prompt"] = cmd
+    if prompt.startswith("/hello"):
+        send({"type": "command_output", "text": "\u001b[1mHello from command\u001b[0m"})
+        respond(cmd, {})
+        return
     if "noturn" in prompt:
         respond(cmd, {"agentInvoked": False})
         return
@@ -111,6 +141,54 @@ def run_prompt(cmd):
         done = {"role": "assistant", "content": [{"type": "text", "text": reply}], "stopReason": "stop"}
         send({"type": "agent_end", "messages": [user, done]})
         save([user, done])
+        return
+    if "launch" in prompt:
+        mcp_path = flag("--mcp-config")
+        mcp = json.load(open(mcp_path)) if mcp_path else None
+        ext = flag("--extension")
+        finish(user, json.dumps({"argv": args, "mcp": mcp, "extension": bool(ext and os.path.exists(ext)),
+                                 "message": prompt, "images": cmd.get("images"),
+                                 "steers": state["steers"]}, sort_keys=True))
+        return
+    if "askuser" in prompt:
+        sentinel = "\u270f\ufe0f Type custom response..."
+        send({"type": "tool_execution_start", "toolCallId": "ask1", "toolName": "ask_user",
+              "args": {"question": "Pick", "allowComment": True}})
+        send({"type": "extension_ui_request", "id": "sel", "method": "select", "title": "Pick",
+              "options": ["A", "B", sentinel]})
+        got = {"select": wait_for("extension_ui_response").get("value")}
+        if got["select"] == sentinel:
+            send({"type": "extension_ui_request", "id": "free", "method": "input",
+                  "title": "Pick", "placeholder": "Type your response"})
+            got["free"] = wait_for("extension_ui_response").get("value")
+        send({"type": "extension_ui_request", "id": "com", "method": "input",
+              "title": "Comment", "placeholder": "Optional comment"})
+        got["comment"] = wait_for("extension_ui_response").get("value")
+        send({"type": "tool_execution_end", "toolCallId": "ask1", "toolName": "ask_user",
+              "result": {"content": [{"type": "text", "text": "ok"}]}})
+        finish(user, "asked " + json.dumps(got, sort_keys=True))
+        return
+    if "omp extras" in prompt:
+        send({"type": "tool_execution_start", "toolCallId": "task1", "toolName": "task",
+              "args": {"agent": "explore", "task": "look"}})
+        send({"type": "subagent_lifecycle", "payload": {"id": "s1", "agent": "explore", "status": "started",
+              "parentToolCallId": "task1", "index": 0, "sessionFile": "/tmp/child.jsonl"}})
+        send({"type": "subagent_progress", "payload": {"index": 0, "agent": "explore", "task": "look",
+              "parentToolCallId": "task1", "progress": {"id": "s1", "status": "running",
+              "currentTool": {"tool": "read", "args": "a.rs"}, "recentOutput": ["found   it"]}}})
+        send({"type": "tool_execution_end", "toolCallId": "task1", "toolName": "task",
+              "result": {"content": [{"type": "text", "text": "done"}]}})
+        phases = [{"name": "p", "tasks": [{"content": "one", "status": "completed"},
+                                          {"content": "two", "status": "in_progress"}]}]
+        send({"type": "tool_execution_start", "toolCallId": "todo1", "toolName": "todo", "args": {}})
+        send({"type": "tool_execution_end", "toolCallId": "todo1", "toolName": "todo",
+              "result": {"content": [], "details": {"phases": phases}}})
+        send({"type": "todo_reminder", "todos": phases[0]["tasks"]})
+        send({"type": "notice", "level": "warning", "message": "slow down", "source": "x"})
+        notice = '<system-notice>\n<task-result id="j1" agent="explore" status="failed">x</task-result>\n</system-notice>'
+        send({"type": "message_end", "message": {"role": "user", "content": prompt}})
+        send({"type": "message_end", "message": {"role": "custom", "content": notice}})
+        finish(user, "extras")
         return
     if "hang" in prompt:
         send({"type": "message_start", "message": {"role": "assistant", "content": [], "responseId": "r-hang"}})
@@ -148,14 +226,44 @@ def handle(cmd):
     if kind == "get_state":
         respond(cmd, {"sessionId": session_id, "sessionFile": session_file, "thinkingLevel": state["thinking"] or "off",
                       "isStreaming": False, "isCompacting": False, "messageCount": len(messages()),
-                      "pendingMessageCount": 0, "model": state["model"]})
+                      "pendingMessageCount": 0, "model": model_info(),
+                      "autoCompactionEnabled": state["autocompact"]})
+    elif kind in ("get_commands", "get_available_commands"):
+        respond(cmd, {"commands": [
+            {"name": "mcp", "source": "extension", "sourceInfo": {"path": "/x/pi-mcp-adapter/index.ts"}},
+            {"name": "review", "description": "Review code", "source": "prompt", "input": {"hint": "<path>"}},
+            {"name": "tdd", "source": "skill"},
+            {"name": "compact", "description": "Compact now", "source": "builtin"}]})
+    elif kind == "get_available_models":
+        respond(cmd, {"models": [
+            {"provider": "anthropic", "id": "opus", "name": "Anthropic: Claude_Opus", "reasoning": True},
+            {"provider": "openai", "id": "mini", "reasoning": False}]})
+    elif kind == "get_session_stats":
+        respond(cmd, {"tokens": {"input": 10, "output": 5, "cacheRead": 2}, "cost": 0.5,
+                      "contextUsage": {"tokens": 17, "contextWindow": 1000}})
+    elif kind == "compact":
+        send({"type": "compaction_start", "reason": "manual"})
+        send({"type": "compaction_end", "reason": "manual"})
+        if cmd.get("customInstructions") == "boom":
+            respond(cmd, ok=False, error="nothing to compact")
+        else:
+            respond(cmd, {})
+    elif kind == "set_auto_compaction":
+        state["autocompact"] = cmd["enabled"]
+        respond(cmd)
+    elif kind == "set_subagent_subscription":
+        respond(cmd)
+    elif kind in ("steer", "follow_up"):
+        state["steers"].append(kind + ":" + cmd["message"])
+    elif kind == "handoff":
+        respond(cmd, ok=False, error="no plan")
     elif kind == "get_messages":
         respond(cmd, {"messages": messages()})
     elif kind == "prompt":
         run_prompt(cmd)
     elif kind == "set_model":
         state["model"] = cmd["provider"] + "/" + cmd["modelId"]
-        respond(cmd, {"provider": cmd["provider"], "id": cmd["modelId"]})
+        respond(cmd, model_info())
     elif kind == "set_thinking_level":
         state["thinking"] = cmd["level"]
         respond(cmd)

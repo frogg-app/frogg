@@ -21,12 +21,28 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::provider::{BoxFut, BoxHistory, Provider, ProviderEvent, TurnInput};
+use super::provider::{
+    BoxFut, BoxHistory, BoxResult, BoxValue, ImageInput, Provider, ProviderEvent, TurnInput,
+};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a canceled turn waits for the aborted `agent_end` before ending.
 const ABORT_SETTLE: Duration = Duration::from_secs(3);
 const QUESTION_HEADER: &str = "Response";
+const COMMENT_HEADER: &str = "Comment";
+const ASK_USER_FREEFORM: &str = "\u{270f}\u{fe0f} Type custom response...";
+const COMBINED_ASK_USER: &str = "ask_user_select_optional_comment";
+/// Notify messages of the Frogg extension, consumed by the daemon.
+const EXTENSION_MARKERS: [&str; 3] = [
+    "FROGG_ENTRY_CAPTURE",
+    "FROGG_SUBMITTED_USER_ENTRY",
+    "FROGG_COMMAND_RESULT",
+];
+/// How often usage is polled while a turn runs (`PiUsagePoller`).
+const USAGE_POLL: Duration = Duration::from_secs(3);
+const USAGE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_SUBAGENT_LINES: usize = 200;
+const MAX_SUBAGENT_LINE_CHARS: usize = 240;
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const OMP_TOOL_APPROVAL: &str = "omp_rpc_ui_tool_approval";
 
@@ -41,6 +57,8 @@ pub struct PiFlavor {
     pub mode: &'static str,
     /// Thinking level passed when the agent has none.
     pub default_thinking: Option<&'static str>,
+    /// Extra process environment (`agents.providers.<id>.env`).
+    pub env: Vec<(String, String)>,
 }
 
 impl PiFlavor {
@@ -54,6 +72,7 @@ impl PiFlavor {
             command: vec![bin],
             mode: "rpc",
             default_thinking: Some("medium"),
+            env: Vec::new(),
         }
     }
 
@@ -65,11 +84,33 @@ impl PiFlavor {
             command: vec![bin],
             mode: "rpc-ui",
             default_thinking: None,
+            env: Vec::new(),
         }
     }
 
     fn is_omp(&self) -> bool {
         self.mode == "rpc-ui"
+    }
+
+    /// The RPC that lists slash commands.
+    fn commands_rpc(&self) -> &'static str {
+        if self.is_omp() {
+            "get_available_commands"
+        } else {
+            "get_commands"
+        }
+    }
+
+    /// A bare `--mode` process, for probes (commands, models, MCP adapter).
+    fn probe_argv(&self) -> Vec<String> {
+        let mut argv = self.command.clone();
+        if !argv
+            .iter()
+            .any(|a| a == "--mode" || a.starts_with("--mode="))
+        {
+            argv.extend(["--mode".into(), self.mode.into()]);
+        }
+        argv
     }
 }
 
@@ -90,6 +131,7 @@ impl PiProcess {
     pub fn spawn(
         argv: &[String],
         cwd: &str,
+        env: &[(String, String)],
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Value>)> {
         let (bin, args) = argv
             .split_first()
@@ -102,6 +144,7 @@ impl PiProcess {
         let mut child = Command::new(bin)
             .args(args)
             .current_dir(dir)
+            .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -616,9 +659,84 @@ fn omp_tool_approval(event: &Value, provider: &str) -> Option<Value> {
     }))
 }
 
+/// The `ask_user` tool call a dialog belongs to (`ActiveAskUserDialog`).
+#[derive(Debug, Clone, Copy)]
+pub struct AskUser {
+    pub allow_comment: bool,
+    pub allow_freeform: bool,
+    pub allow_multiple: bool,
+}
+
+impl AskUser {
+    fn from_args(args: &Value) -> Self {
+        let flag =
+            |key: &str, default: bool| args.get(key).and_then(Value::as_bool).unwrap_or(default);
+        Self {
+            allow_comment: flag("allowComment", false),
+            allow_freeform: flag("allowFreeform", true),
+            allow_multiple: flag("allowMultiple", false),
+        }
+    }
+}
+
+/// The answer of a combined `ask_user` dialog still owed to the follow-up
+/// `input` requests (`PendingCombinedAskUserResponse`): the comment and the
+/// free-form text when the user typed one.
+type PendingAnswer = Arc<Mutex<Option<(String, Option<String>)>>>;
+
+/// `\boptional\b|\bskip\b`, case-insensitive (`isOptionalInputPlaceholder`).
+fn is_optional_placeholder(placeholder: Option<&str>) -> bool {
+    placeholder.is_some_and(|p| {
+        p.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|w| w == "optional" || w == "skip")
+    })
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|o| {
+            o.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The select of an `ask_user` with `allowComment`, shown as one dialog with
+/// the choice and an optional comment (`buildCombinedAskUserQuestionPermission`).
+fn combined_ask_user(event: &Value, flavor: &PiFlavor, allow_freeform: bool) -> Value {
+    let question = str_of(event, "title").unwrap_or("Select an option");
+    let options = string_list(event.get("options"));
+    let visible: Vec<&String> = options.iter().filter(|o| *o != ASK_USER_FREEFORM).collect();
+    let allow_other = allow_freeform || visible.len() != options.len();
+    let mut first = json!({ "question": question, "header": QUESTION_HEADER,
+        "options": visible.iter().map(|l| json!({ "label": l })).collect::<Vec<_>>(),
+        "multiSelect": false });
+    let mut metadata = json!({ "extensionUiMethod": str_of(event, "method"),
+        "answerHeader": QUESTION_HEADER, "commentHeader": COMMENT_HEADER,
+        "combinedAskUser": COMBINED_ASK_USER, "selectOptions": visible });
+    if allow_other {
+        first["allowOther"] = json!(true);
+        metadata["freeformSentinel"] = json!(ASK_USER_FREEFORM);
+    }
+    json!({
+        "id": event["id"], "provider": flavor.id, "name": format!("{} ask_user", flavor.label),
+        "kind": "question", "title": question,
+        "input": { "questions": [first, {
+            "question": "Optional comment", "header": COMMENT_HEADER, "options": [],
+            "multiSelect": false, "placeholder": "Optional comment (press Enter to skip)...",
+            "allowEmpty": true }] },
+        "metadata": metadata,
+    })
+}
+
 /// An `extension_ui_request` dialog as an `AgentPermissionRequest` question
-/// (`mapExtensionUiRequestToPermission`); None for non-dialog methods.
-pub fn permission_request(event: &Value, flavor: &PiFlavor) -> Option<Value> {
+/// (`mapExtensionUiRequestToPermission`); None for non-dialog methods. `ask`
+/// is the running `ask_user` tool call, whose select may combine a comment.
+pub fn permission_request(event: &Value, flavor: &PiFlavor, ask: Option<AskUser>) -> Option<Value> {
     if flavor.is_omp() {
         if let Some(request) = omp_tool_approval(event, flavor.id) {
             return Some(request);
@@ -626,34 +744,39 @@ pub fn permission_request(event: &Value, flavor: &PiFlavor) -> Option<Value> {
     }
     let method = str_of(event, "method")?;
     let title = str_of(event, "title");
+    if method == "select" {
+        if let Some(ask) = ask.filter(|a| a.allow_comment && !a.allow_multiple) {
+            return Some(combined_ask_user(event, flavor, ask.allow_freeform));
+        }
+    }
     let mut question = Map::new();
     let (text, options): (String, Vec<String>) = match method {
         "select" => (
             title.unwrap_or("Select an option").into(),
-            event
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|o| {
-                    o.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            string_list(event.get("options")),
         ),
         "input" => {
             let placeholder = str_of(event, "placeholder");
             if let Some(p) = placeholder {
                 question.insert("placeholder".into(), json!(p));
-                if p.trim().to_lowercase().contains("optional") {
-                    question.insert("allowEmpty".into(), json!(true));
-                    question.insert("dismissLabel".into(), json!("Skip"));
-                }
             }
-            (
-                title.or(placeholder).unwrap_or("Enter a response").into(),
-                Vec::new(),
-            )
+            let optional = is_optional_placeholder(placeholder);
+            if optional {
+                question.insert("allowEmpty".into(), json!(true));
+                question.insert("dismissLabel".into(), json!("Skip"));
+            }
+            let text = if !optional {
+                title.unwrap_or("Enter a value")
+            } else if format!("{}\n{}", title.unwrap_or(""), placeholder.unwrap_or(""))
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|w| w == "comment")
+            {
+                "Optional comment"
+            } else {
+                "Optional response"
+            };
+            (text.into(), Vec::new())
         }
         "editor" => (title.unwrap_or("Edit text").into(), Vec::new()),
         "confirm" => (
@@ -684,10 +807,52 @@ pub fn permission_request(event: &Value, flavor: &PiFlavor) -> Option<Value> {
     }))
 }
 
+fn answer_for<'a>(response: &'a Value, header: &str) -> Option<&'a str> {
+    response
+        .get("updatedInput")
+        .and_then(|i| i.get("answers"))
+        .and_then(|a| a.get(header))
+        .and_then(Value::as_str)
+}
+
+/// The select answer of a combined `ask_user` dialog and what its follow-up
+/// inputs get (`buildCombinedAskUserSelectionResponse`).
+pub fn combined_response(
+    request: &Value,
+    response: &Value,
+) -> (Value, Option<(String, Option<String>)>) {
+    let cancelled = (json!({ "cancelled": true }), None);
+    if str_of(response, "behavior") != Some("allow") {
+        return cancelled;
+    }
+    let Some(answer) = answer_for(response, QUESTION_HEADER) else {
+        return cancelled;
+    };
+    let metadata = &request["metadata"];
+    let options = string_list(metadata.get("selectOptions"));
+    let sentinel = str_of(metadata, "freeformSentinel");
+    let freeform = sentinel.is_some() && !options.iter().any(|o| o == answer);
+    let comment = answer_for(response, COMMENT_HEADER)
+        .unwrap_or("")
+        .to_string();
+    let value = if freeform {
+        sentinel.unwrap_or(answer)
+    } else {
+        answer
+    };
+    (
+        json!({ "value": value }),
+        Some((comment, freeform.then(|| answer.to_string()))),
+    )
+}
+
 /// The `extension_ui_response` fields for a client's answer
 /// (`buildExtensionUiResponse` / `buildOmpRpcUiPermissionResponse`).
 pub fn ui_response(request: &Value, response: &Value) -> Value {
     let metadata = request.get("metadata").unwrap_or(&Value::Null);
+    if str_of(metadata, "combinedAskUser") == Some(COMBINED_ASK_USER) {
+        return combined_response(request, response).0;
+    }
     let allowed = str_of(response, "behavior") == Some("allow");
     if str_of(metadata, "toolApproval") == Some(OMP_TOOL_APPROVAL) {
         let key = if allowed { "approveValue" } else { "denyValue" };
@@ -710,6 +875,422 @@ pub fn ui_response(request: &Value, response: &Value) -> Value {
     }
 }
 
+/// `/name args` of a prompt (`parseSlashCommandInput`).
+pub fn parse_slash(text: &str) -> Option<(String, Option<String>)> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, args) = match rest.find(char::is_whitespace) {
+        Some(at) => (&rest[..at], rest[at..].trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    Some((
+        name.to_string(),
+        (!args.is_empty()).then(|| args.to_string()),
+    ))
+}
+
+/// Commands the provider runs itself rather than through the prompt
+/// (`PI_HANDLED_BUILTIN_SLASH_COMMANDS` / `OMP_HANDLED_BUILTIN_SLASH_COMMANDS`).
+fn handled_commands(omp: bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut commands = vec![
+        (
+            "compact",
+            "Manually compact the session context",
+            "[instructions]",
+        ),
+        (
+            "autocompact",
+            "Toggle automatic context compaction",
+            "[on|off|toggle]",
+        ),
+    ];
+    if omp {
+        commands.extend([
+            (
+                "handoff",
+                "Hand off from planning to implementation",
+                "[instructions]",
+            ),
+            ("steer", "Steer the active OMP turn", "<message>"),
+            (
+                "follow-up",
+                "Queue a follow-up message for OMP",
+                "<message>",
+            ),
+        ]);
+    }
+    commands
+}
+
+/// `AgentSlashCommand[]` from the RPC command list (`mapPiSlashCommands` /
+/// `mapOmpRuntimeSlashCommands`): the handled built-ins, then the provider's.
+pub fn map_commands(raw: &[Value], omp: bool) -> Value {
+    let mut out: Vec<(String, Value)> = handled_commands(omp)
+        .into_iter()
+        .map(|(name, description, hint)| {
+            (
+                name.to_string(),
+                json!({ "name": name, "description": description, "argumentHint": hint,
+                    "kind": "command" }),
+            )
+        })
+        .collect();
+    for command in raw {
+        let Some(name) = str_of(command, "name") else {
+            continue;
+        };
+        let source = str_of(command, "source");
+        let known = out
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, c)| str_of(c, "argumentHint"))
+            .map(str::to_owned);
+        let hint = if omp {
+            command
+                .get("input")
+                .and_then(|i| str_of(i, "hint"))
+                .map(str::to_owned)
+                .or(known)
+        } else {
+            known
+        };
+        let description =
+            str_of(command, "description")
+                .or(source)
+                .unwrap_or(if omp { "command" } else { "" });
+        let mapped = json!({ "name": name, "description": description,
+            "argumentHint": hint.unwrap_or_default(),
+            "kind": if source == Some("skill") { "skill" } else { "command" } });
+        match out.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = mapped,
+            None => out.push((name.to_string(), mapped)),
+        }
+    }
+    Value::Array(out.into_iter().map(|(_, c)| c).collect())
+}
+
+/// Pi's MCP adapter extension (`isPiMcpAdapterCommand`).
+fn is_mcp_adapter(command: &Value) -> bool {
+    let name = str_of(command, "name").unwrap_or("");
+    let numbered = name
+        .strip_prefix("mcp:")
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if str_of(command, "source") != Some("extension") || !(name == "mcp" || numbered) {
+        return false;
+    }
+    match command.get("sourceInfo") {
+        None | Some(Value::Null) => true,
+        Some(info) => info.to_string().contains("pi-mcp-adapter"),
+    }
+}
+
+const THINKING_OPTIONS: [(&str, &str, &str); 7] = [
+    ("off", "Off", "No extra reasoning"),
+    ("minimal", "Minimal", "Light reasoning"),
+    ("low", "Low", "Faster reasoning"),
+    ("medium", "Medium", "Balanced reasoning"),
+    ("high", "High", "Deeper reasoning"),
+    ("xhigh", "XHigh", "Very deep reasoning"),
+    ("max", "Max", "Extreme reasoning"),
+];
+
+/// An `AgentModelDefinition` for a `get_available_models` entry (`mapPiModel`
+/// then `transformPiModels`).
+pub fn map_model(model: &Value, provider: &str) -> Option<Value> {
+    let vendor = str_of(model, "provider")?;
+    let id = str_of(model, "id")?;
+    let name = str_of(model, "name").unwrap_or(id);
+    let full = format!("{vendor}/{id}");
+    let mut out = json!({ "provider": provider, "id": full, "label": format!("{vendor}/{name}"),
+        "description": full, "metadata": { "provider": vendor, "modelId": id } });
+    if let Some(last) = name.split('/').rfind(|s| !s.is_empty()) {
+        let label = last
+            .trim()
+            .split(|c: char| c == '_' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let label = match label.find(": ") {
+            Some(at) => label[at + 2..].trim().to_string(),
+            None => label,
+        };
+        out["label"] = json!(label);
+    }
+    if model.get("reasoning").and_then(Value::as_bool) == Some(true) {
+        out["thinkingOptions"] = THINKING_OPTIONS
+            .iter()
+            .map(|(id, label, description)| {
+                let mut o = json!({ "id": id, "label": label, "description": description });
+                if *id == "medium" {
+                    o["isDefault"] = json!(true);
+                }
+                o
+            })
+            .collect();
+        out["defaultThinkingOptionId"] = json!("medium");
+    }
+    Some(out)
+}
+
+/// `AgentUsage` from `get_session_stats` (`toAgentUsage`); None when empty.
+pub fn to_usage(stats: &Value) -> Option<Value> {
+    let tokens = stats.get("tokens").unwrap_or(&Value::Null);
+    let num = |v: Option<&Value>| v.and_then(Value::as_f64);
+    let input = num(tokens.get("input")).unwrap_or(0.0);
+    let cached = num(tokens.get("cacheRead")).unwrap_or(0.0);
+    let output = num(tokens.get("output")).unwrap_or(0.0);
+    let cost = num(stats.get("cost")).unwrap_or(0.0);
+    let context = stats.get("contextUsage").unwrap_or(&Value::Null);
+    let max = num(context.get("contextWindow"));
+    let used = num(context.get("tokens"));
+    if input == 0.0
+        && cached == 0.0
+        && output == 0.0
+        && cost == 0.0
+        && max.is_none()
+        && used.is_none()
+    {
+        return None;
+    }
+    let mut usage = json!({ "inputTokens": input as u64, "cachedInputTokens": cached as u64,
+        "outputTokens": output as u64, "totalCostUsd": cost });
+    if let Some(max) = max {
+        usage["contextWindowMaxTokens"] = json!(max as u64);
+    }
+    if let Some(used) = used {
+        usage["contextWindowUsedTokens"] = json!(used as u64);
+    }
+    Some(usage)
+}
+
+/// A `todo` item from OMP todos (`mapOmpTodoItems`); None when empty.
+pub fn todo_item(todos: &[Value]) -> Option<Value> {
+    let items: Vec<Value> = todos
+        .iter()
+        .filter_map(|t| {
+            let text = str_of(t, "content")?;
+            let status = match str_of(t, "status")? {
+                "completed" => "completed",
+                "in_progress" => "in_progress",
+                _ => "pending",
+            };
+            Some(json!({ "text": text, "status": status, "completed": status == "completed" }))
+        })
+        .collect();
+    (!items.is_empty()).then(|| json!({ "type": "todo", "items": items }))
+}
+
+fn todo_phases(phases: &Value) -> Option<Value> {
+    let todos: Vec<Value> = phases
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.get("tasks").and_then(Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    todo_item(&todos)
+}
+
+fn short_hash(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize()
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An OMP `<system-notice>` custom message as a tool card
+/// (`mapOmpSystemNoticeToToolCall`).
+pub fn system_notice(text: &str) -> Option<Value> {
+    const OPEN: &str = "<system-notice>";
+    if !text.trim_start().starts_with(OPEN) {
+        return None;
+    }
+    let attribute = |name: &str| -> Option<String> {
+        let tag = text.find("<task-result")?;
+        let tag = &text[tag..text[tag..].find('>').map_or(text.len(), |e| tag + e)];
+        let at = tag.find(&format!("{name}="))? + name.len() + 1;
+        let rest = &tag[at..];
+        let mut chars = rest.chars();
+        let quote = chars
+            .next()
+            .filter(|c| "\"'\u{201c}\u{2018}".contains(*c))?;
+        let body = &rest[quote.len_utf8()..];
+        let end = body.find(|c: char| "\"'\u{201d}\u{2019}".contains(c))?;
+        Some(body[..end].trim().to_string()).filter(|v| !v.is_empty())
+    };
+    let has_result = text.contains("<task-result");
+    let (id, agent, status) = if has_result {
+        (attribute("id"), attribute("agent"), attribute("status"))
+    } else {
+        (None, None, None)
+    };
+    let label = match &id {
+        Some(id) => format!(
+            "Background job {id} {}",
+            status.as_deref().unwrap_or("completed")
+        ),
+        None => {
+            let open = text.find(OPEN).map_or(0, |i| i + OPEN.len());
+            let body = &text[open..];
+            let body = &body[..body.find("</system-notice>").unwrap_or(body.len())];
+            body.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('<'))
+                .unwrap_or("System notice")
+                .to_string()
+        }
+    };
+    let call_id = match &id {
+        Some(id) => format!("omp-notice:{id}"),
+        None => format!("omp-notice:{}", short_hash(&[text.trim()])),
+    };
+    let mut metadata = json!({ "synthetic": true, "source": "omp_system_notice" });
+    for (key, value) in [
+        ("taskId", &id),
+        ("subagentType", &agent),
+        ("status", &status),
+    ] {
+        if let Some(v) = value {
+            metadata[key] = json!(v);
+        }
+    }
+    let (state, error) = match status.as_deref().map(str::to_lowercase).as_deref() {
+        Some("failed" | "error") => ("failed", json!(label)),
+        Some("canceled" | "cancelled" | "stopped") => ("canceled", Value::Null),
+        _ => ("completed", Value::Null),
+    };
+    Some(
+        json!({ "type": "tool_call", "callId": call_id, "name": "task_notification",
+        "status": state, "error": error,
+        "detail": { "type": "plain_text", "label": label, "text": text, "icon": "wrench" },
+        "metadata": metadata }),
+    )
+}
+
+/// An OMP `notice` event as a status card (`mapNoticeEvent`).
+pub fn notice_item(event: &Value) -> Option<Value> {
+    let level = str_of(event, "level").filter(|l| ["info", "warning", "error"].contains(l))?;
+    let message = str_of(event, "message")?;
+    let source = str_of(event, "source");
+    let label = match source {
+        Some(s) => format!("OMP {level} notice from {s}"),
+        None => format!("OMP {level} notice"),
+    };
+    let mut metadata = json!({ "synthetic": true, "source": "omp_notice", "level": level });
+    if let Some(s) = source {
+        metadata["eventSource"] = json!(s);
+    }
+    let failed = level == "error";
+    Some(json!({ "type": "tool_call",
+        "callId": format!("omp-notice:{}", short_hash(&[level, source.unwrap_or(""), message])),
+        "name": "omp_notice", "status": if failed { "failed" } else { "completed" },
+        "error": if failed { json!(message) } else { Value::Null },
+        "detail": { "type": "plain_text", "label": label, "text": message, "icon": "sparkles" },
+        "metadata": metadata }))
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn normalize_line(value: &str) -> Option<String> {
+    let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= MAX_SUBAGENT_LINE_CHARS {
+        return Some(line);
+    }
+    Some(format!(
+        "{}...",
+        line.chars()
+            .take(MAX_SUBAGENT_LINE_CHARS)
+            .collect::<String>()
+    ))
+}
+
+#[derive(Default)]
+struct SubagentItem {
+    description: Option<String>,
+    child_session: Option<String>,
+    lines: Vec<(String, String)>,
+}
+
+impl SubagentItem {
+    fn update(&mut self, description: Option<&str>, child: Option<&str>) {
+        let trimmed = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(d) = trimmed(description) {
+            self.description = Some(d);
+        }
+        if let Some(c) = trimmed(child) {
+            self.child_session = Some(c);
+        }
+    }
+
+    fn push(&mut self, key: String, text: &str) {
+        let Some(text) = normalize_line(text) else {
+            return;
+        };
+        if self.lines.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        self.lines.push((key, text));
+        if self.lines.len() > MAX_SUBAGENT_LINES {
+            self.lines.remove(0);
+        }
+    }
+}
+
+/// A `[tool] args` line of a subagent's progress (`summarizeTool`).
+fn tool_line(tool: &Value) -> Option<(String, String)> {
+    let name = non_empty(tool, "tool").or_else(|| non_empty(tool, "name"))?;
+    let args = non_empty(tool, "args")
+        .map(str::to_owned)
+        .or_else(|| match tool.get("input") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+            Some(v) => normalize_line(&v.to_string()),
+        });
+    let end = tool
+        .get("endMs")
+        .filter(|v| v.is_number())
+        .map(|v| format!(":{v}"))
+        .unwrap_or_default();
+    let key = format!("{name}:{}{end}", args.as_deref().unwrap_or(""));
+    let text = match args {
+        Some(a) => format!("[{name}] {a}"),
+        None => format!("[{name}]"),
+    };
+    Some((key, text))
+}
+
 /// One turn's event mapping (the session event handler of `PiRpcAgentSession`
 /// / `OmpAgentSession`). Each step returns stream events; a
 /// `permission_requested` pseudo-event carries a permission request.
@@ -724,6 +1305,17 @@ pub struct TurnMapper {
     tools: HashMap<String, (String, Value)>,
     pub interrupted: bool,
     pub done: bool,
+    /// Command output and notices before the agent started, shown when the
+    /// prompt ends without a turn (`pendingNoTurnOutputs`).
+    no_turn_outputs: Vec<String>,
+    ask_user: Option<AskUser>,
+    /// Shared with the permission reply task.
+    pub pending_answer: PendingAnswer,
+    /// OMP subagent progress per parent tool call (`OmpSubagentCardTracker`).
+    subagents: HashMap<String, std::collections::BTreeMap<u64, SubagentItem>>,
+    /// The last todo list shown, to drop repeats.
+    pub last_todo: Option<Value>,
+    saw_user_message: bool,
 }
 
 impl TurnMapper {
@@ -739,6 +1331,167 @@ impl TurnMapper {
             tools: HashMap::new(),
             interrupted: false,
             done: false,
+            no_turn_outputs: Vec::new(),
+            ask_user: None,
+            pending_answer: Arc::default(),
+            subagents: HashMap::new(),
+            last_todo: None,
+            saw_user_message: false,
+        }
+    }
+
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    fn buffer_no_turn(&mut self, text: &str) {
+        if !self.started {
+            self.no_turn_outputs.push(text.to_string());
+        }
+    }
+
+    fn todo(&mut self, item: Option<Value>) -> Vec<Value> {
+        let Some(item) = item else {
+            return Vec::new();
+        };
+        let same = |a: &Value, b: &Value| {
+            let (a, b) = (a["items"].as_array(), b["items"].as_array());
+            match (a, b) {
+                (Some(a), Some(b)) => {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|(x, y)| {
+                            x["text"] == y["text"] && x["completed"] == y["completed"]
+                        })
+                }
+                _ => false,
+            }
+        };
+        if self
+            .last_todo
+            .as_ref()
+            .is_some_and(|last| same(last, &item))
+        {
+            return Vec::new();
+        }
+        self.last_todo = Some(item.clone());
+        vec![self.timeline(item)]
+    }
+
+    /// A tool card, with a subagent card's progress log merged into its
+    /// `sub_agent` detail (`detailFor`).
+    fn tool(
+        &self,
+        id: &str,
+        name: &str,
+        args: &Value,
+        result: &Value,
+        status: &str,
+        error: Value,
+    ) -> Value {
+        let mut item = tool_item(id, name, args, result, status, error);
+        let Some(items) = self.subagents.get(id).filter(|i| !i.is_empty()) else {
+            return item;
+        };
+        if item["detail"]["type"] != "sub_agent" {
+            return item;
+        }
+        let count = items.keys().max().map_or(1, |m| m + 1);
+        let lines: Vec<String> = items
+            .iter()
+            .flat_map(|(index, it)| {
+                it.lines.iter().map(move |(_, text)| {
+                    if count > 1 {
+                        format!("[{}/{count}] {text}", index + 1)
+                    } else {
+                        text.clone()
+                    }
+                })
+            })
+            .collect();
+        let first = items.values().next();
+        let detail = &mut item["detail"];
+        if !lines.is_empty() {
+            detail["log"] = json!(lines.join("\n"));
+        }
+        if detail["description"].is_null() {
+            if let Some(d) = first.and_then(|f| f.description.clone()) {
+                detail["description"] = json!(d);
+            }
+        }
+        if let Some(child) = first.and_then(|f| f.child_session.clone()) {
+            detail["childSessionId"] = json!(child);
+        }
+        item
+    }
+
+    /// OMP `subagent_lifecycle` / `subagent_progress`: updates the parent task
+    /// card's log and re-emits it.
+    fn subagent(&mut self, kind: &str, payload: &Value) -> Vec<Value> {
+        let Some(parent) = non_empty(payload, "parentToolCallId").map(str::to_owned) else {
+            return Vec::new();
+        };
+        let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let item = self
+            .subagents
+            .entry(parent.clone())
+            .or_default()
+            .entry(index)
+            .or_default();
+        let child = str_of(payload, "sessionFile");
+        if kind == "subagent_lifecycle" {
+            item.update(str_of(payload, "description"), child);
+            let (id, status) = (
+                str_of(payload, "id").unwrap_or(""),
+                str_of(payload, "status").unwrap_or(""),
+            );
+            item.push(
+                format!("lifecycle:{status}:{id}"),
+                &format!("{id} {status}"),
+            );
+        } else {
+            let progress = payload.get("progress").unwrap_or(&Value::Null);
+            item.update(str_of(progress, "description"), child);
+            if let Some((key, text)) = progress.get("currentTool").and_then(tool_line) {
+                item.push(format!("current:{key}"), &text);
+            }
+            for tool in progress
+                .get("recentTools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some((key, text)) = tool_line(tool) {
+                    item.push(format!("tool:{key}"), &text);
+                }
+            }
+            for output in progress
+                .get("recentOutput")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let text = output.as_str().map(str::to_owned).or_else(|| {
+                    ["text", "output", "content"]
+                        .iter()
+                        .find_map(|k| non_empty(output, k).map(str::to_owned))
+                });
+                if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+                    let text = text.trim().to_string();
+                    item.push(format!("output:{text}"), &text);
+                }
+            }
+            let status = str_of(progress, "status").unwrap_or("");
+            if status != "running" {
+                let id = str_of(progress, "id").unwrap_or("");
+                item.push(format!("status:{status}:{id}"), &format!("{id} {status}"));
+            }
+        }
+        match self.tools.get(&parent) {
+            Some((name, args)) => {
+                let item = self.tool(&parent, name, args, &Value::Null, "running", Value::Null);
+                vec![self.timeline(item)]
+            }
+            None => Vec::new(),
         }
     }
 
@@ -765,10 +1518,16 @@ impl TurnMapper {
         vec![self.ev("turn_completed")]
     }
 
-    /// The prompt was handled without an agent run (a slash command).
+    /// The prompt was handled without an agent run (a slash command): its
+    /// buffered output, then the end (`emitBufferedNoTurnOutputs`).
     pub fn no_turn(&mut self) -> Vec<Value> {
         self.done = true;
-        vec![self.ev("turn_completed")]
+        let mut out: Vec<Value> = std::mem::take(&mut self.no_turn_outputs)
+            .into_iter()
+            .map(|text| self.timeline(json!({ "type": "assistant_message", "text": text })))
+            .collect();
+        out.push(self.ev("turn_completed"));
+        out
     }
 
     pub fn fail(&mut self, error: &str) -> Vec<Value> {
@@ -791,19 +1550,76 @@ impl TurnMapper {
             "process_exit" => {
                 self.fail(str_of(event, "error").unwrap_or("The provider process exited"))
             }
-            "extension_ui_request" => match permission_request(event, &self.flavor) {
-                Some(request) => {
-                    vec![json!({ "type": "permission_requested", "request": request })]
+            "extension_ui_request" => {
+                let method = str_of(event, "method").unwrap_or("");
+                if method == "notify" {
+                    if let Some(message) = non_empty(event, "message") {
+                        if EXTENSION_MARKERS.iter().any(|m| message.starts_with(m)) {
+                            return Vec::new();
+                        }
+                        let message = message.to_string();
+                        self.buffer_no_turn(&message);
+                    }
                 }
-                None => Vec::new(),
-            },
+                // The follow-up inputs of a combined ask_user dialog are answered
+                // from the one reply (`respondToCombinedAskUserFollowUp`).
+                if method == "input" {
+                    let placeholder = str_of(event, "placeholder");
+                    let mut pending = self.pending_answer.lock().unwrap();
+                    if let Some((comment, freeform)) = pending.as_mut() {
+                        let optional = is_optional_placeholder(placeholder);
+                        let value = if freeform.is_some() && !optional {
+                            freeform.take()
+                        } else if optional {
+                            let comment = comment.clone();
+                            *pending = None;
+                            Some(comment)
+                        } else {
+                            None
+                        };
+                        if let Some(value) = value {
+                            return vec![json!({ "type": "ui_reply", "id": event["id"],
+                                "fields": { "value": value } })];
+                        }
+                    }
+                }
+                match permission_request(event, &self.flavor, self.ask_user) {
+                    Some(request) => {
+                        vec![json!({ "type": "permission_requested", "request": request })]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            "prompt_result" => {
+                if event.get("agentInvoked") == Some(&json!(false)) && !self.started {
+                    return self.no_turn();
+                }
+                Vec::new()
+            }
             "command_output" => {
-                let text = str_of(event, "text").unwrap_or("").trim();
-                if self.started && !text.is_empty() {
+                let text = strip_ansi(str_of(event, "text").unwrap_or(""));
+                let text = text.trim();
+                if text.is_empty() {
+                    Vec::new()
+                } else if self.started {
                     vec![self.timeline(json!({ "type": "assistant_message", "text": text }))]
                 } else {
+                    self.buffer_no_turn(text);
                     Vec::new()
                 }
+            }
+            "todo_reminder" if self.flavor.is_omp() => {
+                let todos = event.get("todos").and_then(Value::as_array).cloned();
+                let item = todos.and_then(|t| todo_item(&t));
+                self.todo(item)
+            }
+            "notice" if self.flavor.is_omp() => match notice_item(event) {
+                Some(item) => vec![self.timeline(item)],
+                None => Vec::new(),
+            },
+            "subagent_lifecycle" | "subagent_progress" if self.flavor.is_omp() => {
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                self.subagent(kind, &payload)
             }
             "agent_start" => {
                 self.started = true;
@@ -865,7 +1681,27 @@ impl TurnMapper {
                         self.assistant_id = None;
                         Vec::new()
                     }
-                    Some("custom") if !self.flavor.is_omp() => {
+                    Some("user") => {
+                        self.saw_user_message = true;
+                        Vec::new()
+                    }
+                    Some("custom") if self.flavor.is_omp() => {
+                        let mut out = Vec::new();
+                        if message.get("display") != Some(&json!(false)) {
+                            let text = message_text(message.get("content").unwrap_or(&Value::Null));
+                            if !text.is_empty() {
+                                let item = system_notice(&text).unwrap_or_else(
+                                    || json!({ "type": "assistant_message", "text": text }),
+                                );
+                                out.push(self.timeline(item));
+                            }
+                        }
+                        if !self.saw_user_message {
+                            out.extend(self.complete(&[]));
+                        }
+                        out
+                    }
+                    Some("custom") => {
                         let text = message_text(message.get("content").unwrap_or(&Value::Null));
                         let mut out = Vec::new();
                         if !text.is_empty() {
@@ -883,7 +1719,10 @@ impl TurnMapper {
                 let id = str_of(event, "toolCallId").unwrap_or("").to_string();
                 let name = str_of(event, "toolName").unwrap_or("").to_string();
                 let args = event.get("args").cloned().unwrap_or(Value::Null);
-                let item = tool_item(&id, &name, &args, &Value::Null, "running", Value::Null);
+                if name == "ask_user" && args.is_object() {
+                    self.ask_user = Some(AskUser::from_args(&args));
+                }
+                let item = self.tool(&id, &name, &args, &Value::Null, "running", Value::Null);
                 self.tools.insert(id, (name, args));
                 vec![self.timeline(item)]
             }
@@ -893,7 +1732,8 @@ impl TurnMapper {
                     return Vec::new();
                 };
                 let partial = event.get("partialResult").cloned().unwrap_or(Value::Null);
-                vec![self.timeline(tool_item(id, name, args, &partial, "running", Value::Null))]
+                let item = self.tool(id, name, args, &partial, "running", Value::Null);
+                vec![self.timeline(item)]
             }
             "tool_execution_end" => {
                 let id = str_of(event, "toolCallId").unwrap_or("").to_string();
@@ -904,12 +1744,26 @@ impl TurnMapper {
                     )
                 });
                 let result = event.get("result").cloned().unwrap_or(Value::Null);
-                let item = if event.get("isError").and_then(Value::as_bool) == Some(true) {
-                    tool_item(&id, &name, &args, &result, "failed", result.clone())
+                if name == "ask_user" {
+                    self.ask_user = None;
+                    *self.pending_answer.lock().unwrap() = None;
+                }
+                let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
+                let item = if failed {
+                    self.tool(&id, &name, &args, &result, "failed", result.clone())
                 } else {
-                    tool_item(&id, &name, &args, &result, "completed", Value::Null)
+                    self.tool(&id, &name, &args, &result, "completed", Value::Null)
                 };
-                vec![self.timeline(item)]
+                self.subagents.remove(&id);
+                let mut out = vec![self.timeline(item)];
+                if self.flavor.is_omp() && name == "todo" && !failed {
+                    let item = result
+                        .get("details")
+                        .and_then(|d| d.get("phases"))
+                        .and_then(todo_phases);
+                    out.extend(self.todo(item));
+                }
+                out
             }
             "compaction_start" | "compaction_end" => {
                 let status = if kind == "compaction_start" {
@@ -962,13 +1816,150 @@ impl TurnMapper {
 
 // ---------------------------------------------------------------- provider
 
+const FROGG_EXTENSION: &str = r#"function decodePayload(encoded) {
+	  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+	}
+
+	function readTextContent(content) {
+	  if (typeof content === "string") {
+	    return content;
+	  }
+	  if (!Array.isArray(content)) {
+	    return "";
+	  }
+	  return content
+	    .filter((part) => part && part.type === "text" && typeof part.text === "string")
+	    .map((part) => part.text)
+	    .join("\n\n");
+	}
+
+	function getCapturedUserEntries(ctx) {
+	  return ctx.sessionManager
+	    .getEntries()
+	    .filter((entry) => entry.type === "message" && entry.message?.role === "user")
+	    .map(toCapturedUserEntry);
+	}
+
+	function toCapturedUserEntry(entry) {
+	  return {
+	      id: entry.id,
+	      parentId: entry.parentId ?? null,
+	      text: readTextContent(entry.message.content),
+	    };
+	}
+
+	function emitEntryCapture(ctx, reason, requestId) {
+	  ctx.ui.notify(
+	    "FROGG_ENTRY_CAPTURE " +
+	      JSON.stringify({ reason, requestId, entries: getCapturedUserEntries(ctx) }),
+	    "info",
+	  );
+	}
+
+	function emitCommandResult(ctx, requestId, result) {
+	  ctx.ui.notify(
+	    "FROGG_COMMAND_RESULT " + JSON.stringify({ requestId, ...result }),
+	    result.ok ? "info" : "error",
+	  );
+	}
+
+	export default function froggIntegration(pi) {
+	  const submittedUserMessages = [];
+
+	  function emitSubmittedUserEntries(ctx) {
+	    const entries = ctx.sessionManager.getEntries();
+	    for (let index = 0; index < submittedUserMessages.length; index += 1) {
+	      const message = submittedUserMessages[index];
+	      // Pi assigns the entry ID after message_end, then persists this same message object.
+	      // Reference equality preserves the exact association even when another extension edits it.
+	      const entry = entries.find(
+	        (candidate) => candidate.type === "message" && candidate.message === message,
+	      );
+	      if (!entry) {
+	        continue;
+	      }
+	      submittedUserMessages.splice(index, 1);
+	      index -= 1;
+	      ctx.ui.notify(
+	        "FROGG_SUBMITTED_USER_ENTRY " +
+	          JSON.stringify({ entry: toCapturedUserEntry(entry) }),
+	        "info",
+	      );
+	    }
+	  }
+
+	  __FROGG_SYSTEM_PROMPT__
+
+	  pi.on("session_start", async (_event, ctx) => {
+	    emitEntryCapture(ctx, "session_start");
+	  });
+
+	  pi.on("message_end", async (event) => {
+	    if (event.message?.role === "user") {
+	      submittedUserMessages.push(event.message);
+	    }
+	  });
+
+	  pi.on("message_start", async (event, ctx) => {
+	    if (event.message?.role === "assistant") {
+	      emitSubmittedUserEntries(ctx);
+	    }
+	  });
+
+	  pi.on("turn_end", async (_event, ctx) => {
+	    emitSubmittedUserEntries(ctx);
+	    emitEntryCapture(ctx, "turn_end");
+	  });
+
+	  pi.registerCommand("frogg_capture_entries", {
+	    description: "Internal entry capture bridge",
+	    handler: async (args, ctx) => {
+	      const payload = decodePayload(args.trim());
+	      emitEntryCapture(ctx, "command", payload.requestId);
+	    },
+	  });
+
+	  pi.registerCommand("frogg_tree", {
+	    description: "Internal tree navigation bridge",
+	    handler: async (args, ctx) => {
+	      const payload = decodePayload(args.trim());
+	      try {
+	        const result = await ctx.navigateTree(payload.targetId, { summarize: false });
+	        emitEntryCapture(ctx, "tree_navigation");
+	        emitCommandResult(ctx, payload.requestId, { ok: true, result });
+	      } catch (error) {
+	        const message = error instanceof Error ? error.message : String(error);
+	        emitCommandResult(ctx, payload.requestId, { ok: false, error: message });
+	        throw error;
+	      }
+	    },
+	  });
+	}
+"#;
+
 struct Session {
     process: Arc<PiProcess>,
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>,
     session_id: Mutex<String>,
     session_file: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
+    /// The `model` object of `get_state` / `set_model` (its `input` says
+    /// whether images can be sent).
+    model_info: Mutex<Value>,
     thinking: Mutex<Option<String>>,
+    last_usage: Mutex<Option<Value>>,
+    last_todo: Mutex<Option<Value>>,
+    pending_answer: PendingAnswer,
+    /// The MCP config and Frogg extension written for this process.
+    temp_dir: Option<PathBuf>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.temp_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
@@ -983,14 +1974,17 @@ fn normalize_thinking(value: Option<&str>) -> Option<&str> {
     value.filter(|v| THINKING_LEVELS.contains(v))
 }
 
-fn launch_argv(flavor: &PiFlavor, input: &TurnInput, session_file: Option<&str>) -> Vec<String> {
-    let mut argv = flavor.command.clone();
-    if !argv
-        .iter()
-        .any(|a| a == "--mode" || a.starts_with("--mode="))
-    {
-        argv.extend(["--mode".into(), flavor.mode.into()]);
-    }
+/// What a new process is launched with besides the agent's settings.
+#[derive(Default)]
+struct Launch {
+    session_file: Option<String>,
+    mcp_config: Option<String>,
+    extension: Option<String>,
+    system_prompt: Option<String>,
+}
+
+fn launch_argv(flavor: &PiFlavor, input: &TurnInput, launch: &Launch) -> Vec<String> {
+    let mut argv = flavor.probe_argv();
     if let Some(model) = &input.model {
         argv.extend(["--model".into(), model.clone()]);
     }
@@ -1001,14 +1995,214 @@ fn launch_argv(flavor: &PiFlavor, input: &TurnInput, session_file: Option<&str>)
     }
     if input.config.get("internal").and_then(Value::as_bool) == Some(true) {
         argv.push("--no-session".into());
-    } else if let Some(file) = session_file {
-        argv.extend(["--session".into(), file.into()]);
+    } else if let Some(file) = &launch.session_file {
+        argv.extend(["--session".into(), file.clone()]);
+    }
+    if let Some(path) = &launch.mcp_config {
+        argv.extend(["--mcp-config".into(), path.clone()]);
+    }
+    if let Some(path) = &launch.extension {
+        argv.extend(["--extension".into(), path.clone()]);
+    }
+    if let Some(prompt) = &launch.system_prompt {
+        argv.extend(["--append-system-prompt".into(), prompt.clone()]);
     }
     argv
 }
 
+/// `composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)`.
+fn system_prompt(config: &Value) -> Option<String> {
+    let parts: Vec<&str> = ["systemPrompt", "daemonAppendSystemPrompt"]
+        .iter()
+        .filter_map(|k| non_empty(config, k))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// The Frogg Pi extension (`createPiFroggExtensionFile`).
+fn extension_source(system_prompt: Option<&str>) -> String {
+    let hook = match system_prompt {
+        Some(prompt) => format!(
+            "pi.on(\"before_agent_start\", async (event) => ({{\n\t    systemPrompt: event.systemPrompt + \"\\n\\n\" + {},\n\t  }}));",
+            json!(prompt)
+        ),
+        None => String::new(),
+    };
+    FROGG_EXTENSION.replace("__FROGG_SYSTEM_PROMPT__", &hook)
+}
+
+/// Pi's agent dir (`resolvePiAgentDir`).
+fn pi_agent_dir(env: &[(String, String)]) -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let configured = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PI_CODING_AGENT_DIR")
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("PI_CODING_AGENT_DIR")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    match configured.as_deref() {
+        None => home.join(".pi").join("agent"),
+        Some("~") => home,
+        Some(dir) => match dir.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(dir),
+        },
+    }
+}
+
+/// A `McpServerConfig` in Pi's `mcp.json` shape (`toPiMcpConfig`).
+fn pi_mcp_server(config: &Value) -> Value {
+    if str_of(config, "type") == Some("stdio") {
+        let mut out = json!({ "command": config.get("command") });
+        for key in ["args", "env"] {
+            if let Some(v) = config.get(key).filter(|v| !v.is_null()) {
+                out[key] = v.clone();
+            }
+        }
+        return out;
+    }
+    let mut out = json!({ "url": config.get("url"), "auth": false, "oauth": false });
+    if let Some(v) = config.get("headers").filter(|v| !v.is_null()) {
+        out["headers"] = v.clone();
+    }
+    out
+}
+
+/// The global Pi `mcp.json` with the agent's servers merged in
+/// (`createPiMcpConfigFile`).
+pub fn pi_mcp_config(
+    servers: &Map<String, Value>,
+    env: &[(String, String)],
+) -> Result<Value, String> {
+    let path = pi_agent_dir(env).join("mcp.json");
+    let mut global = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|_| format!("Failed to parse Pi MCP config: {}", path.display()))?;
+            if !value.is_object() {
+                return Err(format!(
+                    "Pi MCP config must contain a JSON object: {}",
+                    path.display()
+                ));
+            }
+            value
+        }
+        Err(_) => json!({}),
+    };
+    let mut merged = global
+        .get("mcpServers")
+        .or_else(|| global.get("mcp-servers"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (name, config) in servers {
+        merged.insert(name.clone(), pi_mcp_server(config));
+    }
+    let object = global.as_object_mut().expect("object");
+    object.remove("mcp-servers");
+    object.insert("mcpServers".into(), Value::Object(merged));
+    Ok(global)
+}
+
+/// Runs one request on a short-lived bare process (command lists, models,
+/// the MCP adapter probe).
+async fn probe(
+    flavor: &PiFlavor,
+    cwd: &str,
+    command: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let (process, _events) = PiProcess::spawn(&flavor.probe_argv(), cwd, &flavor.env)
+        .map_err(|e| format!("Could not start {}: {e}", flavor.command[0]))?;
+    let result = process.request(command, Some(timeout)).await;
+    process.kill().await;
+    result
+}
+
+/// Whether Pi has its MCP adapter extension (`detectMcpAdapter`); Pi only
+/// reads `--mcp-config` through it.
+async fn has_mcp_adapter(flavor: &PiFlavor, cwd: &str) -> bool {
+    match probe(flavor, cwd, json!({ "type": "get_commands" }), RPC_TIMEOUT).await {
+        Ok(data) => data
+            .get("commands")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.iter().any(is_mcp_adapter)),
+        Err(_) => false,
+    }
+}
+
+/// The MCP config and Frogg extension of a new Pi process, in a temp dir the
+/// session removes. OMP takes the system prompt as a flag instead.
+async fn prepare_launch(
+    flavor: &PiFlavor,
+    input: &TurnInput,
+) -> Result<(Launch, Option<PathBuf>), String> {
+    let mut launch = Launch {
+        session_file: input
+            .persistence
+            .as_ref()
+            .and_then(|p| non_empty(p, "nativeHandle"))
+            .map(str::to_owned),
+        ..Launch::default()
+    };
+    let prompt = system_prompt(&input.config);
+    if flavor.is_omp() {
+        launch.system_prompt = prompt;
+        return Ok((launch, None));
+    }
+    let servers = input
+        .mcp_servers
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|s| !s.is_empty());
+    let mcp = match servers {
+        Some(servers) if has_mcp_adapter(flavor, &input.cwd).await => {
+            Some(pi_mcp_config(servers, &flavor.env)?)
+        }
+        _ => None,
+    };
+    let dir = std::env::temp_dir().join(format!("frogg-pi-{}", uuid::Uuid::new_v4()));
+    let mut write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        let extension = dir.join("frogg-integration.mjs");
+        std::fs::write(&extension, extension_source(prompt.as_deref()))?;
+        launch.extension = Some(extension.to_string_lossy().into_owned());
+        if let Some(mcp) = &mcp {
+            let path = dir.join("mcp.json");
+            let mut file = std::fs::OpenOptions::new();
+            file.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+            let mut file = file.open(&path)?;
+            std::io::Write::write_all(
+                &mut file,
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(mcp).unwrap_or_default()
+                )
+                .as_bytes(),
+            )?;
+            launch.mcp_config = Some(path.to_string_lossy().into_owned());
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("Could not prepare {}: {error}", flavor.label));
+    }
+    Ok((launch, Some(dir)))
+}
+
 impl PiProvider {
-    /// A configured Pi or OMP: its id, label and command.
+    /// A configured Pi or OMP: its id, label, command and environment.
     pub fn from_spec(spec: &super::provider::ProviderSpec) -> Self {
         let mut flavor = if spec.extends == "omp" {
             PiFlavor::omp()
@@ -1022,9 +2216,14 @@ impl PiProvider {
                 flavor.label = Box::leak(label.clone().into_boxed_str());
             }
         }
-        if let Some(command) = &spec.command {
+        if let Some(command) = spec.command.as_ref().filter(|c| !c.is_empty()) {
             flavor.command = command.clone();
         }
+        flavor.env = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         Self::new(flavor)
     }
 
@@ -1053,7 +2252,7 @@ fn handle_for(flavor: &PiFlavor, session: &Session, input: &TurnInput) -> Value 
     })
 }
 
-async fn refresh_state(session: &Session) -> Result<(), String> {
+async fn refresh_state(session: &Session) -> Result<Value, String> {
     let state = session
         .process
         .request(json!({ "type": "get_state" }), Some(RPC_TIMEOUT))
@@ -1064,7 +2263,10 @@ async fn refresh_state(session: &Session) -> Result<(), String> {
     if let Some(file) = non_empty(&state, "sessionFile") {
         *session.session_file.lock().unwrap() = Some(file.to_string());
     }
-    Ok(())
+    if let Some(model) = state.get("model").filter(|m| m.is_object()) {
+        *session.model_info.lock().unwrap() = model.clone();
+    }
+    Ok(state)
 }
 
 /// The agent's live session, or a new process resuming its stored session file.
@@ -1077,30 +2279,52 @@ async fn open_session(
     if let Some(session) = existing.filter(|s| s.process.is_alive()) {
         return Ok(session);
     }
-    let stored_file = input
-        .persistence
-        .as_ref()
-        .and_then(|p| non_empty(p, "nativeHandle"))
-        .map(str::to_owned);
-    let argv = launch_argv(flavor, input, stored_file.as_deref());
-    let (process, events) = PiProcess::spawn(&argv, &input.cwd)
-        .map_err(|e| format!("Could not start {}: {e}", flavor.command[0]))?;
+    let (launch, temp_dir) = prepare_launch(flavor, input).await?;
+    let argv = launch_argv(flavor, input, &launch);
+    let spawned = PiProcess::spawn(&argv, &input.cwd, &flavor.env);
+    let (process, events) = match spawned {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(dir) = temp_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(format!("Could not start {}: {e}", flavor.command[0]));
+        }
+    };
     let session = Arc::new(Session {
         process,
         events: tokio::sync::Mutex::new(events),
         session_id: Mutex::new(input.session_id.clone()),
-        session_file: Mutex::new(stored_file),
+        session_file: Mutex::new(launch.session_file),
         model: Mutex::new(input.model.clone()),
+        model_info: Mutex::new(Value::Null),
         thinking: Mutex::new(input.thinking_option_id.clone()),
+        last_usage: Mutex::new(None),
+        last_todo: Mutex::new(None),
+        pending_answer: Arc::default(),
+        temp_dir,
     });
     if let Err(error) = refresh_state(&session).await {
         session.process.kill().await;
         return Err(format!("{} did not start: {error}", flavor.label));
     }
-    sessions
+    if flavor.is_omp() {
+        // Subagent progress for the task cards (`setSubagentSubscription`).
+        let _ = session
+            .process
+            .request(
+                json!({ "type": "set_subagent_subscription", "level": "progress" }),
+                Some(RPC_TIMEOUT),
+            )
+            .await;
+    }
+    let replaced = sessions
         .lock()
         .unwrap()
         .insert(input.agent_id.clone(), session.clone());
+    if let Some(old) = replaced {
+        old.process.kill().await;
+    }
     Ok(session)
 }
 
@@ -1110,13 +2334,16 @@ async fn apply_settings(session: &Session, input: &TurnInput) -> Result<(), Stri
     if model_changed {
         let model = input.model.clone().unwrap_or_default();
         let (provider, model_id) = model.split_once('/').unwrap_or(("", &model));
-        session
+        let info = session
             .process
             .request(
                 json!({ "type": "set_model", "provider": provider, "modelId": model_id }),
                 Some(RPC_TIMEOUT),
             )
             .await?;
+        if info.is_object() {
+            *session.model_info.lock().unwrap() = info;
+        }
         *session.model.lock().unwrap() = input.model.clone();
     }
     let thinking = normalize_thinking(input.thinking_option_id.as_deref()).map(str::to_owned);
@@ -1133,20 +2360,233 @@ async fn apply_settings(session: &Session, input: &TurnInput) -> Result<(), Stri
     Ok(())
 }
 
-fn spawn_permission(process: Arc<PiProcess>, request: Value, reply: oneshot::Receiver<Value>) {
+/// The `prompt` command (`convertPromptInput`): images go along when the model
+/// takes image input, otherwise as a pointer to the saved file.
+fn prompt_frame(kind: &str, text: &str, images: &[ImageInput], model_info: &Value) -> Value {
+    let vision = model_info
+        .get("input")
+        .and_then(Value::as_array)
+        .is_some_and(|i| i.iter().any(|v| v == "image"));
+    let mut parts = vec![text.to_string()];
+    let mut attached = Vec::new();
+    for image in images {
+        if vision {
+            attached
+                .push(json!({ "type": "image", "data": image.data, "mimeType": image.mime_type }));
+            continue;
+        }
+        parts.push(match &image.path {
+            Some(path) => format!("[Image available at: {path}]"),
+            None => "[Image attachment omitted: failed to write local file (no saved copy)]".into(),
+        });
+    }
+    let mut frame = json!({ "type": kind, "message": parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") });
+    if !attached.is_empty() {
+        frame["images"] = json!(attached);
+    }
+    frame
+}
+
+fn spawn_permission(
+    process: Arc<PiProcess>,
+    request: Value,
+    reply: oneshot::Receiver<Value>,
+    pending: PendingAnswer,
+) {
     tokio::spawn(async move {
         // A dropped reply (turn canceled) cancels the dialog.
         let fields = match reply.await {
+            Ok(response) if request["metadata"]["combinedAskUser"] == json!(COMBINED_ASK_USER) => {
+                let (fields, owed) = combined_response(&request, &response);
+                *pending.lock().unwrap() = owed;
+                fields
+            }
             Ok(response) => ui_response(&request, &response),
             Err(_) => json!({ "cancelled": true }),
         };
-        let mut frame = json!({ "type": "extension_ui_response", "id": request["id"] });
-        if let (Some(frame), Some(fields)) = (frame.as_object_mut(), fields.as_object()) {
-            frame.extend(fields.clone());
-        }
-        let _ = process.send(&frame).await;
+        send_ui_response(&process, &request["id"], &fields).await;
     });
 }
+
+async fn send_ui_response(process: &PiProcess, id: &Value, fields: &Value) {
+    let mut frame = json!({ "type": "extension_ui_response", "id": id });
+    if let (Some(frame), Some(fields)) = (frame.as_object_mut(), fields.as_object()) {
+        frame.extend(fields.clone());
+    }
+    let _ = process.send(&frame).await;
+}
+
+/// `get_session_stats`, or the context usage of `get_state` on binaries
+/// without it (COMPAT(piGetStateFallback)).
+async fn read_usage(process: &PiProcess) -> Option<Value> {
+    let stats = process
+        .request(json!({ "type": "get_session_stats" }), Some(USAGE_TIMEOUT))
+        .await
+        .unwrap_or(Value::Null);
+    let empty = ["tokens", "cost", "contextUsage"]
+        .iter()
+        .all(|k| stats.get(k).map_or(true, Value::is_null));
+    if !empty {
+        return to_usage(&stats);
+    }
+    let state = process
+        .request(json!({ "type": "get_state" }), Some(USAGE_TIMEOUT))
+        .await
+        .ok()?;
+    let context = state.get("contextUsage").filter(|c| c.is_object())?;
+    to_usage(&json!({ "contextUsage": context }))
+}
+
+/// A `usage_updated` event when usage changed since the last one.
+async fn usage_event(flavor: &PiFlavor, session: &Session) -> Option<Value> {
+    let usage = read_usage(&session.process).await?;
+    let mut last = session.last_usage.lock().unwrap();
+    if last.as_ref() == Some(&usage) {
+        return None;
+    }
+    *last = Some(usage.clone());
+    Some(json!({ "type": "usage_updated", "provider": flavor.id, "usage": usage }))
+}
+
+fn assistant_text(flavor: &PiFlavor, text: String) -> Value {
+    json!({ "type": "timeline", "provider": flavor.id,
+        "item": { "type": "assistant_message", "text": text } })
+}
+
+/// Slash commands the provider runs itself (`tryHandleOutOfBand`); None when
+/// the prompt goes to the agent.
+async fn run_command(
+    flavor: &PiFlavor,
+    session: &Session,
+    name: &str,
+    args: Option<String>,
+) -> Option<Vec<Value>> {
+    let process = &session.process;
+    let mut out = Vec::new();
+    match name.to_lowercase().as_str() {
+        "compact" => {
+            let mut command = json!({ "type": "compact" });
+            if let Some(args) = &args {
+                command["customInstructions"] = json!(args);
+            }
+            let mut events = session.events.lock().await;
+            while events.try_recv().is_ok() {}
+            let request = process.request(command, None);
+            tokio::pin!(request);
+            let (mut started, mut completed) = (false, false);
+            let compaction = |status: &str| {
+                json!({ "type": "timeline", "provider": flavor.id,
+                    "item": { "type": "compaction", "status": status, "trigger": "manual" } })
+            };
+            let result = loop {
+                tokio::select! {
+                    result = &mut request => break result,
+                    Some(event) = events.recv() => match str_of(&event, "type") {
+                        Some("compaction_start") => {
+                            started = true;
+                            out.push(compaction("loading"));
+                        }
+                        Some("compaction_end") => {
+                            completed = true;
+                            out.push(compaction("completed"));
+                        }
+                        _ => {}
+                    },
+                }
+            };
+            // Events sent just before the reply.
+            while let Ok(event) = events.try_recv() {
+                if str_of(&event, "type") == Some("compaction_end") && !completed {
+                    completed = true;
+                    out.push(compaction("completed"));
+                }
+            }
+            if let Err(error) = result {
+                if started && !completed {
+                    out.push(compaction("completed"));
+                }
+                out.push(assistant_text(
+                    flavor,
+                    format!("[Error] Failed to compact context: {error}"),
+                ));
+            }
+        }
+        "autocompact" => {
+            let mode = args.as_deref().unwrap_or("toggle").trim().to_lowercase();
+            let enabled = match mode.as_str() {
+                "on" | "true" | "enable" | "enabled" => Some(true),
+                "off" | "false" | "disable" | "disabled" => Some(false),
+                "toggle" => None,
+                _ => {
+                    out.push(assistant_text(
+                        flavor,
+                        "[Error] Usage: /autocompact [on|off|toggle]".into(),
+                    ));
+                    return Some(out);
+                }
+            };
+            let enabled = match enabled {
+                Some(e) => e,
+                None => match refresh_state(session)
+                    .await
+                    .ok()
+                    .and_then(|s| s.get("autoCompactionEnabled").and_then(Value::as_bool))
+                {
+                    Some(current) => !current,
+                    None => {
+                        out.push(assistant_text(flavor, "[Error] Auto-compaction state is unavailable. Use /autocompact on or /autocompact off.".into()));
+                        return Some(out);
+                    }
+                },
+            };
+            let set = process
+                .request(
+                    json!({ "type": "set_auto_compaction", "enabled": enabled }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await;
+            out.push(assistant_text(
+                flavor,
+                match set {
+                    Ok(_) => format!(
+                        "Auto-compaction {}.",
+                        if enabled { "enabled" } else { "disabled" }
+                    ),
+                    Err(error) => format!("[Error] Failed to set auto-compaction: {error}"),
+                },
+            ));
+        }
+        "steer" | "follow-up" if flavor.is_omp() => {
+            let message = args.filter(|a| !a.trim().is_empty())?;
+            let kind = if name.eq_ignore_ascii_case("steer") {
+                "steer"
+            } else {
+                "follow_up"
+            };
+            let _ = process
+                .send(&json!({ "type": kind, "message": message.trim() }))
+                .await;
+        }
+        "handoff" if flavor.is_omp() => {
+            let mut command = json!({ "type": "handoff" });
+            if let Some(args) = &args {
+                command["customInstructions"] = json!(args);
+            }
+            if let Err(error) = process.request(command, None).await {
+                out.push(assistant_text(
+                    flavor,
+                    format!("[Error] Failed to hand off turn: {error}"),
+                ));
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// The outcome of the `prompt` command: its data, and for a slash command
+/// without `agentInvoked`, whether the agent is idle afterwards.
+type Ack = Result<(Value, Option<bool>), String>;
 
 async fn run(
     flavor: PiFlavor,
@@ -1173,36 +2613,85 @@ async fn run(
         let _ = out.send(ProviderEvent::Stream(fail(error))).await;
         return;
     }
+    let slash = if input.images.is_empty() {
+        parse_slash(&input.prompt)
+    } else {
+        None
+    };
+    if let Some((name, args)) = &slash {
+        if let Some(events) = run_command(&flavor, &session, name, args.clone()).await {
+            for event in events {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+            let done = json!({ "type": "turn_completed", "provider": flavor.id });
+            let _ = out.send(ProviderEvent::Stream(done)).await;
+            return;
+        }
+    }
     let mut events = session.events.lock().await;
     // Events left over from an earlier, already-ended turn.
     while events.try_recv().is_ok() {}
     let session_id = session.session_id.lock().unwrap().clone();
     let mut mapper = TurnMapper::new(flavor.clone(), &session_id);
+    mapper.pending_answer = session.pending_answer.clone();
+    mapper.last_todo = session.last_todo.lock().unwrap().clone();
 
-    let (ack_tx, mut ack_rx) = oneshot::channel();
+    let (ack_tx, mut ack_rx) = oneshot::channel::<Ack>();
     {
         let process = session.process.clone();
-        let prompt = input.prompt.clone();
+        let frame = prompt_frame(
+            "prompt",
+            &input.prompt,
+            &input.images,
+            &session.model_info.lock().unwrap(),
+        );
+        let probe_idle = slash.is_some();
         tokio::spawn(async move {
-            let ack = process
-                .request(json!({ "type": "prompt", "message": prompt }), None)
-                .await;
+            let ack = match process.request(frame, None).await {
+                Ok(data) if data.get("agentInvoked").is_none() && probe_idle => {
+                    // A slash command may finish without a turn and without saying
+                    // so (`completePromptIfHandledWithoutTurn`).
+                    let state = process
+                        .request(json!({ "type": "get_state" }), Some(RPC_TIMEOUT))
+                        .await;
+                    let idle = state
+                        .ok()
+                        .map(|s| s.get("isStreaming").and_then(Value::as_bool) != Some(true));
+                    Ok((data, idle))
+                }
+                Ok(data) => Ok((data, None)),
+                Err(error) => Err(error),
+            };
             let _ = ack_tx.send(ack);
         });
     }
     let mut acked = false;
     let mut abort_deadline: Option<tokio::time::Instant> = None;
+    let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + USAGE_POLL, USAGE_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !mapper.done {
-        let produced = tokio::select! {
+        let mut produced = tokio::select! {
             ack = &mut ack_rx, if !acked => {
                 acked = true;
                 match ack {
-                    Ok(Ok(data)) if data.get("agentInvoked") == Some(&json!(false)) => mapper.no_turn(),
-                    Ok(Ok(_)) => Vec::new(),
-                    Ok(Err(error)) if mapper.interrupted => {
-                        let _ = error;
-                        Vec::new()
+                    Ok(Ok((data, idle))) => {
+                        let no_turn = data.get("agentInvoked") == Some(&json!(false))
+                            || idle == Some(true);
+                        if no_turn && !mapper.started() {
+                            // Output the command sent before its reply.
+                            let mut produced = Vec::new();
+                            while let Ok(event) = events.try_recv() {
+                                produced.extend(mapper.on_event(&event));
+                            }
+                            if !mapper.done && !mapper.started() {
+                                produced.extend(mapper.no_turn());
+                            }
+                            produced
+                        } else {
+                            Vec::new()
+                        }
                     }
+                    Ok(Err(_)) if mapper.interrupted => Vec::new(),
                     Ok(Err(error)) => mapper.fail(&error),
                     Err(_) => mapper.fail("The prompt was dropped"),
                 }
@@ -1211,6 +2700,9 @@ async fn run(
                 Some(event) => mapper.on_event(&event),
                 None => mapper.fail("The provider process exited"),
             },
+            _ = poll.tick(), if mapper.started() && abort_deadline.is_none() => {
+                usage_event(&flavor, &session).await.into_iter().collect()
+            }
             _ = cancel.changed(), if abort_deadline.is_none() => {
                 if *cancel.borrow() {
                     mapper.interrupted = true;
@@ -1227,22 +2719,42 @@ async fn run(
                 vec![json!({ "type": "turn_canceled", "provider": flavor.id, "reason": "interrupted" })]
             }
         };
-        for event in produced {
-            if event["type"] == "permission_requested" {
-                let request = event["request"].clone();
-                let (reply_tx, reply_rx) = oneshot::channel();
-                spawn_permission(session.process.clone(), request.clone(), reply_rx);
-                if out
-                    .send(ProviderEvent::Permission {
-                        request,
-                        reply: reply_tx,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return;
+        // Final usage of a turn that ran, before it ends (`completeTurn`).
+        if mapper.done && mapper.started() && !mapper.interrupted && session.process.is_alive() {
+            if let Some(at) = produced.iter().position(super::provider::is_terminal) {
+                if let Some(usage) = usage_event(&flavor, &session).await {
+                    produced.insert(at, usage);
                 }
-                continue;
+            }
+        }
+        for event in produced {
+            match event["type"].as_str() {
+                Some("permission_requested") => {
+                    let request = event["request"].clone();
+                    let (reply_tx, reply_rx) = oneshot::channel();
+                    spawn_permission(
+                        session.process.clone(),
+                        request.clone(),
+                        reply_rx,
+                        session.pending_answer.clone(),
+                    );
+                    if out
+                        .send(ProviderEvent::Permission {
+                            request,
+                            reply: reply_tx,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                Some("ui_reply") => {
+                    send_ui_response(&session.process, &event["id"], &event["fields"]).await;
+                    continue;
+                }
+                _ => {}
             }
             // An interrupted turn always ends canceled, whatever the abort produced.
             let event = if mapper.interrupted && super::provider::is_terminal(&event) {
@@ -1256,6 +2768,7 @@ async fn run(
         }
     }
     drop(events);
+    *session.last_todo.lock().unwrap() = mapper.last_todo.take();
     if session.process.is_alive() && refresh_state(&session).await.is_ok() {
         handles.lock().unwrap().insert(
             input.agent_id.clone(),
@@ -1273,14 +2786,9 @@ async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
         .and_then(|m| non_empty(m, "cwd"))
         .unwrap_or("")
         .to_string();
-    let mut argv = flavor.command.clone();
-    argv.extend([
-        "--mode".into(),
-        flavor.mode.into(),
-        "--session".into(),
-        file,
-    ]);
-    let Ok((process, _events)) = PiProcess::spawn(&argv, &cwd) else {
+    let mut argv = flavor.probe_argv();
+    argv.extend(["--session".into(), file]);
+    let Ok((process, _events)) = PiProcess::spawn(&argv, &cwd, &flavor.env) else {
         return Vec::new();
     };
     let messages = process
@@ -1292,6 +2800,42 @@ async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
         .and_then(|d| d.get("messages").and_then(Value::as_array).cloned())
         .unwrap_or_default();
     history_items(&messages, flavor.id)
+}
+
+async fn list_commands(
+    flavor: PiFlavor,
+    live: Option<Arc<Session>>,
+    cwd: String,
+) -> Result<Value, String> {
+    let command = json!({ "type": flavor.commands_rpc() });
+    let data = match live {
+        Some(session) => session.process.request(command, Some(RPC_TIMEOUT)).await?,
+        None => probe(&flavor, &cwd, command, RPC_TIMEOUT).await?,
+    };
+    let raw = data
+        .get("commands")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(map_commands(&raw, flavor.is_omp()))
+}
+
+async fn list_models(flavor: PiFlavor, cwd: String) -> Result<Value, String> {
+    let data = probe(
+        &flavor,
+        &cwd,
+        json!({ "type": "get_available_models" }),
+        Duration::from_secs(120),
+    )
+    .await?;
+    Ok(Value::Array(
+        data.get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| map_model(m, flavor.id))
+            .collect(),
+    ))
 }
 
 impl Provider for PiProvider {
@@ -1327,6 +2871,27 @@ impl Provider for PiProvider {
 
     fn load_history(&self, persistence: Value) -> BoxHistory {
         Box::pin(read_history(self.flavor.clone(), persistence))
+    }
+
+    fn close(&self, agent_id: &str) -> BoxResult {
+        let session = self.sessions.lock().unwrap().remove(agent_id);
+        Box::pin(async move {
+            if let Some(session) = session {
+                session.process.kill().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, _config: Value) -> BoxValue {
+        let live = agent_id
+            .and_then(|id| self.sessions.lock().unwrap().get(id).cloned())
+            .filter(|s| s.process.is_alive());
+        Box::pin(list_commands(self.flavor.clone(), live, cwd.to_string()))
+    }
+
+    fn models(&self, cwd: &str) -> BoxValue {
+        Box::pin(list_models(self.flavor.clone(), cwd.to_string()))
     }
 
     fn run_turn(

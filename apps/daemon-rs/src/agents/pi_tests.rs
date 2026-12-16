@@ -10,17 +10,47 @@ fn which(bin: &str) -> Option<PathBuf> {
     })
 }
 
-fn fake(omp: bool) -> Option<PiProvider> {
+/// A temp dir removed on drop: where the fake keeps its session files.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fake(omp: bool) -> Option<(PiProvider, TempDir)> {
     let python = which("python3")?;
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi-agent.py");
+    let dir = std::env::temp_dir().join(format!("frogg-pi-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).ok()?;
     let base = if omp { PiFlavor::omp() } else { PiFlavor::pi() };
-    Some(PiProvider::new(PiFlavor {
+    let provider = PiProvider::new(PiFlavor {
         command: vec![
             python.to_string_lossy().into_owned(),
             script.to_string_lossy().into_owned(),
         ],
+        env: vec![
+            ("FAKE_PI_DIR".into(), dir.to_string_lossy().into_owned()),
+            // No global Pi mcp.json leaks in.
+            (
+                "PI_CODING_AGENT_DIR".into(),
+                dir.join("agent").to_string_lossy().into_owned(),
+            ),
+        ],
         ..base
-    }))
+    });
+    Some((provider, TempDir(dir)))
+}
+
+/// The JSON the fake answers a "launch" prompt with.
+fn launch_reply(events: &[Value]) -> Value {
+    let text = events
+        .iter()
+        .find(|e| e["item"]["type"] == "assistant_message")
+        .and_then(|e| e["item"]["text"].as_str())
+        .expect("reply");
+    serde_json::from_str(text).unwrap()
 }
 
 fn input(agent: &str, prompt: &str) -> TurnInput {
@@ -90,7 +120,9 @@ fn types(events: &[Value]) -> Vec<String> {
 
 #[tokio::test]
 async fn pi_turn_maps_timeline_and_persists_session() {
-    let Some(provider) = fake(false) else { return };
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
     let events = collect(&provider, input("a1", "hi"), Value::Null, None).await;
     assert_eq!(
         types(&events),
@@ -102,8 +134,14 @@ async fn pi_turn_maps_timeline_and_persists_session() {
             "timeline:assistant_message",
             "timeline:tool_call",
             "timeline:tool_call",
+            "usage_updated",
             "turn_completed",
         ]
+    );
+    assert_eq!(
+        events[7]["usage"],
+        json!({ "inputTokens": 10, "cachedInputTokens": 2, "outputTokens": 5,
+            "totalCostUsd": 0.5, "contextWindowMaxTokens": 1000, "contextWindowUsedTokens": 17 })
     );
     let session_id = events[0]["sessionId"].as_str().unwrap().to_string();
     assert!(session_id.starts_with("pi-fake-pi-"));
@@ -148,7 +186,7 @@ async fn pi_turn_maps_timeline_and_persists_session() {
     assert_eq!(history[4]["status"], "completed");
 
     // A restarted daemon resumes the session file with --session.
-    let resumed = fake(false).unwrap();
+    let (resumed, _resumed_dir) = fake(false).unwrap();
     let mut turn = input("a1", "again");
     turn.persistence = Some(handle);
     let events = collect(&resumed, turn, Value::Null, None).await;
@@ -159,7 +197,9 @@ async fn pi_turn_maps_timeline_and_persists_session() {
 
 #[tokio::test]
 async fn pi_confirm_permission_and_cancel() {
-    let Some(provider) = fake(false) else { return };
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
     let allow = json!({ "behavior": "allow",
         "updatedInput": { "answers": { "Response": "Yes" } } });
     let events = collect(&provider, input("a2", "permission please"), allow, None).await;
@@ -204,11 +244,14 @@ async fn pi_confirm_permission_and_cancel() {
 
     let events = collect(&provider, input("a2", "noturn"), Value::Null, None).await;
     assert_eq!(types(&events), ["turn_completed"]);
+    provider.close("a2").await.unwrap();
 }
 
 #[tokio::test]
 async fn omp_tool_approval_and_missing_binary() {
-    let Some(provider) = fake(true) else { return };
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
     let allow = json!({ "behavior": "allow" });
     let events = collect(&provider, input("o1", "permission"), allow, None).await;
     let permission = events.iter().find(|e| e["type"] == "permission").unwrap();
@@ -263,4 +306,348 @@ fn maps_tool_details() {
         tool_detail("custom", &json!(1), &Value::Null)["type"],
         "unknown"
     );
+}
+
+#[tokio::test]
+async fn pi_images_mcp_and_extension_at_launch() {
+    let Some((provider, dir)) = fake(false) else {
+        return;
+    };
+    // A global Pi mcp.json whose servers are kept.
+    std::fs::create_dir_all(dir.0.join("agent")).unwrap();
+    std::fs::write(
+        dir.0.join("agent/mcp.json"),
+        r#"{"settings":{"x":1},"mcp-servers":{"old":{"command":"o"}}}"#,
+    )
+    .unwrap();
+    let image = ImageInput {
+        data: "aGk=".into(),
+        mime_type: "image/png".into(),
+        path: Some("/tmp/shot.png".into()),
+    };
+    let mut turn = input("m1", "launch");
+    turn.images = vec![image.clone()];
+    turn.config = json!({ "systemPrompt": "Be brief." });
+    turn.mcp_servers = Some(json!({
+        "frogg": { "type": "http", "url": "http://127.0.0.1:1/mcp",
+            "headers": { "Authorization": "Bearer t" } },
+        "local": { "type": "stdio", "command": "srv", "args": ["-v"] },
+    }));
+    let events = collect(&provider, turn, Value::Null, None).await;
+    let reply = launch_reply(&events);
+    // No model with image input: the saved copy is pointed to.
+    assert_eq!(
+        reply["message"],
+        "launch\n\n[Image available at: /tmp/shot.png]"
+    );
+    assert!(reply["images"].is_null());
+    assert_eq!(reply["extension"], true);
+    let argv: Vec<&str> = reply["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(argv.contains(&"--mcp-config") && argv.contains(&"--extension"));
+    assert_eq!(
+        reply["mcp"],
+        json!({ "settings": { "x": 1 }, "mcpServers": {
+            "old": { "command": "o" },
+            "frogg": { "url": "http://127.0.0.1:1/mcp", "headers": { "Authorization": "Bearer t" },
+                "auth": false, "oauth": false },
+            "local": { "command": "srv", "args": ["-v"] } } })
+    );
+    let ext_at = argv.iter().position(|a| *a == "--extension").unwrap() + 1;
+    let ext_path = PathBuf::from(argv[ext_at]);
+    // A vision model gets the image itself.
+    let mut turn = input("m1", "launch");
+    turn.model = Some("fake/vis".into());
+    turn.images = vec![image];
+    let reply = launch_reply(&collect(&provider, turn, Value::Null, None).await);
+    assert_eq!(reply["message"], "launch");
+    assert_eq!(
+        reply["images"],
+        json!([{ "type": "image", "data": "aGk=", "mimeType": "image/png" }])
+    );
+    // Closing kills the process and removes the temp files.
+    provider.close("m1").await.unwrap();
+    assert!(!ext_path.exists());
+    assert!(provider.sessions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn extension_carries_the_system_prompt() {
+    let source = extension_source(Some("Be \"brief\"."));
+    assert!(source.contains(r#"systemPrompt: event.systemPrompt + "\n\n" + "Be \"brief\".","#));
+    assert!(source.contains("FROGG_SUBMITTED_USER_ENTRY"));
+    assert!(!extension_source(None).contains("before_agent_start"));
+}
+
+#[tokio::test]
+async fn pi_slash_commands_list_and_run() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let commands = provider.list_commands(None, &cwd, json!({})).await.unwrap();
+    let names: Vec<&str> = commands
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["compact", "autocompact", "mcp", "review", "tdd"]);
+    assert_eq!(
+        commands[0],
+        json!({ "name": "compact", "description": "Compact now",
+            "argumentHint": "[instructions]", "kind": "command" })
+    );
+    assert_eq!(commands[3]["argumentHint"], "");
+    assert_eq!(commands[4]["kind"], "skill");
+    assert_eq!(commands[4]["description"], "skill");
+
+    // No-turn command output is buffered and shown.
+    let events = collect(&provider, input("c1", "/hello"), Value::Null, None).await;
+    assert_eq!(
+        types(&events),
+        ["timeline:assistant_message", "turn_completed"]
+    );
+    assert_eq!(events[0]["item"]["text"], "Hello from command");
+
+    // The live session answers once the agent runs.
+    assert!(
+        provider
+            .list_commands(Some("c1"), &cwd, json!({}))
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+            == 5
+    );
+
+    let events = collect(&provider, input("c1", "/compact"), Value::Null, None).await;
+    assert_eq!(
+        types(&events),
+        [
+            "timeline:compaction",
+            "timeline:compaction",
+            "turn_completed"
+        ]
+    );
+    assert_eq!(events[0]["item"]["status"], "loading");
+    assert_eq!(events[1]["item"]["trigger"], "manual");
+    let events = collect(&provider, input("c1", "/compact boom"), Value::Null, None).await;
+    assert_eq!(
+        events[2]["item"]["text"],
+        "[Error] Failed to compact context: nothing to compact"
+    );
+
+    let texts = |events: Vec<Value>| events[0]["item"]["text"].clone();
+    let toggle = collect(&provider, input("c1", "/autocompact"), Value::Null, None).await;
+    assert_eq!(texts(toggle), "Auto-compaction disabled.");
+    let on = collect(&provider, input("c1", "/autocompact on"), Value::Null, None).await;
+    assert_eq!(texts(on), "Auto-compaction enabled.");
+    let bad = collect(
+        &provider,
+        input("c1", "/autocompact maybe"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(texts(bad), "[Error] Usage: /autocompact [on|off|toggle]");
+    // Pi has no steer command: it goes to the agent as a prompt.
+    let events = collect(&provider, input("c1", "/steer launch"), Value::Null, None).await;
+    assert_eq!(launch_reply(&events)["message"], "/steer launch");
+    provider.close("c1").await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_models_from_catalogue() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let models = provider
+        .models(&std::env::temp_dir().to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(models[0]["id"], "anthropic/opus");
+    assert_eq!(models[0]["label"], "Claude Opus");
+    assert_eq!(models[0]["description"], "anthropic/opus");
+    assert_eq!(models[0]["defaultThinkingOptionId"], "medium");
+    assert_eq!(models[0]["thinkingOptions"].as_array().unwrap().len(), 7);
+    assert_eq!(models[1]["label"], "mini");
+    assert!(models[1].get("thinkingOptions").is_none());
+}
+
+#[tokio::test]
+async fn ask_user_combines_select_and_comment() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let pick = json!({ "behavior": "allow",
+        "updatedInput": { "answers": { "Response": "B", "Comment": "because" } } });
+    let events = collect(&provider, input("q1", "askuser"), pick, None).await;
+    let request = &events.iter().find(|e| e["type"] == "permission").unwrap()["request"];
+    assert_eq!(request["name"], "Pi ask_user");
+    let questions = request["input"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0]["options"],
+        json!([{ "label": "A" }, { "label": "B" }])
+    );
+    assert_eq!(questions[0]["allowOther"], true);
+    assert_eq!(questions[1]["header"], "Comment");
+    let reply = events
+        .iter()
+        .rfind(|e| e["item"]["type"] == "assistant_message")
+        .unwrap();
+    assert_eq!(
+        reply["item"]["text"],
+        r#"asked {"comment": "because", "select": "B"}"#
+    );
+    // Only the one dialog reached the client.
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "permission").count(),
+        1
+    );
+
+    let typed = json!({ "behavior": "allow",
+        "updatedInput": { "answers": { "Response": "my own" } } });
+    let events = collect(&provider, input("q1", "askuser"), typed, None).await;
+    let reply = events
+        .iter()
+        .rfind(|e| e["item"]["type"] == "assistant_message")
+        .unwrap();
+    assert_eq!(
+        reply["item"]["text"],
+        format!(
+            r#"asked {{"comment": "", "free": "my own", "select": {}}}"#,
+            serde_json::to_string(ASK_USER_FREEFORM)
+                .unwrap()
+                .replace("\u{270f}\u{fe0f}", "\\u270f\\ufe0f")
+        )
+    );
+    provider.close("q1").await.unwrap();
+}
+
+#[tokio::test]
+async fn omp_commands_subagents_todos_and_notices() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let commands = provider.list_commands(None, &cwd, json!({})).await.unwrap();
+    let names: Vec<&str> = commands
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "compact",
+            "autocompact",
+            "handoff",
+            "steer",
+            "follow-up",
+            "mcp",
+            "review",
+            "tdd"
+        ]
+    );
+    assert_eq!(commands[6]["argumentHint"], "<path>");
+
+    let mut turn = input("x1", "omp extras");
+    turn.config = json!({ "systemPrompt": "Be brief." });
+    let events = collect(&provider, turn, Value::Null, None).await;
+    let cards: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["item"]["callId"] == "task1")
+        .map(|e| &e["item"])
+        .collect();
+    assert_eq!(cards.len(), 4);
+    assert_eq!(
+        cards[2]["detail"]["log"],
+        "s1 started\n[read] a.rs\nfound it"
+    );
+    assert_eq!(cards[2]["detail"]["childSessionId"], "/tmp/child.jsonl");
+    assert_eq!(cards[3]["status"], "completed");
+    assert_eq!(
+        cards[3]["detail"]["log"],
+        "s1 started\n[read] a.rs\nfound it"
+    );
+    let todos: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["item"]["type"] == "todo")
+        .collect();
+    // The reminder repeats the list and is dropped.
+    assert_eq!(todos.len(), 1);
+    assert_eq!(
+        todos[0]["item"]["items"][1],
+        json!({ "text": "two", "status": "in_progress", "completed": false })
+    );
+    let notice = events
+        .iter()
+        .find(|e| e["item"]["name"] == "omp_notice")
+        .unwrap();
+    assert_eq!(
+        notice["item"]["detail"]["label"],
+        "OMP warning notice from x"
+    );
+    let job = events
+        .iter()
+        .find(|e| e["item"]["name"] == "task_notification")
+        .unwrap();
+    assert_eq!(job["item"]["callId"], "omp-notice:j1");
+    assert_eq!(job["item"]["status"], "failed");
+    assert_eq!(job["item"]["detail"]["label"], "Background job j1 failed");
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+
+    // OMP-only commands, and the system prompt flag.
+    let events = collect(&provider, input("x1", "/steer go left"), Value::Null, None).await;
+    assert_eq!(types(&events), ["turn_completed"]);
+    let events = collect(
+        &provider,
+        input("x1", "/follow-up then right"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(types(&events), ["turn_completed"]);
+    let events = collect(&provider, input("x1", "/handoff"), Value::Null, None).await;
+    assert_eq!(
+        events[0]["item"]["text"],
+        "[Error] Failed to hand off turn: no plan"
+    );
+    let reply = launch_reply(&collect(&provider, input("x1", "launch"), Value::Null, None).await);
+    assert_eq!(
+        reply["steers"],
+        json!(["steer:go left", "follow_up:then right"])
+    );
+    let argv = reply["argv"].as_array().unwrap();
+    let at = argv
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(argv[at + 1], "Be brief.");
+    assert!(!argv.iter().any(|a| a == "--extension"));
+    provider.close("x1").await.unwrap();
+}
+
+#[test]
+fn from_spec_merges_env() {
+    let spec = crate::agents::provider::ProviderSpec {
+        id: "my-omp".into(),
+        extends: "omp".into(),
+        label: Some("Mine".into()),
+        env: [("A".to_string(), "1".to_string())].into_iter().collect(),
+        ..Default::default()
+    };
+    let provider = PiProvider::from_spec(&spec);
+    assert_eq!(provider.flavor.id, "my-omp");
+    assert_eq!(provider.flavor.label, "Mine");
+    assert_eq!(provider.flavor.env, [("A".to_string(), "1".to_string())]);
+    assert!(provider.flavor.is_omp());
 }
