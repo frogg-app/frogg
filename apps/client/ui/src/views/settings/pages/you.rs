@@ -449,8 +449,14 @@ pub fn ChatComposer() -> impl IntoView {
         <Section title="Links and files from chat">
             <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("external", "Browser")] /></Row>
             <Row label="Pull requests open in"><PrefSeg key="prLinks" options=&[("tool", "PRs & CI tool"), ("browser", "Browser")] /></Row>
-            <Row label="Show hidden folders in pickers"><PrefToggle key="hiddenFolders" /></Row>
         </Section>
+    }
+}
+
+/// This device › Lists & navigation: how lists and pickers read on this screen.
+#[component]
+pub fn ListsNav() -> impl IntoView {
+    view! {
         <Section title="Session list">
             <Row
                 label="Order sessions by"
@@ -459,6 +465,16 @@ pub fn ChatComposer() -> impl IntoView {
                 <SortSeg />
             </Row>
             <Row label="All hosts" hint="Projects and sessions from every connected host in one list, grouped by host; hides the host switcher"><PrefToggle key="allHosts" /></Row>
+            <Row label="Offer to remove merged workspaces" hint="When a workspace's PR merges and everything is pushed, a toast offers Remove or Keep">
+                <PrefToggle key="offerRemoveAfterMerge" />
+            </Row>
+        </Section>
+        <Section title="Pickers">
+            <Row label="Show hidden folders in pickers"><PrefToggle key="hiddenFolders" /></Row>
+        </Section>
+        <Section title="Terminals">
+            <Row label="List terminals from every host" hint="Off: the Terminals panel lists only the active host's terminals"><PrefToggle key="terminalsAllHosts" /></Row>
+            <Row label="Show terminals in the Sessions list" hint="Lists each host's terminals under its sessions, grouped by host, and hides the Terminals tool"><PrefToggle key="sessionsWithTerminals" /></Row>
         </Section>
     }
 }
@@ -508,8 +524,6 @@ pub fn FilesEditor() -> impl IntoView {
                 />
             </Row>
             <Row label="Copy on select"><PrefToggle key="copyOnSelect" /></Row>
-            <Row label="List terminals from every host" hint="Off: the Terminals panel lists only the active host's terminals"><PrefToggle key="terminalsAllHosts" /></Row>
-            <Row label="Show terminals in the Sessions list" hint="Lists each host's terminals under its sessions, grouped by host, and hides the Terminals tool"><PrefToggle key="sessionsWithTerminals" /></Row>
         </Section>
     }
 }

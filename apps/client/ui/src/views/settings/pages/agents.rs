@@ -784,8 +784,7 @@ pub fn PermissionModes() -> impl IntoView {
 
 /// Plan usage per provider account on the active host, and the meter prefs.
 #[component]
-pub fn UsageLimits() -> impl IntoView {
-    let prefs = crate::state::get().prefs;
+pub fn PlanUsage() -> impl IntoView {
     let usage = config::use_rpc(
         |c: DaemonClient| async move {
             ns(
@@ -798,16 +797,6 @@ pub fn UsageLimits() -> impl IntoView {
         Signal::derive(|| true),
         None,
     );
-    let num = move |k: &'static str| {
-        Signal::derive(move || prefs.all.with(|m| m.get(k).and_then(Value::as_f64)))
-    };
-    let set_num = move |k: &'static str| {
-        Callback::new(move |v: Option<f64>| {
-            if let Some(v) = v {
-                prefs.set(k, v);
-            }
-        })
-    };
     view! {
         <Section title="Plan usage">
             <RpcStatus rpc=usage what="usage">
@@ -834,6 +823,24 @@ pub fn UsageLimits() -> impl IntoView {
                 }}
             </RpcStatus>
         </Section>
+    }
+}
+
+/// This device › Usage meter: how the composer and status-bar rings refresh and warn.
+#[component]
+pub fn UsageMeter() -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    let num = move |k: &'static str| {
+        Signal::derive(move || prefs.all.with(|m| m.get(k).and_then(Value::as_f64)))
+    };
+    let set_num = move |k: &'static str| {
+        Callback::new(move |v: Option<f64>| {
+            if let Some(v) = v {
+                prefs.set(k, v);
+            }
+        })
+    };
+    view! {
         <Section title="Meters">
             <Row label="Refresh on a timer" hint="The usage endpoint rate-limits; Frogg backs off on its own when it does">
                 <PrefToggle key="meterTimer" />
@@ -846,42 +853,20 @@ pub fn UsageLimits() -> impl IntoView {
             <Row label="Animate changes"><PrefToggle key="meterAnimate" /></Row>
             <Row label="Show cost" hint="The session's spend next to the rings; off by default"><PrefToggle key="meterCost" /></Row>
         </Section>
-        <Note>"Device settings for the rings in the composer and status bar"</Note>
         <LimitHit />
     }
 }
 
-/// "When a limit is hit": the host's auto-resume and the composer countdown.
+/// "When a limit is hit": the composer countdown. Resuming is a host setting (Host › Sessions).
 #[component]
 fn LimitHit() -> impl IntoView {
-    let app = crate::state::get();
-    let prefs = app.prefs;
-    let cfg = config::get();
-    let host = Signal::derive(move || {
-        app.conn
-            .active_link()
-            .server_name
-            .unwrap_or_else(|| "host".to_owned())
-    });
+    let prefs = crate::state::get().prefs;
     let countdown = vec![
         SelectOption::new("reset", "Count down to the reset"),
         SelectOption::new("off", "No countdown"),
     ];
     view! {
         <Section title="When a limit is hit">
-            <Row label="Resume after the window resets" hint=host>
-                {move || match cfg.flag("/autoResumeOnUsageLimit") {
-                    // COMPAT: daemons before autoResumeOnUsageLimit omit the key.
-                    None => view! { <Pill text="needs a newer daemon" /> }.into_any(),
-                    Some(_) => view! {
-                        <Toggle
-                            value=Signal::derive(move || cfg.flag("/autoResumeOnUsageLimit").unwrap_or(false))
-                            on_change=Callback::new(move |v: bool| cfg.patch(json!({ "autoResumeOnUsageLimit": v })))
-                            label="Resume after the window resets"
-                        />
-                    }.into_any(),
-                }}
-            </Row>
             <Row label="Auto-resume countdown" hint="Shown in the composer; cancel any time">
                 <Select
                     options=countdown

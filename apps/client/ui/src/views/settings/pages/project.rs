@@ -2,20 +2,44 @@
 //! pick one of the host's git projects, read its `frogg.json`, and write the edited file back
 //! guarded by the revision it was read at. Each editor page lives in its own module.
 
-use std::cell::RefCell;
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Map, Value};
 
-use crate::components::{Button, ButtonKind, Select, SelectOption};
+use crate::components::{Button, ButtonKind};
 use crate::state::config::need;
 use crate::state::{projects, Conn};
 use crate::views::settings::kit::*;
 
 thread_local! {
-    /// The picked project, shared by every project page (ui-next module-level `picked`).
-    static PICKED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The picked project, shared by every project page and the nav's project picker.
+    static PICKED: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
+}
+
+/// The project picked for the Project settings pages (None: the first Git project).
+pub fn picked() -> ArcRwSignal<Option<String>> {
+    PICKED.with(Clone::clone)
+}
+
+/// The host's Git projects as (id, name, root).
+pub fn git_projects() -> Vec<(String, String, String)> {
+    projects::get()
+        .projects
+        .get()
+        .into_iter()
+        .filter(|p| p.is_git())
+        .map(|p| (p.project_id.clone(), p.name(), p.project_root_path.clone()))
+        .collect()
+}
+
+/// The project the Project pages show: the picked one, else the first.
+pub fn current_project() -> Option<(String, String, String)> {
+    let l = git_projects();
+    let id = picked().get();
+    l.iter()
+        .find(|p| Some(&p.0) == id.as_ref())
+        .or(l.first())
+        .cloned()
 }
 
 /// One project's `frogg.json`, as loaded from the host.
@@ -171,30 +195,10 @@ impl ProjectCfg {
 pub fn ProjectSettings(editor: fn(ProjectCfg) -> AnyView) -> impl IntoView {
     let app = crate::state::get();
     let dir = projects::get();
-    let picked = RwSignal::new(PICKED.with(|p| p.borrow().clone()));
-    let list = Memo::new(move |_| {
-        dir.projects
-            .get()
-            .into_iter()
-            .filter(|p| p.is_git())
-            .map(|p| (p.project_id.clone(), p.name(), p.project_root_path.clone()))
-            .collect::<Vec<_>>()
-    });
-    let current = Memo::new(move |_| {
-        let l = list.get();
-        let id = picked.get();
-        l.iter()
-            .find(|p| Some(&p.0) == id.as_ref())
-            .or(l.first())
-            .cloned()
-    });
-    let pick = Callback::new(move |id: String| {
-        PICKED.with(|p| *p.borrow_mut() = Some(id.clone()));
-        picked.set(Some(id));
-    });
     let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
     let host = Memo::new(move |_| app.hosts.active_id.get());
-    let root = Memo::new(move |_| current.get().map(|c| c.2));
+    // The project comes from the nav's picker; a switch remounts the editor.
+    let root = Memo::new(move |_| current_project().map(|c| c.2));
     move || {
         if !online.get() {
             return view! { <Note>"Host offline. Connect to load its projects."</Note> }.into_any();
@@ -210,32 +214,7 @@ pub fn ProjectSettings(editor: fn(ProjectCfg) -> AnyView) -> impl IntoView {
             return view! { <Note>"No Git projects on this host. Add a project to configure its frogg.json."</Note> }
                 .into_any();
         };
-        let picker = move || {
-            let l = list.get();
-            let cur = current.get()?;
-            Some(if l.len() > 1 {
-                let options = l
-                    .iter()
-                    .map(|(id, name, _)| SelectOption::new(id.clone(), name.clone()))
-                    .collect::<Vec<_>>();
-                view! {
-                    <div class="set-picker-sel">
-                        <Select options=options value=cur.0 on_change=pick />
-                    </div>
-                }
-                .into_any()
-            } else {
-                view! { <span class="t-mono">{cur.1}</span> }.into_any()
-            })
-        };
-        view! {
-            <div class="set-picker">
-                <span class="t-label">"project"</span>
-                {picker}
-            </div>
-            <ProjectBody root=root editor=editor />
-        }
-        .into_any()
+        view! { <ProjectBody root=root editor=editor /> }.into_any()
     }
 }
 

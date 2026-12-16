@@ -330,3 +330,126 @@
 .set-nav-group:first-child {
   padding-top: 4px;
 }
+
+/* ---- Scope groups: This device / Host ▾ / Project ▾, never mixed ---- */
+.set-zone + .set-zone {
+  margin-top: 6px;
+}
+.set-zone-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.set-zone-pick {
+  position: relative;
+  padding: 10px 8px 4px;
+}
+.set-zone-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--r-field);
+  color: var(--text);
+  text-align: left;
+  transition: background-color calc(var(--dur-short, 120ms) * var(--motion))
+    var(--ease-std, ease-out);
+}
+.set-zone-btn:hover,
+.set-zone-btn[aria-expanded="true"] {
+  background: var(--wash2);
+}
+.set-zone-k {
+  color: var(--muted);
+}
+.set-zone-v {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fw-strong) calc(12.5px * var(--text-scale)) var(--font-body);
+}
+.set-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.set-host-menu {
+  padding: 4px 0;
+}
+.set-host-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+}
+.set-host-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-host-st {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.set-host-st.st-online {
+  color: var(--mint);
+}
+.set-host-st.st-connecting {
+  color: var(--amber);
+}
+
+/* Host / Project pages: whose settings these are, in the host's colour. */
+.set-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-radius: var(--r-field);
+  border-left: 3px solid var(--strip);
+  background: color-mix(in srgb, var(--strip) 10%, transparent);
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.set-strip > svg {
+  color: var(--strip);
+}
+.set-strip b {
+  color: var(--text);
+  font-weight: var(--fw-strong);
+}
+
+/* Search results: the scope each hit lives in. */
+.set-scope-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--muted);
+  background: var(--wash2);
+}
+.set-scope-chip.z-host {
+  color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 12%, transparent);
+}
+.set-scope-chip.z-project {
+  color: var(--cyan2);
+  background: color-mix(in srgb, var(--cyan2) 10%, transparent);
+}
+.set-scope-chip .set-dot {
+  width: 6px;
+  height: 6px;
+}

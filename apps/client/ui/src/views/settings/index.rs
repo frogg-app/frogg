@@ -69,8 +69,9 @@ pub const ENTRIES: &[Entry] = &[
     t("chat", "Sender in solo chats", "Show the device each message came from", "senderInSolo"),
     e("chat", "Service URLs", "", "links open"),
     e("chat", "Pull requests open in", "", "pr links browser"),
-    t("chat", "Show hidden folders in pickers", "", "hiddenFolders"),
-    t("chat", "All hosts", "Projects and sessions from every connected host in one list", "allHosts"),
+    t("lists", "Show hidden folders in pickers", "", "hiddenFolders"),
+    t("lists", "Offer to remove merged workspaces", "A toast offers Remove or Keep when a workspace's PR merges", "offerRemoveAfterMerge"),
+    t("lists", "All hosts", "Projects and sessions from every connected host in one list", "allHosts"),
     // You · Files, editor & terminal
     t("files", "Branch graph column", "This branch's commits on their own lane", "scmGraph"),
     t("files", "Commit hash column", "", "scmSha"),
@@ -81,8 +82,8 @@ pub const ENTRIES: &[Entry] = &[
     t("files", "Stashes", "", "scmStashes"),
     e("files", "Scrollback", "Terminal lines kept", "terminal history buffer"),
     t("files", "Copy on select", "", "copyOnSelect"),
-    t("files", "List terminals from every host", "Off: the Terminals panel lists only the active host's terminals", "terminalsAllHosts"),
-    t("files", "Show terminals in the Sessions list", "Lists each host's terminals under its sessions", "sessionsWithTerminals"),
+    t("lists", "List terminals from every host", "Off: the Terminals panel lists only the active host's terminals", "terminalsAllHosts"),
+    t("lists", "Show terminals in the Sessions list", "Lists each host's terminals under its sessions", "sessionsWithTerminals"),
     // You · Notifications & inbox
     e("notify", "Keep notifications for", "Everything lands in the Inbox first", "inbox retention"),
     e("notify", "Badge the rail with", "", "unread count badge"),
@@ -111,7 +112,6 @@ pub const ENTRIES: &[Entry] = &[
     e("usage", "Warning at", "", "meter threshold"),
     e("usage", "Critical at", "", "meter threshold"),
     t("usage", "Animate changes", "", "meterAnimate"),
-    e("usage", "Resume after the window resets", "", "limit auto resume"),
     e("usage", "Auto-resume countdown", "Shown in the composer; cancel any time", "limit resume"),
     // Agents · Context & clean cut
     e("context", "Before resuming after a usage limit", "", "clean cut"),
@@ -125,10 +125,10 @@ pub const ENTRIES: &[Entry] = &[
     e("tools", "Terminal agent hooks", "Installs hooks so terminal agents report status", "hooks"),
     // Host · Overview & connections
     e("overview", "Name", "Shown on this device only", "host name rename"),
-    e("overview", "Relay", "Reach this host from anywhere, end-to-end encrypted", "remote e2ee"),
+    e("connections", "Relay", "Reach this host from anywhere, end-to-end encrypted", "remote e2ee"),
     e("overview", "Remove host", "", "delete forget host"),
-    e("overview", "Start with the daemon", "", "web client"),
-    e("overview", "Interface", "", "web client listen"),
+    e("connections", "Start with the daemon", "", "web client"),
+    e("connections", "Interface", "", "web client listen"),
     // Host · Devices & access
     e("devices", "Owner", "Everything, including pairing and security", "roles access"),
     e("devices", "Operator", "Drive sessions, approve, run terminals", "roles access"),
