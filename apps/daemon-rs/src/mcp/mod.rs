@@ -3,9 +3,13 @@
 //! Served here: the stateless Streamable HTTP transport (method, Accept and content checks,
 //! SSE framing, batches, 202 for notifications), caller authentication (per-agent
 //! `fam1.` tokens, the run capability token, operator devices, the password behind the
-//! failed-attempt throttle) and `ping`. Tool methods run in Node over the session channel
-//! (`/internal/front/mcp-rpc`) until the services behind each tool are native; the caller
-//! identity always comes from the credential, never the URL.
+//! failed-attempt throttle), `ping`, `initialize` and `tools/list` (from `tools.json`,
+//! generated from Node's catalog by `mcp-tools-fixture.test.ts`). `tools/call` runs in
+//! Node over the session channel (`/internal/front/mcp-rpc`) until the services behind
+//! each tool are native; the caller identity always comes from the credential, never the
+//! URL.
+
+mod catalog;
 
 use std::time::Duration;
 
@@ -269,9 +273,10 @@ async fn handle_inner(
         ));
     }
     let has_requests = messages.iter().any(is_request);
+    let host = catalog::Host::from_info(&info, caller.as_deref());
     let mut replies = Vec::new();
     for message in messages {
-        let reply = dispatch(&ctx, upstream, secret, caller.as_deref(), message).await;
+        let reply = dispatch(&ctx, &host, upstream, secret, caller.as_deref(), message).await;
         if let Some(reply) = reply {
             replies.push(reply);
         }
@@ -309,9 +314,11 @@ fn is_request(m: &Value) -> bool {
             .is_some_and(|id| id.is_string() || id.is_number())
 }
 
-/// Answers one message: `ping` here, everything else in Node's tool host.
+/// Answers one message: `ping`, `initialize` and `tools/list` here, the rest in Node's
+/// tool host.
 async fn dispatch(
     ctx: &McpCtx<'_>,
+    host: &catalog::Host,
     upstream: &str,
     secret: &str,
     caller: Option<&str>,
@@ -320,6 +327,15 @@ async fn dispatch(
     let request = is_request(&message);
     if request && message.get("method").and_then(Value::as_str) == Some("ping") {
         return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} }));
+    }
+    if let Some(result) = request.then(|| host.answer(&message)).flatten() {
+        tracing::debug!(method = %message["method"], "agent MCP method served natively");
+        return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));
+    }
+    if !request && message.get("method").is_some_and(Value::is_string) {
+        // Notifications (`notifications/initialized`, cancellations of calls this front
+        // made in one request) need no answer: each request is stateless.
+        return None;
     }
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let body = json!({ "callerAgentId": caller, "message": message });

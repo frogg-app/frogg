@@ -649,7 +649,12 @@ function serverInfoSender(session: Session): {
 }
 
 function toCompanionCapability(companion: CompanionRuntime | undefined): ServerCapabilityState {
-  return companion?.capability ?? { enabled: false, reason: COMPANION_DISABLED_MESSAGE };
+  return (
+    companion?.capability ?? {
+      enabled: false,
+      reason: COMPANION_DISABLED_MESSAGE,
+    }
+  );
 }
 
 export class VoiceAssistantWebSocketServer {
@@ -875,7 +880,9 @@ export class VoiceAssistantWebSocketServer {
       logger: this.logger,
     });
 
-    this.providerUpdateService = new ProviderUpdateService({ logger: this.logger });
+    this.providerUpdateService = new ProviderUpdateService({
+      logger: this.logger,
+    });
     this.providerUpdatePreferences = new ProviderUpdatePreferencesStore(this.froggHome);
     this.providerAutoUpdater = new ProviderAutoUpdater({
       logger: this.logger,
@@ -996,7 +1003,11 @@ export class VoiceAssistantWebSocketServer {
 
   // Main-loop stall visibility: terminal frames and agent traffic share one event
   // loop, so delay percentiles here are the ground truth for "the daemon is busy".
-  private snapshotEventLoopDelay(): { p50Ms: number; p99Ms: number; maxMs: number } | null {
+  private snapshotEventLoopDelay(): {
+    p50Ms: number;
+    p99Ms: number;
+    maxMs: number;
+  } | null {
     const monitor = this.eventLoopDelayMonitor;
     if (!monitor) {
       return null;
@@ -1081,7 +1092,11 @@ export class VoiceAssistantWebSocketServer {
       const requestMetadata = extractSocketRequestMetadata(request);
       const reason = describeAuthCloseReason(decision.reason);
       this.logger.warn(
-        { ...requestMetadata, hasToken: token !== null, reason: decision.reason },
+        {
+          ...requestMetadata,
+          hasToken: token !== null,
+          reason: decision.reason,
+        },
         "Rejected WebSocket connection without valid daemon credentials",
       );
       ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, reason);
@@ -1182,7 +1197,10 @@ export class VoiceAssistantWebSocketServer {
 
   public publishSpeechReadiness(readiness: SpeechReadinessSnapshot | null): void {
     this.updateServerCapabilities(
-      buildServerCapabilities({ readiness, companion: this.companionCapability }),
+      buildServerCapabilities({
+        readiness,
+        companion: this.companionCapability,
+      }),
     );
   }
 
@@ -1403,7 +1421,11 @@ export class VoiceAssistantWebSocketServer {
     for (const pending of this.pendingConnections.values()) {
       const device = pending.admission.device;
       if (device?.id === credentialId) {
-        pending.admission = { ...pending.admission, role, device: { ...device, role } };
+        pending.admission = {
+          ...pending.admission,
+          role,
+          device: { ...device, role },
+        };
       }
     }
     const connections = new Set([
@@ -1798,7 +1820,11 @@ export class VoiceAssistantWebSocketServer {
       connectionLogger,
       sockets: new Set([ws]),
     };
-    connection = { ...base, lifecycle: "reconnectable", externalDisconnectCleanupTimeout: null };
+    connection = {
+      ...base,
+      lifecycle: "reconnectable",
+      externalDisconnectCleanupTimeout: null,
+    };
     session.updateClientCapabilities(clientCapabilities, ws);
     return connection;
   }
@@ -1822,7 +1848,9 @@ export class VoiceAssistantWebSocketServer {
       localityTrusted: options.localityTrusted,
       isDaemonClaimed: () => this.auth?.access?.isClaimed() ?? false,
       deviceRoles: this.deviceRoleStore
-        ? { setRole: (credentialId, role) => this.setCredentialRole(credentialId, role) }
+        ? {
+            setRole: (credentialId, role) => this.setCredentialRole(credentialId, role),
+          }
         : undefined,
       onMessage: options.onMessage,
       onMessageToSource: options.onMessageToSource,
@@ -2207,13 +2235,19 @@ export class VoiceAssistantWebSocketServer {
     if (!rising || !isAtOrAbove(alert.level, notifyAt)) return;
     const notification = formatStorageAlertNotification(alert, getHostname() ?? this.serverId);
     void this.pushNotificationSender
-      .send({ ...notification, data: { serverId: this.serverId, kind: "storage_alert" } })
+      .send({
+        ...notification,
+        data: { serverId: this.serverId, kind: "storage_alert" },
+      })
       .catch((err) => {
         this.logger.warn({ err }, "Failed to send storage alert push notification");
       });
   }
 
-  private securityPostureFeature(): { securityPosture?: true; securityAcknowledge?: true } {
+  private securityPostureFeature(): {
+    securityPosture?: true;
+    securityAcknowledge?: true;
+  } {
     const runtime = this.daemonRuntimeConfig;
     return {
       ...(runtime?.getSecurityPosture ? { securityPosture: true } : {}),
@@ -2569,6 +2603,11 @@ export class VoiceAssistantWebSocketServer {
 
   public resolveVoiceCallerContext(callerAgentId: string): VoiceCallerContext | null {
     return this.voiceCallerContexts.get(callerAgentId) ?? null;
+  }
+
+  /** Agents with a voice caller context (their tool sessions differ from the default). */
+  public listVoiceCallerIds(): string[] {
+    return [...this.voiceCallerContexts.keys()];
   }
 
   private async detachSocket(
@@ -2971,7 +3010,12 @@ export class VoiceAssistantWebSocketServer {
 
       if (message.type === "session") {
         void this.dispatchSessionMessage(ws, activeConnection, message).catch((error: unknown) => {
-          this.handleRawMessageError({ ws, data, error, log: activeConnection.connectionLogger });
+          this.handleRawMessageError({
+            ws,
+            data,
+            error,
+            log: activeConnection.connectionLogger,
+          });
         });
       }
     } catch (error) {

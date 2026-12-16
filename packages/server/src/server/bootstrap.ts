@@ -1289,7 +1289,9 @@ export async function createFroggDaemon(
     }
     const origin = typeof req.query.origin === "string" ? req.query.origin : "";
     const host = typeof req.query.host === "string" ? req.query.host : undefined;
-    res.json({ allowed: origin.length > 0 && isCorsOriginAllowed(origin, host) });
+    res.json({
+      allowed: origin.length > 0 && isCorsOriginAllowed(origin, host),
+    });
   });
 
   // The claim and pairing stores for the front (device-access-routes.ts); the
@@ -1426,7 +1428,11 @@ export async function createFroggDaemon(
       op?: unknown;
       conn?: unknown;
       message?: unknown;
-      caller?: { id: string; cwd: string; workspaceId?: string | null } | null;
+      caller?: {
+        id: string;
+        cwd: string;
+        workspaceId?: string | null;
+      } | null;
       createdWorktree?: unknown;
     };
     const session = wsServer?.frontWorkspaceSession(
@@ -2500,10 +2506,19 @@ export async function createFroggDaemon(
     // authenticate callers, and the tool methods it hands back to Node.
     frontMcpInfo = (_req, res) => {
       // `injectUrl`: what native agents get as their `frogg` MCP server (null when off).
+      // `toolGroups`: the optional tool groups this host registers, so the front can
+      // answer tools/list itself; `voiceCallers`: agents whose tool sessions carry a voice
+      // context, which the front leaves to Node.
       res.json({
         enabled: mcpEnabled,
         capabilityToken: agentMcpAuthToken,
         injectUrl: agentMcpBaseUrl,
+        toolGroups: {
+          browser: browserToolsPolicy.isEnabled(),
+          todos: true,
+          connectors: true,
+        },
+        voiceCallers: wsServer?.listVoiceCallerIds() ?? [],
       });
     };
     frontMcpRpc = (req, res) => {
