@@ -168,6 +168,9 @@ pub async fn call(
     let outcome = match name {
         "list_terminals" | "create_terminal" | "kill_terminal" | "capture_terminal"
         | "send_terminal_keys" => terminal_tool(services, node, caller, name, &Args(args)).await?,
+        "get_agent_status" | "cancel_agent" | "archive_agent" | "set_agent_mode" => {
+            agent_tool(services, name, &Args(args)).await?
+        }
         _ => return None,
     };
     tracing::debug!(tool = name, "agent MCP tool served natively");
@@ -326,6 +329,82 @@ async fn terminal_tool(
                 return Some(Outcome::Err(e.to_string()));
             }
             Outcome::Ok(json!({ "success": true }))
+        }
+        _ => return None,
+    })
+}
+
+/// One Hub request as a client would send it; the session message it answers with.
+async fn hub_request(hub: &Arc<Hub>, request: Value) -> Option<Value> {
+    let conn = crate::agents::ConnRef::default();
+    let frames = match hub.dispatch(&request, &conn) {
+        crate::agents::Dispatch::Now(frames) => frames,
+        crate::agents::Dispatch::Later(future) => future.await,
+    };
+    frames
+        .into_iter()
+        .find_map(|frame| frame.get("message").cloned())
+}
+
+/// Agent tools for agents the native Hub holds (by exact id, as Node's `getAgent`). An id
+/// it does not hold may be an agent Node made through this endpoint: Node answers.
+async fn agent_tool(services: &Services, name: &str, args: &Args<'_>) -> Option<Outcome> {
+    let hub = services.agents.as_ref()?;
+    let id = args.required_string("agentId")?;
+    hub.agent_place(id)?;
+    let request_id = format!("mcp-{name}");
+    let fetch = json!({ "type": "fetch_agent_request", "requestId": request_id, "agentId": id });
+    let snapshot = hub_request(hub, fetch)
+        .await?
+        .pointer("/payload/agent")?
+        .clone();
+    let payload_error = |reply: &Value| {
+        let payload = reply.get("payload")?;
+        payload
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    Some(match name {
+        "get_agent_status" => Outcome::Ok(json!({
+            "status": snapshot.get("status").cloned().unwrap_or(Value::Null),
+            "snapshot": snapshot,
+        })),
+        "cancel_agent" => {
+            let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
+            let reply = hub_request(
+                hub,
+                json!({ "type": "cancel_agent_request", "requestId": request_id, "agentId": id }),
+            )
+            .await?;
+            match payload_error(&reply) {
+                Some(e) => Outcome::Err(e),
+                None => Outcome::Ok(json!({ "success": running })),
+            }
+        }
+        "archive_agent" => {
+            let reply = hub_request(
+                hub,
+                json!({ "type": "archive_agent_request", "requestId": request_id, "agentId": id }),
+            )
+            .await?;
+            match payload_error(&reply) {
+                Some(e) => Outcome::Err(e),
+                None => Outcome::Ok(json!({ "success": true })),
+            }
+        }
+        "set_agent_mode" => {
+            let mode = args.required_string("modeId")?;
+            let reply = hub_request(
+                hub,
+                json!({ "type": "set_agent_mode_request", "requestId": request_id,
+                        "agentId": id, "modeId": mode }),
+            )
+            .await?;
+            match payload_error(&reply) {
+                Some(e) => Outcome::Err(e),
+                None => Outcome::Ok(json!({ "success": true, "newMode": mode })),
+            }
         }
         _ => return None,
     })

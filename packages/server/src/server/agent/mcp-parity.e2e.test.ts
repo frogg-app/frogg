@@ -203,7 +203,9 @@ function createRecordingAgentClients(): Record<AgentProvider, AgentClient> {
 
 /** create_agent only launches into registered projects; register them as a client would. */
 async function registerProjects(...cwds: string[]): Promise<void> {
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemonHandle.port}/ws` });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemonHandle.port}/ws`,
+  });
   await client.connect();
   try {
     for (const cwd of cwds) await client.addProject(cwd);
@@ -263,7 +265,10 @@ async function killTerminalIfPresent(terminalId: string | null | undefined): Pro
     return;
   }
   try {
-    await agentScopedClient.callTool({ name: "kill_terminal", args: { terminalId } });
+    await agentScopedClient.callTool({
+      name: "kill_terminal",
+      args: { terminalId },
+    });
   } catch {
     // ignore cleanup errors
   }
@@ -272,7 +277,10 @@ async function killTerminalIfPresent(terminalId: string | null | undefined): Pro
 async function archiveWorkspaceIfPresent(workspaceId: string | null): Promise<void> {
   if (!workspaceId) return;
   try {
-    await topLevelClient.callTool({ name: "archive_workspace", args: { workspaceId } });
+    await topLevelClient.callTool({
+      name: "archive_workspace",
+      args: { workspaceId },
+    });
   } catch {
     // ignore cleanup errors
   }
@@ -291,7 +299,10 @@ beforeAll(async () => {
 
   const parentPayload = await callToolStructured(topLevelClient, "create_agent", {
     relationship: { kind: "detached" },
-    workspace: { kind: "create", source: { kind: "directory", path: parentAgentCwd } },
+    workspace: {
+      kind: "create",
+      source: { kind: "directory", path: parentAgentCwd },
+    },
     title: "MCP parity parent",
     provider: "claude/claude-test-model",
     initialPrompt: "say done and stop",
@@ -306,8 +317,14 @@ beforeAll(async () => {
   );
 
   execSync("git init -b main", { cwd: worktreeRepoCwd, stdio: "pipe" });
-  execSync("git config user.email 'test@example.com'", { cwd: worktreeRepoCwd, stdio: "pipe" });
-  execSync("git config user.name 'Test User'", { cwd: worktreeRepoCwd, stdio: "pipe" });
+  execSync("git config user.email 'test@example.com'", {
+    cwd: worktreeRepoCwd,
+    stdio: "pipe",
+  });
+  execSync("git config user.name 'Test User'", {
+    cwd: worktreeRepoCwd,
+    stdio: "pipe",
+  });
   await writeFile(path.join(worktreeRepoCwd, "README.md"), "# repo\n", "utf8");
   execSync("git add README.md", { cwd: worktreeRepoCwd, stdio: "pipe" });
   execSync("git -c commit.gpgsign=false commit -m 'init'", {
@@ -399,7 +416,9 @@ describe("Suite A: Core Fixes", () => {
   test("create_agent accepts provider/model syntax", async () => {
     let agentId: string | null = null;
     try {
-      agentId = await createTopLevelAgent({ provider: "claude/claude-test-model" });
+      agentId = await createTopLevelAgent({
+        provider: "claude/claude-test-model",
+      });
       const snapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
       expect(snapshot?.config.model).toBe("claude-test-model");
     } finally {
@@ -410,9 +429,13 @@ describe("Suite A: Core Fixes", () => {
   test("create_agent accepts provider features over MCP", async () => {
     let agentId: string | null = null;
     try {
-      agentId = await createTopLevelAgent({ settings: { features: { test_feature: true } } });
+      agentId = await createTopLevelAgent({
+        settings: { features: { test_feature: true } },
+      });
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.featureValues).toEqual({
+        test_feature: true,
+      });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -430,7 +453,9 @@ describe("Suite A: Core Fixes", () => {
         settings: { features: { test_feature: true } },
       });
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.featureValues).toEqual({
+        test_feature: true,
+      });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -443,14 +468,18 @@ describe("Suite A: Core Fixes", () => {
   test("update_agent updates provider features over MCP", async () => {
     let agentId: string | null = null;
     try {
-      agentId = await createTopLevelAgent({ settings: { features: { test_feature: false } } });
+      agentId = await createTopLevelAgent({
+        settings: { features: { test_feature: false } },
+      });
       const updated = await callToolStructured(topLevelClient, "update_agent", {
         agentId,
         settings: { features: { test_feature: true } },
       });
       expect(updated.success).toBe(true);
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.featureValues).toEqual({
+        test_feature: true,
+      });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -506,6 +535,45 @@ describe("Suite A: Core Fixes", () => {
       expect(agents.some((agent) => agent.id === archivedAgentId)).toBe(false);
     } finally {
       await archiveAgentIfPresent(agentId);
+    }
+  });
+
+  test("an agent a client created is visible to and driven by MCP tools", async () => {
+    const cwd = await makeCwd("client-agent");
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemonHandle.port}/ws`,
+    });
+    await client.connect();
+    try {
+      const agent = await client.createAgent({
+        provider: "claude",
+        model: "claude-test-model",
+        cwd,
+        title: "Client agent",
+      });
+      const status = await callToolStructured(topLevelClient, "get_agent_status", {
+        agentId: agent.id,
+      });
+      expect(status.status).toBe("idle");
+      expect((status.snapshot as StructuredContent).id).toBe(agent.id);
+      const mode = await callToolStructured(topLevelClient, "set_agent_mode", {
+        agentId: agent.id,
+        modeId: "plan",
+      });
+      expect(mode).toEqual({ success: true, newMode: "plan" });
+      const cancelled = await callToolStructured(topLevelClient, "cancel_agent", {
+        agentId: agent.id,
+      });
+      expect(cancelled).toEqual({ success: false });
+      expect(
+        await callToolStructured(topLevelClient, "archive_agent", {
+          agentId: agent.id,
+        }),
+      ).toEqual({ success: true });
+      const archived = await client.fetchAgent(agent.id);
+      expect(archived?.agent.archivedAt).toBeTruthy();
+    } finally {
+      await client.close();
     }
   });
 
@@ -600,7 +668,9 @@ describe("Suite B: Terminal Tools", () => {
       });
       terminalId = str(created.id);
 
-      await callToolStructured(agentScopedClient, "kill_terminal", { terminalId });
+      await callToolStructured(agentScopedClient, "kill_terminal", {
+        terminalId,
+      });
       terminalId = null;
 
       const listed = await waitFor({
@@ -675,7 +745,10 @@ describe("Suite E: Worktree Workspaces", () => {
     try {
       const created = await createWorktreeWorkspace(`parity-create-${Date.now()}`);
       workspaceId = str(created.workspaceId);
-      expect(created).toMatchObject({ isolation: "worktree", kind: "worktree" });
+      expect(created).toMatchObject({
+        isolation: "worktree",
+        kind: "worktree",
+      });
       expect(str(created.cwd)).not.toBe(worktreeRepoCwd);
       expect(await activeWorkspaceIds()).toContain(workspaceId);
     } finally {
