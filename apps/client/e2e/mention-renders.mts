@@ -415,7 +415,8 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await page.mouse.click(5, 5);
   });
   await step(page, "agent row menu", async () => {
-    await (await sessionRow(page, "Google Suite")).click({ button: "right" });
+    // The session in the project folder: its workspace ID is the project row's.
+    await (await sessionRow(page, "Docs pass")).click({ button: "right" });
     await page.getByText("Copy session ID", { exact: true }).waitFor({ timeout: STEP_TIMEOUT });
     await shot(page, "5-agent-row-menu-copy-ids");
   });
