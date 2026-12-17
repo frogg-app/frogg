@@ -22,7 +22,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxValue, ImageInput, Provider, ProviderEvent, TurnInput,
+    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
+    TurnInput,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2123,6 +2124,8 @@ struct Session {
     last_usage: Mutex<Option<Value>>,
     last_todo: Mutex<Option<Value>>,
     pending_answer: PendingAnswer,
+    /// True while a prompt's turn runs (what [`Provider::steer`] may join).
+    turn_active: AtomicBool,
     /// The MCP config and Frogg extension written for this process.
     temp_dir: Option<PathBuf>,
 }
@@ -2475,6 +2478,7 @@ async fn open_session(
         last_usage: Mutex::new(None),
         last_todo: Mutex::new(None),
         pending_answer: Arc::default(),
+        turn_active: AtomicBool::new(false),
         temp_dir,
     });
     if let Err(error) = refresh_state(&session).await {
@@ -2810,6 +2814,15 @@ async fn run(
         }
     }
     let mut events = session.events.lock().await;
+    /// Clears `turn_active` however the turn loop ends.
+    struct Active<'a>(&'a AtomicBool);
+    impl Drop for Active<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    session.turn_active.store(true, Ordering::SeqCst);
+    let active = Active(&session.turn_active);
     // Events left over from an earlier, already-ended turn.
     while events.try_recv().is_ok() {}
     let session_id = session.session_id.lock().unwrap().clone();
@@ -2955,6 +2968,7 @@ async fn run(
             }
         }
     }
+    drop(active);
     drop(events);
     *session.last_todo.lock().unwrap() = mapper.last_todo.take();
     if session.process.is_alive() && refresh_state(&session).await.is_ok() {
@@ -2975,7 +2989,7 @@ async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
         .unwrap_or("")
         .to_string();
     let mut argv = flavor.probe_argv();
-    argv.extend(["--session".into(), file]);
+    argv.extend(["--session".into(), file.clone()]);
     let Ok((process, _events)) = PiProcess::spawn(&argv, &cwd, &flavor.env) else {
         return Vec::new();
     };
@@ -2987,7 +3001,332 @@ async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
         .ok()
         .and_then(|d| d.get("messages").and_then(Value::as_array).cloned())
         .unwrap_or_default();
-    history_items(&messages, flavor.id)
+    let mut items = history_items(&messages, flavor.id);
+    if flavor.is_omp() {
+        let parent = PathBuf::from(&file);
+        let mut visited = std::collections::HashSet::from([parent.clone()]);
+        items.extend(omp_subagent_history(
+            &messages,
+            &parent,
+            flavor.id,
+            &mut visited,
+        ));
+    }
+    items
+}
+
+/// `normalizeProviderReplayTimestamp`.
+fn replay_timestamp(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(text) => {
+            let text = text.trim();
+            crate::push::time::parse_iso_ms(text).map(|_| text.to_string())
+        }
+        Value::Number(n) => {
+            let n = n.as_f64().filter(|n| n.is_finite())?;
+            let ms = if n > 1_000_000_000_000.0 {
+                n
+            } else {
+                n * 1000.0
+            };
+            Some(crate::push::time::format_iso_ms(ms as i64))
+        }
+        _ => None,
+    }
+}
+
+/// `readActiveOmpEntryChain`: the entries of an OMP session file (JSONL) on the
+/// branch ending at its last leaf, oldest first. Empty when unreadable.
+fn omp_entry_chain(file: &std::path::Path) -> Vec<Value> {
+    let Ok(content) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let entries: Vec<Value> = content
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(|e| e.get("id").is_some_and(Value::is_string))
+        .collect();
+    let by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .map(|e| (e["id"].as_str().unwrap_or(""), e))
+        .collect();
+    let parents: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| non_empty(e, "parentId"))
+        .collect();
+    let mut current = entries
+        .iter()
+        .rfind(|e| !parents.contains(e["id"].as_str().unwrap_or("")))
+        .or(entries.last());
+    let mut chain = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(entry) = current {
+        let id = entry["id"].as_str().unwrap_or("");
+        if id.is_empty() || !seen.insert(id) {
+            break;
+        }
+        chain.push(entry.clone());
+        current = non_empty(entry, "parentId").and_then(|p| by_id.get(p).copied());
+    }
+    chain.reverse();
+    chain
+}
+
+/// `mapEntryMessage`: the message a session entry shows, if any.
+fn omp_entry_message(entry: &Value) -> Option<Value> {
+    let fallback = |role: &str, value: &Value| {
+        let text = str_of(value, "content")
+            .or_else(|| str_of(value, "text"))
+            .unwrap_or("Unsupported history record");
+        json!({ "role": "custom", "content": format!("[{role}] {text}") })
+    };
+    if let Some(message) = entry.get("message") {
+        if let Some(role) = str_of(message, "role") {
+            return match role {
+                "system" => None,
+                "user" | "assistant" | "toolResult" | "custom" | "bashExecution" => {
+                    Some(message.clone())
+                }
+                _ => Some(fallback(role, message)),
+            };
+        }
+    }
+    let kind = non_empty(entry, "type")?;
+    let control = matches!(
+        kind,
+        "session"
+            | "session_init"
+            | "system"
+            | "title"
+            | "title_change"
+            | "custom"
+            | "system_prompt"
+            | "model_change"
+            | "thinking_level_change"
+            | "tool_execution"
+    ) || kind.starts_with("tool_execution_");
+    (!control).then(|| fallback(kind, entry))
+}
+
+/// `extractOmpSubagentModel`: the last `provider/model` a session used.
+fn omp_session_model(entries: &[Value]) -> Option<String> {
+    let model_id = |provider: Option<&Value>, model: Option<&Value>| {
+        let provider = provider?.as_str()?.trim();
+        let model = model?.as_str()?.trim();
+        (!provider.is_empty() && !model.is_empty()).then(|| format!("{provider}/{model}"))
+    };
+    let mut resolved = None;
+    for entry in entries {
+        let candidate = match str_of(entry, "type") {
+            Some("model_change") => model_id(entry.get("provider"), entry.get("modelId")),
+            Some("message") if entry["message"]["role"] == "assistant" => {
+                let m = &entry["message"];
+                model_id(
+                    m.get("provider"),
+                    m.get("responseModel").or_else(|| m.get("model")),
+                )
+            }
+            _ => None,
+        };
+        resolved = candidate.or(resolved);
+    }
+    resolved
+}
+
+/// `OmpSubagentTranscript`: a finished task's child session.
+struct OmpTranscript {
+    id: String,
+    title: String,
+    tool_call_id: String,
+    file: PathBuf,
+    status: &'static str,
+}
+
+/// `readSubagentTranscripts`: the child sessions the `task` results name. They
+/// live next to the parent, in `<parent without extension>/<id>.jsonl`.
+fn omp_transcripts(messages: &[Value], parent: &std::path::Path) -> Vec<OmpTranscript> {
+    let mut titles = HashMap::new();
+    for message in messages
+        .iter()
+        .filter(|m| str_of(m, "role") == Some("assistant"))
+    {
+        for block in message["content"].as_array().into_iter().flatten() {
+            if str_of(block, "type") == Some("toolCall") && str_of(block, "name") == Some("task") {
+                if let Some(id) = str_of(block, "id") {
+                    let title = block["arguments"]["agent"]
+                        .as_str()
+                        .unwrap_or("OMP subagent");
+                    titles.insert(id.to_string(), title.to_string());
+                }
+            }
+        }
+    }
+    let dir = parent.with_extension("");
+    let mut transcripts = Vec::new();
+    for message in messages {
+        if str_of(message, "role") != Some("toolResult")
+            || str_of(message, "toolName") != Some("task")
+        {
+            continue;
+        }
+        let call_id = str_of(message, "toolCallId").unwrap_or("").to_string();
+        let Some(title) = titles.get(&call_id) else {
+            continue;
+        };
+        let is_error = message.get("isError").and_then(Value::as_bool) == Some(true);
+        let details = message
+            .get("details")
+            .filter(|d| !d.is_null())
+            .or_else(|| message["content"].get("details"));
+        let results: Vec<&Value> = details
+            .and_then(|d| d.get("results"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|r| non_empty(r, "id").is_some())
+            .collect();
+        for result in &results {
+            let id = non_empty(result, "id").unwrap_or_default();
+            let failed = is_error
+                || result.get("error").is_some_and(|e| !e.is_null())
+                || result
+                    .get("exitCode")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|c| c != 0.0);
+            let status = if failed {
+                "failed"
+            } else if result.get("aborted").and_then(Value::as_bool) == Some(true) {
+                "canceled"
+            } else {
+                "completed"
+            };
+            let name = std::path::Path::new(id)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            transcripts.push(OmpTranscript {
+                id: id.to_string(),
+                title: str_of(result, "agent").unwrap_or(title).to_string(),
+                tool_call_id: call_id.clone(),
+                file: dir.join(format!("{name}.jsonl")),
+                status,
+            });
+        }
+        if !results.is_empty() {
+            continue;
+        }
+        // `readLegacyTranscript`: a session path in the result text.
+        let text = message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| str_of(b, "type") == Some("text"))
+            .filter_map(|b| str_of(b, "text"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(file) = legacy_session_path(&text) {
+            let path = PathBuf::from(&file);
+            transcripts.push(OmpTranscript {
+                id: path
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                title: title.clone(),
+                tool_call_id: call_id.clone(),
+                file: path,
+                status: if is_error { "failed" } else { "completed" },
+            });
+        }
+    }
+    transcripts
+}
+
+/// The `/abs/path.jsonl` after `session:`, `transcript:` or `session file:`.
+fn legacy_session_path(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for key in [
+        "session file:",
+        "transcript file:",
+        "session:",
+        "transcript:",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let start = from + at + key.len();
+            let rest = text[start..].trim_start();
+            let path: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+            if path.starts_with('/') && path.ends_with(".jsonl") && path.len() > 7 {
+                return Some(path);
+            }
+            from = start;
+        }
+    }
+    None
+}
+
+/// `streamOmpHistory`'s sub-agent replay: for each finished task's child
+/// session, a running upsert, its transcript as `provider_subagent` timeline
+/// rows (with its own children, flattened, as TS does) and a final upsert.
+fn omp_subagent_history(
+    messages: &[Value],
+    parent: &std::path::Path,
+    provider: &str,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for transcript in omp_transcripts(messages, parent) {
+        let entries = omp_entry_chain(&transcript.file);
+        let model = omp_session_model(&entries);
+        let title = omp_subagent_title(&transcript.title, model.as_deref());
+        let upsert = |status: &str, timestamp: Option<String>| {
+            let mut event = json!({ "type": "upsert", "id": transcript.id, "title": title,
+                "status": status, "toolCallId": transcript.tool_call_id });
+            if let Some(t) = timestamp {
+                event["timestamp"] = json!(t);
+            }
+            json!({ "type": "provider_subagent", "provider": provider, "event": event })
+        };
+        out.push(upsert(
+            "running",
+            replay_timestamp(entries.first().and_then(|e| e.get("timestamp"))),
+        ));
+        if visited.insert(transcript.file.clone()) {
+            let mut child_messages = Vec::new();
+            let mut calls = HashMap::new();
+            let mut assistant_index = 0;
+            for entry in &entries {
+                let Some(message) = omp_entry_message(entry) else {
+                    continue;
+                };
+                let timestamp = replay_timestamp(entry.get("timestamp"));
+                for item in map_messages(
+                    std::slice::from_ref(&message),
+                    provider,
+                    &mut calls,
+                    &mut assistant_index,
+                ) {
+                    let mut event =
+                        json!({ "type": "timeline", "id": transcript.id, "item": item });
+                    if let Some(t) = &timestamp {
+                        event["timestamp"] = json!(t);
+                    }
+                    out.push(json!({ "type": "provider_subagent", "provider": provider, "event": event }));
+                }
+                child_messages.push(message);
+            }
+            out.extend(omp_subagent_history(
+                &child_messages,
+                &transcript.file,
+                provider,
+                visited,
+            ));
+        }
+        out.push(upsert(
+            transcript.status,
+            replay_timestamp(entries.last().and_then(|e| e.get("timestamp"))),
+        ));
+    }
+    out
 }
 
 async fn list_commands(
@@ -3066,6 +3405,53 @@ impl Provider for PiProvider {
 
     fn load_history(&self, persistence: Value) -> BoxHistory {
         Box::pin(read_history(self.flavor.clone(), persistence))
+    }
+
+    fn supports_steer(&self) -> bool {
+        true
+    }
+
+    /// `steerActiveTurn`: a `steer` command into the running turn. Pi answers
+    /// it (an `Unknown command: steer` reply means it cannot); OMP takes it
+    /// without a reply, as its `/steer` does. Slash commands are not steered:
+    /// Pi rejects extension commands as steers.
+    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .cloned()
+            .filter(|s| s.process.is_alive());
+        let omp = self.flavor.is_omp();
+        Box::pin(async move {
+            let Some(session) = session else {
+                return Ok(false);
+            };
+            if !session.turn_active.load(Ordering::SeqCst)
+                || (images.is_empty() && parse_slash(&prompt).is_some())
+            {
+                return Ok(false);
+            }
+            let frame = prompt_frame(
+                "steer",
+                &prompt,
+                &images,
+                &session.model_info.lock().unwrap(),
+            );
+            if omp {
+                session.process.send(&frame).await?;
+            } else {
+                match session.process.request(frame, Some(RPC_TIMEOUT)).await {
+                    Err(error) if error == "Unknown command: steer" => return Ok(false),
+                    Err(error) => return Err(error),
+                    Ok(_) => {}
+                }
+            }
+            // Pi has queued it; a turn that ended meanwhile leaves its fate
+            // ambiguous, so the manager falls back rather than lose it.
+            Ok(session.turn_active.load(Ordering::SeqCst))
+        })
     }
 
     fn close(&self, agent_id: &str) -> BoxResult {

@@ -541,10 +541,203 @@ pub struct Translator {
     pub suppress_assistant: bool,
     /// Sub-agent `task` calls by call id, with the child session linked to each.
     tasks: HashMap<String, (Value, Option<String>)>,
-    /// Known child sessions, each with its own translation state.
+    /// Known child sessions, grandchildren included, each with its own
+    /// translation state.
     children: HashMap<String, Translator>,
-    /// Child sessions whose descriptor already carries a `task` call link.
-    linked_children: HashSet<String>,
+    /// Each known child's descriptor presentation, kept across turns.
+    presentation: HashMap<String, Presentation>,
+}
+
+/// `OpenCodeSubagentPresentationState` plus the last status sent, for one
+/// child session.
+#[derive(Debug, Clone, Default)]
+pub struct Presentation {
+    facts: Facts,
+    last_subtitle: Option<String>,
+    /// A descriptor title has been sent (detection, link or assistant facts).
+    title_emitted: bool,
+    /// The parent `task` call linked to this child.
+    linked_tool_call: Option<String>,
+    /// The link carried a description; detection must not overwrite it.
+    description_from_link: bool,
+    pub status: Option<String>,
+}
+
+/// `OpenCodeSubagentPresentationFacts`.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    agent_name: Option<String>,
+    model_id: Option<String>,
+    variant: Option<String>,
+    total_tokens: Option<f64>,
+}
+
+impl Facts {
+    fn is_empty(&self) -> bool {
+        self.agent_name.is_none()
+            && self.model_id.is_none()
+            && self.variant.is_none()
+            && self.total_tokens.is_none()
+    }
+
+    /// The facts of a child session record (`agent`, `model.id`, `model.variant`).
+    pub fn of_session(info: &Value) -> Self {
+        let model = info.get("model").filter(|m| ne(m, "id").is_some());
+        Self {
+            agent_name: ne(info, "agent").map(str::to_owned),
+            model_id: model.and_then(|m| ne(m, "id")).map(str::to_owned),
+            variant: model.and_then(|m| ne(m, "variant")).map(str::to_owned),
+            total_tokens: None,
+        }
+    }
+
+    /// `readOpenCodeAssistantPresentationFacts`: tokens count only once the
+    /// message completes.
+    pub fn of_assistant(info: &Value) -> Self {
+        let tokens = info.get("tokens").unwrap_or(&Value::Null);
+        let total = [
+            tokens.get("input"),
+            tokens.get("output"),
+            tokens.get("reasoning"),
+            tokens.pointer("/cache/read"),
+            tokens.pointer("/cache/write"),
+        ]
+        .into_iter()
+        .map(|v| positive(v).unwrap_or(0.0))
+        .sum::<f64>();
+        Self {
+            agent_name: ne(info, "agent").map(str::to_owned),
+            model_id: ne(info, "modelID").map(str::to_owned),
+            variant: ne(info, "variant").map(str::to_owned),
+            total_tokens: (info.pointer("/time/completed").is_some() && total > 0.0)
+                .then_some(total),
+        }
+    }
+}
+
+/// `formatVariant`.
+fn format_variant(variant: &str) -> String {
+    if variant == "xhigh" {
+        return "Extra High".into();
+    }
+    variant
+        .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut chars = p.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `formatTokens`.
+fn format_tokens(total: f64) -> String {
+    if total < 1000.0 {
+        format!("{} tokens", total.round())
+    } else {
+        format!("{}k tokens", (total / 100.0).round() / 10.0)
+    }
+}
+
+impl Presentation {
+    /// `foldOpenCodeSubagentPresentation`: merges `patch` and returns the
+    /// subtitle when it changed.
+    pub fn fold(&mut self, patch: Facts) -> Option<String> {
+        let f = &mut self.facts;
+        f.agent_name = patch.agent_name.or(f.agent_name.take());
+        f.model_id = patch.model_id.or(f.model_id.take());
+        f.variant = patch.variant.or(f.variant.take());
+        f.total_tokens = patch.total_tokens.or(f.total_tokens.take());
+        let parts: Vec<String> = [
+            f.agent_name.clone(),
+            f.model_id.clone(),
+            f.variant.as_deref().map(format_variant),
+            f.total_tokens.filter(|t| *t > 0.0).map(format_tokens),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+        let subtitle = (!parts.is_empty()).then(|| parts.join(" · "))?;
+        if self.last_subtitle.as_ref() == Some(&subtitle) {
+            return None;
+        }
+        self.last_subtitle = Some(subtitle.clone());
+        Some(subtitle)
+    }
+
+    /// `claimOpenCodeSubagentFallbackTitle`: the agent name as the title,
+    /// once, when no stronger title was sent.
+    pub fn claim_title(&mut self, agent: Option<&str>) -> Option<String> {
+        let title = agent.map(str::trim).filter(|t| !t.is_empty())?;
+        if self.title_emitted {
+            return None;
+        }
+        self.title_emitted = true;
+        Some(title.to_string())
+    }
+
+    /// The facts of a child's assistant message as a presentation upsert
+    /// (title and/or subtitle, never a status), if anything changed.
+    pub fn assistant_upsert(&mut self, child: &str, info: &Value) -> Option<Value> {
+        let facts = Facts::of_assistant(info);
+        if facts.is_empty() {
+            return None;
+        }
+        let agent = facts.agent_name.clone();
+        let subtitle = self.fold(facts);
+        let title = self.claim_title(agent.as_deref());
+        if subtitle.is_none() && title.is_none() {
+            return None;
+        }
+        let mut e = json!({ "type": "upsert", "id": child });
+        if let Some(t) = title {
+            e["title"] = json!(t);
+        }
+        if let Some(st) = subtitle {
+            e["subtitle"] = json!(st);
+        }
+        Some(subagent(e))
+    }
+}
+
+/// `appendOpenCodeChildSessionDetected`'s descriptor for a child session
+/// record, with `status` when given.
+pub fn detected_upsert(
+    info: &Value,
+    presentation: &mut Presentation,
+    status: Option<&str>,
+) -> Value {
+    let child = s(info, "id").unwrap_or("");
+    let subtitle = presentation.fold(Facts::of_session(info));
+    let title = presentation.claim_title(ne(info, "agent"));
+    let mut e = json!({ "type": "upsert", "id": child });
+    if let Some(t) = title {
+        e["title"] = json!(t);
+    }
+    if let Some(d) = ne(info, "title").filter(|_| !presentation.description_from_link) {
+        e["description"] = json!(d);
+    }
+    if let Some(st) = status {
+        presentation.status = Some(st.to_string());
+        e["status"] = json!(st);
+    }
+    if let Some(dir) = ne(info, "directory") {
+        e["cwd"] = json!(dir);
+    }
+    if let Some(st) = subtitle {
+        e["subtitle"] = json!(st);
+    }
+    subagent(e)
+}
+
+/// A status-only child upsert.
+pub fn status_upsert(child: &str, status: &str) -> Value {
+    subagent(json!({ "type": "upsert", "id": child, "status": status }))
 }
 
 fn subagent(event: Value) -> Value {
@@ -573,8 +766,31 @@ impl Translator {
             suppress_assistant: false,
             tasks: HashMap::new(),
             children: HashMap::new(),
-            linked_children: HashSet::new(),
+            presentation: HashMap::new(),
         }
+    }
+
+    /// The child sessions this translator follows, with their presentation,
+    /// to carry into the next turn's translator.
+    pub fn known_children(&self) -> HashMap<String, Presentation> {
+        self.children
+            .keys()
+            .map(|c| {
+                let p = self.presentation.get(c).cloned().unwrap_or_default();
+                (c.clone(), p)
+            })
+            .collect()
+    }
+
+    /// Follows a child session found earlier (a previous turn or recovery).
+    pub fn adopt_child(&mut self, child: &str, presentation: Presentation) {
+        if child == self.session_id {
+            return;
+        }
+        self.children
+            .entry(child.to_string())
+            .or_insert_with(|| Translator::new(child));
+        self.presentation.insert(child.to_string(), presentation);
     }
 
     fn reset(&mut self) {
@@ -621,7 +837,7 @@ impl Translator {
                 if let Some(child) = ne(&info, "id").filter(|c| self.children.contains_key(*c)) {
                     let child = child.to_string();
                     self.children.remove(&child);
-                    self.linked_children.remove(&child);
+                    self.presentation.remove(&child);
                     out.push(Action::Stream(subagent(
                         json!({ "type": "remove", "id": child }),
                     )));
@@ -635,12 +851,15 @@ impl Translator {
                         self.session_cost = Some(total);
                         self.usage.insert("totalCostUsd".into(), json!(total));
                     }
-                } else if first_ne(&info, &["parentID", "parentId"]).as_deref()
-                    == Some(self.session_id.as_str())
-                {
-                    if let Some(child) = ne(&info, "id").map(str::to_owned) {
+                } else if let Some(parent) = first_ne(&info, &["parentID", "parentId"]) {
+                    // `isOpenCodeSessionTrackedByParent`: a child of this session
+                    // or of a child it follows (grandchildren).
+                    let tracked = parent == self.session_id || self.children.contains_key(&parent);
+                    if let Some(child) = ne(&info, "id").map(str::to_owned).filter(|_| tracked) {
                         self.child_detected(&child, &info, &mut out);
-                        self.link_child(&child, &mut out);
+                        if parent == self.session_id {
+                            self.link_child(&child, &mut out);
+                        }
                     }
                 }
             }
@@ -936,31 +1155,42 @@ impl Translator {
         }
         self.children
             .insert(child.to_string(), Translator::new(child));
-        let mut e = json!({ "type": "upsert", "id": child, "status": "running" });
-        if let Some(agent) = ne(info, "agent") {
-            e["title"] = json!(agent);
-        }
-        if let Some(title) = ne(info, "title") {
-            e["description"] = json!(title);
-        }
-        if let Some(dir) = ne(info, "directory") {
-            e["cwd"] = json!(dir);
-        }
-        out.push(Action::Stream(subagent(e)));
+        let presentation = self.presentation.entry(child.to_string()).or_default();
+        out.push(Action::Stream(detected_upsert(
+            info,
+            presentation,
+            Some("running"),
+        )));
     }
 
     /// `appendOpenCodeSubAgentLinkPresentation`: the `task` call's identity onto
     /// the child descriptor, once, without a status.
     fn link_presentation(&mut self, child: &str, task: &Value, out: &mut Vec<Action>) {
-        if !self.children.contains_key(child) || !self.linked_children.insert(child.into()) {
+        let call = s(task, "callId").unwrap_or("").to_string();
+        if !self.children.contains_key(child) {
             return;
         }
+        let presentation = self.presentation.entry(child.to_string()).or_default();
+        if presentation.linked_tool_call.as_deref() == Some(call.as_str()) {
+            return;
+        }
+        presentation.linked_tool_call = Some(call);
         let mut e = json!({ "type": "upsert", "id": child, "toolCallId": task["callId"] });
-        if let Some(t) = sub_text(task["detail"].get("subAgentType")) {
+        let kind = sub_text(task["detail"].get("subAgentType"));
+        if let Some(t) = &kind {
+            presentation.title_emitted = true;
             e["title"] = json!(t);
         }
         if let Some(d) = sub_text(task["detail"].get("description")) {
+            presentation.description_from_link = true;
             e["description"] = json!(d);
+        }
+        let subtitle = presentation.fold(Facts {
+            agent_name: kind,
+            ..Facts::default()
+        });
+        if let Some(st) = subtitle {
+            e["subtitle"] = json!(st);
         }
         out.push(Action::Stream(subagent(e)));
     }
@@ -972,41 +1202,49 @@ impl Translator {
             return;
         };
         let translated = state.translate(ev);
+        let presentation = self.presentation.entry(child.to_string()).or_default();
         let mut running = false;
-        let mut mark_running = |out: &mut Vec<Action>| {
+        let mut mark_running = |out: &mut Vec<Action>, p: &mut Presentation| {
             if !running {
                 running = true;
-                out.push(Action::Stream(subagent(
-                    json!({ "type": "upsert", "id": child, "status": "running" }),
-                )));
+                p.status = Some("running".into());
+                out.push(Action::Stream(status_upsert(child, "running")));
             }
         };
         if s(ev, "type") == Some("session.status")
             && ev.pointer("/properties/status/type") == Some(&json!("busy"))
         {
-            mark_running(out);
+            mark_running(out, presentation);
+        }
+        // `appendChildAssistantPresentationUpsert`.
+        if s(ev, "type") == Some("message.updated") {
+            let info = ev.pointer("/properties/info").unwrap_or(&Value::Null);
+            if s(info, "sessionID") == Some(child) && s(info, "role") == Some("assistant") {
+                if let Some(e) = presentation.assistant_upsert(child, info) {
+                    out.push(Action::Stream(e));
+                }
+            }
         }
         for action in translated {
             match action {
                 Action::Stream(e) => match s(&e, "type").unwrap_or("") {
                     "timeline" => {
-                        mark_running(out);
+                        mark_running(out, presentation);
                         let mut row = json!({ "type": "timeline", "id": child, "item": e["item"] });
                         if let Some(ts) = e.get("timestamp").filter(|t| t.is_string()) {
                             row["timestamp"] = ts.clone();
                         }
                         out.push(Action::Stream(subagent(row)));
                     }
-                    "turn_started" => mark_running(out),
+                    "turn_started" => mark_running(out, presentation),
                     kind @ ("turn_completed" | "turn_failed" | "turn_canceled") => {
                         let status = match kind {
                             "turn_completed" => "completed",
                             "turn_failed" => "failed",
                             _ => "canceled",
                         };
-                        out.push(Action::Stream(subagent(
-                            json!({ "type": "upsert", "id": child, "status": status }),
-                        )));
+                        presentation.status = Some(status.into());
+                        out.push(Action::Stream(status_upsert(child, status)));
                     }
                     _ => {}
                 },

@@ -728,13 +728,20 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        // Synchronous histories carry no subagents.
         Self::fill_history(agent, provider.history(&session));
     }
 
-    fn fill_history(agent: &mut Agent, items: Vec<Value>) {
+    /// Fills an empty timeline from provider history. Returns the history's
+    /// `provider_subagent` stream events (sub-agent descriptors and
+    /// transcripts, as `streamHistory` yields them), which are not timeline rows.
+    fn fill_history(agent: &mut Agent, items: Vec<Value>) -> Vec<Value> {
         agent.hydrated = true;
+        let (subagents, items): (Vec<Value>, Vec<Value>) = items
+            .into_iter()
+            .partition(|i| i.get("type").and_then(Value::as_str) == Some("provider_subagent"));
         if !agent.timeline.rows.is_empty() {
-            return;
+            return Vec::new();
         }
         for item in items {
             let seq = agent.timeline.next_seq;
@@ -746,6 +753,29 @@ impl Hub {
                 provider_message_id: None,
             });
             agent.timeline.next_seq += 1;
+        }
+        subagents
+    }
+
+    /// [`Hub::fill_history`] for a stored agent, restoring the history's
+    /// sub-agents into the subagent store (`ProviderSubagentStore`) without
+    /// broadcasting them: clients list them on demand.
+    fn fill_loaded(state: &mut State, id: &str, items: Vec<Value>) {
+        let Some(agent) = state.agents.get_mut(id) else {
+            return;
+        };
+        if agent.hydrated {
+            return;
+        }
+        let fallback = json!(agent.str("provider"));
+        for event in Self::fill_history(agent, items) {
+            let provider = event.get("provider").cloned().unwrap_or(fallback.clone());
+            Self::apply_subagent(
+                state,
+                id,
+                &provider,
+                event.get("event").unwrap_or(&Value::Null),
+            );
         }
     }
 
@@ -841,11 +871,7 @@ impl Hub {
                 let (message, conn) = (message.clone(), conn.clone());
                 return Dispatch::Later(Box::pin(async move {
                     let items = provider.load_history(persistence).await;
-                    if let Some(agent) = hub.state.lock().unwrap().agents.get_mut(&id) {
-                        if !agent.hydrated {
-                            Self::fill_history(agent, items);
-                        }
-                    }
+                    Self::fill_loaded(&mut hub.state.lock().unwrap(), &id, items);
                     hub.handle_now(&message, &conn)
                 }));
             }
@@ -2390,11 +2416,7 @@ impl Hub {
         let pending = self.pending_async_history(&json!({ "agentId": id }));
         if let Some((id, provider, persistence)) = pending {
             let items = provider.load_history(persistence).await;
-            if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
-                if !agent.hydrated {
-                    Self::fill_history(agent, items);
-                }
-            }
+            Self::fill_loaded(&mut self.state.lock().unwrap(), &id, items);
         }
         if let Some(agent) = self.state.lock().unwrap().agents.get_mut(id) {
             self.hydrate(agent);

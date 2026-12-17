@@ -20,10 +20,17 @@
 //!
 //! Binary: `FROGG_OPENCODE_BIN` when set, else `opencode` on PATH.
 //!
-//! Child sessions stream as `provider_subagent` events (see [`mapper`]); their
-//! presentation subtitle (model, variant, tokens) and the recovery of children
-//! from earlier turns are not ported. Not ported yet either: the Frogg bridge plugin, steering,
-//! rewind, importable sessions, and server generations rotated per runtime env.
+//! Child sessions, grandchildren included, stream as `provider_subagent` events
+//! (see [`mapper`]) with their presentation subtitle (agent, model, variant,
+//! tokens). The children a session has are kept across turns; the first time a
+//! session is seen (a history load after a restart or resume, or its first
+//! turn) they are discovered from `GET /session/{id}/children`, with a status
+//! snapshot from `GET /session/status` and their transcripts replayed
+//! (`hydrateChildSessions`). Each later turn re-snapshots the status of known
+//! children and picks up new ones. A prompt sent while a turn runs steers it
+//! through another `prompt_async` (`steerActiveTurn`). Not ported yet: the
+//! Frogg bridge plugin, rewind, importable sessions, and server generations
+//! rotated per runtime env.
 
 pub mod mapper;
 
@@ -45,14 +52,17 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
+    TurnInput,
 };
-use mapper::{Action, Translator};
+use mapper::{Action, Presentation, Translator};
 
 pub const PROVIDER: &str = "opencode";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_READY_TIMEOUT: Duration = Duration::from_secs(45);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// `OPENCODE_CHILD_SESSION_HYDRATION_LIMIT`.
+const CHILD_LIMIT: usize = 100;
 /// `interrupt` caps its wait for `session.abort` at 2s.
 const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for OpenCode's own terminal event.
@@ -369,6 +379,20 @@ pub struct OpenCodeProvider {
     modes: Arc<Mutex<Option<Value>>>,
     /// Turns under way; the server is not stopped while any runs.
     active: Arc<AtomicUsize>,
+    /// Child sessions followed per OpenCode session, kept across turns.
+    children: Children,
+    /// Running turns by agent id, for steering.
+    running: Arc<Mutex<HashMap<String, Running>>>,
+}
+
+type Children = Arc<Mutex<HashMap<String, HashMap<String, Presentation>>>>;
+
+/// What a steer needs of a running turn.
+#[derive(Clone)]
+struct Running {
+    http: Http,
+    session: String,
+    input: TurnInput,
 }
 
 impl OpenCodeProvider {
@@ -398,8 +422,167 @@ impl OpenCodeProvider {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modes: Arc::default(),
             active: Arc::default(),
+            children: Arc::default(),
+            running: Arc::default(),
         }
     }
+}
+
+/// `isOpenCodeDefinitiveSteerRejection`'s message test: the session is gone
+/// or not running.
+fn steer_rejected(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    let Some(at) = lower.find("session") else {
+        return false;
+    };
+    let rest = lower[at + "session".len()..].trim_start();
+    let rest = rest
+        .strip_prefix("is ")
+        .map(str::trim_start)
+        .unwrap_or(rest);
+    ["not found", "inactive", "not active", "not running"]
+        .iter()
+        .any(|p| rest.starts_with(p))
+}
+
+/// `recoverChildStatus`: busy or retrying is running; an errored last
+/// assistant message failed; otherwise completed when the snapshot was read or
+/// the last assistant message finished.
+fn recovered_status(
+    snapshot: Option<&Value>,
+    child: &str,
+    messages: &Value,
+) -> Option<&'static str> {
+    let kind = snapshot
+        .and_then(|s| s.get(child))
+        .and_then(|s| s.get("type"));
+    if snapshot.is_none() || matches!(kind.and_then(Value::as_str), Some("busy" | "retry")) {
+        return Some("running");
+    }
+    let last = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|m| m.pointer("/info/role").and_then(Value::as_str) == Some("assistant"));
+    if last
+        .and_then(|m| m.pointer("/info/error"))
+        .is_some_and(|e| !e.is_null())
+    {
+        return Some("failed");
+    }
+    Some("completed")
+}
+
+/// `GET /session/status` for a directory: session id to `{type}`; None when
+/// it cannot be read.
+async fn status_snapshot(http: &Http, directory: &str) -> Option<Value> {
+    http.ok("GET", "/session/status", Some(directory), None)
+        .await
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// `hydrateChildSessions`: the child sessions of `session` (breadth first,
+/// grandchildren included) that `known` does not hold yet, as descriptor
+/// upserts with a status snapshot, replayed transcripts and presentation from
+/// their last assistant message. Children already known get a status upsert
+/// when the snapshot changes what was last sent. Updates `known`.
+async fn discover_children(
+    http: &Http,
+    session: &str,
+    directory: &str,
+    known: &mut HashMap<String, Presentation>,
+) -> Vec<Value> {
+    let mut queue =
+        std::collections::VecDeque::from([(session.to_string(), directory.to_string())]);
+    let mut visited = HashSet::new();
+    let mut found = Vec::new();
+    while let Some((parent, dir)) = queue.pop_front() {
+        if visited.len() >= CHILD_LIMIT || !visited.insert(parent.clone()) {
+            continue;
+        }
+        let path = format!("/session/{}/children", encode(&parent));
+        let Ok(list) = http.ok("GET", &path, Some(&dir), None).await else {
+            continue;
+        };
+        for info in list.as_array().into_iter().flatten() {
+            let Some(id) = info
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|i| !i.is_empty())
+            else {
+                continue;
+            };
+            let child_dir = info
+                .get("directory")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+                .unwrap_or(&dir)
+                .to_string();
+            found.push((info.clone(), child_dir.clone()));
+            if visited.len() + queue.len() < CHILD_LIMIT {
+                queue.push_back((id.to_string(), child_dir));
+            }
+        }
+    }
+    let mut snapshots: HashMap<String, Option<Value>> = HashMap::new();
+    let mut out = Vec::new();
+    for (info, dir) in found {
+        let id = info["id"].as_str().unwrap_or("").to_string();
+        if !snapshots.contains_key(&dir) {
+            let snapshot = status_snapshot(http, &dir).await;
+            snapshots.insert(dir.clone(), snapshot);
+        }
+        let snapshot = snapshots[&dir].as_ref();
+        let messages = http
+            .ok(
+                "GET",
+                &format!("/session/{}/message", encode(&id)),
+                Some(&dir),
+                None,
+            )
+            .await
+            .unwrap_or(Value::Null);
+        let status = recovered_status(snapshot, &id, &messages);
+        if let Some(presentation) = known.get_mut(&id) {
+            // Known from an earlier turn: only its status may have moved on.
+            if let Some(status) = status.filter(|s| presentation.status.as_deref() != Some(s)) {
+                presentation.status = Some(status.into());
+                out.push(mapper::status_upsert(&id, status));
+            }
+            continue;
+        }
+        let mut presentation = Presentation::default();
+        out.push(mapper::detected_upsert(&info, &mut presentation, status));
+        // Finished messages only, as `hydrateChildSessionTimeline` replays.
+        let finished: Vec<Value> = messages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                m.pointer("/info/role").and_then(Value::as_str) != Some("assistant")
+                    || m.pointer("/info/time/completed").is_some()
+            })
+            .cloned()
+            .collect();
+        for item in mapper::history_items(&Value::Array(finished)) {
+            out.push(json!({ "type": "provider_subagent", "provider": PROVIDER,
+                "event": { "type": "timeline", "id": id, "item": item } }));
+        }
+        // `emitHydratedChildPresentation`.
+        let last = messages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|m| m.pointer("/info/role").and_then(Value::as_str) == Some("assistant"));
+        if let Some(e) = last.and_then(|m| presentation.assistant_upsert(&id, &m["info"])) {
+            out.push(e);
+        }
+        known.insert(id, presentation);
+    }
+    out
 }
 
 /// The server, starting it when needed, with the mode list fetched once.
@@ -937,6 +1120,8 @@ struct TurnCtx {
     slot: ServerSlot,
     sessions: Arc<Mutex<HashMap<String, String>>>,
     modes: Arc<Mutex<Option<Value>>>,
+    children: Children,
+    running: Arc<Mutex<HashMap<String, Running>>>,
 }
 
 /// How a turn's prompt is sent.
@@ -958,7 +1143,10 @@ async fn run(
         slot,
         sessions,
         modes,
+        children,
+        running,
     } = ctx;
+    let agent_id = input.agent_id.clone();
     // Stamps this provider's id on what leaves the turn. The forwarder
     // outlives the turn for permission tasks still answering; the turn waits
     // only until its terminal event is through.
@@ -991,15 +1179,38 @@ async fn run(
             }
         }
     });
-    run_inner(&launch, &slot, &sessions, &modes, input, tx, &mut cancel).await;
+    let shared = Shared {
+        children: &children,
+        running: &running,
+    };
+    run_inner(
+        &launch,
+        &slot,
+        &sessions,
+        &modes,
+        shared,
+        input,
+        tx,
+        &mut cancel,
+    )
+    .await;
+    running.lock().unwrap().remove(&agent_id);
     let _ = done_rx.await;
 }
 
+/// Provider state a turn reads and updates.
+struct Shared<'a> {
+    children: &'a Children,
+    running: &'a Mutex<HashMap<String, Running>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_inner(
     launch: &OpenCodeLaunch,
     slot: &ServerSlot,
     sessions: &Mutex<HashMap<String, String>>,
     modes: &Mutex<Option<Value>>,
+    shared: Shared<'_>,
     input: TurnInput,
     out: mpsc::Sender<ProviderEvent>,
     cancel: &mut watch::Receiver<bool>,
@@ -1075,6 +1286,28 @@ async fn run_inner(
         }
     }
     let mut translator = Translator::new(&session);
+    // Children of earlier turns: discovered once per session, then followed
+    // across turns, with a fresh status snapshot each turn.
+    let mut known = shared
+        .children
+        .lock()
+        .unwrap()
+        .get(&session)
+        .cloned()
+        .unwrap_or_default();
+    for event in discover_children(&http, &session, &directory, &mut known).await {
+        if out.send(ProviderEvent::Stream(event)).await.is_err() {
+            return;
+        }
+    }
+    for (child, presentation) in &known {
+        translator.adopt_child(child, presentation.clone());
+    }
+    shared
+        .children
+        .lock()
+        .unwrap()
+        .insert(session.clone(), known);
     // Command endpoints answer when the work ends, so they run beside the
     // event loop; a failure they report ends the turn.
     let (dispatch_tx, mut dispatch_rx) = mpsc::channel::<String>(1);
@@ -1092,6 +1325,14 @@ async fn run_inner(
             {
                 return fail(e).await;
             }
+            shared.running.lock().unwrap().insert(
+                input.agent_id.clone(),
+                Running {
+                    http: http.clone(),
+                    session: session.clone(),
+                    input: input.clone(),
+                },
+            );
         }
         Dispatch::Summarize => {
             translator.suppress_assistant = true;
@@ -1170,7 +1411,18 @@ async fn run_inner(
         let Some(ev) = mapper::unwrap_global(&record) else {
             continue;
         };
-        for action in translator.translate(&ev) {
+        let actions = translator.translate(&ev);
+        if actions
+            .iter()
+            .any(|a| matches!(a, Action::Stream(e) if e["type"] == "provider_subagent"))
+        {
+            shared
+                .children
+                .lock()
+                .unwrap()
+                .insert(session.clone(), translator.known_children());
+        }
+        for action in actions {
             match action {
                 Action::Stream(mut e) => {
                     let terminal = super::provider::is_terminal(&e);
@@ -1316,8 +1568,61 @@ impl Provider for OpenCodeProvider {
         true
     }
 
+    fn supports_steer(&self) -> bool {
+        true
+    }
+
+    /// `steerActiveTurn`: another `prompt_async` on the running turn's session,
+    /// which OpenCode folds into the turn. A slash command naming a listed
+    /// command is not steered; a 404 or an inactive session means the turn
+    /// cannot take it.
+    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+        let turn = self.running.lock().unwrap().get(agent_id).cloned();
+        let running = self.running.clone();
+        let agent_id = agent_id.to_string();
+        Box::pin(async move {
+            let Some(Running {
+                http,
+                session,
+                mut input,
+            }) = turn
+            else {
+                return Ok(false);
+            };
+            if images.is_empty() {
+                if let Some((name, _)) = parse_slash_command(&prompt) {
+                    let listed = list_server_commands(&http, &input.cwd).await;
+                    if listed
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|c| c["name"] == name.as_str()))
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            if !running.lock().unwrap().contains_key(&agent_id) {
+                return Ok(false);
+            }
+            input.prompt = prompt;
+            input.images = images;
+            let path = format!("/session/{}/prompt_async", encode(&session));
+            let (status, value) = http
+                .call("POST", &path, Some(&input.cwd), Some(prompt_body(&input)))
+                .await?;
+            if (200..300).contains(&status) {
+                return Ok(true);
+            }
+            let message = mapper::error_message(&value);
+            if status == 404 || steer_rejected(&message) {
+                return Ok(false);
+            }
+            Err(format!("OpenCode steer request failed: {message}"))
+        })
+    }
+
     fn load_history(&self, persistence: Value) -> BoxHistory {
         let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let children = self.children.clone();
         Box::pin(async move {
             let Some(session) = persistence
                 .get("sessionId")
@@ -1334,7 +1639,7 @@ impl Provider for OpenCodeProvider {
             let Ok(server) = server_with_modes(&slot, &launch, &modes).await else {
                 return Vec::new();
             };
-            server
+            let mut items = server
                 .http
                 .ok(
                     "GET",
@@ -1344,7 +1649,15 @@ impl Provider for OpenCodeProvider {
                 )
                 .await
                 .map(|m| mapper::history_items(&m))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            // The session's sub-agents, as `provider_subagent` events the
+            // manager restores beside the timeline. A fresh map: the manager's
+            // subagent store is empty whenever it loads history.
+            let mut known = HashMap::new();
+            let dir = directory.unwrap_or_default();
+            items.extend(discover_children(&server.http, &session, &dir, &mut known).await);
+            children.lock().unwrap().insert(session, known);
+            items
         })
     }
 
@@ -1360,6 +1673,8 @@ impl Provider for OpenCodeProvider {
             slot: self.server.clone(),
             sessions: self.sessions.clone(),
             modes: self.modes.clone(),
+            children: self.children.clone(),
+            running: self.running.clone(),
         };
         let active = self.active.clone();
         active.fetch_add(1, Ordering::SeqCst);

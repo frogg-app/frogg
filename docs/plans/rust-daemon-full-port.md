@@ -357,9 +357,14 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   turns (`turn/steer`), runs `/goal` (0.128.0+), fast mode and conversation rewind (thread
   fork/rollback), and leaves its plan approval card open on the idle agent as a deferred
   permission whose approval patches `featureValues` and starts the implementation turn;
-  `set_agent_feature_request` and snapshot `features` are native. Known differences: steering
-  is Codex-only; OMP subagent history replay and OpenCode child recovery across turns are not
-  ported. None of the real
+  `set_agent_feature_request` and snapshot `features` are native. Codex, Claude, OpenCode
+  (another `prompt_async`) and Pi/OMP (the `steer` command) steer running turns. A provider's
+  `load_history` may also yield `provider_subagent` events, which the manager restores into its
+  subagent store without broadcasting: OMP replays finished `task` children (and theirs) from
+  the session files next to the parent, and OpenCode rediscovers child and grandchild sessions
+  with a status snapshot and replayed transcripts. OpenCode keeps a session's children across
+  turns, re-snapshots their status at each turn start, and sends their presentation subtitle
+  (agent, model, variant, tokens). None of the real
   providers has run against real credentials; that check is left for a live run.
 
 ### Phase 5: MCP, relay, push, voice (L)

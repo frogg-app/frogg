@@ -13,6 +13,13 @@ prompt_async, abort, messages, permission and question replies, and the
   files      replies with the prompt's part types ("files text,file:image/png")
   mcp        replies with the MCP server names registered so far
   task       a running `task` tool, a child session of this one, then done
+             ("task-deep": the child starts a grandchild session too)
+  poke       the last child session (of any turn) answers again, then idles
+  steer      stays busy until a second prompt_async arrives, then replies
+             "steered <its text>"
+
+GET session/{id}/children lists child sessions; GET /session/status reports
+the busy ones (none: children finish within their turn).
 
 Also: GET /agent, /command and /provider; POST /mcp; POST
 session/{id}/command (replies "command <name> <args>") and
@@ -38,6 +45,9 @@ PENDING = {}  # request id -> (session, kind)
 ABORTS = {}  # session -> threading.Event
 COUNTER = [0]
 MCP = {}
+INFOS = {}  # session id -> session record (children only)
+LAST_CHILD = [None]
+STEERS = {}  # session -> [threading.Event, text]
 
 AGENTS = [
     {"name": "build", "mode": "primary"},
@@ -84,9 +94,10 @@ def publish(kind, props):
         q.put(record)
 
 
-def assistant(session, text, extra_parts=()):
+def assistant(session, text, extra_parts=(), facts=None):
     mid = next_id("msg")
-    info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
+    info = dict({"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}},
+                **(facts or {}))
     publish("message.updated", {"info": info})
     parts = []
     pid = next_id("prt")
@@ -144,6 +155,9 @@ def run_prompt(session, text):
     elif text.startswith("task"):
         child = next_id("ses")
         SESSIONS[child] = []
+        LAST_CHILD[0] = child
+        INFOS[child] = {"id": child, "parentID": session, "title": "Look around", "agent": "explore",
+                        "directory": "/tmp/child", "model": {"id": "claude-test", "variant": "xhigh"}}
         task_input = {"subagent_type": "general", "description": "Look around"}
         mid = next_id("msg")
         info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
@@ -152,20 +166,40 @@ def run_prompt(session, text):
                    "sessionID": session, "messageID": mid,
                    "state": {"status": "running", "input": task_input}}
         publish("message.part.updated", {"part": running})
-        publish("session.created", {"info": {"id": child, "parentID": session,
-                                             "title": "Look around", "agent": "explore",
-                                             "directory": "/tmp/child"}})
+        publish("session.created", {"info": INFOS[child]})
         publish("session.status", {"sessionID": child, "status": {"type": "busy"}})
         child_tool = {"id": "prt_ctool", "callID": "call_c1", "type": "tool", "tool": "bash",
                       "state": {"status": "completed", "input": {"command": "ls"},
                                 "output": "b.txt"}}
-        assistant(child, "child found b", [child_tool])
+        assistant(child, "child found b", [child_tool],
+                  {"agent": "explore", "modelID": "claude-test", "variant": "high",
+                   "tokens": {"input": 1000, "output": 500, "cache": {"read": 34}}})
+        if text.startswith("task-deep"):
+            grand = next_id("ses")
+            SESSIONS[grand] = []
+            INFOS[grand] = {"id": grand, "parentID": child, "title": "Dig", "agent": "general"}
+            publish("session.created", {"info": INFOS[grand]})
+            assistant(grand, "grandchild dug")
+            idle(grand)
         idle(child)
         done = dict(running, state={"status": "completed", "input": task_input,
                                     "output": "found it", "metadata": {"sessionId": child}})
         publish("message.part.updated", {"part": done})
         if text.startswith("task-delete"):
             publish("session.deleted", {"info": {"id": child, "parentID": session}})
+        idle(session)
+    elif text.startswith("poke"):
+        child = LAST_CHILD[0]
+        publish("session.status", {"sessionID": child, "status": {"type": "busy"}})
+        assistant(child, "child again")
+        idle(child)
+        assistant(session, "poked")
+        idle(session)
+    elif text.startswith("steer"):
+        ev = threading.Event()
+        STEERS[session] = [ev, None]
+        ev.wait(30)
+        assistant(session, "steered " + str(STEERS.pop(session)[1]))
         idle(session)
     elif text.startswith("hang"):
         ev = threading.Event()
@@ -234,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/mcp":
             MCP[body["name"]] = body["config"]
             return self.reply(200, {body["name"]: {"status": "connected"}})
+        if method == "GET" and path == "/session/status":
+            return self.reply(200, {})
         if method == "POST" and path == "/session":
             sid = next_id("ses")
             SESSIONS[sid] = []
@@ -254,6 +290,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and parts[2:] == ["summarize"]:
                 threading.Thread(target=summarize, args=(sid,), daemon=True).start()
                 return self.reply(200, True)
+            if method == "GET" and parts[2:] == ["children"]:
+                return self.reply(200, [i for i in INFOS.values() if i["parentID"] == sid])
             if method == "GET" and parts[2:] == ["message"]:
                 return self.reply(200, SESSIONS[sid])
             if method == "POST" and parts[2:] == ["prompt_async"]:
@@ -262,6 +300,11 @@ class Handler(BaseHTTPRequestHandler):
                     text = "files " + ",".join(
                         p["type"] + (":" + p["mime"] if p.get("mime") else "")
                         for p in body.get("parts", []))
+                waiting = STEERS.get(sid)
+                if waiting and waiting[1] is None:
+                    waiting[1] = text
+                    waiting[0].set()
+                    return self.reply(204)
                 threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
                 return self.reply(204)
             if method == "POST" and parts[2:] == ["abort"]:

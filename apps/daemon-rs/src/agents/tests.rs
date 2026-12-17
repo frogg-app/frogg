@@ -1035,3 +1035,105 @@ async fn focused_agent_names_a_workspace_when_nothing_else_is_configured() {
     assert_eq!(focused.0.as_deref(), Some("Fix login"));
     assert_eq!(focused.1.as_deref(), Some("fix-login"));
 }
+
+/// A provider whose stored history carries sub-agents (OMP's replay).
+struct SubagentHistory;
+
+impl Provider for SubagentHistory {
+    fn id(&self) -> &str {
+        "subhist"
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, _persistence: Value) -> provider::BoxHistory {
+        Box::pin(async {
+            vec![
+                json!({ "type": "user_message", "text": "go" }),
+                json!({ "type": "provider_subagent", "provider": "subhist",
+                    "event": { "type": "upsert", "id": "s1", "title": "Child",
+                               "status": "running", "toolCallId": "tc" } }),
+                json!({ "type": "provider_subagent", "provider": "subhist",
+                    "event": { "type": "timeline", "id": "s1",
+                               "item": { "type": "assistant_message", "text": "child" } } }),
+                json!({ "type": "provider_subagent", "provider": "subhist",
+                    "event": { "type": "upsert", "id": "s1", "status": "completed" } }),
+                json!({ "type": "assistant_message", "text": "done" }),
+            ]
+        })
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        _out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn stored_history_restores_provider_subagents() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(SubagentHistory)]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "subhist", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    {
+        // As a stored agent after a restart: not hydrated, with a handle.
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.hydrated = false;
+        agent.timeline.rows.clear();
+        agent.record.insert(
+            "persistence".into(),
+            json!({ "provider": "subhist", "sessionId": "x" }),
+        );
+    }
+    let mut events = hub.subscribe();
+    let tl = call(
+        &hub,
+        &conn(),
+        json!({ "type": "fetch_agent_timeline_request", "requestId": "t", "agentId": id }),
+    )
+    .await;
+    let texts: Vec<_> = tl["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["item"]["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(texts, ["go", "done"], "{tl}");
+    let listed = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.provider_subagents.list.request", "requestId": "l", "parentAgentId": id }),
+    )
+    .await;
+    let subs = listed["payload"]["subagents"].as_array().unwrap();
+    assert_eq!(subs.len(), 1, "{listed}");
+    assert_eq!(subs[0]["title"], "Child");
+    assert_eq!(subs[0]["status"], "completed");
+    assert_eq!(subs[0]["provider"], "subhist");
+    let rows = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.provider_subagents.timeline.get.request", "requestId": "r",
+                "parentAgentId": id, "subagentId": "s1" }),
+    )
+    .await;
+    assert_eq!(
+        rows["payload"]["rows"][0]["item"]["text"], "child",
+        "{rows}"
+    );
+    // Restored quietly: no subagent broadcast.
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.kind, EventKind::Subagents);
+    }
+    std::fs::remove_dir_all(home).ok();
+}

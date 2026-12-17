@@ -606,3 +606,174 @@ async fn close_releases_sessions_and_stops_the_server() {
     assert!(!server.alive().await);
     provider.close("x1").await.unwrap();
 }
+
+/// A subagent's assistant text, deltas joined.
+fn child_text(subs: &[&Value], id: &str) -> String {
+    subs.iter()
+        .filter(|s| s["id"] == id && s["item"]["type"] == "assistant_message")
+        .map(|s| s["item"]["text"].as_str().unwrap_or(""))
+        .collect()
+}
+
+fn session_of(events: &[Value]) -> String {
+    events
+        .iter()
+        .find(|e| e["type"] == "thread_started")
+        .unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn child_descriptors_carry_a_subtitle_and_fallback_title() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("p1", "", "task"), None, None).await;
+    let subs = subagent_events(&events);
+    // Detection: the session record's agent, model and variant.
+    assert_eq!(subs[0]["subtitle"], "explore · claude-test · Extra High");
+    // The task link names the subagent type.
+    assert_eq!(subs[1]["subtitle"], "general · claude-test · Extra High");
+    // The child's finished assistant message adds its tokens.
+    let subtitles: Vec<&str> = subs.iter().filter_map(|s| s["subtitle"].as_str()).collect();
+    assert_eq!(
+        subtitles.last(),
+        Some(&"explore · claude-test · High · 1.5k tokens"),
+        "{subs:#?}"
+    );
+    // The title was claimed by detection, so assistant facts never retitle.
+    assert!(subs.iter().skip(2).all(|s| s.get("title").is_none()));
+
+    // Without a session-record agent, the assistant's agent becomes the title.
+    let mut p = mapper::Presentation::default();
+    let info = json!({ "sessionID": "c", "role": "assistant", "agent": "scout" });
+    let e = p.assistant_upsert("c", &info).unwrap();
+    assert_eq!(e["event"]["title"], "scout");
+    assert_eq!(e["event"]["subtitle"], "scout");
+    assert!(p.assistant_upsert("c", &info).is_none(), "no repeat upsert");
+}
+
+#[tokio::test]
+async fn grandchild_sessions_are_followed() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("g1", "", "task-deep"), None, None).await;
+    let subs = subagent_events(&events);
+    let child = subs[0]["id"].as_str().unwrap().to_string();
+    let grand = subs
+        .iter()
+        .find(|s| s["type"] == "upsert" && s["id"] != child.as_str())
+        .expect("grandchild descriptor");
+    assert_eq!(grand["title"], "general");
+    assert_eq!(grand["description"], "Dig");
+    assert_eq!(grand["status"], "running");
+    let gid = grand["id"].as_str().unwrap();
+    let refs: Vec<&Value> = subs.iter().collect();
+    assert_eq!(child_text(&refs, gid), "grandchild dug");
+    assert!(subs
+        .iter()
+        .any(|s| s["id"] == gid && s["status"] == "completed"));
+    // Grandchild rows stay out of the child's and parent's timelines.
+    assert_eq!(child_text(&refs, &child), "child found b");
+    assert!(!texts(&events).contains("dug"));
+}
+
+#[tokio::test]
+async fn children_of_earlier_turns_keep_streaming() {
+    let provider = OpenCodeProvider::new(launch());
+    let first = turn(&provider, input("k1", "", "task"), None, None).await;
+    let session = session_of(&first);
+    let child = subagent_events(&first)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second = turn(&provider, input("k1", &session, "poke"), None, None).await;
+    let subs = subagent_events(&second);
+    let refs: Vec<&Value> = subs.iter().collect();
+    // Not rediscovered: no second descriptor, no replayed transcript.
+    assert_eq!(child_text(&refs, &child), "child again", "{subs:#?}");
+    assert_eq!(subs.last().unwrap()["status"], "completed");
+    assert!(subs.iter().all(|s| s.get("description").is_none()));
+    assert!(!texts(&second).contains("again"));
+}
+
+#[tokio::test]
+async fn resumed_sessions_recover_their_children() {
+    let provider = OpenCodeProvider::new(launch());
+    let first = turn(&provider, input("r1", "", "task-deep"), None, None).await;
+    let session = session_of(&first);
+    let child = subagent_events(&first)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A restarted daemon: nothing known about the session's children.
+    provider.children.lock().unwrap().clear();
+    let history = provider
+        .load_history(json!({ "provider": "opencode", "sessionId": session }))
+        .await;
+    let subs: Vec<&Value> = history
+        .iter()
+        .filter(|i| i["type"] == "provider_subagent")
+        .map(|i| &i["event"])
+        .collect();
+    let detected = subs
+        .iter()
+        .find(|s| s["id"] == child.as_str())
+        .expect("child descriptor");
+    assert_eq!(detected["status"], "completed", "status snapshot");
+    assert_eq!(detected["description"], "Look around");
+    assert_eq!(detected["title"], "explore");
+    assert!(subs
+        .iter()
+        .any(|s| s["id"] == child.as_str() && s["item"]["text"] == "child found b"));
+    assert!(subs.iter().any(|s| s["item"]["text"] == "grandchild dug"));
+    assert!(subs.iter().any(|s| s["id"] == child.as_str()
+        && s["subtitle"] == "explore · claude-test · High · 1.5k tokens"));
+    // The timeline itself has no child rows.
+    assert!(history
+        .iter()
+        .all(|i| i["type"] == "provider_subagent" || i["text"] != "child found b"));
+    // The next turn follows the recovered child without replaying it again.
+    let next = turn(&provider, input("r1", &session, "poke"), None, None).await;
+    let subs = subagent_events(&next);
+    let refs: Vec<&Value> = subs.iter().collect();
+    assert_eq!(child_text(&refs, &child), "child again");
+}
+
+#[tokio::test]
+async fn steers_the_running_turn() {
+    let provider = Arc::new(OpenCodeProvider::new(launch()));
+    assert!(provider.supports_steer());
+    assert!(!provider.steer("s1", "x".into(), vec![]).await.unwrap());
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let handle = tokio::spawn(provider.run_turn(input("s1", "", "steer"), tx, cancel));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !provider.running.lock().unwrap().contains_key("s1") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // A listed slash command is not steered.
+    assert!(!provider.steer("s1", "/init".into(), vec![]).await.unwrap());
+    assert!(provider
+        .steer("s1", "also this".into(), vec![])
+        .await
+        .unwrap());
+    let mut events = Vec::new();
+    while let Some(ProviderEvent::Stream(e)) =
+        tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .unwrap()
+    {
+        let done = crate::agents::provider::is_terminal(&e);
+        events.push(e);
+        if done {
+            break;
+        }
+    }
+    handle.await.unwrap();
+    assert_eq!(last(&events)["type"], "turn_completed");
+    assert_eq!(texts(&events), "steered also this");
+    assert!(!provider.steer("s1", "late".into(), vec![]).await.unwrap());
+}

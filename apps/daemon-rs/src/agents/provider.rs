@@ -170,6 +170,9 @@ pub trait Provider: Send + Sync {
         false
     }
     /// Timeline items of a stored conversation, from its persistence handle.
+    /// It may also yield `provider_subagent` stream events (OMP's sub-agent
+    /// descriptors and transcripts): the manager applies those to its subagent
+    /// store instead of the timeline.
     fn load_history(&self, _persistence: Value) -> BoxHistory {
         Box::pin(async { Vec::new() })
     }

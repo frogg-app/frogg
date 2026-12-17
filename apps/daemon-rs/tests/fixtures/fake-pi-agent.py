@@ -20,6 +20,8 @@ Prompts:
 - contains "omp subagents": a task whose subagent streams lifecycle, progress
   and transcript (`subagent_event`) frames, then completes; with "hang" it
   waits for abort instead and ends aborted.
+- contains "steerable": streams one chunk, waits for a `steer`, then answers
+  "steered <message> <image count>".
 - "/hello": a slash command that prints output and runs no turn, without
   saying so in its ack.
 - anything else: reasoning, two text chunks, a bash tool call, then agent_end.
@@ -220,7 +222,46 @@ def run_prompt(cmd):
               "status": "completed", "parentToolCallId": "task2", "index": 0}})
         send({"type": "tool_execution_end", "toolCallId": "task2", "toolName": "task",
               "result": {"content": [{"type": "text", "text": "done"}]}})
-        finish(user, "subagents " + ",".join(state.get("subscriptions", [])))
+        reply = "subagents " + ",".join(state.get("subscriptions", []))
+        finish(user, reply)
+        # The child session OMP keeps next to the parent, for history replay;
+        # its own task names a grandchild under the child's directory.
+        child_dir = os.path.splitext(session_file)[0]
+        os.makedirs(os.path.join(child_dir, "s2"), exist_ok=True)
+        child = [
+            {"type": "session", "id": "e0", "timestamp": "2026-01-01T00:00:00.000Z"},
+            {"type": "model_change", "id": "e1", "parentId": "e0", "provider": "anthropic", "modelId": "sonnet"},
+            {"type": "message", "id": "e2", "parentId": "e1", "timestamp": 1767225601000,
+             "message": {"role": "user", "content": "look"}},
+            {"type": "message", "id": "e3", "parentId": "e2", "timestamp": "2026-01-01T00:00:02.000Z",
+             "message": {"role": "assistant", "content": [
+                 {"type": "text", "text": "child looks"},
+                 {"type": "toolCall", "id": "gt", "name": "task", "arguments": {"agent": "deep"}}]}},
+            {"type": "message", "id": "e4", "parentId": "e3", "timestamp": "2026-01-01T00:00:03.000Z",
+             "message": {"role": "toolResult", "toolCallId": "gt", "toolName": "task",
+                         "content": [{"type": "text", "text": "ok"}],
+                         "details": {"results": [{"id": "g1", "exitCode": 1}]}}}]
+        with open(os.path.join(child_dir, "s2.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(e) for e in child) + "\n")
+        grandchild = [{"type": "message", "id": "x1",
+                       "message": {"role": "assistant", "content": [{"type": "text", "text": "deep dive"}]}}]
+        with open(os.path.join(child_dir, "s2", "g1.jsonl"), "w") as f:
+            f.write(json.dumps(grandchild[0]) + "\n")
+        call = {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "task2", "name": "task", "arguments": {"agent": "explore"}}]}
+        result = {"role": "toolResult", "toolCallId": "task2", "toolName": "task",
+                  "content": [{"type": "text", "text": "done"}],
+                  "details": {"results": [{"id": "s2", "agent": "explore", "exitCode": 0}]}}
+        done = {"role": "assistant", "content": [{"type": "text", "text": reply}], "stopReason": "stop"}
+        save([user, call, result, done])
+        return
+    if "steerable" in prompt:
+        send(text("working"))
+        steer = wait_for("steer")
+        state["steers"].append("steer:" + steer["message"])
+        if mode == "rpc":
+            respond(steer)
+        finish(user, "steered " + steer["message"] + " " + str(len(steer.get("images") or [])))
         return
     if "hang" in prompt:
         send({"type": "message_start", "message": {"role": "assistant", "content": [], "responseId": "r-hang"}})
@@ -288,6 +329,8 @@ def handle(cmd):
         respond(cmd)
     elif kind in ("steer", "follow_up"):
         state["steers"].append(kind + ":" + cmd["message"])
+        if mode == "rpc" and "id" in cmd:
+            respond(cmd)
     elif kind == "handoff":
         respond(cmd, ok=False, error="no plan")
     elif kind == "get_messages":

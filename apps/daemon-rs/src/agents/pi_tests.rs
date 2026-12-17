@@ -727,3 +727,106 @@ async fn omp_running_subagents_end_canceled_on_interrupt() {
     assert_eq!(last["status"], "canceled");
     assert_eq!(events.last().unwrap()["type"], "turn_canceled");
 }
+
+#[tokio::test]
+async fn omp_history_replays_subagent_transcripts() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    collect(&provider, input("sa3", "omp subagents"), Value::Null, None).await;
+    let handle = provider.persistence_handle("sa3").unwrap();
+    let history = provider.load_history(handle).await;
+    let (subs, items): (Vec<&Value>, Vec<&Value>) = history
+        .iter()
+        .partition(|i| i["type"] == "provider_subagent");
+    assert!(items.iter().any(|i| i["callId"] == "task2"), "{items:#?}");
+    let events: Vec<&Value> = subs.iter().map(|s| &s["event"]).collect();
+    let summary: Vec<String> = events
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{}:{}",
+                e["type"].as_str().unwrap(),
+                e["id"].as_str().unwrap(),
+                e["status"]
+                    .as_str()
+                    .or(e["item"]["type"].as_str())
+                    .unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            "upsert:s2:running",
+            "timeline:s2:user_message",
+            "timeline:s2:assistant_message",
+            "timeline:s2:tool_call",
+            "timeline:s2:tool_call",
+            "upsert:g1:running",
+            "timeline:g1:assistant_message",
+            "upsert:g1:failed",
+            "upsert:s2:completed",
+        ]
+    );
+    assert_eq!(events[0]["title"], "explore · sonnet (anthropic)");
+    assert_eq!(events[0]["toolCallId"], "task2");
+    assert_eq!(events[0]["timestamp"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(events[1]["timestamp"], "2026-01-01T00:00:01.000Z");
+    assert_eq!(events[5]["title"], "deep");
+    assert_eq!(events[5]["toolCallId"], "gt");
+}
+
+async fn steer_into_turn(omp: bool) {
+    let Some((provider, _dir)) = fake(omp) else {
+        return;
+    };
+    let provider = Arc::new(provider);
+    assert!(provider.supports_steer());
+    // No session yet: the manager falls back to interrupt-and-queue.
+    assert!(!provider.steer("st", "x".into(), vec![]).await.unwrap());
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let turn = tokio::spawn(provider.run_turn(input("st", "steerable"), tx, cancel));
+    let mut events = Vec::new();
+    // Wait for the turn to stream before steering.
+    while let Some(ProviderEvent::Stream(event)) = rx.recv().await {
+        let streaming = event["type"] == "timeline";
+        events.push(event);
+        if streaming {
+            break;
+        }
+    }
+    // Slash commands are not steered.
+    assert!(!provider
+        .steer("st", "/compact".into(), vec![])
+        .await
+        .unwrap());
+    assert!(provider
+        .steer("st", "also this".into(), vec![])
+        .await
+        .unwrap());
+    while let Some(ProviderEvent::Stream(event)) = rx.recv().await {
+        events.push(event);
+    }
+    turn.await.unwrap();
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    assert!(
+        events.iter().any(|e| e["item"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("steered also this 0"))),
+        "{events:#?}"
+    );
+    // Idle again: nothing to steer into.
+    assert!(!provider.steer("st", "late".into(), vec![]).await.unwrap());
+}
+
+#[tokio::test]
+async fn pi_steers_the_running_turn() {
+    steer_into_turn(false).await;
+}
+
+#[tokio::test]
+async fn omp_steers_the_running_turn() {
+    steer_into_turn(true).await;
+}
