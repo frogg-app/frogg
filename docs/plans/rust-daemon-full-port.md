@@ -476,9 +476,7 @@ rust:terminals+workspaces+agents+relay+mcp+push+voice+plugins+server_info+store`
   objects directly). With no worker the front answers `hello` with a native `server_info`
   (device, principal, security posture), pairing and claim offers, device registration, daemon
   config, relay hello, checkout status including `checkout.streams.get_graph`, and Hub
-  executions. Known test race: agent-workspace-provision "autoArchive archives the agent"
-  checks the worktree exists after create while the fake turn and auto-archive can already have
-  removed it; it failed once in two full runs.
+  executions.
 
 ## Cutover and rollback
 

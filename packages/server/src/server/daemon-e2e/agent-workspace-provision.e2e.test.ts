@@ -64,7 +64,6 @@ describe("native agent workspace provisioning over the wire", () => {
         base: "main",
       },
       autoArchive: true,
-      initialPrompt: "Say done.",
     });
     expect(created.cwd).not.toBe(repoDir);
     expect(existsSync(created.cwd)).toBe(true);
@@ -73,6 +72,8 @@ describe("native agent workspace provisioning over the wire", () => {
       (await ctx.client.fetchWorkspaces()).entries.some((w) => inWorktree(w.workspaceDirectory));
     expect(await workspaceOpen()).toBe(true);
 
+    // The first turn starts only now, so it cannot archive the worktree before the checks above.
+    await ctx.client.sendMessage(created.id, "Say done.");
     await ctx.client.waitForFinish(created.id, 10_000);
 
     await expect
