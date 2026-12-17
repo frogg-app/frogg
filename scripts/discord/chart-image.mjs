@@ -9,8 +9,9 @@
 //   spark:    Label: 3 5 4 8 12       (one trend per line)
 //   flow:     A -> B -> C             (one chain per row)
 //   meter:    Label: 63/100 or Label: 63%
+// Text after the kind is a small title: ```chart meter Host memory
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -271,12 +272,12 @@ const KINDS = {
   flow: flowSvg,
   meter: meterSvg,
 };
-const BLOCK = /```chart[ \t]+(\w+)[ \t]*\n([\s\S]*?)```/g;
+const BLOCK = /```chart[ \t]+(\w+)([^\n]*)\n([\s\S]*?)```/g;
 
 // Returns { text, images }: each chart block swapped for a PNG path. A block that fails stays as text.
 export function chartsToImages(src) {
   const images = [];
-  const out = src.replace(BLOCK, (block, kind, raw) => {
+  const out = src.replace(BLOCK, (block, kind, title, raw) => {
     if (!KINDS[kind]) return block;
     const lines = raw
       .split("\n")
@@ -287,7 +288,7 @@ export function chartsToImages(src) {
     const svg = join(dir, "chart.svg"),
       png = join(dir, "chart.png");
     try {
-      writeFileSync(svg, KINDS[kind](lines));
+      writeFileSync(svg, titled(KINDS[kind](lines), title.trim()));
     } catch {
       return block;
     }
@@ -302,11 +303,44 @@ export function chartsToImages(src) {
   return { text: out.replace(/\n{3,}/g, "\n\n").trim(), images };
 }
 
+// A small title above the chart: the body shifts down 40px under it.
+function titled(svg, title) {
+  if (!title) return svg;
+  const h = Number(svg.match(/height="(\d+(?:\.\d+)?)"/)[1]) + 40;
+  return svg
+    .replace(/height="[\d.]+"/, `height="${h}"`)
+    .replace(
+      /(<rect width="100%"[^>]*\/>)([\s\S]*)<\/svg>$/,
+      (_, bg, body) =>
+        `${bg}${text(24, 38, title, { size: 18, fill: DIM, weight: "bold" })}<g transform="translate(0,30)">${body}</g></svg>`,
+    );
+}
+
+// Widen an image's SVG (kept beside its PNG) to `w` and re-render, so stacked charts line up.
+function widen(png, w) {
+  const svgPath = png.replace(/\.png$/, ".svg");
+  if (!existsSync(svgPath)) return png;
+  const svg = readFileSync(svgPath, "utf8").replace(/width="[\d.]+"/, `width="${w}"`);
+  const out = png.replace(/\.png$/, "-w.png"),
+    src = svgPath.replace(/\.svg$/, "-w.svg");
+  writeFileSync(src, svg);
+  return spawnSync("convert", ["-background", "none", "-density", "144", src, `PNG32:${out}`])
+    .status === 0
+    ? out
+    : png;
+}
+const svgWidth = (png) => {
+  const p = png.replace(/\.png$/, ".svg");
+  return existsSync(p) ? Number(readFileSync(p, "utf8").match(/width="([\d.]+)"/)[1]) : 0;
+};
+
 // Several charts in one card are stacked into a single image: Discord's gallery crops side-by-side tiles.
 export function stackImages(paths) {
   if (paths.length < 2) return paths;
   const out = join(mkdtempSync(join(tmpdir(), "discord-stack-")), "charts.png");
   // A 16px transparent gap between charts.
+  const w = Math.max(...paths.map(svgWidth));
+  paths = paths.map((p) => (w && svgWidth(p) < w ? widen(p, w) : p));
   const args = paths.flatMap((p, i) => (i ? ["-size", "1x16", "xc:none", p] : [p]));
   const r = spawnSync("convert", ["-background", "none", ...args, "-append", out]);
   return r.status === 0 ? [out] : paths;
