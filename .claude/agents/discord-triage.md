@@ -42,7 +42,8 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - **Never end a turn on a `say`.** If a background job or recording still runs, wait for it in your turn (Monitor/until-loop) and then post the outcome. A turn that ends with work unfinished is woken after 2 minutes, and if it still hasn't replied 5 minutes later the watch posts "stopped" in the thread.
   The same goes for `done --card progress`: never close on "agent on it" or "not merged yet" unless that
   work runs on in your turn; finish it, or close with what is left as the outcome.
-- `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.
+- `triage hold [note]`: a to-do or agent holds it (in-progress). It posts **nothing**: the note is ledger-only,
+  so send any update with `say`/`done` first. Text on stdin (`-`) is an error.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
 - `triage done --cleanup`: on the card that reports a pushed or merged branch, adds a **Clean up 🧹**
   button. Nothing happens unless it is clicked. The click comes back as `[answer ...] picked Clean up 🧹`:

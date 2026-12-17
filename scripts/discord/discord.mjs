@@ -2134,7 +2134,11 @@ async function triage([verb, ...args]) {
       if (!cur.item) return;
       mark(cur.item, "skip", args.join(" ") || undefined);
       return react([cur.item, "clear", ...inArgs]);
-    case "hold": // a to-do or agent holds it: mark in-progress
+    case "hold": // a to-do or agent holds it: mark in-progress. Posts nothing to Discord.
+      if (args.includes("-"))
+        throw new Error(
+          "triage hold posts nothing: send the update with `triage say -` or `triage done -`, then hold",
+        );
       if (cur.item) mark(cur.item, "in-progress", args.join(" ") || undefined);
       return;
     case "live": {
