@@ -4157,6 +4157,25 @@ export class Session {
   }
 
   /**
+   * `import_agent_request`'s workspace for the front's native agents
+   * (`/internal/front/agent-workspace` op `import`): `runInImportWorkspace`'s
+   * placement, registering a workspace it created.
+   */
+  public async provisionFrontImportWorkspace(input: {
+    cwd: string;
+    workspaceId?: string;
+  }): Promise<{ workspaceId: string }> {
+    const placement = await this.workspaceProvisioning.runInImportWorkspace(
+      { cwd: input.cwd, requestedWorkspaceId: input.workspaceId },
+      async (workspace) => workspace.workspaceId,
+    );
+    if (placement.createdWorkspace) {
+      await this.registerWorkspaceForImportedAgent(placement.createdWorkspace);
+    }
+    return { workspaceId: placement.value };
+  }
+
+  /**
    * The Rust front's native agent create (FROGG_RS_NATIVE_AGENTS) hands the
    * workspace side to Node, which owns workspaces: the requested worktree, the
    * caller's or the explicit workspace, or a directory workspace for the cwd.

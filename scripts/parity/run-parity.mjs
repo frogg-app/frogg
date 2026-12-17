@@ -222,9 +222,7 @@ export const IN_PROCESS_ONLY = {
  * they port.
  */
 export const PENDING_PORT = {
-  agents: [
-    "src/server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts > daemon E2E - refresh rehydrates timeline from on-disk session > refresh picks up entries appended externally and advances the epoch",
-  ],
+  agents: [],
 };
 
 function parseArgs(argv) {

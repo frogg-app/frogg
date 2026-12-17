@@ -119,6 +119,21 @@ fn history_path(provider: &str, session_id: &str) -> std::path::PathBuf {
         .join(format!("{safe}.jsonl"))
 }
 
+/// A Claude Code session's transcript in any project dir under the config dir.
+fn claude_transcript(session_id: &str) -> Option<Vec<Value>> {
+    if session_id.is_empty() || session_id.contains(['/', '\\']) {
+        return None;
+    }
+    let projects = super::claude_history::config_dir().join("projects");
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(format!("{session_id}.jsonl")))
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| super::claude_history::convert(&t))
+}
+
 fn record_history(provider: &str, session_id: &str, item: &Value) {
     use std::io::Write;
     let path = history_path(provider, session_id);
@@ -475,11 +490,16 @@ impl Provider for MockProvider {
     }
 
     fn history(&self, session_id: &str) -> Vec<Value> {
-        std::fs::read_to_string(history_path(&self.id, session_id))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
+        match std::fs::read_to_string(history_path(&self.id, session_id)) {
+            Ok(text) => text
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect(),
+            // The fake `claude` stands in for the real one, so a Claude Code
+            // transcript on disk (an imported session) is its history.
+            Err(_) if self.id == "claude" => claude_transcript(session_id).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
     }
 
     fn run_turn(

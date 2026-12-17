@@ -1188,6 +1188,40 @@ async fn provider_catalog_and_import_answer_natively() {
     let back = call(&hub, &conn(), import).await;
     assert_eq!(back["payload"]["status"], "agent_resumed", "{back}");
     assert_eq!(back["payload"]["agentId"], id.as_str());
+    // Refresh reloads the stored history under a new epoch.
+    let refreshed = call(
+        &hub,
+        &conn(),
+        json!({ "type": "refresh_agent_request", "requestId": "r", "agentId": id }),
+    )
+    .await;
+    assert_eq!(
+        refreshed["payload"]["status"], "agent_refreshed",
+        "{refreshed}"
+    );
+    // Compact snapshot for capable clients; not modified on a matching hash.
+    let compact = conn();
+    compact.lock().unwrap().compact_snapshots = true;
+    let first = call(
+        &hub,
+        &compact,
+        json!({ "type": "get_providers_snapshot_request", "requestId": "s2" }),
+    )
+    .await;
+    let hash = first["payload"]["snapshotHash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(first["payload"]["compactSnapshot"]["entries"].is_array());
+    assert_eq!(first["payload"]["entries"], json!([]));
+    let again = call(
+        &hub,
+        &compact,
+        json!({ "type": "get_providers_snapshot_request", "requestId": "s3", "ifNoneMatch": hash }),
+    )
+    .await;
+    assert_eq!(again["payload"]["notModified"], true);
+    assert!(again["payload"].get("compactSnapshot").is_none());
     let missing = call(
         &hub,
         &conn(),
@@ -1198,4 +1232,36 @@ async fn provider_catalog_and_import_answer_natively() {
         missing["payload"]["error"],
         "Import requires providerId and providerHandleId"
     );
+}
+
+#[test]
+fn compact_snapshot_shares_thinking_sets_and_downgrades_icons() {
+    let opts = json!([{ "id": "low", "label": "Low" }]);
+    let entries = vec![json!({ "provider": "codex", "status": "ready", "models": [
+        { "provider": "codex", "id": "a", "label": "A", "thinkingOptions": opts, "defaultThinkingOptionId": "low" },
+        { "provider": "codex", "id": "b", "label": "B", "thinkingOptions": opts, "defaultThinkingOptionId": "low" },
+        { "provider": "codex", "id": "c", "label": "C" },
+    ]})];
+    let (snapshot, hash) = encode_snapshot(&entries);
+    assert_eq!(
+        snapshot["thinkingSets"],
+        json!([{ "options": opts, "defaultOptionId": "low" }])
+    );
+    let models = &snapshot["entries"][0]["models"];
+    assert_eq!(
+        models[0],
+        json!({ "id": "a", "label": "A", "thinkingSet": 0 })
+    );
+    assert_eq!(models[1]["thinkingSet"], 0);
+    assert_eq!(models[2], json!({ "id": "c", "label": "C" }));
+    assert_eq!(hash, encode_snapshot(&entries).1);
+
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![]);
+    let modes = json!([{ "id": "a", "icon": "Rocket" }, { "id": "b", "icon": "ShieldOff" }]);
+    let old = hub.client_entries(vec![json!({ "provider": "x", "modes": modes })], false);
+    assert_eq!(old[0]["modes"][0]["icon"], "ShieldCheck");
+    assert_eq!(old[0]["modes"][1]["icon"], "ShieldOff");
+    let new = hub.client_entries(vec![json!({ "provider": "x", "modes": modes })], true);
+    assert_eq!(new[0]["modes"][0]["icon"], "Rocket");
 }

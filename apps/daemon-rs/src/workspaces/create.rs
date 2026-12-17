@@ -1189,3 +1189,47 @@ mod tests {
         assert!(legacy_first_agent_context(&json!({})).is_none());
     }
 }
+
+/// `WorkspaceProvisioningService.runInImportWorkspace` for native agents: the
+/// requested workspace (active, in an active project, cwd matching), else the
+/// folder's directory workspace, joined or created along with its project.
+pub async fn import_workspace(cwd: &str, requested: Option<&str>) -> Result<String, String> {
+    let registry = super::registry::global()
+        .ok_or_else(|| "The workspace service is unavailable".to_string())?;
+    let ctx = Ctx::load();
+    let canon = |p: &str| std::fs::canonicalize(provision::resolve(p)).ok();
+    if let Some(id) = requested {
+        let workspace = provision::active_workspace(&registry, id)
+            .ok_or_else(|| format!("Workspace not found: {id}"))?;
+        let project_live = registry
+            .projects()
+            .into_iter()
+            .any(|p| p.project_id == workspace.project_id && p.archived_at.is_none());
+        if !project_live {
+            return Err(format!("Project not found: {}", workspace.project_id));
+        }
+        if canon(&workspace.cwd) != canon(cwd) {
+            return Err(format!("Import cwd does not match workspace: {id}"));
+        }
+        return Ok(workspace.workspace_id);
+    }
+    let project = super::projects::find_or_create_project(&registry, cwd, &ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (workspace, reused) = provision::create_for_directory(
+        &registry,
+        &ctx,
+        cwd,
+        None,
+        Some(&project.project_id),
+        true,
+    )
+    .await
+    .map_err(|e| e.message)?;
+    if !reused {
+        registry
+            .notify_node_created(std::slice::from_ref(&workspace.workspace_id))
+            .await;
+    }
+    Ok(workspace.workspace_id)
+}

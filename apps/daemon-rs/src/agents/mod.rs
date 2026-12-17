@@ -14,7 +14,9 @@
 //! switches, rename/labels, attention, archive, delete, and restore from disk on
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
+mod accounts;
 pub mod acp;
+pub mod claude_history;
 pub mod codex;
 mod idle;
 mod legacy;
@@ -85,6 +87,7 @@ pub const CLAIMED: &[&str] = &[
     "list_provider_models_request",
     "get_providers_snapshot_request",
     "import_agent_request",
+    "refresh_agent_request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -123,6 +126,10 @@ pub struct Conn {
     pub selective: bool,
     /// `provider_subagents` client capability.
     pub provider_subagents: bool,
+    /// `compact_provider_snapshots` client capability.
+    pub compact_snapshots: bool,
+    /// `custom_mode_icons` client capability.
+    pub custom_mode_icons: bool,
     pub viewed: HashSet<String>,
 }
 
@@ -149,6 +156,8 @@ impl Conn {
         };
         self.selective = on("selective_agent_timeline");
         self.provider_subagents = on("provider_subagents");
+        self.compact_snapshots = on("compact_provider_snapshots");
+        self.custom_mode_icons = on("custom_mode_icons");
     }
 }
 
@@ -282,6 +291,65 @@ pub struct Hub {
 
 fn now() -> String {
     crate::now_iso8601()
+}
+
+/// `LEGACY_MODE_ICONS`: the mode icons every client can draw.
+const LEGACY_MODE_ICONS: &[&str] = &[
+    "ShieldCheck",
+    "ShieldAlert",
+    "ShieldOff",
+    "ShieldQuestionMark",
+];
+
+/// `encodeProviderSnapshot` (`compactProviderSnapshot` + sha256 base64url of it):
+/// models lose `provider`, and their thinking options move into shared sets.
+fn encode_snapshot(entries: &[Value]) -> (Value, String) {
+    use base64::Engine;
+    use sha2::Digest;
+    let mut sets: Vec<Value> = Vec::new();
+    let compact: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            let Some(models) = entry.get("models").and_then(Value::as_array) else {
+                return entry.clone();
+            };
+            let models: Vec<Value> = models
+                .iter()
+                .map(|model| {
+                    let mut m = model.as_object().cloned().unwrap_or_default();
+                    m.remove("provider");
+                    let options = m.remove("thinkingOptions");
+                    let default = m.remove("defaultThinkingOptionId");
+                    match options {
+                        None => {
+                            if let Some(d) = default {
+                                m.insert("defaultThinkingOptionId".into(), d);
+                            }
+                        }
+                        Some(options) => {
+                            let mut set = json!({ "options": options });
+                            if let Some(d) = default {
+                                set["defaultOptionId"] = d;
+                            }
+                            let index = sets.iter().position(|s| *s == set).unwrap_or_else(|| {
+                                sets.push(set);
+                                sets.len() - 1
+                            });
+                            m.insert("thinkingSet".into(), json!(index));
+                        }
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            let mut e = entry.clone();
+            e["models"] = json!(models);
+            e
+        })
+        .collect();
+    let snapshot = json!({ "entries": compact, "thinkingSets": sets });
+    let hash = sha2::Sha256::digest(snapshot.to_string().as_bytes());
+    let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
+    (snapshot, hash)
 }
 
 fn session_frame(message: Value) -> Value {
@@ -893,8 +961,26 @@ impl Hub {
         ) {
             let hub = self.clone();
             let message = message.clone();
+            let (compact, icons) = {
+                let c = conn.lock().unwrap();
+                (c.compact_snapshots, c.custom_mode_icons)
+            };
             return Dispatch::Later(Box::pin(async move {
-                vec![session_frame(hub.provider_catalog(&message).await)]
+                vec![session_frame(
+                    hub.provider_catalog(&message, compact, icons).await,
+                )]
+            }));
+        }
+        if matches!(kind, "import_agent_request" | "refresh_agent_request") {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                let reply = if message["type"] == "import_agent_request" {
+                    hub.import(&message).await
+                } else {
+                    hub.refresh(&message).await
+                };
+                reply.into_iter().map(session_frame).collect()
             }));
         }
         if kind == "list_commands_request" {
@@ -977,7 +1063,6 @@ impl Hub {
                 let request = json!({ "config": config });
                 reply(self.create(&request, &request_id, Some(handle)))
             }
-            "import_agent_request" => reply(self.import(message, &request_id)),
             "fetch_agents_request" => {
                 if message.get("subscribe").is_some() {
                     conn.lock().unwrap().subscribed = true;
@@ -2574,7 +2659,7 @@ impl Hub {
     /// `list_provider_models_request` (selectable models of one provider) and
     /// `get_providers_snapshot_request` (full entries; the compact encoding is an
     /// optional COMPAT optimization clients fall back from).
-    async fn provider_catalog(&self, message: &Value) -> Value {
+    async fn provider_catalog(&self, message: &Value, compact: bool, icons: bool) -> Value {
         let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
         let cwd = message
             .get("cwd")
@@ -2587,9 +2672,25 @@ impl Hub {
             let entries = self
                 .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
                 .await;
-            let mut payload = json!({
-                "entries": entries, "generatedAt": at, "requestId": request_id,
-            });
+            let entries = self.client_entries(entries, icons);
+            let mut payload = if compact {
+                let (snapshot, hash) = encode_snapshot(&entries);
+                let not_modified =
+                    message.get("ifNoneMatch").and_then(Value::as_str) == Some(hash.as_str());
+                let mut p = json!({ "entries": [] });
+                if !not_modified {
+                    p["compactSnapshot"] = snapshot;
+                }
+                p["snapshotHash"] = json!(hash);
+                if not_modified {
+                    p["notModified"] = json!(true);
+                }
+                p["generatedAt"] = json!(at);
+                p["requestId"] = request_id;
+                p
+            } else {
+                json!({ "entries": entries, "generatedAt": at, "requestId": request_id })
+            };
             if let Some(c) = cwd_path {
                 payload["cwd"] = json!(c);
             }
@@ -2632,13 +2733,49 @@ impl Hub {
         json!({ "type": "list_provider_models_response", "payload": payload })
     }
 
+    /// `buildClientEntries`: sign-in accounts on each entry, and mode icons an
+    /// older client cannot draw downgraded to `ShieldCheck`.
+    fn client_entries(&self, entries: Vec<Value>, custom_icons: bool) -> Vec<Value> {
+        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        entries
+            .into_iter()
+            .map(|mut entry| {
+                let provider = entry["provider"].as_str().unwrap_or("").to_string();
+                if let Some(a) = accounts::snapshot_accounts(&self.home, &user_home, &provider) {
+                    entry["accounts"] = a["accounts"].clone();
+                    entry["defaultAccountId"] = a["defaultAccountId"].clone();
+                }
+                if !custom_icons {
+                    if let Some(modes) = entry.get_mut("modes").and_then(Value::as_array_mut) {
+                        for mode in modes {
+                            let legacy = mode
+                                .get("icon")
+                                .and_then(Value::as_str)
+                                .is_none_or(|i| LEGACY_MODE_ICONS.contains(&i));
+                            if !legacy {
+                                mode["icon"] = json!("ShieldCheck");
+                            }
+                        }
+                    }
+                }
+                entry
+            })
+            .collect()
+    }
+
     /// `import_agent_request` (`importProviderSession`): adopts a provider session
-    /// as an agent, or unarchives the agent that already holds it.
-    fn import(self: &Arc<Self>, message: &Value, request_id: &str) -> Value {
+    /// as an agent in the cwd's workspace (`runInImportWorkspace`), or unarchives
+    /// the agent that already holds it.
+    async fn import(self: &Arc<Self>, message: &Value) -> Vec<Value> {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let failed = |error: String| {
-            json!({ "type": "status", "payload": {
+            vec![json!({ "type": "status", "payload": {
                 "status": "agent_create_failed", "requestId": request_id, "error": error,
-            }})
+            }})]
         };
         let text = |a: &str, b: &str| {
             message
@@ -2656,6 +2793,13 @@ impl Hub {
         };
         let Some(cwd) = text("cwd", "cwd") else {
             return failed("Import requires cwd from the selected provider session".into());
+        };
+        let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
+        // runInImportWorkspace: the named workspace (its cwd must match), else the
+        // folder's directory workspace, created (with its project) when missing.
+        let workspace = match self.import_workspace(message, &provider, &cwd).await {
+            Ok(w) => w,
+            Err(e) => return failed(e),
         };
         let labels = message.get("labels").cloned().unwrap_or(json!({}));
         let holder = {
@@ -2681,35 +2825,38 @@ impl Hub {
             if !archived {
                 return failed(format!("Provider session is already imported: {handle}"));
             }
-            let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
             if canon(&held_cwd) != canon(&cwd) {
                 return failed(format!(
                     "Provider session cwd does not match import cwd: {handle}"
                 ));
             }
-            let mut state = self.state.lock().unwrap();
-            let Some(agent) = state.agents.get_mut(&id) else {
-                return failed(format!("Agent not found: {id}"));
-            };
-            agent.record.remove("archivedAt");
-            if let Some(ws) = message.get("workspaceId").filter(|w| w.is_string()) {
-                agent.record.insert("workspaceId".into(), ws.clone());
-            }
-            if let (Some(Value::Object(have)), Value::Object(add)) =
-                (agent.record.get_mut("labels"), &labels)
-            {
-                for (k, v) in add {
-                    have.insert(k.clone(), v.clone());
+            let reply = {
+                let mut state = self.state.lock().unwrap();
+                let Some(agent) = state.agents.get_mut(&id) else {
+                    return failed(format!("Agent not found: {id}"));
+                };
+                agent.record.remove("archivedAt");
+                if let Some(ws) = &workspace {
+                    agent.record.insert("workspaceId".into(), json!(ws));
                 }
-            }
-            self.persist(agent);
-            let snapshot = self.snapshot(agent);
-            let size = agent.timeline.rows.len();
-            self.publish(&mut state, &id);
-            return json!({ "type": "status", "payload": {
-                "status": "agent_resumed", "agentId": id, "requestId": request_id,
-                "agent": snapshot, "timelineSize": size,
-            }});
+                if let (Some(Value::Object(have)), Value::Object(add)) =
+                    (agent.record.get_mut("labels"), &labels)
+                {
+                    for (k, v) in add {
+                        have.insert(k.clone(), v.clone());
+                    }
+                }
+                self.persist(agent);
+                self.publish(&mut state, &id);
+                id.clone()
+            };
+            self.ensure_history(&reply).await;
+            let state = self.state.lock().unwrap();
+            let agent = &state.agents[&reply];
+            return vec![json!({ "type": "status", "payload": {
+                "status": "agent_resumed", "agentId": reply, "requestId": request_id,
+                "agent": self.snapshot(agent), "timelineSize": agent.timeline.rows.len(),
+            }})];
         }
         let resume = json!({
             "provider": provider, "sessionId": handle, "nativeHandle": handle,
@@ -2718,10 +2865,142 @@ impl Hub {
         let mut request = json!({
             "config": { "provider": provider, "cwd": cwd }, "labels": labels,
         });
-        if let Some(ws) = message.get("workspaceId").filter(|w| w.is_string()) {
-            request["workspaceId"] = ws.clone();
+        if let Some(ws) = &workspace {
+            request["workspaceId"] = json!(ws);
         }
-        self.create(&request, request_id, Some(&resume))
+        let reply = self.create(&request, &request_id, Some(&resume));
+        if let Some(id) = reply.pointer("/payload/agentId").and_then(Value::as_str) {
+            // Async histories (the Claude sidecar) load before the client reads.
+            self.ensure_history(id).await;
+        }
+        vec![reply]
+    }
+
+    /// The workspace an import lands in: the requested one when its cwd matches,
+    /// else the folder's directory workspace. None when workspaces are not
+    /// served here or by a linked Node.
+    async fn import_workspace(
+        self: &Arc<Self>,
+        message: &Value,
+        _provider: &str,
+        cwd: &str,
+    ) -> Result<Option<String>, String> {
+        let requested = message
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .filter(|w| !w.is_empty());
+        if crate::workspaces::registry::global().is_some() {
+            return crate::workspaces::create::import_workspace(cwd, requested)
+                .await
+                .map(Some);
+        }
+        if self.node.get().is_none() {
+            return Ok(requested.map(str::to_owned));
+        }
+        let mut body = json!({ "op": "import", "conn": "", "cwd": cwd });
+        if let Some(id) = requested {
+            body["workspaceId"] = json!(id);
+        }
+        match self
+            .node_post("/internal/front/agent-workspace", &body)
+            .await
+        {
+            Some((200, reply)) => Ok(reply
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)),
+            Some((_, reply)) => Err(reply["error"]
+                .as_str()
+                .unwrap_or("Failed to import agent")
+                .to_string()),
+            None => Err("The workspace service is unavailable".into()),
+        }
+    }
+
+    /// `refresh_agent_request`: unarchives the agent, interrupts a running turn,
+    /// and reloads its timeline from the provider's stored session under a new
+    /// epoch (`reloadAgentSession` + `hydrateTimelineFromProvider`).
+    async fn refresh(self: &Arc<Self>, message: &Value) -> Vec<Value> {
+        let request_id = message.get("requestId").and_then(Value::as_str);
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let fail = |error: String| {
+            request_id
+                .map(|r| {
+                    json!({ "type": "rpc_error", "payload": {
+                        "requestId": r, "requestType": "refresh_agent_request",
+                        "error": error, "code": "agent_refresh_failed",
+                    }})
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            let id = match Self::resolve(&state, key) {
+                Ok(id) => id,
+                Err(_) => return fail(format!("Agent not found: {key}")),
+            };
+            let agent = state.agents.get_mut(&id).unwrap();
+            if !agent
+                .record
+                .get("persistence")
+                .is_some_and(Value::is_object)
+            {
+                return fail(format!(
+                    "Agent {id} cannot be refreshed because it lacks persistence"
+                ));
+            }
+            agent.record.remove("archivedAt");
+            agent.queue.clear();
+            if let Some(cancel) = &agent.cancel {
+                let _ = cancel.send(true);
+            }
+            id
+        };
+        for _ in 0..100 {
+            let running = self
+                .state
+                .lock()
+                .unwrap()
+                .agents
+                .get(&id)
+                .is_some_and(|a| a.status == "running");
+            if !running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
+            agent.timeline = timeline::Timeline {
+                epoch: uuid::Uuid::new_v4().to_string(),
+                rows: Vec::new(),
+                next_seq: 1,
+            };
+            agent.hydrated = false;
+        }
+        self.ensure_history(&id).await;
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(&id) else {
+            return fail(format!("Agent not found: {id}"));
+        };
+        let epoch = agent.timeline.epoch.clone();
+        let size = agent.timeline.rows.len();
+        self.persist(agent);
+        self.emit(
+            &id,
+            EventKind::All,
+            json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
+        );
+        self.publish(&mut state, &id);
+        request_id
+            .map(|r| {
+                json!({ "type": "status", "payload": {
+                    "status": "agent_refreshed", "agentId": id, "requestId": r,
+                    "timelineSize": size,
+                }})
+            })
+            .into_iter()
+            .collect()
     }
 
     /// True when the provider computes draft features natively.

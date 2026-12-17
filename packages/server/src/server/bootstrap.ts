@@ -1887,6 +1887,9 @@ export async function createFroggDaemon(
         workspaceId?: string | null;
       } | null;
       createdWorktree?: unknown;
+      /** op `import`: the imported session's cwd and requested workspace. */
+      cwd?: unknown;
+      workspaceId?: unknown;
     };
     const session = wsServer?.frontWorkspaceSession(
       typeof body.conn === "string" ? body.conn : undefined,
@@ -1901,6 +1904,19 @@ export async function createFroggDaemon(
           body.createdWorktree as Parameters<typeof session.archiveFrontAgentWorktree>[0],
         );
         res.json({ ok: true });
+        return;
+      }
+      if (body.op === "import") {
+        try {
+          res.json(
+            await session.provisionFrontImportWorkspace({
+              cwd: String(body.cwd ?? ""),
+              ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
+            }),
+          );
+        } catch (error) {
+          res.status(422).json({ error: error instanceof Error ? error.message : String(error) });
+        }
         return;
       }
       const parsed = SessionInboundMessageSchema.safeParse(body.message);
