@@ -111,6 +111,8 @@ export async function startRustFront(input: {
   passwordHash?: string;
   trustLan?: boolean;
   trustedProxies?: true | string[];
+  /** `daemon.cors.allowedOrigins`, which a front with no worker checks itself. */
+  corsAllowedOrigins?: string[];
   /** Picked up front so the daemon can advertise it as its public listen address. */
   port?: number;
   /** `daemon.relay`, which a native relay (FROGG_RS_NATIVE_RELAY) reads from config.json. */
@@ -128,6 +130,9 @@ export async function startRustFront(input: {
   if (input.trustLan !== undefined) daemon.trustLan = input.trustLan;
   if (input.trustedProxies !== undefined) daemon.trustedProxies = input.trustedProxies;
   if (input.relay) daemon.relay = input.relay;
+  if (input.corsAllowedOrigins?.length) {
+    daemon.cors = { allowedOrigins: input.corsAllowedOrigins };
+  }
   const configPath = path.join(input.froggHome, "config.json");
   if (Object.keys(daemon).length > 0) {
     const existing = existsSync(configPath)

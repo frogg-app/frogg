@@ -230,6 +230,10 @@ export const NO_WORKER_SKIP = [
   "src/server/agent/mcp-parity.e2e.test.ts",
   // beforeAll authenticates with Node's MCP capability token (agentManager.getMcpAuthToken).
   "src/server/agent/mcp-native-tools.e2e.test.ts",
+  // The claim page is the in-process daemon's own web-UI port, so its offer token is in that
+  // daemon's claim-offer store, not the front's. The second test covers the same claim through
+  // the front's `/api/setup/offer`.
+  "src/server/bootstrap-claim-gate.test.ts > first-run claim gate > serves the claim page to every visitor until claimed, then the app",
   // Waits on Node's terminalManager.listDirectories() for the worktree terminal bootstrap.
   "src/server/daemon-e2e/git-operations.e2e.test.ts > archiving a worktree shuts down its terminals but leaves the worktree on disk",
 ];

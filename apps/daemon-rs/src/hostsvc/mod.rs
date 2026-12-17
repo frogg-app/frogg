@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod hello;
+pub mod security;
 pub mod server_info;
 pub mod tailscale;
 pub mod usage_stats;

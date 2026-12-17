@@ -3,7 +3,7 @@
 //! (websocket-server.ts). With a worker, Node answers `hello` and this is unused.
 //!
 //! Only what the native runtime serves is advertised. Node features gated on services
-//! the front does not run (device access, presence, security posture, host resources,
+//! the front does not run (device access RPCs, presence, host resources,
 //! storage, provider accounts, workspace labels, project todos, update/service control,
 //! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
 
@@ -68,6 +68,16 @@ pub struct Native {
     pub terminals: bool,
     pub plugins: bool,
     pub connector: bool,
+    /// Hub relationships (`hubexec`) are running.
+    pub hub: bool,
+}
+
+/// The paired device the connection is bound to (`serverInfoDevice`).
+pub struct CallerDevice<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub role: &'a str,
+    pub principal_id: &'a str,
 }
 
 pub struct Facts<'a> {
@@ -77,6 +87,30 @@ pub struct Facts<'a> {
     pub role: Role,
     pub client_id: &'a str,
     pub native: Native,
+    pub device: Option<CallerDevice<'a>>,
+    /// The owner-only security posture (`hostsvc::security`).
+    pub security: Option<Value>,
+    /// A scoped grant (a Hub relationship) instead of the role's permissions.
+    pub permissions: Option<&'a [String]>,
+}
+
+/// This daemon's identity and native modules, for sessions served away from a
+/// client connection (the Hub's).
+pub struct Daemon {
+    pub server_id: String,
+    pub hostname: String,
+    pub version: String,
+    pub native: Native,
+}
+
+static DAEMON: std::sync::OnceLock<Daemon> = std::sync::OnceLock::new();
+
+pub fn set_daemon(daemon: Daemon) {
+    let _ = DAEMON.set(daemon);
+}
+
+pub fn daemon() -> Option<&'static Daemon> {
+    DAEMON.get()
 }
 
 fn role_str(role: Role) -> &'static str {
@@ -89,11 +123,14 @@ fn role_str(role: Role) -> &'static str {
 
 /// The `server_info` status frame, field order as Node's.
 pub fn server_info(facts: &Facts) -> Value {
-    let permissions: Vec<&str> = crate::authz::Permission::ALL
-        .iter()
-        .filter(|p| facts.role >= p.min_role())
-        .map(|p| p.as_str())
-        .collect();
+    let permissions: Vec<&str> = match facts.permissions {
+        Some(granted) => granted.iter().map(String::as_str).collect(),
+        None => crate::authz::Permission::ALL
+            .iter()
+            .filter(|p| facts.role >= p.min_role())
+            .map(|p| p.as_str())
+            .collect(),
+    };
     let mut payload = Map::new();
     payload.insert("status".into(), json!("server_info"));
     payload.insert("brand".into(), crate::branding::identity());
@@ -101,11 +138,19 @@ pub fn server_info(facts: &Facts) -> Value {
     payload.insert("hostname".into(), json!(facts.hostname));
     payload.insert("version".into(), json!(facts.version));
     payload.insert("permissions".into(), json!(permissions));
+    if let Some(device) = facts.device.as_ref() {
+        payload.insert(
+            "device".into(),
+            json!({ "id": device.id, "name": device.name, "role": device.role }),
+        );
+    }
     payload.insert("callerRole".into(), json!(role_str(facts.role)));
-    // Node stamps an owner's messages as the "owner" principal; other principals are
-    // registered devices the front does not track.
+    // `getSenderPrincipalId`: an owner's messages are stamped as the "owner" principal,
+    // anyone else's as the principal of the device it paired as.
     if facts.role == Role::Owner {
         payload.insert("callerPrincipalId".into(), json!("owner"));
+    } else if let Some(device) = facts.device.as_ref() {
+        payload.insert("callerPrincipalId".into(), json!(device.principal_id));
     }
     payload.insert("callerClientKey".into(), json!(client_key(facts.client_id)));
     payload.insert("desktopManaged".into(), json!(false));
@@ -114,6 +159,11 @@ pub fn server_info(facts: &Facts) -> Value {
         "capabilities".into(),
         json!({ "companion": { "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE } }),
     );
+    if facts.role == Role::Owner {
+        if let Some(security) = facts.security.as_ref() {
+            payload.insert("security".into(), security.clone());
+        }
+    }
     payload.insert("chatProviders".into(), json!(["claude"]));
     payload.insert("features".into(), Value::Object(features(&facts.native)));
     json!({ "type": "session", "message": { "type": "status", "payload": payload } })
@@ -127,6 +177,16 @@ fn features(n: &Native) -> Map<String, Value> {
         }
     };
     on("deviceRoles", true);
+    // The posture is computed here and acknowledgements are written to config.json.
+    on("securityPosture", true);
+    on("securityAcknowledge", true);
+    on("hubRelationship", n.hub);
+    // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
+    // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
+    // changes through `set_daemon_config`.
+    on("daemonStatusRpc", true);
+    on("relayConfig", true);
+    on("relayEndpointConfig", true);
     on("chats", n.agents);
     on("messageSender", n.agents);
     on("messageOnBehalfOf", n.agents);
@@ -229,12 +289,25 @@ mod tests {
                 agents: true,
                 ..Native::default()
             },
+            device: Some(CallerDevice {
+                id: "crd_1",
+                name: "Phone",
+                role: "viewer",
+                principal_id: "prn_1",
+            }),
+            security: Some(json!({ "findings": [] })),
+            permissions: None,
         };
         let frame = server_info(&facts);
         let p = &frame["message"]["payload"];
         assert_eq!(p["status"], "server_info");
         assert_eq!(p["callerRole"], "viewer");
-        assert!(p.get("callerPrincipalId").is_none());
+        assert_eq!(p["callerPrincipalId"], "prn_1");
+        assert_eq!(
+            p["device"],
+            json!({ "id": "crd_1", "name": "Phone", "role": "viewer" })
+        );
+        assert!(p.get("security").is_none());
         assert_eq!(p["permissions"], json!(["daemon.read", "workspace.read"]));
         assert_eq!(p["features"]["rewind"], true);
         assert!(p["features"].get("projectList").is_none());

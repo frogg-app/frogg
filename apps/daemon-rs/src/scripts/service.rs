@@ -232,6 +232,14 @@ impl Scripts {
         };
         crate::workspaces::directory::set_scripts(workspace_id, json!(scripts));
         let Some(node) = self.node.as_ref() else {
+            // No worker to broadcast it: this front does.
+            crate::fanout::send(
+                json!({ "type": "session", "message": {
+                    "type": "script_status_update",
+                    "payload": { "workspaceId": workspace_id, "scripts": scripts },
+                } })
+                .to_string(),
+            );
             return;
         };
         let Some(url) = node.upstream.borrow().clone() else {

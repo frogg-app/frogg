@@ -85,6 +85,16 @@ fn front_ws_url() -> Option<String> {
     Some(format!("ws://{ip}:{}/ws", addr.port()))
 }
 
+/// `{"type":"ping"}`, the transport keepalive (`WSPingMessageSchema`).
+fn is_transport_ping(frame: &Frame) -> bool {
+    let Frame::Text(text) = frame else {
+        return false;
+    };
+    text.contains("ping")
+        && serde_json::from_str::<Value>(text)
+            .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("ping"))
+}
+
 /// The credential a relay client's `hello` carries (`auth.token`).
 fn hello_token(frame: &proxy::Frame) -> Option<String> {
     let proxy::Frame::Text(text) = frame else {
@@ -496,6 +506,8 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
     // Decrypted frames held until Node's socket is up.
     let mut pending: Vec<proxy::Frame> = Vec::new();
     let mut upstream: Option<proxy::Upstream> = None;
+    // Whether the session is served by Node (dialled as an external relay socket).
+    let mut via_node = false;
     let conn = uuid::Uuid::new_v4().to_string();
     loop {
         tokio::select! {
@@ -524,7 +536,10 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                             // Node, when it is up; else this front, once the hello says who.
                             if let Some((url, secret)) = ctx.node() {
                                 match proxy::Upstream::connect_relay(&url, secret, &conn, connection_id).await {
-                                    Ok(up) => upstream = Some(up),
+                                    Ok(up) => {
+                                        upstream = Some(up);
+                                        via_node = true;
+                                    }
                                     Err(err) => tracing::info!(%err, "Node unreachable; serving the relay session here"),
                                 }
                             }
@@ -541,6 +556,15 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                             }
                         }
                         Action::Deliver(f) => {
+                            // Served here: the transport `ping` is answered at once, as Node
+                            // answers it ahead of the hello's credential check.
+                            if !via_node && channel.is_open() && is_transport_ping(&f) {
+                                match channel.send(Frame::Text(json!({ "type": "pong" }).to_string())) {
+                                    Ok(out) => sink.send(to_ws(out)).await?,
+                                    Err(_) => return Ok(()),
+                                }
+                                continue;
+                            }
                             let f = match f { Frame::Text(t) => proxy::Frame::Text(t), Frame::Binary(b) => proxy::Frame::Binary(b) };
                             if upstream.is_none() && channel.is_open() {
                                 if let Some(url) = front_ws_url() {

@@ -114,6 +114,8 @@ struct Credential {
     /// Absent reads as owner, matching `claim-store.ts`.
     #[serde(default)]
     role: Option<Role>,
+    #[serde(default, rename = "pairedVia")]
+    paired_via: Option<String>,
 }
 
 pub struct Loaded {
@@ -219,6 +221,9 @@ fn build_auth(
         .principals
         .into_iter()
         .flat_map(|p| p.credentials)
+        // A device registered for a local-token connection holds a secret nobody has
+        // and does not claim the daemon (`isClaimed` in claim-store.ts).
+        .filter(|c| c.paired_via.as_deref() != Some("local"))
         .map(|c| Device {
             sha256: c.sha256,
             role: c.role.unwrap_or(Role::Owner),

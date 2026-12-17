@@ -153,9 +153,24 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// One store step on the worker. None: the worker is not there or refused
-/// (then the caller hands the request to the worker as before).
-async fn op(ctx: &LiveCtx, body: Value) -> Option<(String, Value)> {
+/// Where the store step runs: the worker over the session channel, or, for a
+/// front with no worker, the front's own stores (`device_store.rs`).
+#[derive(Clone, Copy)]
+pub enum Store<'a> {
+    Worker(&'a LiveCtx),
+    Native(
+        &'a crate::device_store::Devices,
+        &'a crate::auth::AuthConfig,
+    ),
+}
+
+/// One store step. None: the worker is not there or refused (then the caller
+/// hands the request to the worker as before).
+async fn op(store: Store<'_>, body: Value) -> Option<(String, Value)> {
+    let ctx = match store {
+        Store::Worker(ctx) => ctx,
+        Store::Native(devices, auth) => return devices.op(&body, auth),
+    };
     let url = ctx.upstream.borrow().clone()?;
     let (status, reply) = ctx
         .proxy
@@ -175,7 +190,7 @@ async fn op(ctx: &LiveCtx, body: Value) -> Option<(String, Value)> {
 
 /// `createDeviceClaimHandler`. None: the worker could not be reached.
 pub async fn claim(
-    ctx: &LiveCtx,
+    ctx: Store<'_>,
     limiter: &AuthFailureLimiter,
     key: &str,
     local_claimant: bool,
@@ -253,7 +268,7 @@ pub async fn claim(
 
 /// `createPairingRequestCreateHandler`.
 pub async fn request(
-    ctx: &LiveCtx,
+    ctx: Store<'_>,
     limiter: &AuthFailureLimiter,
     key: &str,
     remote_address: &str,
@@ -293,7 +308,7 @@ pub fn parse_login(body: &Map<String, Value>) -> Option<(String, Option<String>)
 /// `createPasswordLoginHandler`. `password_hash` is the daemon password, if any.
 /// None: the worker could not be reached.
 pub async fn login(
-    ctx: &LiveCtx,
+    ctx: Store<'_>,
     limiter: &AuthFailureLimiter,
     key: &str,
     password_hash: Option<String>,
@@ -335,7 +350,7 @@ pub fn parse_offer_qr(body: &Result<Map<String, Value>, ()>) -> Option<&'static 
 /// `createSetupOfferHandler`, after its credential gate. None: the worker could
 /// not be reached.
 pub async fn offer(
-    ctx: &LiveCtx,
+    ctx: Store<'_>,
     request_host: Option<&str>,
     use_tls: bool,
     claimed: bool,
@@ -373,14 +388,14 @@ pub async fn offer(
 
 /// Whether a claim offer token is live in the worker's store, without consuming it.
 /// False when the worker is not there: it holds every offer.
-pub async fn offer_live(ctx: &LiveCtx, token: &str) -> bool {
+pub async fn offer_live(ctx: Store<'_>, token: &str) -> bool {
     op(ctx, json!({ "op": "offer_live", "token": token }))
         .await
         .is_some_and(|(outcome, result)| outcome == "ok" && result["live"] == true)
 }
 
 /// `createPairingRequestPollHandler`.
-pub async fn poll(ctx: &LiveCtx, poll_id: &str) -> Option<Response> {
+pub async fn poll(ctx: Store<'_>, poll_id: &str) -> Option<Response> {
     let (_, result) = op(ctx, json!({ "op": "poll", "pollId": poll_id })).await?;
     Some(no_store(Json(result).into_response()))
 }

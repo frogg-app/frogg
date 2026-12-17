@@ -73,6 +73,19 @@ pub fn resolve(inputs: &Inputs<'_>, server_id: &str) -> Option<RelayConfig> {
 /// is reachable at through the relay, or None when relay is off or has no public endpoint.
 /// The public endpoint and TLS fall back to the relay's own, as Node resolves them.
 pub fn connector_url(inputs: &Inputs<'_>, server_id: &str) -> Option<String> {
+    let (public, public_tls) = public_relay(inputs)?;
+    let scheme = if public_tls { "https" } else { "http" };
+    let id: String = form_urlencoded::byte_serialize(server_id.as_bytes()).collect();
+    Some(format!(
+        "{scheme}://{public}/d/{}/mcp",
+        id.replace('+', "%20")
+    ))
+}
+
+/// The relay endpoint clients are told to use (`publicEndpoint`, `publicUseTls`, falling
+/// back to the relay's own), or None when relay is off or has no endpoint. Pairing offers
+/// carry it (`claim-offer.ts`, `pairing-offer.ts`).
+pub fn public_relay(inputs: &Inputs<'_>) -> Option<(String, bool)> {
     let has = |flag: &str| inputs.args.iter().any(|a| a == flag);
     let relay = inputs.persisted.pointer("/daemon/relay");
     let persisted_str = |k: &str| {
@@ -99,6 +112,8 @@ pub fn connector_url(inputs: &Inputs<'_>, server_id: &str) -> Option<String> {
         .to_string();
     let public = (inputs.env)("FROGG_RELAY_PUBLIC_ENDPOINT")
         .or_else(|| persisted_str("publicEndpoint"))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
         .unwrap_or(endpoint);
     let tls = |env: &str, key: &str, fallback: bool| match (inputs.env)(env) {
         Some(v) => parse_bool(&v).unwrap_or(false),
@@ -109,12 +124,22 @@ pub fn connector_url(inputs: &Inputs<'_>, server_id: &str) -> Option<String> {
     if !enabled || public.is_empty() {
         return None;
     }
-    let scheme = if public_tls { "https" } else { "http" };
-    let id: String = form_urlencoded::byte_serialize(server_id.as_bytes()).collect();
-    Some(format!(
-        "{scheme}://{public}/d/{}/mcp",
-        id.replace('+', "%20")
-    ))
+    Some((public, public_tls))
+}
+
+/// [`public_relay`] against this process.
+pub fn current_public_relay(home: &Path) -> Option<(String, bool)> {
+    let args: Vec<String> = std::env::args().collect();
+    let persisted = std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let env = |k: &str| std::env::var(k).ok();
+    public_relay(&Inputs {
+        args: &args,
+        env: &env,
+        persisted: &persisted,
+    })
 }
 
 /// [`connector_url`] against this process.

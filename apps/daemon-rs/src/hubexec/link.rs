@@ -74,6 +74,33 @@ pub fn route(message: Option<&Value>, authz: &SessionAuthorization) -> Route {
     Route::Denied(request_id.map(|id| authz::access_denied(id, kind)))
 }
 
+/// The Hub session's `hello` (answered with `server_info` at the relationship's grant;
+/// a Hub session acts as owner, `TRANSPORT_DEFAULT_ROLE`) and transport `ping`, for a
+/// front with no worker. None for anything else.
+fn native_reply(text: &str, permissions: &[String]) -> Option<String> {
+    let kind = crate::envelope::peek(text)?.kind;
+    match kind.as_ref() {
+        "ping" => Some(json!({ "type": "pong" }).to_string()),
+        "hello" => {
+            let daemon = crate::hostsvc::hello::daemon()?;
+            let client_id = crate::hostsvc::hello::check(text).ok()?;
+            let frame = crate::hostsvc::hello::server_info(&crate::hostsvc::hello::Facts {
+                server_id: &daemon.server_id,
+                hostname: &daemon.hostname,
+                version: &daemon.version,
+                role: Role::Owner,
+                client_id: &client_id,
+                native: daemon.native,
+                device: None,
+                security: None,
+                permissions: Some(permissions),
+            });
+            Some(frame.to_string())
+        }
+        _ => None,
+    }
+}
+
 pub fn spawn(ctx: Arc<LinkCtx>, attach: Attach) {
     tokio::spawn(run(ctx, attach));
 }
@@ -141,6 +168,7 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
     let mut node = dial_node(&ctx, &attach, &conn).await;
     tracing::info!(daemon_id = %daemon_id, v1 = attach.session_v1, node = node.is_some(),
         "Hub session opened");
+    let session_v1 = attach.session_v1;
     let Attach {
         stream,
         mut permissions,
@@ -156,6 +184,17 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
     let agent_conn: agents::ConnRef = Arc::default();
     agent_conn.lock().unwrap().front = conn.clone();
 
+    // A legacy Hub sends no hello; Node bootstraps its session (`frontHubHello`), and so
+    // does this front when there is no Node.
+    if node.is_none() && !session_v1 {
+        let hello = json!({ "type": "hello", "clientId": format!("hub:{daemon_id}"),
+            "clientType": "hub", "protocolVersion": 1 })
+        .to_string();
+        let info = native_reply(&hello, &permissions.borrow());
+        if let Some(info) = info {
+            let _ = sink.send(Message::Text(info)).await;
+        }
+    }
     // `replayState`: the Hub learns every agent it owns as the session starts.
     for (execution, agent_id, agent) in ctx.hub.owned_agents(&daemon_id) {
         let update = json!({ "type": "hub.execution.agent.update", "payload": {
@@ -257,6 +296,14 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                     Route::Forward => {
                         if let Some(upstream) = node.as_mut() {
                             let _ = upstream.send(proxy::Frame::Text(text)).await;
+                        } else if let Some(reply) = {
+                            let granted = permissions.borrow().clone();
+                            native_reply(&text, &granted)
+                        } {
+                            // No worker: the hello and transport ping are answered here.
+                            if sink.send(Message::Text(reply)).await.is_err() {
+                                break 1006;
+                            }
                         }
                     }
                     Route::Denied(reply) => {

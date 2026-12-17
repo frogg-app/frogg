@@ -146,6 +146,12 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     LEGACY_FROGG: brand.legacyFrogg,
     // So the Rust daemon falls back to the brand's LAN policy, like the Node daemon.
     DEFAULT_TRUST_LAN: brand.daemon.trustLan,
+    // The rest of the brand's daemon defaults, for the security posture (security-posture.ts).
+    DEFAULT_BIND_LOOPBACK: brand.daemon.bind === "loopback",
+    DEFAULT_CLAIM_MODE: brand.daemon.claimMode,
+    DEFAULT_CLAIM_SCOPE_LOCAL: brand.daemon.claimScope === "local",
+    // The daemon config's default `hostSettings.hiddenSections` (daemon_settings.rs).
+    HOST_SETTINGS_HIDDEN_SECTIONS: JSON.stringify(brand.hostSettings.hiddenSections),
     RELEASES_API: brand.distribution.releasesApi ?? "",
     RELEASE_BASE: brand.distribution.releaseBase ?? "",
     UPDATE_MODE: brand.distribution.updateMode,

@@ -143,6 +143,7 @@ export async function createTestFroggDaemon(
             passwordHash: options.auth?.password,
             trustLan: options.trustLan,
             trustedProxies: options.trustedProxies,
+            corsAllowedOrigins: options.corsAllowedOrigins,
             downloadTokenTtlMs: options.downloadTokenTtlMs,
             ...(options.relayEnabled
               ? {

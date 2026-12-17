@@ -20,10 +20,12 @@ mod connector;
 mod daemon_config;
 mod daemon_config_store;
 mod envelope;
+mod fanout;
 mod files;
 mod frames;
 use frogg_protocol as generated;
 mod device_access;
+mod device_store;
 mod downloads;
 mod generated_tests;
 mod hostnames;
@@ -108,6 +110,8 @@ struct AppState {
     channel_secret: Option<String>,
     /// Live worker state over the session channel (`live.rs`); set when supervised.
     live: Option<Arc<live::LiveCtx>>,
+    /// The device-access stores, for a front with no worker (`device_store.rs`).
+    devices: Option<Arc<device_store::Devices>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
     /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
@@ -234,6 +238,14 @@ async fn main() -> anyhow::Result<()> {
                 plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home))
             }),
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
+        devices: home.as_deref().filter(|_| !expects_upstream).map(|home| {
+            Arc::new(device_store::Devices::new(
+                home,
+                &persisted.server_id,
+                &hostname(),
+                &config.listen.to_string(),
+            ))
+        }),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
                 secret: secret.clone(),
@@ -254,6 +266,21 @@ async fn main() -> anyhow::Result<()> {
         hub.set_node(live.clone());
     }
     // Hub relationships and executions follow the agents they create.
+    let hub_installed = state.agents.is_some() && home.is_some();
+    hostsvc::hello::set_daemon(hostsvc::hello::Daemon {
+        server_id: state.server_id.clone(),
+        hostname: state.hostname.clone(),
+        version: DAEMON_VERSION.to_string(),
+        native: hostsvc::hello::Native {
+            workspaces: state.native_workspaces,
+            files: state.files.is_some(),
+            agents: state.agents.is_some(),
+            terminals: state.terminal_registry.is_some(),
+            plugins: state.plugins.is_some(),
+            connector: hub_installed,
+            hub: hub_installed,
+        },
+    });
     if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
         hubexec::install(
             home,
@@ -402,6 +429,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let app = build_router(state.clone());
+
+    // With no worker, this front answers the hello: like Node's bootstrap, it resolves the
+    // Companion's capability (the CLI sign-in probe) before it listens, so the first
+    // server_info already carries it rather than being re-sent moments later.
+    if let (false, Some(rt)) = (state.expects_upstream, companion::runtime()) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.refresh()).await;
+    }
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let bound = listener.local_addr()?;
@@ -836,9 +870,20 @@ async fn setup_status(
         if owner {
             let Some(live) = state.live.as_ref() else {
                 if workerless {
-                    // No worker to compute the posture: the public shape, which the CLI
-                    // takes as "read config.json instead".
-                    return Json(body).into_response();
+                    // No worker: the front computes the posture itself.
+                    let extra = hostsvc::security::setup_status_extra(
+                        &auth_config,
+                        &state.listen,
+                        state.home.as_deref(),
+                    );
+                    if let (Some(out), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+                        out.extend(extra.clone());
+                    }
+                    let mut response = Json(body).into_response();
+                    response
+                        .headers_mut()
+                        .insert("Cache-Control", "no-store".parse().unwrap());
+                    return response;
                 }
                 // No channel to the worker: it answers the owner shape itself.
                 return web_ui_handler(state, peer, request).await;
@@ -867,7 +912,16 @@ async fn setup_status(
 /// the store step, the request goes to the worker as before. Browser callers get
 /// Node's CORS answer through `native_cors`.
 fn device_access_native(state: &AppState, _request: &axum::extract::Request) -> bool {
-    state.live.is_some()
+    state.live.is_some() || state.devices.is_some()
+}
+
+/// Where a device-access store step runs: the worker, else the front's own stores.
+fn device_store<'a>(state: &'a AppState, auth: &'a auth::AuthConfig) -> device_access::Store<'a> {
+    match (state.live.as_deref(), state.devices.as_deref()) {
+        (Some(live), _) => device_access::Store::Worker(live),
+        (None, Some(devices)) => device_access::Store::Native(devices, auth),
+        (None, None) => unreachable!("checked by device_access_native"),
+    }
 }
 
 /// Node's CORS middleware for the routes the front answers itself: a browser
@@ -880,8 +934,14 @@ async fn native_cors(
 ) -> Response {
     let origin = header(request.headers(), "origin").map(str::to_owned);
     let host = header(request.headers(), "host").map(str::to_owned);
-    let mut response = next.run(request).await;
-    let (Some(origin), Some(live)) = (origin, state.live.as_ref()) else {
+    // No worker: Node's preflight answer (204) comes from here.
+    let preflight = request.method() == axum::http::Method::OPTIONS;
+    let mut response = if preflight && state.live.is_none() && state.devices.is_some() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
+    };
+    let Some(origin) = origin else {
         return response;
     };
     if response
@@ -890,7 +950,18 @@ async fn native_cors(
     {
         return response;
     }
-    if live.cors_allowed(&origin, host.as_deref()).await == Some(true) {
+    let allowed = match state.live.as_ref() {
+        Some(live) => live.cors_allowed(&origin, host.as_deref()).await == Some(true),
+        // No worker: `isCorsOriginAllowed` over the configured and fixed origins.
+        None => {
+            state.devices.is_some()
+                && state
+                    .allowed_origins
+                    .iter()
+                    .any(|a| a == "*" || *a == origin)
+        }
+    };
+    if allowed {
         if let Ok(value) = origin.parse() {
             let headers = response.headers_mut();
             headers.insert("Access-Control-Allow-Origin", value);
@@ -944,9 +1015,9 @@ async fn setup_claim(
             .is_some_and(|(t, l)| {
                 bool::from(subtle::ConstantTimeEq::ct_eq(t.as_bytes(), l.as_bytes()))
             });
-    let live = state.live.clone().expect("checked above");
     let key = netclass::throttle_key(&client.ip);
-    match device_access::claim(&live, &state.auth_limiter, &key, local_claimant, parsed).await {
+    let store = device_store(&state, &auth_config);
+    match device_access::claim(store, &state.auth_limiter, &key, local_claimant, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
     }
@@ -966,10 +1037,11 @@ async fn setup_request(
     };
     let content_type = header(&parts.headers, "content-type").map(str::to_owned);
     let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
-    let live = state.live.clone().expect("checked above");
     let client = state.client(peer.0, &parts.headers);
     let key = netclass::throttle_key(&client.ip);
-    match device_access::request(&live, &state.auth_limiter, &key, &client.ip, parsed).await {
+    let auth_config = state.auth.current();
+    let store = device_store(&state, &auth_config);
+    match device_access::request(store, &state.auth_limiter, &key, &client.ip, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
     }
@@ -991,9 +1063,10 @@ async fn auth_login(
     let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
     let client = state.client(peer.0, &parts.headers);
     let key = netclass::throttle_key(&client.ip);
-    let live = state.live.clone().expect("checked above");
-    let hash = state.auth.current().password_hash.clone();
-    match device_access::login(&live, &state.auth_limiter, &key, hash, parsed).await {
+    let auth_config = state.auth.current();
+    let hash = auth_config.password_hash.clone();
+    let store = device_store(&state, &auth_config);
+    match device_access::login(store, &state.auth_limiter, &key, hash, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
     }
@@ -1044,8 +1117,8 @@ async fn setup_offer(
             .is_some_and(|p| p.trim() == "https");
     let host = header(&parts.headers, "host").map(str::to_owned);
     let claimed = http_native::daemon_claimed(&auth_config);
-    let live = state.live.clone().expect("checked above");
-    match device_access::offer(&live, host.as_deref(), use_tls, claimed, qr).await {
+    let store = device_store(&state, &auth_config);
+    match device_access::offer(store, host.as_deref(), use_tls, claimed, qr).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
     }
@@ -1060,8 +1133,9 @@ async fn setup_request_poll(
     if !device_access_native(&state, &request) {
         return web_ui_handler(state, peer, request).await;
     }
-    let live = state.live.clone().expect("checked above");
-    match device_access::poll(&live, &poll_id).await {
+    let auth_config = state.auth.current();
+    let store = device_store(&state, &auth_config);
+    match device_access::poll(store, &poll_id).await {
         Some(response) => response,
         None => web_ui_handler(state, peer, request).await,
     }
@@ -1386,10 +1460,13 @@ async fn serve_pairing_code(state: &AppState, code: Option<String>) -> Response 
         None
     } else {
         let pending = pair_page::resolve(&code, &state.server_id, pair_page::now_ms());
-        // The claim-offer store is the worker's; without one no offer of ours is live.
-        let live = match (&pending, state.live.as_ref()) {
-            (pair_page::Pending::OwnToken { token, .. }, Some(live)) => {
-                device_access::offer_live(live, token).await
+        // The claim-offer store is the worker's, or this front's own without one.
+        let live = match (&pending, state.live.as_ref(), state.devices.as_ref()) {
+            (pair_page::Pending::OwnToken { token, .. }, Some(live), _) => {
+                device_access::offer_live(device_access::Store::Worker(live), token).await
+            }
+            (pair_page::Pending::OwnToken { token, .. }, None, Some(devices)) => {
+                devices.offer_live(token)
             }
             _ => false,
         };
@@ -1713,6 +1790,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         || state.push.is_some()
         || state.plugins.is_some()
         || voice::conn::enabled()
+        || state.devices.is_some()
         || browser::enabled())
         && client.role.is_some())
     .then_some(native_tx);
@@ -1800,6 +1878,24 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             }
         });
     }
+    // No worker: daemon-wide broadcasts reach every connection, as Node's do (`fanout.rs`).
+    if let (false, Some(tx)) = (state.expects_upstream, native_tx.as_ref()) {
+        let mut changes = fanout::subscribe();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match changes.recv().await {
+                    Ok(frame) => {
+                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+    }
     let plugins_native = native_tx.as_ref().zip(state.plugins.as_ref());
     // The Companion (native agents): this connection's conversation.
     let companion_session = companion::runtime()
@@ -1821,16 +1917,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let host_facts = hostsvc::server_info::facts();
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
     let mut last_server_info: Option<String> = None;
+    // The server_info this connection last received, so an unchanged one is not re-sent.
+    let mut sent_server_info: Option<String> = None;
     // The handshake this front answers itself when it has no worker (`hostsvc::hello`).
     let role_known = client.role.is_some() && !state.expects_upstream;
-    let native_features = hostsvc::hello::Native {
-        workspaces: state.native_workspaces,
-        files: state.files.is_some(),
-        agents: state.agents.is_some(),
-        terminals: state.terminal_registry.is_some(),
-        plugins: state.plugins.is_some(),
-        connector: state.agents.is_some() && state.home.is_some(),
-    };
+    let native_features = hostsvc::hello::daemon()
+        .map(|d| d.native)
+        .unwrap_or_default();
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     let live_native = native_tx
         .as_ref()
@@ -1994,14 +2087,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 let text = last_server_info.clone().unwrap_or_default();
                 let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
                 let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
-                if socket.send(Message::Text(text)).await.is_err() {
-                    break;
+                // Only a change the client has not seen is re-sent.
+                if sent_server_info.as_deref() != Some(text.as_str()) {
+                    sent_server_info = Some(text.clone());
+                    if socket.send(Message::Text(text)).await.is_err() {
+                        break;
+                    }
                 }
             }
             // A host fact changed (Tailscale): re-send this connection's server_info.
             Ok(()) = async { facts_rx.as_mut().unwrap().recv().await }, if facts_rx.is_some() && last_server_info.is_some() => {
                 let patched = host_facts.as_ref().zip(last_server_info.as_deref()).and_then(|(f, t)| f.patch(t));
-                if let Some(patched) = patched {
+                let patched = patched.map(|t| companion::runtime().and_then(|rt| rt.patch_server_info(&t)).unwrap_or(t));
+                if let Some(patched) = patched.filter(|p| sent_server_info.as_deref() != Some(p.as_str())) {
+                    sent_server_info = Some(patched.clone());
                     if socket.send(Message::Text(patched)).await.is_err() {
                         break;
                     }
@@ -2049,11 +2148,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             match host_facts.as_ref().and_then(|f| f.patch(&text)) {
                                 Some(patched) => {
                                     last_server_info = Some(text);
+                                    sent_server_info = Some(patched.clone());
                                     Message::Text(patched)
                                 }
                                 None => {
                                     if text.contains("\"server_info\"") && companion_rx.is_some() {
                                         last_server_info = Some(text.clone());
+                                        sent_server_info = Some(text.clone());
                                     }
                                     Message::Text(text)
                                 }
@@ -2092,16 +2193,29 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if native_hello {
                             match hostsvc::hello::check(&text) {
                                 Ok(client_id) => {
+                                    let role = client.role.unwrap_or(auth::Role::Viewer);
+                                    let device = bind_device(&state, &client, &client_id, &text);
+                                    let security = (role == auth::Role::Owner).then(|| {
+                                        hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
+                                    });
                                     let frame = hostsvc::hello::server_info(&hostsvc::hello::Facts {
                                         server_id: &state.server_id,
                                         hostname: &state.hostname,
                                         version: DAEMON_VERSION,
-                                        role: client.role.unwrap_or(auth::Role::Viewer),
+                                        role,
                                         client_id: &client_id,
                                         native: native_features,
+                                        device: device.as_ref().map(|d| hostsvc::hello::CallerDevice {
+                                            id: &d.id,
+                                            name: &d.name,
+                                            role: &d.role,
+                                            principal_id: &d.principal_id,
+                                        }),
+                                        security,
+                                        permissions: None,
                                     })
                                     .to_string();
-                                    handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session).await;
+                                    handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                                     presence.observe(session.client().map(|c| c.client_id.as_str()));
                                     if let Some(browser) = browser_conn.as_ref() {
                                         browser.sync(&session);
@@ -2111,6 +2225,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         .unwrap_or(frame);
                                     last_server_info = Some(frame.clone());
                                     let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
+                                    sent_server_info = Some(frame.clone());
                                     if socket.send(Message::Text(frame)).await.is_err() {
                                         break;
                                     }
@@ -2127,7 +2242,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         if let Some(browser) = browser_conn.as_ref() {
                             browser.sync(&session);
@@ -2213,6 +2328,114 @@ fn claim_push(
 }
 
 /// Returns false when the connection should close.
+/// The paired device a connection is bound to, for a front with no worker
+/// (`bindAdmissionToDevice`): a device credential is its own device; a password or
+/// local-token connection is registered by its hello clientId on first sight.
+fn bind_device(
+    state: &AppState,
+    client: &Client,
+    client_id: &str,
+    hello: &str,
+) -> Option<device_store::DeviceRecord> {
+    let devices = state.devices.as_ref()?;
+    let via = match client.via? {
+        auth::Via::Device => return devices.find_by_token(client.bearer.as_deref()?),
+        auth::Via::Password => "password",
+        auth::Via::LocalToken => "local",
+    };
+    let hello: serde_json::Value = serde_json::from_str(hello).unwrap_or_default();
+    let name = hello
+        .get("deviceName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .or_else(|| hello.get("clientType").and_then(|v| v.as_str()))
+        .unwrap_or("Unnamed device");
+    devices.register_client_device(client_id, name, via)
+}
+
+/// Session RPCs a front with no worker answers from its own stores: the mutable
+/// daemon config, the relay pairing offer and the security posture.
+fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
+    if !(raw.contains("daemon_config_request")
+        || raw.contains("daemon.get_pairing_offer")
+        || raw.contains("daemon.get_status")
+        || raw.contains("security"))
+    {
+        return None;
+    }
+    let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let kind = message.get("type")?.as_str()?;
+    let request_id = message.get("requestId")?.as_str()?;
+    let reply = match kind {
+        "daemon.get_status.request" => {
+            let relay = app
+                .home
+                .as_deref()
+                .map(|h| daemon_config_store::get(h)["relay"].clone());
+            let relay = relay.filter(|r| r.is_object()).map(|r| {
+                let endpoint = r["endpoint"].as_str().unwrap_or("").to_string();
+                let use_tls = r["useTls"].as_bool().unwrap_or(true);
+                let (public, public_tls) = app
+                    .home
+                    .as_deref()
+                    .and_then(relay::config::current_public_relay)
+                    .unwrap_or((endpoint.clone(), use_tls));
+                json!({ "enabled": r["enabled"].as_bool().unwrap_or(false), "endpoint": endpoint,
+                    "publicEndpoint": public, "useTls": use_tls, "publicUseTls": public_tls })
+            });
+            json!({ "type": "daemon.get_status.response", "payload": {
+                "requestId": request_id,
+                "serverId": app.server_id,
+                "version": DAEMON_VERSION,
+                "pid": std::process::id(),
+                "nodePath": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+                "startedAt": null,
+                "listen": app.listen,
+                "relay": relay,
+                // Provider availability is the provider catalog's (phase 4).
+                "providers": [],
+            } })
+        }
+        "daemon.get_pairing_offer.request" => {
+            let mut offer = app.devices.as_ref()?.relay_pairing_offer();
+            offer["requestId"] = json!(request_id);
+            json!({ "type": "daemon.get_pairing_offer.response", "payload": offer })
+        }
+        "daemon.get_security_posture.request"
+        | "daemon.set_security_finding_acknowledged.request" => {
+            let home = app.home.as_deref()?;
+            let result = if kind == "daemon.get_security_posture.request" {
+                Ok(())
+            } else {
+                hostsvc::security::set_acknowledged(
+                    home,
+                    message
+                        .get("findingId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    message
+                        .get("acknowledged")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                )
+            };
+            let response = kind.replace(".request", ".response");
+            let payload = match result {
+                Ok(()) => json!({
+                    "requestId": request_id,
+                    "posture": hostsvc::security::posture(&app.auth.current(), &app.listen, Some(home)),
+                    "error": null,
+                }),
+                Err(error) => json!({ "requestId": request_id, "posture": null, "error": error }),
+            };
+            json!({ "type": response, "payload": payload })
+        }
+        _ => return None,
+    };
+    Some(json!({ "type": "session", "message": reply }))
+}
+
 async fn handle_text(
     text: &str,
     socket: &mut WebSocket,
@@ -2230,6 +2453,7 @@ async fn handle_text(
     plugins_native: Option<(&mpsc::Sender<NativeOut>, &Arc<plugins::host::PluginHost>)>,
     companion: Option<&companion::session::Session>,
     session: &mut session::SessionState,
+    app: &AppState,
 ) -> bool {
     let role = session.role();
     let Some(peeked) = envelope::peek(text) else {
@@ -2298,6 +2522,12 @@ async fn handle_text(
                             return socket.send(Message::Text(pong.to_string())).await.is_ok();
                         }
                     }
+                }
+            }
+            // No worker: the daemon RPCs a worker would answer from its own stores.
+            if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
+                if let Some(reply) = workerless_rpc(app, raw.get()) {
+                    return socket.send(Message::Text(reply.to_string())).await.is_ok();
                 }
             }
             if let (Some(dictation), Some(raw)) = (dictation, peeked.message) {
@@ -2778,6 +3008,11 @@ async fn deliver(link: &mut Link, frame: proxy::Frame) -> bool {
                             .and_then(serde_json::Value::as_str)
                             .map(str::to_owned)
                     });
+                // The front's own nudge to Node after a native git mutation: with no worker the
+                // native git runtime (`git_runtime::refresh`) has already refreshed that cwd.
+                if ty.as_deref() == Some("checkout_refresh_request") {
+                    return true;
+                }
                 tracing::debug!(target: "frogg::workerless", message_type = ?ty, "no worker for message");
             }
             true
@@ -2863,6 +3098,7 @@ mod tests {
             validate_protocol: false,
             agents: None,
             push: None,
+            devices: None,
             plugins: None,
         })
     }
