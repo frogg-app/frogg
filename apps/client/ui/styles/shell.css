@@ -1253,10 +1253,7 @@ body.has-title-bar .root {
   inset: 0;
   z-index: 1;
 }
-/* Mid back-swipe the list shows under the sliding detail. */
-.root.phone {
-  position: relative;
-}
+/* Mid back-swipe the list shows under the sliding detail (.root is fixed, so it anchors). */
 .root.phone > .phone-peek {
   position: absolute;
   inset: 0;
