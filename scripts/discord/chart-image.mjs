@@ -291,7 +291,11 @@ export function chartsToImages(src) {
     } catch {
       return block;
     }
-    if (spawnSync("convert", ["-density", "144", svg, png]).status !== 0) return block;
+    if (
+      spawnSync("convert", ["-background", "none", "-density", "144", svg, `PNG32:${png}`])
+        .status !== 0
+    )
+      return block;
     images.push(png);
     return "";
   });

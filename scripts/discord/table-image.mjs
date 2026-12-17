@@ -62,7 +62,7 @@ export function tablesToImages(text) {
     const svg = join(dir, "table.svg"),
       png = join(dir, "table.png");
     writeFileSync(svg, tableSvg(rows));
-    const r = spawnSync("convert", ["-density", "144", svg, png]);
+    const r = spawnSync("convert", ["-background", "none", "-density", "144", svg, `PNG32:${png}`]);
     if (r.status !== 0) return block;
     images.push(png);
     return "";
