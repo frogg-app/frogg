@@ -1146,7 +1146,8 @@ async function watchChecks() {
     const states = new Map();
     for (const rootId of openRoots(state)) {
       const fam = family(all, state.ledger[rootId].agentId);
-      if (!fam.length) continue;
+      // The reaper archives an idle owner, and the agent list leaves archived agents out: an empty
+      // family is a stopped owner, still nudged (a message unarchives and resumes it).
       states.set(rootId, classify(fam));
       pending.push(...pendingOf(fam, rootId));
     }
