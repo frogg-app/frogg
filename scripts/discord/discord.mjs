@@ -498,7 +498,7 @@ function card(kind, body, fields, ask, sessions = []) {
     .map(dedent)
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
-  if (ask && !ask.cleanup) parts.push(...askRows(ask));
+  if (ask && !ask.actions) parts.push(...askRows(ask));
   // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then URL links
   // and PRs; one row, five at most.
   const buttons = [...sessions];
@@ -517,9 +517,9 @@ function card(kind, body, fields, ask, sessions = []) {
   };
   const isUrl = ([, v]) => /^https?:\/\//.test(v);
   const footer = kv.filter((f) => !isUrl(f));
-  // A done card for a commit with no Clean up button landed straight on a line branch: say so, so
+  // A done card for a commit with no action buttons landed straight on a line branch: say so, so
   // the missing button doesn't read as forgotten.
-  const landed = kind === "done" && !ask?.cleanup && footer.some(([k]) => /commit|branch/i.test(k));
+  const landed = kind === "done" && !ask?.actions && footer.some(([k]) => /commit|branch/i.test(k));
   if (footer.length)
     parts.push(sep(false), {
       type: 10,
@@ -531,13 +531,21 @@ function card(kind, body, fields, ask, sessions = []) {
       type: 1,
       components: buttons.slice(0, 5).map((l) => ({ type: 2, style: 5, ...l })),
     });
-  // --cleanup: the Clean up button sits in the bottom row, after Open in Frogg.
-  if (ask?.cleanup) {
+  // --actions: the action buttons (Merge, Open PR, Review, Clean up) sit in the bottom row, after
+  // Open in Frogg, wrapping to a new row past five.
+  if (ask?.actions) {
     // The emoji goes in the button's emoji slot: inline in the label, mobile clients truncate it.
-    const btn = { ...askRows(ask)[0].components[0], label: "Clean up", emoji: { name: "🧹" } };
-    const row = buttons.length ? parts.at(-1) : null;
-    if (row && row.components.length < 5) row.components.push(btn);
-    else parts.push({ type: 1, components: [btn] });
+    const btns = askRows(ask)
+      .flatMap((r) => r.components)
+      .map((b) => {
+        const m = b.label.match(/^(.*?)\s*(🧹)$/u);
+        return m ? { ...b, label: m[1], emoji: { name: m[2] } } : b;
+      });
+    for (const btn of btns) {
+      const row = buttons.length || parts.at(-1)?.type === 1 ? parts.at(-1) : null;
+      if (row?.type === 1 && row.components.length < 5) row.components.push(btn);
+      else parts.push({ type: 1, components: [btn] });
+    }
   }
   return { type: 17, accent_color: c.color, components: parts };
 }
@@ -569,9 +577,9 @@ async function reply(args) {
   if (st >= 0) [statusId] = args.splice(st, 2).slice(1);
   const mi = args.indexOf("--multi");
   if (mi >= 0) args.splice(mi, 1);
-  // --cleanup: a lone "Clean up" button on a closing card. The click comes back to the owner as an
-  // answer and it runs scripts/discord/cleanup; the item is still marked done, not needs-user.
-  const cu = args.indexOf("--cleanup");
+  // --actions: action buttons (Merge, Open PR, Review, Clean up) on a closing card. A click comes
+  // back to the owner as an answer and it runs the action; the item is still marked done, not needs-user.
+  const cu = args.indexOf("--actions");
   if (cu >= 0) args.splice(cu, 1);
   const o = args.indexOf("--ask");
   if (o >= 0) [options] = args.splice(o, 2).slice(1);
@@ -598,7 +606,7 @@ async function reply(args) {
       danger: opt.startsWith("!"),
     }));
     ask.multi = mi >= 0;
-    ask.cleanup = cu >= 0;
+    ask.actions = cu >= 0;
   }
   const { channelId } = settings();
   const state = loadState();
@@ -777,10 +785,10 @@ async function reply(args) {
           .then((m) => cardStatus(tid, m, "clear"))
           .catch(() => {});
     if (!loadState().ledger[doneId]?.status)
-      mark(doneId, ask && !ask.cleanup ? "needs-user" : "done");
+      mark(doneId, ask && !ask.actions ? "needs-user" : "done");
     // A closing reply also settles the thread's earlier held items (an interim `hold` the agent later
     // answered under a newer message), so the watch doesn't nudge a finished thread.
-    if (!ask || ask.cleanup) {
+    if (!ask || ask.actions) {
       const st = loadState();
       const held = (id) => {
         const e = st.ledger[id];
@@ -2108,11 +2116,25 @@ async function triage([verb, ...args]) {
     case "say": // interim update: a progress card, edited in place; the status react follows it
       return reply(withFlags(cur.item ? ["--status", cur.item] : [], "progress"));
     case "done": {
-      // final answer: ✅, marked done, thread's other statuses cleared. --cleanup adds the
-      // "Clean up 🧹" button for a pushed branch.
+      // final answer: ✅, marked done, thread's other statuses cleared. --actions "Merge|Open PR|
+      // Review|Clean up" adds action buttons for the branch; --cleanup is short for --actions "Clean up".
+      const acts = [];
       const c = args.indexOf("--cleanup");
-      if (c >= 0) args.splice(c, 1);
-      const extra = c >= 0 ? ["--ask", "Clean up 🧹", "--cleanup"] : [];
+      if (c >= 0) {
+        args.splice(c, 1);
+        acts.push("Clean up");
+      }
+      const a = args.indexOf("--actions");
+      if (a >= 0)
+        acts.unshift(
+          ...args
+            .splice(a, 2)[1]
+            .split("|")
+            .map((x) => x.trim())
+            .filter(Boolean),
+        );
+      const opts = [...new Set(acts)].map((x) => (x === "Clean up" ? "Clean up 🧹" : x));
+      const extra = opts.length ? ["--ask", opts.join("|"), "--actions"] : [];
       return reply(withFlags([...extra, ...(cur.item ? ["--done", cur.item] : [])], "done"));
     }
     case "ask": {
@@ -2120,7 +2142,11 @@ async function triage([verb, ...args]) {
       const a = args.indexOf("--ask"); // accept `ask --ask "A|B"` as well as `ask "A|B"`
       const m = args.indexOf("--multi"); // ask --multi "A|B|C": a dropdown taking several picks
       if (m >= 0) args.splice(m, 1);
-      const opts = a >= 0 ? args.splice(a, 2)[1] : args.shift();
+      // The options are the first bare argument, so flags like --title may come before them.
+      const bare = args.findIndex(
+        (x, i) => !x.startsWith("--") && !(args[i - 1] ?? "").startsWith("--"),
+      );
+      const opts = a >= 0 ? args.splice(a, 2)[1] : args.splice(bare, 1)[0];
       return reply(
         withFlags(
           [

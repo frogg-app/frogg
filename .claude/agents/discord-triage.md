@@ -45,11 +45,20 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage hold [note]`: a to-do or agent holds it (in-progress). It posts **nothing**: the note is ledger-only,
   so send any update with `say`/`done` first. Text on stdin (`-`) is an error.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
-- `triage done --cleanup`: on the card that reports a pushed or merged branch, adds a **Clean up 🧹**
-  button. Nothing happens unless it is clicked. The click comes back as `[answer ...] picked Clean up 🧹`:
-  run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the branch locally and
-  on origin only if merged into `frogg-next`/`main`, prunes merged local branches), then
-  `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
+- `triage done --actions "Merge|Open PR|Review|Clean up"`: on the card that reports a pushed branch, adds
+  action buttons picked from the branch's state. Nothing happens unless one is clicked; the click comes
+  back as `[answer ...] picked <action>`. `--cleanup` is short for `--actions "Clean up"`.
+  - Pushed, not merged: `Merge|Open PR`, plus `Review` if the change is risky, large or untested.
+  - Needs a live check or review before it lands: `Open PR|Review` only; offer Merge once that is done.
+  - Merged (or pushed straight to the line): `Clean up` if a worktree or branch is left over.
+  - **Merge**: merge the branch into its line (`frogg-next`, or `main` for classic work), push, then
+    `triage done --actions "Clean up"`. Never `stable`.
+  - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.
+  - **Review**: run the `code-review` skill (medium) on the branch, fix what it confirms, push, then
+    `triage done` with the findings and `--actions "Merge|Open PR"`.
+  - **Clean up**: run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the
+    branch locally and on origin only if merged into `frogg-next`/`main`, prunes merged local branches),
+    then `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
 
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
