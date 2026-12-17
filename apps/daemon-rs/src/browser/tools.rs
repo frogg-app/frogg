@@ -19,9 +19,16 @@ pub struct Caller {
 const WORKSPACE_CONTEXT_MESSAGE: &str = "This browser tool needs a workspace. Start the agent from a workspace before calling browser_new_tab or browser_list_tabs.";
 
 /// Answers a `browser_*` tool call, or None to leave it to Node.
-pub async fn call(name: &str, args: &Map<String, Value>, caller: Caller) -> Option<Value> {
+/// `standalone`: no Node worker to defer to, so with no host the call fails with
+/// `browser_no_host` here rather than leaving it to Node's broker.
+pub async fn call(
+    name: &str,
+    args: &Map<String, Value>,
+    caller: Caller,
+    standalone: bool,
+) -> Option<Value> {
     let broker = global();
-    if broker.host_count() == 0 {
+    if broker.host_count() == 0 && !standalone {
         return None;
     }
     let a = Args(args);

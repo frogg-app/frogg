@@ -145,6 +145,7 @@ export async function createTestFroggDaemon(
             trustedProxies: options.trustedProxies,
             corsAllowedOrigins: options.corsAllowedOrigins,
             downloadTokenTtlMs: options.downloadTokenTtlMs,
+            browserToolsEnabled: options.browserToolsEnabled,
             ...(options.relayEnabled
               ? {
                   relay: {
@@ -169,8 +170,18 @@ export async function createTestFroggDaemon(
         if (options.cleanup ?? true) {
           await new Promise((r) => setTimeout(r, 50));
           await Promise.all([
-            rm(froggHomeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
-            rm(staticDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+            rm(froggHomeRoot, {
+              recursive: true,
+              force: true,
+              maxRetries: 3,
+              retryDelay: 100,
+            }),
+            rm(staticDir, {
+              recursive: true,
+              force: true,
+              maxRetries: 3,
+              retryDelay: 100,
+            }),
           ]);
         }
       };
@@ -187,8 +198,18 @@ export async function createTestFroggDaemon(
       lastError = error;
       await daemon.stop().catch(() => undefined);
       await Promise.all([
-        rm(froggHomeRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
-        rm(staticDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+        rm(froggHomeRoot, {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+          retryDelay: 100,
+        }),
+        rm(staticDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+          retryDelay: 100,
+        }),
       ]);
 
       if (

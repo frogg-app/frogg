@@ -315,7 +315,8 @@ async fn browser_tool(
     name: &str,
     args: &Map<String, Value>,
 ) -> Option<Value> {
-    if crate::browser::global().host_count() == 0 {
+    let standalone = node.upstream.is_empty();
+    if crate::browser::global().host_count() == 0 && !standalone {
         return None;
     }
     let place = match caller {
@@ -328,7 +329,7 @@ async fn browser_tool(
         cwd,
         workspace_id,
     };
-    crate::browser::tools::call(name, args, caller).await
+    crate::browser::tools::call(name, args, caller, standalone).await
 }
 
 /// The workspace script tools, when scripts are native (`scripts::service`).

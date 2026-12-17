@@ -119,6 +119,8 @@ export async function startRustFront(input: {
   relay?: { enabled: boolean; endpoint: string; useTls?: boolean };
   /** Mirrors the test daemon's `downloadTokenTtlMs` for native download tokens. */
   downloadTokenTtlMs?: number;
+  /** `daemon.browserTools.enabled`, which the front's own MCP endpoint reads with no worker. */
+  browserToolsEnabled?: boolean;
   /** Overrides FROGG_RS_UPSTREAM; null runs the front with no Node behind it. */
   upstreamUrl?: string | null;
 }): Promise<RustFront> {
@@ -130,6 +132,7 @@ export async function startRustFront(input: {
   if (input.trustLan !== undefined) daemon.trustLan = input.trustLan;
   if (input.trustedProxies !== undefined) daemon.trustedProxies = input.trustedProxies;
   if (input.relay) daemon.relay = input.relay;
+  if (input.browserToolsEnabled) daemon.browserTools = { enabled: true };
   if (input.corsAllowedOrigins?.length) {
     daemon.cors = { allowedOrigins: input.corsAllowedOrigins };
   }
@@ -138,7 +141,10 @@ export async function startRustFront(input: {
     const existing = existsSync(configPath)
       ? (JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>)
       : {};
-    const merged = { ...(existing.daemon as Record<string, unknown> | undefined), ...daemon };
+    const merged = {
+      ...(existing.daemon as Record<string, unknown> | undefined),
+      ...daemon,
+    };
     writeFileSync(configPath, JSON.stringify({ ...existing, daemon: merged }));
   }
   const protocolLog = process.env[RUST_FRONT_PROTOCOL_LOG_ENV];
@@ -150,7 +156,9 @@ export async function startRustFront(input: {
       FROGG_LISTEN: `127.0.0.1:${port}`,
       ...(input.upstreamUrl === null
         ? {}
-        : { FROGG_RS_UPSTREAM: input.upstreamUrl ?? `ws://127.0.0.1:${input.upstreamPort}/ws` }),
+        : {
+            FROGG_RS_UPSTREAM: input.upstreamUrl ?? `ws://127.0.0.1:${input.upstreamPort}/ws`,
+          }),
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",
