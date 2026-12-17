@@ -38,6 +38,7 @@
 //
 // Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
 import {
+  openSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
@@ -47,9 +48,9 @@ import {
   renameSync,
   statSync,
 } from "node:fs";
-import { spawn as spawnChild } from "node:child_process";
+import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
-import { chartsToImages } from "./chart-image.mjs";
+import { chartsToImages, stackImages } from "./chart-image.mjs";
 import { answerItem, askQuestion, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -62,7 +63,7 @@ import {
   planPerms,
   statusLine,
 } from "./watch.mjs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1969,6 +1970,67 @@ function status() {
   console.log(JSON.stringify(loadState(), null, 2));
 }
 
+// live <threadId> [--every <s>] [--for <s>] [--card kind] -- <shell command>: a card that redraws itself.
+// The command prints card text (tables and ```chart``` blocks become images); the card is posted once,
+// then edited in place every --every seconds (default 60, min 15) until --for runs out (default 1h,
+// max 24h), the thread is archived, or the card is deleted. The last state stays with a "final" note.
+async function live(args) {
+  const opt = (f, d) => {
+    const i = args.indexOf(f);
+    return i >= 0 ? args.splice(i, 2)[1] : d;
+  };
+  const every = Math.max(15, Number(opt("--every", 60))) * 1000;
+  const until = Date.now() + Math.min(86400, Number(opt("--for", 3600))) * 1000;
+  const kind = opt("--card", "progress");
+  const dd = args.indexOf("--");
+  const [tid] = args;
+  const command = args.slice(dd + 1).join(" ");
+  if (!tid || dd < 0 || !command)
+    throw new Error("live <threadId> [--every s] [--for s] [--card kind] -- <command>");
+  let id = null;
+  for (;;) {
+    const last = Date.now() + every >= until;
+    const r = spawnSync("sh", ["-c", command], { encoding: "utf8", timeout: 120_000 });
+    let out =
+      (r.stdout || "").trim() ||
+      `Live view\n\`\`\`\n${(r.stderr || "no output").trim().slice(-300)}\n\`\`\``;
+    const c = chartsToImages(out);
+    const t = tablesToImages(c.text);
+    const stamp = new Date().toISOString().slice(11, 16);
+    const body = `${t.text}\n-# ${last ? "Final" : "Live"}, updated ${stamp} UTC`;
+    const files = stackImages([...c.images, ...t.images]).map((path, i) => ({
+      path,
+      name: `live-${i}.png`,
+    }));
+    const box = card(last ? "done" : kind, body, []);
+    if (files.length)
+      box.components.push({
+        type: 12,
+        items: files.map((f) => ({ media: { url: `attachment://${f.name}` } })),
+      });
+    const msg = {
+      flags: 1 << 15,
+      components: [box],
+      allowed_mentions: { parse: [] },
+      attachments: files.map((f, i) => ({ id: i, filename: f.name })),
+    };
+    try {
+      id = id
+        ? (await api(`/channels/${tid}/messages/${id}`, { method: "PATCH", body: msg, files })).id
+        : (await api(`/channels/${tid}/messages`, { method: "POST", body: msg, files })).id;
+    } catch (e) {
+      if (id && /: 404 /.test(e.message)) return; // card deleted
+      console.error(e.message);
+    }
+    if (!id) console.log("live: first post failed");
+    else if (!last) console.log(id);
+    if (last) return;
+    await new Promise((res) => setTimeout(res, every));
+    const ch = await api(`/channels/${tid}`).catch(() => null);
+    if (ch?.thread_metadata?.archived) return;
+  }
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 // The agent-facing command: `triage <verb>` acts on the agent's current item, so the agent passes no ids
 // and the script does the threading, reacts, typing and ledger. --item <id> picks another delivered message.
@@ -2013,7 +2075,7 @@ async function triage([verb, ...args]) {
       const c = chartsToImages(text);
       const t = tablesToImages(c.text);
       text = t.text;
-      for (const path of [...c.images, ...t.images]) out.push("--image", path);
+      for (const path of stackImages([...c.images, ...t.images])) out.push("--image", path);
       text = text.replace(/`?(\/[^\s`'"()<>]+\.(?:png|jpe?g|gif|webp))`?/gi, (m, path) => {
         if (!existsSync(path) || out.includes(path)) return m;
         out.push("--image", path);
@@ -2055,10 +2117,30 @@ async function triage([verb, ...args]) {
     case "hold": // a to-do or agent holds it: mark in-progress
       if (cur.item) mark(cur.item, "in-progress", args.join(" ") || undefined);
       return;
+    case "live": {
+      // live [--every s] [--for s] -- <command>: a self-updating card in this thread, run detached
+      const child = spawnChild(
+        process.execPath,
+        [fileURLToPath(import.meta.url), "live", cur.root, ...args],
+        {
+          detached: true,
+          // The detached child can't resolve the daemon's plugin settings: hand it the token.
+          env: { ...process.env, DISCORD_BOT_TOKEN: settings().token },
+          stdio: [
+            "ignore",
+            "ignore",
+            openSync(join(tmpdir(), `discord-live-${cur.root}.log`), "a"),
+          ],
+        },
+      );
+      child.unref();
+      console.log(`live card started (pid ${child.pid})`);
+      return;
+    }
     case "read": // the item's thread so far
       return thread(cur.root);
     default:
-      throw new Error("triage phase|say|done|ask|skip|hold|read [--item <id>]");
+      throw new Error("triage phase|say|done|ask|skip|hold|live|read [--item <id>]");
   }
 }
 
@@ -2075,6 +2157,7 @@ const cmds = {
   status,
   link: () => console.log(sessionLink(rest[0] ?? ME)),
   dispatch: () => dispatch(rest),
+  live: () => live(rest),
   watch,
 };
 if (!cmds[cmd]) {

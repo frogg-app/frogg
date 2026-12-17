@@ -297,3 +297,13 @@ export function chartsToImages(src) {
   });
   return { text: out.replace(/\n{3,}/g, "\n\n").trim(), images };
 }
+
+// Several charts in one card are stacked into a single image: Discord's gallery crops side-by-side tiles.
+export function stackImages(paths) {
+  if (paths.length < 2) return paths;
+  const out = join(mkdtempSync(join(tmpdir(), "discord-stack-")), "charts.png");
+  // A 16px transparent gap between charts.
+  const args = paths.flatMap((p, i) => (i ? ["-size", "1x16", "xc:none", p] : [p]));
+  const r = spawnSync("convert", ["-background", "none", ...args, "-append", out]);
+  return r.status === 0 ? [out] : paths;
+}
