@@ -839,7 +839,7 @@ function createInitialMutableRelayConfig(
   };
 }
 
-function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDaemonConfig {
+export function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
 
   const initialConfig: MutableDaemonConfig = {

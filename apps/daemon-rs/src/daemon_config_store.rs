@@ -166,9 +166,40 @@ pub fn resolve(persisted: &Value) -> Value {
         },
     });
     let o = out.as_object_mut().unwrap();
-    if let Some(h) = at("/hostnames").or_else(|| at("/allowedHosts")) {
-        o.insert("hostnames".into(), h);
-    }
+    // `mergeHostnames([daemon.hostnames, FROGG_HOSTNAMES ?? FROGG_ALLOWED_HOSTS])`.
+    let env_hosts = std::env::var("FROGG_HOSTNAMES")
+        .ok()
+        .or_else(|| std::env::var("FROGG_ALLOWED_HOSTS").ok())
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty());
+    let hostnames = if at("/hostnames") == Some(Value::Bool(true))
+        || env_hosts
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("true"))
+    {
+        Value::Bool(true)
+    } else {
+        let mut list: Vec<String> = Vec::new();
+        let persisted_hosts = at("/hostnames").and_then(|v| v.as_array().cloned());
+        let env_list = env_hosts.map(|r| {
+            r.split(',')
+                .map(|s| Value::String(s.to_owned()))
+                .collect::<Vec<_>>()
+        });
+        for v in persisted_hosts
+            .into_iter()
+            .flatten()
+            .chain(env_list.into_iter().flatten())
+        {
+            if let Some(h) = v.as_str().map(str::trim).filter(|h| !h.is_empty()) {
+                if !list.iter().any(|x| x == h) {
+                    list.push(h.to_owned());
+                }
+            }
+        }
+        json!(list)
+    };
+    o.insert("hostnames".into(), hostnames);
     o.insert("cors".into(), json!({ "allowedOrigins": cors }));
     o.insert(
         "trustedProxies".into(),
@@ -450,21 +481,8 @@ pub fn merge_patch(persisted: &Value, patch: &Value) -> Value {
             daemon[key] = v.clone();
         }
     }
-    if patch.get("trustLan").is_some_and(Value::is_boolean)
-        || patch.get("claimMode").is_some_and(Value::is_boolean)
-    {
-        let mut auth = daemon
-            .get("auth")
-            .cloned()
-            .filter(is_record)
-            .unwrap_or_else(|| json!({}));
-        for key in ["trustLan", "claimMode"] {
-            if let Some(v) = patch.get(key).filter(|v| v.is_boolean()) {
-                auth[key] = v.clone();
-            }
-        }
-        daemon["auth"] = auth;
-    }
+    // trustLan / claimMode are access settings: Node ignores them here and only
+    // applies them through auth.settings.update (`patchAccess`).
     let o = next.as_object_mut().unwrap();
     if daemon.as_object().is_some_and(|d| !d.is_empty()) {
         o.insert("daemon".into(), daemon);
@@ -505,7 +523,11 @@ pub fn merge_patch(persisted: &Value, patch: &Value) -> Value {
                 }
                 ov.insert(id.clone(), entry);
             }
-            agents["providers"] = Value::Object(ov);
+            if ov.is_empty() {
+                agents.as_object_mut().map(|a| a.remove("providers"));
+            } else {
+                agents["providers"] = Value::Object(ov);
+            }
         } else {
             agents.as_object_mut().map(|a| a.remove("providers"));
         }
@@ -573,11 +595,30 @@ pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
     }
     let persisted = load(home);
     let next = merge_patch(&persisted, patch);
-    if resolve(&next) != resolve(&persisted) || next != persisted {
+    let (before, after) = (resolve(&persisted), resolve(&next));
+    if after != before || next != persisted {
         crate::store::atomic::write_json_atomic(&home.join("config.json"), &next)
             .map_err(|e| e.to_string())?;
     }
-    Ok(resolve(&next))
+    // `daemonConfigStore.onChange` -> `broadcastDaemonConfigChanged`.
+    if after != before {
+        let _ = changes().send(after.clone());
+    }
+    Ok(after)
+}
+
+/// Mutable configs a native patch changed, for every connection
+/// (`daemon_config_changed`).
+pub fn changes() -> &'static tokio::sync::broadcast::Sender<Value> {
+    static TX: std::sync::OnceLock<tokio::sync::broadcast::Sender<Value>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| tokio::sync::broadcast::channel(16).0)
+}
+
+/// The session status frame a change is broadcast as.
+pub fn changed_frame(config: &Value) -> Value {
+    json!({ "type": "session", "message": { "type": "status",
+        "payload": { "status": "daemon_config_changed", "config": config } } })
 }
 
 /// The session reply for a claimed request, or None when it is not one.
@@ -677,6 +718,55 @@ mod tests {
         .unwrap();
         assert_eq!(got["payload"]["config"]["usageStats"], true);
         assert!(handle(&h, &json!({ "type": "other", "requestId": "x" })).is_none());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// Shared with packages/server/src/server/daemon-config-parity.test.ts: Node
+    /// generates the expected values, so both resolvers must agree value by value.
+    #[test]
+    fn matches_node_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/daemon-config/cases.json"))
+                .unwrap();
+        let mut failures = Vec::new();
+        for case in fixture["resolve"].as_array().unwrap() {
+            let got = resolve(&case["persisted"]);
+            if got != case["expected"] {
+                failures.push(format!(
+                    "resolve {}:\n got {got}\n want {}",
+                    case["name"], case["expected"]
+                ));
+            }
+        }
+        for case in fixture["patch"].as_array().unwrap() {
+            let persisted = merge_patch(&case["persisted"], &case["patch"]);
+            let got = json!({ "config": resolve(&persisted), "persisted": persisted });
+            if got != case["expected"] {
+                failures.push(format!(
+                    "patch {}:\n got {got}\n want {}",
+                    case["name"], case["expected"]
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn patch_broadcasts_changes() {
+        let h = home();
+        let mut rx = changes().subscribe();
+        patch(&h, &json!({ "companionModel": "broadcast-probe" })).unwrap();
+        // Other tests may patch concurrently; wait for this one's change.
+        let sent = loop {
+            let v = rx.recv().await.unwrap();
+            if v["companionModel"] == "broadcast-probe" {
+                break v;
+            }
+        };
+        assert_eq!(
+            changed_frame(&sent)["message"]["payload"]["status"],
+            "daemon_config_changed"
+        );
         let _ = std::fs::remove_dir_all(&h);
     }
 }

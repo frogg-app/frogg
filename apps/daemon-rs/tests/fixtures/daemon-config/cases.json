@@ -1,0 +1,1927 @@
+{
+  "resolve": [
+    {
+      "name": "empty home",
+      "persisted": {},
+      "expected": {
+        "relay": {
+          "enabled": false,
+          "endpoint": "",
+          "useTls": true,
+          "endpointMutable": true
+        },
+        "mcp": {
+          "enabled": true,
+          "injectIntoAgents": false
+        },
+        "hostnames": [],
+        "cors": {
+          "allowedOrigins": []
+        },
+        "trustedProxies": ["loopback"],
+        "trustLan": true,
+        "claimMode": false,
+        "git": {
+          "maxProcessesPerSecond": 2048,
+          "maxProcessConcurrency": 8
+        },
+        "app": {
+          "baseUrl": "https://pair.frogg.app"
+        },
+        "browserTools": {
+          "enabled": false
+        },
+        "providers": {},
+        "metadataGeneration": {
+          "providers": []
+        },
+        "autoArchiveAfterMerge": false,
+        "autoArchiveIdleAgentsAfterDays": 0,
+        "autoResumeOnUsageLimit": true,
+        "archiveCleanup": true,
+        "usageStats": false,
+        "cleanCut": {
+          "auto": {
+            "usageLimit": true,
+            "daemonRestart": true
+          },
+          "providers": {}
+        },
+        "companionModel": null,
+        "hostSettings": {
+          "hiddenSections": []
+        },
+        "storage": {
+          "alerts": {
+            "enabled": true,
+            "warnBytes": 21474836480,
+            "criticalBytes": 53687091200,
+            "notifyAt": "warn"
+          }
+        },
+        "autoUpdate": {
+          "enabled": false,
+          "channel": "stable",
+          "checkIntervalHours": 24,
+          "quietHours": null
+        },
+        "enableTerminalAgentHooks": false,
+        "appendSystemPrompt": ""
+      }
+    },
+    {
+      "name": "daemon settings",
+      "persisted": {
+        "daemon": {
+          "mcp": {
+            "enabled": false,
+            "injectIntoAgents": true
+          },
+          "cors": {
+            "allowedOrigins": ["https://a.example", "https://a.example", ""]
+          },
+          "trustedProxies": ["10.0.0.0/8"],
+          "auth": {
+            "trustLan": false,
+            "claimMode": true
+          },
+          "git": {
+            "maxProcessesPerSecond": 10,
+            "maxProcessConcurrency": 3
+          },
+          "browserTools": {
+            "enabled": true
+          },
+          "autoArchiveAfterMerge": true,
+          "autoArchiveIdleAgentsAfterDays": 7,
+          "autoResumeOnUsageLimit": false,
+          "archiveCleanup": false,
+          "usageStats": true,
+          "hostSettings": {
+            "hiddenSections": ["relay"]
+          },
+          "storage": {
+            "alerts": {
+              "warnBytes": 3221225472,
+              "criticalBytes": 2147483648
+            }
+          },
+          "autoUpdate": {
+            "enabled": true,
+            "channel": "beta"
+          },
+          "enableTerminalAgentHooks": true,
+          "appendSystemPrompt": "be brief",
+          "relay": {
+            "enabled": true,
+            "endpoint": " relay.example:443 ",
+            "useTls": false
+          }
+        }
+      },
+      "expected": {
+        "relay": {
+          "enabled": true,
+          "endpoint": "relay.example:443",
+          "useTls": false,
+          "endpointMutable": true
+        },
+        "mcp": {
+          "enabled": false,
+          "injectIntoAgents": true
+        },
+        "hostnames": [],
+        "cors": {
+          "allowedOrigins": ["https://a.example"]
+        },
+        "trustedProxies": ["10.0.0.0/8"],
+        "trustLan": false,
+        "claimMode": true,
+        "git": {
+          "maxProcessesPerSecond": 10,
+          "maxProcessConcurrency": 3
+        },
+        "app": {
+          "baseUrl": "https://pair.frogg.app"
+        },
+        "browserTools": {
+          "enabled": true
+        },
+        "providers": {},
+        "metadataGeneration": {
+          "providers": []
+        },
+        "autoArchiveAfterMerge": true,
+        "autoArchiveIdleAgentsAfterDays": 7,
+        "autoResumeOnUsageLimit": false,
+        "archiveCleanup": false,
+        "usageStats": true,
+        "cleanCut": {
+          "auto": {
+            "usageLimit": true,
+            "daemonRestart": true
+          },
+          "providers": {}
+        },
+        "companionModel": null,
+        "hostSettings": {
+          "hiddenSections": ["relay"]
+        },
+        "storage": {
+          "alerts": {
+            "enabled": true,
+            "warnBytes": 3221225472,
+            "criticalBytes": 3221225472,
+            "notifyAt": "warn"
+          }
+        },
+        "autoUpdate": {
+          "enabled": true,
+          "channel": "beta",
+          "checkIntervalHours": 24,
+          "quietHours": null
+        },
+        "enableTerminalAgentHooks": true,
+        "appendSystemPrompt": "be brief"
+      }
+    },
+    {
+      "name": "legacy clean cut switch",
+      "persisted": {
+        "daemon": {
+          "autoCleanCutOnColdCache": false,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true
+            },
+            "idleThresholdMinutes": 30,
+            "providers": {
+              "codex": {
+                "idleThresholdMinutes": 5
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "relay": {
+          "enabled": false,
+          "endpoint": "",
+          "useTls": true,
+          "endpointMutable": true
+        },
+        "mcp": {
+          "enabled": true,
+          "injectIntoAgents": false
+        },
+        "hostnames": [],
+        "cors": {
+          "allowedOrigins": []
+        },
+        "trustedProxies": ["loopback"],
+        "trustLan": true,
+        "claimMode": false,
+        "git": {
+          "maxProcessesPerSecond": 2048,
+          "maxProcessConcurrency": 8
+        },
+        "app": {
+          "baseUrl": "https://pair.frogg.app"
+        },
+        "browserTools": {
+          "enabled": false
+        },
+        "providers": {},
+        "metadataGeneration": {
+          "providers": []
+        },
+        "autoArchiveAfterMerge": false,
+        "autoArchiveIdleAgentsAfterDays": 0,
+        "autoResumeOnUsageLimit": true,
+        "archiveCleanup": true,
+        "usageStats": false,
+        "cleanCut": {
+          "auto": {
+            "usageLimit": true,
+            "daemonRestart": false
+          },
+          "idleThresholdMinutes": 30,
+          "providers": {
+            "codex": {
+              "idleThresholdMinutes": 5
+            }
+          }
+        },
+        "companionModel": null,
+        "hostSettings": {
+          "hiddenSections": []
+        },
+        "storage": {
+          "alerts": {
+            "enabled": true,
+            "warnBytes": 21474836480,
+            "criticalBytes": 53687091200,
+            "notifyAt": "warn"
+          }
+        },
+        "autoUpdate": {
+          "enabled": false,
+          "channel": "stable",
+          "checkIntervalHours": 24,
+          "quietHours": null
+        },
+        "enableTerminalAgentHooks": false,
+        "appendSystemPrompt": ""
+      }
+    },
+    {
+      "name": "agents and features",
+      "persisted": {
+        "agents": {
+          "providers": {
+            "claude": {
+              "enabled": false
+            },
+            "bad": "x"
+          },
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "mock",
+                "model": "m"
+              }
+            ]
+          },
+          "catalogRefreshTimeoutMs": 5000
+        },
+        "features": {
+          "companion": {
+            "model": "gpt"
+          }
+        },
+        "app": {
+          "baseUrl": "https://pair.example/"
+        }
+      },
+      "expected": {
+        "relay": {
+          "enabled": false,
+          "endpoint": "",
+          "useTls": true,
+          "endpointMutable": true
+        },
+        "mcp": {
+          "enabled": true,
+          "injectIntoAgents": false
+        },
+        "hostnames": [],
+        "cors": {
+          "allowedOrigins": []
+        },
+        "trustedProxies": ["loopback"],
+        "trustLan": true,
+        "claimMode": false,
+        "git": {
+          "maxProcessesPerSecond": 2048,
+          "maxProcessConcurrency": 8
+        },
+        "app": {
+          "baseUrl": "https://pair.example"
+        },
+        "catalogRefreshTimeoutMs": 5000,
+        "browserTools": {
+          "enabled": false
+        },
+        "providers": {
+          "claude": {
+            "enabled": false
+          }
+        },
+        "metadataGeneration": {
+          "providers": [
+            {
+              "provider": "mock",
+              "model": "m"
+            }
+          ]
+        },
+        "autoArchiveAfterMerge": false,
+        "autoArchiveIdleAgentsAfterDays": 0,
+        "autoResumeOnUsageLimit": true,
+        "archiveCleanup": true,
+        "usageStats": false,
+        "cleanCut": {
+          "auto": {
+            "usageLimit": true,
+            "daemonRestart": true
+          },
+          "providers": {}
+        },
+        "companionModel": "gpt",
+        "hostSettings": {
+          "hiddenSections": []
+        },
+        "storage": {
+          "alerts": {
+            "enabled": true,
+            "warnBytes": 21474836480,
+            "criticalBytes": 53687091200,
+            "notifyAt": "warn"
+          }
+        },
+        "autoUpdate": {
+          "enabled": false,
+          "channel": "stable",
+          "checkIntervalHours": 24,
+          "quietHours": null
+        },
+        "enableTerminalAgentHooks": false,
+        "appendSystemPrompt": ""
+      }
+    },
+    {
+      "name": "superseded pairing base",
+      "persisted": {
+        "app": {
+          "baseUrl": "https://frogg.app/pair"
+        }
+      },
+      "expected": {
+        "relay": {
+          "enabled": false,
+          "endpoint": "",
+          "useTls": true,
+          "endpointMutable": true
+        },
+        "mcp": {
+          "enabled": true,
+          "injectIntoAgents": false
+        },
+        "hostnames": [],
+        "cors": {
+          "allowedOrigins": []
+        },
+        "trustedProxies": ["loopback"],
+        "trustLan": true,
+        "claimMode": false,
+        "git": {
+          "maxProcessesPerSecond": 2048,
+          "maxProcessConcurrency": 8
+        },
+        "app": {
+          "baseUrl": "https://pair.frogg.app"
+        },
+        "browserTools": {
+          "enabled": false
+        },
+        "providers": {},
+        "metadataGeneration": {
+          "providers": []
+        },
+        "autoArchiveAfterMerge": false,
+        "autoArchiveIdleAgentsAfterDays": 0,
+        "autoResumeOnUsageLimit": true,
+        "archiveCleanup": true,
+        "usageStats": false,
+        "cleanCut": {
+          "auto": {
+            "usageLimit": true,
+            "daemonRestart": true
+          },
+          "providers": {}
+        },
+        "companionModel": null,
+        "hostSettings": {
+          "hiddenSections": []
+        },
+        "storage": {
+          "alerts": {
+            "enabled": true,
+            "warnBytes": 21474836480,
+            "criticalBytes": 53687091200,
+            "notifyAt": "warn"
+          }
+        },
+        "autoUpdate": {
+          "enabled": false,
+          "channel": "stable",
+          "checkIntervalHours": 24,
+          "quietHours": null
+        },
+        "enableTerminalAgentHooks": false,
+        "appendSystemPrompt": ""
+      }
+    }
+  ],
+  "patch": [
+    {
+      "name": "metadata and scalars",
+      "persisted": {},
+      "patch": {
+        "metadataGeneration": {
+          "providers": [
+            {
+              "provider": "mock",
+              "model": "ten-second-stream"
+            }
+          ]
+        },
+        "autoArchiveAfterMerge": true,
+        "usageStats": true,
+        "companionModel": "c",
+        "mcp": {
+          "injectIntoAgents": true
+        },
+        "browserTools": {
+          "enabled": true
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": true
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": true
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "mock",
+                "model": "ten-second-stream"
+              }
+            ]
+          },
+          "autoArchiveAfterMerge": true,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": true,
+          "companionModel": "c",
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "mcp": {
+              "injectIntoAgents": true
+            },
+            "browserTools": {
+              "enabled": true
+            },
+            "autoArchiveAfterMerge": true,
+            "usageStats": true
+          },
+          "agents": {
+            "metadataGeneration": {
+              "providers": [
+                {
+                  "provider": "mock",
+                  "model": "ten-second-stream"
+                }
+              ]
+            }
+          },
+          "features": {
+            "companion": {
+              "model": "c"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "clean cut merge",
+      "persisted": {
+        "daemon": {
+          "autoCleanCutOnColdCache": false,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": false
+            }
+          }
+        }
+      },
+      "patch": {
+        "cleanCut": {
+          "auto": {
+            "daemonRestart": true
+          },
+          "idleThresholdMinutes": 20,
+          "providers": {
+            "claude": {
+              "idleThresholdMinutes": 3
+            },
+            "codex": null
+          }
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": false,
+              "daemonRestart": true
+            },
+            "idleThresholdMinutes": 20,
+            "providers": {
+              "claude": {
+                "idleThresholdMinutes": 3
+              }
+            }
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "cleanCut": {
+              "auto": {
+                "usageLimit": false,
+                "daemonRestart": true
+              },
+              "idleThresholdMinutes": 20,
+              "providers": {
+                "claude": {
+                  "idleThresholdMinutes": 3
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "remove providers",
+      "persisted": {
+        "agents": {
+          "providers": {
+            "claude": {
+              "enabled": false
+            },
+            "codex": {
+              "enabled": true
+            }
+          },
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "claude"
+              },
+              {
+                "provider": "codex"
+              }
+            ]
+          }
+        }
+      },
+      "patch": {
+        "removeProviders": ["claude"]
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {
+            "codex": {
+              "enabled": true
+            }
+          },
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "codex"
+              }
+            ]
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "agents": {
+            "providers": {
+              "codex": {
+                "enabled": true
+              }
+            },
+            "metadataGeneration": {
+              "providers": [
+                {
+                  "provider": "codex"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "provider overrides and auth",
+      "persisted": {
+        "daemon": {
+          "auth": {
+            "trustLan": true
+          }
+        }
+      },
+      "patch": {
+        "providers": {
+          "claude": {
+            "enabled": false
+          }
+        },
+        "trustLan": false,
+        "claimMode": true,
+        "storage": {
+          "alerts": {
+            "warnBytes": 2147483648
+          }
+        },
+        "autoUpdate": {
+          "channel": "beta"
+        },
+        "relay": {
+          "enabled": true,
+          "endpoint": " r.example "
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": true,
+            "endpoint": "r.example",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {
+            "claude": {
+              "enabled": false
+            }
+          },
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "beta",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 2147483648,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "storage": {
+              "alerts": {
+                "warnBytes": 2147483648
+              }
+            },
+            "autoUpdate": {
+              "channel": "beta"
+            },
+            "relay": {
+              "enabled": true,
+              "endpoint": "r.example"
+            },
+            "auth": {
+              "trustLan": true
+            }
+          },
+          "agents": {
+            "providers": {
+              "claude": {
+                "enabled": false
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "clear companion",
+      "persisted": {
+        "features": {
+          "companion": {
+            "model": "x"
+          }
+        }
+      },
+      "patch": {
+        "companionModel": null
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "features": {
+            "companion": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "hidden host sections",
+      "persisted": {
+        "daemon": {
+          "hostSettings": {
+            "hiddenSections": ["pair-device", "agents"]
+          }
+        }
+      },
+      "patch": {
+        "hostSettings": {
+          "hiddenSections": ["pair-device"]
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": ["pair-device"]
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "hostSettings": {
+              "hiddenSections": ["pair-device"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "clean cut null clears",
+      "persisted": {
+        "daemon": {
+          "cleanCut": {
+            "idleThresholdMinutes": 30,
+            "summaryModel": {
+              "provider": "claude",
+              "model": "haiku"
+            },
+            "providers": {
+              "copilot": {
+                "idleThresholdMinutes": 90
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "cleanCut": {
+          "idleThresholdMinutes": null,
+          "providers": {
+            "copilot": {
+              "idleThresholdMinutes": null
+            }
+          }
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "summaryModel": {
+              "provider": "claude",
+              "model": "haiku"
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "cleanCut": {
+              "summaryModel": {
+                "provider": "claude",
+                "model": "haiku"
+              },
+              "providers": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "append prompt hooks browser",
+      "persisted": {},
+      "patch": {
+        "appendSystemPrompt": "be brief",
+        "enableTerminalAgentHooks": true,
+        "browserTools": {
+          "enabled": true
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": true
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": true,
+          "appendSystemPrompt": "be brief",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "browserTools": {
+              "enabled": true
+            },
+            "enableTerminalAgentHooks": true,
+            "appendSystemPrompt": "be brief"
+          }
+        }
+      }
+    },
+    {
+      "name": "provider additional models",
+      "persisted": {},
+      "patch": {
+        "providers": {
+          "claude": {
+            "additionalModels": [
+              {
+                "id": "x",
+                "label": "X"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {
+            "claude": {
+              "additionalModels": [
+                {
+                  "id": "x",
+                  "label": "X"
+                }
+              ]
+            }
+          },
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "agents": {
+            "providers": {
+              "claude": {
+                "additionalModels": [
+                  {
+                    "id": "x",
+                    "label": "X"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "custom acp provider",
+      "persisted": {},
+      "patch": {
+        "providers": {
+          "frogg-e2e-acp": {
+            "extends": "acp",
+            "label": "Frogg E2E ACP",
+            "description": "d",
+            "command": ["npx", "-y", "--version"],
+            "env": {}
+          }
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {
+            "frogg-e2e-acp": {
+              "extends": "acp",
+              "label": "Frogg E2E ACP",
+              "description": "d",
+              "command": ["npx", "-y", "--version"],
+              "env": {}
+            }
+          },
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "agents": {
+            "providers": {
+              "frogg-e2e-acp": {
+                "extends": "acp",
+                "label": "Frogg E2E ACP",
+                "description": "d",
+                "command": ["npx", "-y", "--version"],
+                "env": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "remove last provider and its metadata",
+      "persisted": {
+        "agents": {
+          "providers": {
+            "claude": {
+              "enabled": true
+            },
+            "codex": {
+              "enabled": false
+            }
+          },
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "codex",
+                "model": "m"
+              },
+              {
+                "provider": "mock",
+                "model": "n"
+              }
+            ]
+          }
+        }
+      },
+      "patch": {
+        "removeProviders": ["claude", "codex"]
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "mock",
+                "model": "n"
+              }
+            ]
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "agents": {
+            "metadataGeneration": {
+              "providers": [
+                {
+                  "provider": "mock",
+                  "model": "n"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "clear metadata providers",
+      "persisted": {
+        "agents": {
+          "providers": {
+            "claude": {
+              "enabled": true
+            },
+            "codex": {
+              "enabled": false
+            }
+          },
+          "metadataGeneration": {
+            "providers": [
+              {
+                "provider": "codex",
+                "model": "m"
+              },
+              {
+                "provider": "mock",
+                "model": "n"
+              }
+            ]
+          }
+        }
+      },
+      "patch": {
+        "metadataGeneration": {
+          "providers": []
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {
+            "claude": {
+              "enabled": true
+            },
+            "codex": {
+              "enabled": false
+            }
+          },
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "agents": {
+            "providers": {
+              "claude": {
+                "enabled": true
+              },
+              "codex": {
+                "enabled": false
+              }
+            },
+            "metadataGeneration": {
+              "providers": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "unrelated patch persists only intent",
+      "persisted": {
+        "daemon": {
+          "usageStats": true
+        }
+      },
+      "patch": {
+        "autoArchiveIdleAgentsAfterDays": 3
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "",
+            "useTls": true,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 3,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": true,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "autoArchiveIdleAgentsAfterDays": 3,
+            "usageStats": true
+          }
+        }
+      }
+    },
+    {
+      "name": "relay tls",
+      "persisted": {},
+      "patch": {
+        "relay": {
+          "useTls": false,
+          "endpoint": "relay.example:443"
+        }
+      },
+      "expected": {
+        "config": {
+          "relay": {
+            "enabled": false,
+            "endpoint": "relay.example:443",
+            "useTls": false,
+            "endpointMutable": true
+          },
+          "mcp": {
+            "enabled": true,
+            "injectIntoAgents": false
+          },
+          "hostnames": [],
+          "cors": {
+            "allowedOrigins": []
+          },
+          "trustedProxies": ["loopback"],
+          "git": {
+            "maxProcessesPerSecond": 2048,
+            "maxProcessConcurrency": 8
+          },
+          "app": {
+            "baseUrl": "https://pair.frogg.app"
+          },
+          "browserTools": {
+            "enabled": false
+          },
+          "providers": {},
+          "metadataGeneration": {
+            "providers": []
+          },
+          "autoArchiveAfterMerge": false,
+          "autoArchiveIdleAgentsAfterDays": 0,
+          "autoResumeOnUsageLimit": true,
+          "archiveCleanup": true,
+          "usageStats": false,
+          "companionModel": null,
+          "cleanCut": {
+            "auto": {
+              "usageLimit": true,
+              "daemonRestart": true
+            },
+            "providers": {}
+          },
+          "enableTerminalAgentHooks": false,
+          "appendSystemPrompt": "",
+          "autoUpdate": {
+            "enabled": false,
+            "channel": "stable",
+            "checkIntervalHours": 24,
+            "quietHours": null
+          },
+          "hostSettings": {
+            "hiddenSections": []
+          },
+          "storage": {
+            "alerts": {
+              "enabled": true,
+              "warnBytes": 21474836480,
+              "criticalBytes": 53687091200,
+              "notifyAt": "warn"
+            }
+          },
+          "trustLan": true,
+          "claimMode": false
+        },
+        "persisted": {
+          "daemon": {
+            "relay": {
+              "endpoint": "relay.example:443",
+              "useTls": false
+            }
+          }
+        }
+      }
+    }
+  ]
+}

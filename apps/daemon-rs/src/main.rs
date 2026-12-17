@@ -1758,6 +1758,29 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         }
         _ => None,
     };
+    // Native daemon-config saves (no worker) reach every operator connection, like
+    // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts).
+    let config_watcher = native_tx
+        .as_ref()
+        .filter(|_| client.role.is_some_and(|r| r >= auth::Role::Operator));
+    if let Some(tx) = config_watcher {
+        let mut changes = daemon_config_store::changes().subscribe();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match changes.recv().await {
+                    Ok(config) => {
+                        let frame = daemon_config_store::changed_frame(&config).to_string();
+                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+    }
     // Native plugins: the host's events reach every connection, like Node's broadcast.
     if let (Some(host), Some(tx)) = (state.plugins.as_ref(), native_tx.as_ref()) {
         let mut events = host.subscribe();
