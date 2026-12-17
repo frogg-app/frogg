@@ -1910,6 +1910,7 @@ async fn rewind_thread(
     thread_id: &str,
     message_id: &str,
     known_turn: Option<String>,
+    target: Value,
 ) -> Result<String, String> {
     let rpc = &session.rpc;
     let read = rpc
@@ -1970,8 +1971,10 @@ async fn rewind_thread(
         format!("Codex could not find user message {message_id} in the current thread")
     })?;
     let num_turns = user_turns.len() - index;
+    // The agent's cwd, model and service tier, so the fork runs as it did.
     let mut fork = json!({
-        "threadId": thread_id, "cwd": null, "model": null, "serviceTier": null,
+        "threadId": thread_id, "cwd": target["cwd"], "model": target["model"],
+        "serviceTier": target["serviceTier"],
         "excludeTurns": false, "persistExtendedHistory": true,
     });
     if paginated {
@@ -2149,8 +2152,15 @@ impl Provider for CodexProvider {
 
     /// `steerActiveTurn`: `turn/steer` into the agent's running turn. Slash
     /// commands are not steered.
-    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+    fn steer(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        images: Vec<ImageInput>,
+        message_id: Option<String>,
+    ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
+        let turns = self.turns.clone();
         Box::pin(async move {
             let Some(session) = session else {
                 return Ok(false);
@@ -2168,13 +2178,13 @@ impl Provider for CodexProvider {
                 images,
                 ..TurnInput::default()
             });
+            let mut params = json!({ "threadId": thread, "expectedTurnId": turn, "input": input });
+            if let Some(m) = &message_id {
+                params["clientUserMessageId"] = json!(m);
+            }
             let response = session
                 .rpc
-                .request(
-                    "turn/steer",
-                    json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
-                    Some(TURN_START_TIMEOUT),
-                )
+                .request("turn/steer", params, Some(TURN_START_TIMEOUT))
                 .await;
             match response {
                 Ok(r) => {
@@ -2183,6 +2193,11 @@ impl Provider for CodexProvider {
                         .or_else(|| r.pointer("/turn/id"))
                         .and_then(Value::as_str);
                     if acked == Some(turn.as_str()) {
+                        // `rememberCodexUserMessageTurn`: a steered prompt
+                        // rewinds with the turn it joined.
+                        if let Some(m) = message_id {
+                            turns.lock().unwrap().insert(m, turn);
+                        }
                         Ok(true)
                     } else {
                         Err("Codex returned an invalid steer acknowledgement".into())
@@ -2197,7 +2212,13 @@ impl Provider for CodexProvider {
     /// `revertConversation`: fork the thread before the target turn
     /// (paginated history), or fork and roll the fork back (legacy history).
     /// File edits stay; Codex rewinds the conversation only.
-    fn rewind(&self, session_id: &str, message_id: &str, mode: &str) -> BoxResult {
+    fn rewind(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        mode: &str,
+        agent: &TurnInput,
+    ) -> BoxResult {
         let live = self
             .sessions
             .lock()
@@ -2208,6 +2229,13 @@ impl Provider for CodexProvider {
         let launch = self.launch.clone();
         let known_turn = self.turns.lock().unwrap().get(message_id).cloned();
         let rewound = self.rewound.clone();
+        let env = launch_env(&launch, &agent.provider_account_id);
+        let mut fork = json!({
+            "cwd": agent.cwd, "model": agent.model, "serviceTier": service_tier(agent),
+        });
+        if agent.cwd.is_empty() {
+            fork["cwd"] = Value::Null;
+        }
         let (session_id, message_id, mode) = (
             session_id.to_string(),
             message_id.to_string(),
@@ -2222,13 +2250,14 @@ impl Provider for CodexProvider {
             }
             let scratch = match &live {
                 Some(_) => None,
-                None => Some(connect(&launch, "", launch_env(&launch, &None), false).await?),
+                None => Some(connect(&launch, "", env, false).await?),
             };
-            let result = match (&live, &scratch) {
-                (Some(s), _) => rewind_thread(s, &session_id, &message_id, known_turn).await,
-                (None, Some(s)) => rewind_thread(s, &session_id, &message_id, known_turn).await,
+            let session: &Session = match (&live, &scratch) {
+                (Some(s), _) => s,
+                (None, Some(s)) => s,
                 (None, None) => unreachable!(),
             };
+            let result = rewind_thread(session, &session_id, &message_id, known_turn, fork).await;
             if let Some(s) = scratch {
                 s.rpc.kill().await;
             }

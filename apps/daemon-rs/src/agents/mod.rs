@@ -1685,7 +1685,12 @@ impl Hub {
         };
         let Some(provider) = provider else { return };
         let accepted = provider
-            .steer(id, queued.text.clone(), queued.images.clone())
+            .steer(
+                id,
+                queued.text.clone(),
+                queued.images.clone(),
+                queued.message_id.clone(),
+            )
             .await
             .unwrap_or_else(|error| {
                 tracing::debug!(agent = %id, %error, "steer not delivered");
@@ -2258,9 +2263,24 @@ impl Hub {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            Ok::<_, String>((id, provider, session))
+            let target = TurnInput {
+                agent_id: id.clone(),
+                cwd: agent.str("cwd").unwrap_or("").into(),
+                session_id: session.clone(),
+                model: agent.config_str("model").map(str::to_owned),
+                mode_id: agent.config_str("modeId").map(str::to_owned),
+                thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
+                provider_account_id: agent
+                    .record
+                    .get("config")
+                    .and_then(|c| c.get("providerAccountId"))
+                    .map(|v| v.as_str().map(str::to_owned)),
+                config: agent.record.get("config").cloned().unwrap_or(json!({})),
+                ..TurnInput::default()
+            };
+            Ok::<_, String>((id, provider, session, target))
         })();
-        let (id, provider, session) = match prepared {
+        let (id, provider, session, target) = match prepared {
             Ok(v) => v,
             Err(e) => return response(key, Some(e)),
         };
@@ -2278,7 +2298,7 @@ impl Hub {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if let Err(error) = provider.rewind(&session, message_id, mode).await {
+        if let Err(error) = provider.rewind(&session, message_id, mode, &target).await {
             return response(&id, Some(error));
         }
         let moved = provider.session_after_rewind(&session);

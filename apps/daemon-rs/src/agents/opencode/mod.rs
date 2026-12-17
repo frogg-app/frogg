@@ -1576,7 +1576,13 @@ impl Provider for OpenCodeProvider {
     /// which OpenCode folds into the turn. A slash command naming a listed
     /// command is not steered; a 404 or an inactive session means the turn
     /// cannot take it.
-    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+    fn steer(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        images: Vec<ImageInput>,
+        _message_id: Option<String>,
+    ) -> BoxSteer {
         let turn = self.running.lock().unwrap().get(agent_id).cloned();
         let running = self.running.clone();
         let agent_id = agent_id.to_string();

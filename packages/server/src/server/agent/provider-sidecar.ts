@@ -183,6 +183,7 @@ export async function runProviderSidecar(
       return await open.session.steerActiveTurn(promptInput(params), {
         expectedTurnId: open.turnId,
         clearPendingPermissions: true,
+        ...(typeof params.messageId === "string" ? { clientMessageId: params.messageId } : {}),
       });
     },
     "commands.list": async (params) => {

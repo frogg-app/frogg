@@ -3415,7 +3415,13 @@ impl Provider for PiProvider {
     /// it (an `Unknown command: steer` reply means it cannot); OMP takes it
     /// without a reply, as its `/steer` does. Slash commands are not steered:
     /// Pi rejects extension commands as steers.
-    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+    fn steer(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        images: Vec<ImageInput>,
+        _message_id: Option<String>,
+    ) -> BoxSteer {
         let session = self
             .sessions
             .lock()

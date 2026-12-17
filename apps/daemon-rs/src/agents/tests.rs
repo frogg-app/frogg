@@ -726,6 +726,7 @@ impl Provider for Steerable {
         _agent: &str,
         prompt: String,
         _images: Vec<provider::ImageInput>,
+        _message_id: Option<String>,
     ) -> provider::BoxSteer {
         let slot = self.steered.clone();
         Box::pin(async move {

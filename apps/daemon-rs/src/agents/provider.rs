@@ -177,8 +177,16 @@ pub trait Provider: Send + Sync {
         Box::pin(async { Vec::new() })
     }
     /// Rewinds the conversation, files or both to just before the user message
-    /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.
-    fn rewind(&self, _session_id: &str, _message_id: &str, _mode: &str) -> BoxResult {
+    /// `message_id` (`supportsRewind*` capabilities). `agent` carries the
+    /// agent's cwd, model, config and account (prompt fields empty), for
+    /// providers that fork a new conversation. Unsupported by default.
+    fn rewind(
+        &self,
+        _session_id: &str,
+        _message_id: &str,
+        _mode: &str,
+        _agent: &TurnInput,
+    ) -> BoxResult {
         Box::pin(async { Err("This provider cannot rewind.".to_string()) })
     }
     /// The conversation id a successful [`Provider::rewind`] of `session_id` moved
@@ -209,8 +217,15 @@ pub trait Provider: Send + Sync {
     /// `steerActiveTurn`: adds `prompt` to the agent's running turn without
     /// interrupting it. Ok(true) when accepted; Ok(false) when the turn cannot
     /// take it now (the manager then interrupts and queues the prompt). Pending
-    /// permissions of the turn are denied first.
-    fn steer(&self, _agent_id: &str, _prompt: String, _images: Vec<ImageInput>) -> BoxSteer {
+    /// permissions of the turn are denied first. `message_id` is the client's
+    /// id of the steered prompt, so a later rewind can target it.
+    fn steer(
+        &self,
+        _agent_id: &str,
+        _prompt: String,
+        _images: Vec<ImageInput>,
+        _message_id: Option<String>,
+    ) -> BoxSteer {
         Box::pin(async { Ok(false) })
     }
     /// Releases what the provider holds for an agent (its process, session or

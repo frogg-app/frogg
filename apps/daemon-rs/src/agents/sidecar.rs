@@ -210,7 +210,13 @@ impl Provider for SidecarProvider {
     fn supports_steer(&self) -> bool {
         true
     }
-    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+    fn steer(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        images: Vec<ImageInput>,
+        message_id: Option<String>,
+    ) -> BoxSteer {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         Box::pin(async move {
             let process = slot.lock().await.clone();
@@ -220,7 +226,7 @@ impl Provider for SidecarProvider {
             let reply = process
                 .request(
                     "session.steer",
-                    json!({ "agentId": agent, "prompt": prompt,
+                    json!({ "agentId": agent, "prompt": prompt, "messageId": message_id,
                             "images": images.iter().map(|i| json!({
                                 "data": i.data, "mimeType": i.mime_type })).collect::<Vec<_>>() }),
                     Some(RPC_TIMEOUT),
@@ -287,7 +293,13 @@ impl Provider for SidecarProvider {
             Ok(reply.get("models").cloned().unwrap_or(json!([])))
         })
     }
-    fn rewind(&self, session_id: &str, message_id: &str, mode: &str) -> BoxResult {
+    fn rewind(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        mode: &str,
+        _agent: &TurnInput,
+    ) -> BoxResult {
         let agent = self
             .handles
             .lock()

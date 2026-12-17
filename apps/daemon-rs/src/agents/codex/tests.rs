@@ -512,7 +512,10 @@ async fn steer_reaches_the_running_turn() {
     let provider = Arc::new(provider);
     assert!(provider.supports_steer());
     // No session yet: the manager falls back to interrupt-and-queue.
-    assert!(!provider.steer("steer-a", "x".into(), vec![]).await.unwrap());
+    assert!(!provider
+        .steer("steer-a", "x".into(), vec![], None)
+        .await
+        .unwrap());
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel) = watch::channel(false);
     let handle =
@@ -534,11 +537,16 @@ async fn steer_reaches_the_running_turn() {
     }
     // Slash commands are not steered.
     assert!(!provider
-        .steer("steer-a", "/compact".into(), vec![])
+        .steer("steer-a", "/compact".into(), vec![], None)
         .await
         .unwrap());
     assert!(provider
-        .steer("steer-a", "also this".into(), vec![])
+        .steer(
+            "steer-a",
+            "also this".into(),
+            vec![],
+            Some("steer-msg".into())
+        )
         .await
         .unwrap());
     events.extend(collect(&mut rx, |_| None).await);
@@ -556,9 +564,20 @@ async fn steer_reaches_the_running_turn() {
         .unwrap();
     assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
     assert_eq!(steer["params"]["threadId"], "thread-new");
+    // The steered prompt is a rewind target: it rewinds with the turn it joined.
+    assert_eq!(steer["params"]["clientUserMessageId"], "steer-msg");
+    assert_eq!(
+        provider
+            .turns
+            .lock()
+            .unwrap()
+            .get("steer-msg")
+            .map(String::as_str),
+        Some("turn-1")
+    );
     // The turn is over: nothing to steer.
     assert!(!provider
-        .steer("steer-a", "late".into(), vec![])
+        .steer("steer-a", "late".into(), vec![], None)
         .await
         .unwrap());
     assert!(steer_rejected("expected active turn id `a` but found `b`"));
@@ -636,7 +655,7 @@ async fn rewind_forks_and_rolls_back_the_thread() {
     assert_eq!(provider.capabilities()["supportsRewindConversation"], true);
     // Legacy history, no live session: fork, then roll back from the target on.
     provider
-        .rewind("rw-legacy", "u1", "conversation")
+        .rewind("rw-legacy", "u1", "conversation", &TurnInput::default())
         .await
         .unwrap();
     assert_eq!(
@@ -667,8 +686,14 @@ async fn rewind_forks_and_rolls_back_the_thread() {
         .lock()
         .unwrap()
         .insert("client-1".into(), "t2".into());
+    let target = TurnInput {
+        cwd: "/work/rw".into(),
+        model: Some("gpt-5.2".into()),
+        config: json!({ "featureValues": { "fast_mode": true } }),
+        ..TurnInput::default()
+    };
     provider
-        .rewind("rw-paged", "client-1", "conversation")
+        .rewind("rw-paged", "client-1", "conversation", &target)
         .await
         .unwrap();
     assert_eq!(
@@ -680,6 +705,10 @@ async fn rewind_forks_and_rolls_back_the_thread() {
         .rfind(|f| f["method"] == "thread/fork")
         .unwrap();
     assert_eq!(fork["params"]["beforeTurnId"], "t2");
+    // The fork runs where and as the agent does.
+    assert_eq!(fork["params"]["cwd"], "/work/rw");
+    assert_eq!(fork["params"]["model"], "gpt-5.2");
+    assert_eq!(fork["params"]["serviceTier"], "fast");
     // The agent's next turn runs on the fork.
     turn(
         &provider,
@@ -692,11 +721,16 @@ async fn rewind_forks_and_rolls_back_the_thread() {
         "fork-of-rw-paged"
     );
 
-    let missing = provider.rewind("rw-legacy", "nope", "conversation").await;
+    let missing = provider
+        .rewind("rw-legacy", "nope", "conversation", &TurnInput::default())
+        .await;
     assert!(missing
         .unwrap_err()
         .contains("could not find user message nope"));
-    assert!(provider.rewind("rw-legacy", "u1", "files").await.is_err());
+    assert!(provider
+        .rewind("rw-legacy", "u1", "files", &TurnInput::default())
+        .await
+        .is_err());
     let _ = std::fs::remove_file(&log);
 }
 

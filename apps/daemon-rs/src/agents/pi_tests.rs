@@ -784,7 +784,10 @@ async fn steer_into_turn(omp: bool) {
     let provider = Arc::new(provider);
     assert!(provider.supports_steer());
     // No session yet: the manager falls back to interrupt-and-queue.
-    assert!(!provider.steer("st", "x".into(), vec![]).await.unwrap());
+    assert!(!provider
+        .steer("st", "x".into(), vec![], None)
+        .await
+        .unwrap());
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel) = watch::channel(false);
     let turn = tokio::spawn(provider.run_turn(input("st", "steerable"), tx, cancel));
@@ -799,11 +802,11 @@ async fn steer_into_turn(omp: bool) {
     }
     // Slash commands are not steered.
     assert!(!provider
-        .steer("st", "/compact".into(), vec![])
+        .steer("st", "/compact".into(), vec![], None)
         .await
         .unwrap());
     assert!(provider
-        .steer("st", "also this".into(), vec![])
+        .steer("st", "also this".into(), vec![], None)
         .await
         .unwrap());
     while let Some(ProviderEvent::Stream(event)) = rx.recv().await {
@@ -818,7 +821,10 @@ async fn steer_into_turn(omp: bool) {
         "{events:#?}"
     );
     // Idle again: nothing to steer into.
-    assert!(!provider.steer("st", "late".into(), vec![]).await.unwrap());
+    assert!(!provider
+        .steer("st", "late".into(), vec![], None)
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
