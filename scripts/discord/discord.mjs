@@ -497,7 +497,7 @@ function card(kind, body, fields, ask, sessions = []) {
     .map(dedent)
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
-  if (ask) parts.push(...askRows(ask));
+  if (ask && !ask.cleanup) parts.push(...askRows(ask));
   // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then URL links
   // and PRs; one row, five at most.
   const buttons = [...sessions];
@@ -527,6 +527,13 @@ function card(kind, body, fields, ask, sessions = []) {
       type: 1,
       components: buttons.slice(0, 5).map((l) => ({ type: 2, style: 5, ...l })),
     });
+  // --cleanup: the Clean up button sits in the bottom row, after Open in Frogg.
+  if (ask?.cleanup) {
+    const btn = askRows(ask)[0].components[0];
+    const row = buttons.length ? parts.at(-1) : null;
+    if (row && row.components.length < 5) row.components.push(btn);
+    else parts.push({ type: 1, components: [btn] });
+  }
   return { type: 17, accent_color: c.color, components: parts };
 }
 
