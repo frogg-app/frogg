@@ -710,6 +710,9 @@ function sessionAccessDefaults(options: SessionOptions): {
   };
 }
 
+/** How long a front-held import workspace waits for the import's outcome. */
+const FRONT_IMPORT_OUTCOME_TIMEOUT_MS = 120_000;
+
 export class Session {
   private readonly clientId: string;
   private readonly authorization: SessionAuthorization;
@@ -742,6 +745,8 @@ export class Session {
   private readonly agentStorage: AgentStorage;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
+  /** Held `provisionFrontImportWorkspace` imports, by token: report the outcome. */
+  private readonly frontImports = new Map<string, (error: string | null) => void>();
   private readonly directorySync: DirectorySyncService;
   private readonly filesystem: SessionFileSystem;
   private readonly github: ForgeService;
@@ -4158,21 +4163,54 @@ export class Session {
 
   /**
    * `import_agent_request`'s workspace for the front's native agents
-   * (`/internal/front/agent-workspace` op `import`): `runInImportWorkspace`'s
-   * placement, registering a workspace it created.
+   * (`/internal/front/agent-workspace` op `import`): `runInImportWorkspace` held
+   * open until the front reports the import's outcome (op `import-done`), so a
+   * failed import rolls back the workspace it created exactly as here. A front
+   * that never reports back counts as success after a while.
    */
-  public async provisionFrontImportWorkspace(input: {
+  public provisionFrontImportWorkspace(input: {
     cwd: string;
     workspaceId?: string;
-  }): Promise<{ workspaceId: string }> {
-    const placement = await this.workspaceProvisioning.runInImportWorkspace(
-      { cwd: input.cwd, requestedWorkspaceId: input.workspaceId },
-      async (workspace) => workspace.workspaceId,
-    );
-    if (placement.createdWorkspace) {
-      await this.registerWorkspaceForImportedAgent(placement.createdWorkspace);
-    }
-    return { workspaceId: placement.value };
+  }): Promise<{ workspaceId: string; token: string }> {
+    const token = uuidv4();
+    return new Promise((resolveWorkspace, rejectWorkspace) => {
+      let settled = false;
+      const outcome = new Promise<void>((resolveOutcome, rejectOutcome) => {
+        const timer = setTimeout(() => {
+          this.frontImports.delete(token);
+          resolveOutcome();
+        }, FRONT_IMPORT_OUTCOME_TIMEOUT_MS);
+        timer.unref?.();
+        this.frontImports.set(token, (error) => {
+          clearTimeout(timer);
+          this.frontImports.delete(token);
+          if (error) rejectOutcome(new Error(error));
+          else resolveOutcome();
+        });
+      });
+      const held = async (): Promise<void> => {
+        const placement = await this.workspaceProvisioning.runInImportWorkspace(
+          { cwd: input.cwd, requestedWorkspaceId: input.workspaceId },
+          async (workspace) => {
+            settled = true;
+            resolveWorkspace({ workspaceId: workspace.workspaceId, token });
+            await outcome;
+          },
+        );
+        if (placement.createdWorkspace) {
+          await this.registerWorkspaceForImportedAgent(placement.createdWorkspace);
+        }
+      };
+      held().catch((error: unknown) => {
+        this.frontImports.delete(token);
+        if (!settled) rejectWorkspace(error);
+      });
+    });
+  }
+
+  /** Op `import-done`: the front's import outcome for a held import workspace. */
+  public finishFrontImportWorkspace(token: string, error: string | null): void {
+    this.frontImports.get(token)?.(error);
   }
 
   /**

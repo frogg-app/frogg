@@ -209,6 +209,14 @@ struct Agent {
 }
 
 /// A prompt waiting for its turn.
+/// Who undoes an import's new workspace if the import fails.
+enum ImportOutcome {
+    None,
+    Native(crate::workspaces::create::ImportRollback),
+    /// Node holds the workspace until told the outcome (op `import-done`).
+    Node(String),
+}
+
 struct Queued {
     text: String,
     images: Vec<provider::ImageInput>,
@@ -348,9 +356,36 @@ fn encode_snapshot(entries: &[Value]) -> (Value, String) {
         })
         .collect();
     let snapshot = json!({ "entries": compact, "thinkingSets": sets });
-    let hash = sha2::Sha256::digest(snapshot.to_string().as_bytes());
+    let hash = sha2::Sha256::digest(canonical_json(&snapshot).as_bytes());
     let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
     (snapshot, hash)
+}
+
+/// `canonicalSnapshotJson`: keys sorted by UTF-16 code units at every depth,
+/// numbers as JavaScript prints them, otherwise `JSON.stringify`.
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            let members: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{}:{}", Value::String(k.clone()), canonical_json(&map[k])))
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if !n.is_i64() && !n.is_u64() && f.fract() == 0.0 && f.abs() < 1e21 => {
+                format!("{}", f as i64)
+            }
+            _ => n.to_string(),
+        },
+        other => other.to_string(),
+    }
 }
 
 fn session_frame(message: Value) -> Value {
@@ -816,11 +851,17 @@ impl Hub {
         if !agent.timeline.rows.is_empty() {
             return Vec::new();
         }
-        for item in items {
+        for mut item in items {
             let seq = agent.timeline.next_seq;
+            // A history item's own time (`_ts`, ISO 8601), when the provider kept one.
+            let at = item
+                .as_object_mut()
+                .and_then(|o| o.remove("_ts"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_else(now);
             agent.timeline.rows.push(timeline::Row {
                 seq,
-                timestamp: now(),
+                timestamp: at,
                 item,
                 turn_id: None,
                 provider_message_id: None,
@@ -2799,13 +2840,58 @@ impl Hub {
         let Some(cwd) = text("cwd", "cwd") else {
             return failed("Import requires cwd from the selected provider session".into());
         };
-        let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
         // runInImportWorkspace: the named workspace (its cwd must match), else the
         // folder's directory workspace, created (with its project) when missing.
-        let workspace = match self.import_workspace(message, &provider, &cwd).await {
+        let (workspace, outcome) = match self.import_workspace(message, &cwd).await {
             Ok(w) => w,
             Err(e) => return failed(e),
         };
+        let replies = self
+            .import_into(message, &request_id, &provider, &handle, &cwd, workspace)
+            .await;
+        let error = replies
+            .iter()
+            .find(|r| r.pointer("/payload/status") == Some(&json!("agent_create_failed")))
+            .map(|r| {
+                r.pointer("/payload/error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            });
+        match outcome {
+            ImportOutcome::None => {}
+            ImportOutcome::Native(rollback) => {
+                if error.is_some() {
+                    crate::workspaces::create::rollback_import(rollback).await;
+                }
+            }
+            ImportOutcome::Node(token) => {
+                let body =
+                    json!({ "op": "import-done", "conn": "", "token": token, "error": error });
+                let _ = self
+                    .node_post("/internal/front/agent-workspace", &body)
+                    .await;
+            }
+        }
+        replies
+    }
+
+    /// The import itself, in `workspace` (`importProviderSessionNow`).
+    async fn import_into(
+        self: &Arc<Self>,
+        message: &Value,
+        request_id: &str,
+        provider: &str,
+        handle: &str,
+        cwd: &str,
+        workspace: Option<String>,
+    ) -> Vec<Value> {
+        let failed = |error: String| {
+            vec![json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }})]
+        };
+        let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
         let labels = message.get("labels").cloned().unwrap_or(json!({}));
         let holder = {
             let state = self.state.lock().unwrap();
@@ -2813,12 +2899,12 @@ impl Hub {
                 .agents
                 .iter()
                 .filter(|(_, a)| {
-                    a.str("provider") == Some(provider.as_str())
+                    a.str("provider") == Some(provider)
                         && a.record
                             .get("persistence")
                             .and_then(|p| p.get("sessionId"))
                             .and_then(Value::as_str)
-                            == Some(handle.as_str())
+                            == Some(handle)
                 })
                 .map(|(id, a)| {
                     let archived = a.record.get("archivedAt").is_some_and(|v| !v.is_null());
@@ -2887,20 +2973,20 @@ impl Hub {
     async fn import_workspace(
         self: &Arc<Self>,
         message: &Value,
-        _provider: &str,
         cwd: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<(Option<String>, ImportOutcome), String> {
         let requested = message
             .get("workspaceId")
             .and_then(Value::as_str)
             .filter(|w| !w.is_empty());
         if crate::workspaces::registry::global().is_some() {
-            return crate::workspaces::create::import_workspace(cwd, requested)
-                .await
-                .map(Some);
+            let (id, rollback) =
+                crate::workspaces::create::import_workspace(cwd, requested).await?;
+            let outcome = rollback.map_or(ImportOutcome::None, ImportOutcome::Native);
+            return Ok((Some(id), outcome));
         }
         if self.node.get().is_none() {
-            return Ok(requested.map(str::to_owned));
+            return Ok((requested.map(str::to_owned), ImportOutcome::None));
         }
         let mut body = json!({ "op": "import", "conn": "", "cwd": cwd });
         if let Some(id) = requested {
@@ -2910,10 +2996,16 @@ impl Hub {
             .node_post("/internal/front/agent-workspace", &body)
             .await
         {
-            Some((200, reply)) => Ok(reply
-                .get("workspaceId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)),
+            Some((200, reply)) => Ok((
+                reply
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                reply
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .map_or(ImportOutcome::None, |t| ImportOutcome::Node(t.to_string())),
+            )),
             Some((_, reply)) => Err(reply["error"]
                 .as_str()
                 .unwrap_or("Failed to import agent")

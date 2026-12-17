@@ -1890,6 +1890,9 @@ export async function createFroggDaemon(
       /** op `import`: the imported session's cwd and requested workspace. */
       cwd?: unknown;
       workspaceId?: unknown;
+      /** op `import-done`: the held import and its failure, if it failed. */
+      token?: unknown;
+      error?: unknown;
     };
     const session = wsServer?.frontWorkspaceSession(
       typeof body.conn === "string" ? body.conn : undefined,
@@ -1902,6 +1905,14 @@ export async function createFroggDaemon(
       if (body.op === "archive-worktree") {
         await session.archiveFrontAgentWorktree(
           body.createdWorktree as Parameters<typeof session.archiveFrontAgentWorktree>[0],
+        );
+        res.json({ ok: true });
+        return;
+      }
+      if (body.op === "import-done") {
+        session.finishFrontImportWorkspace(
+          String(body.token ?? ""),
+          typeof body.error === "string" ? body.error : null,
         );
         res.json({ ok: true });
         return;

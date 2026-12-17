@@ -1190,10 +1190,22 @@ mod tests {
     }
 }
 
+/// What [`rollback_import`] undoes: a workspace an import created, and the
+/// project as it was before (None when the import created it).
+pub struct ImportRollback {
+    workspace_id: String,
+    project_id: String,
+    previous_project: Option<crate::store::registry::ProjectRecord>,
+}
+
 /// `WorkspaceProvisioningService.runInImportWorkspace` for native agents: the
 /// requested workspace (active, in an active project, cwd matching), else the
 /// folder's directory workspace, joined or created along with its project.
-pub async fn import_workspace(cwd: &str, requested: Option<&str>) -> Result<String, String> {
+/// The rollback is set when a workspace was created for the import.
+pub async fn import_workspace(
+    cwd: &str,
+    requested: Option<&str>,
+) -> Result<(String, Option<ImportRollback>), String> {
     let registry = super::registry::global()
         .ok_or_else(|| "The workspace service is unavailable".to_string())?;
     let ctx = Ctx::load();
@@ -1211,8 +1223,9 @@ pub async fn import_workspace(cwd: &str, requested: Option<&str>) -> Result<Stri
         if canon(&workspace.cwd) != canon(cwd) {
             return Err(format!("Import cwd does not match workspace: {id}"));
         }
-        return Ok(workspace.workspace_id);
+        return Ok((workspace.workspace_id, None));
     }
+    let before = registry.projects();
     let project = super::projects::find_or_create_project(&registry, cwd, &ctx)
         .await
         .map_err(|e| e.to_string())?;
@@ -1226,10 +1239,57 @@ pub async fn import_workspace(cwd: &str, requested: Option<&str>) -> Result<Stri
     )
     .await
     .map_err(|e| e.message)?;
-    if !reused {
-        registry
-            .notify_node_created(std::slice::from_ref(&workspace.workspace_id))
+    if reused {
+        return Ok((workspace.workspace_id, None));
+    }
+    registry
+        .notify_node_created(std::slice::from_ref(&workspace.workspace_id))
+        .await;
+    let previous_project = before
+        .into_iter()
+        .find(|p| p.project_id == workspace.project_id);
+    Ok((
+        workspace.workspace_id.clone(),
+        Some(ImportRollback {
+            workspace_id: workspace.workspace_id,
+            project_id: project.project_id,
+            previous_project,
+        }),
+    ))
+}
+
+/// `rollbackFailedImportWorkspace`: removes the workspace an import created and,
+/// when its project has no other active workspace, restores the project as it
+/// was (re-archived) or removes it if the import created it.
+pub async fn rollback_import(rollback: ImportRollback) {
+    let Some(registry) = super::registry::global() else {
+        return;
+    };
+    let id = rollback.workspace_id.clone();
+    let _ = registry
+        .mutate_workspaces(|ws| ws.retain(|w| w.workspace_id != id))
+        .await;
+    let project_busy = registry
+        .workspaces()
+        .iter()
+        .any(|w| w.project_id == rollback.project_id && w.archived_at.is_none());
+    if !project_busy {
+        let ImportRollback {
+            project_id,
+            previous_project,
+            ..
+        } = rollback;
+        let _ = registry
+            .mutate_projects(|projects| match previous_project {
+                Some(prev) if prev.archived_at.is_some() => {
+                    if let Some(p) = projects.iter_mut().find(|p| p.project_id == project_id) {
+                        *p = prev;
+                    }
+                }
+                Some(_) => {}
+                None => projects.retain(|p| p.project_id != project_id),
+            })
             .await;
     }
-    Ok(workspace.workspace_id)
+    registry.notify_node().await;
 }

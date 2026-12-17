@@ -130,8 +130,7 @@ fn claude_transcript(session_id: &str) -> Option<Vec<Value>> {
         .flatten()
         .map(|d| d.path().join(format!("{session_id}.jsonl")))
         .find(|p| p.is_file())
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| super::claude_history::convert(&t))
+        .and_then(|p| super::claude_history::load_path(&p))
 }
 
 fn record_history(provider: &str, session_id: &str, item: &Value) {

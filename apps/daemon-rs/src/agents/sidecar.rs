@@ -163,6 +163,46 @@ async fn ensure_process(
     Ok(process)
 }
 
+/// A Claude session's history from its transcript on disk (`resumeSession` +
+/// `streamHistory`), or None when no config dir holds it. Config dirs, in order: the daemon's
+/// `$CLAUDE_CONFIG_DIR` (else `~/.claude`), as the sidecar's own env resolves it, then each
+/// stored Claude account's config dir, so a session moved to another account is still found.
+fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
+    let session = ["nativeHandle", "sessionId"].iter().find_map(|k| {
+        persistence
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })?;
+    let cwd = persistence
+        .pointer("/metadata/cwd")
+        .and_then(Value::as_str)?;
+    let mut dirs = vec![super::claude_history::config_dir()];
+    let config = crate::daemon_config::resolve_home()
+        .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    for account in config
+        .as_ref()
+        .and_then(|c| c.pointer("/providerAccounts/claude/accounts"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(dir) = account
+            .get("configDir")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+        {
+            let dir = PathBuf::from(dir);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    let path = super::claude_history::find_transcript(&dirs, cwd, session)?;
+    super::claude_history::load_path(&path)
+}
+
 impl Provider for SidecarProvider {
     fn id(&self) -> &str {
         &self.id
@@ -191,6 +231,17 @@ impl Provider for SidecarProvider {
             self.routes.clone(),
         );
         Box::pin(async move {
+            // Claude's transcripts are read natively; Node replays only what isn't on disk.
+            if id == "claude" {
+                let handle = persistence.clone();
+                let native = tokio::task::spawn_blocking(move || claude_native_history(&handle))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(items) = native {
+                    return items;
+                }
+            }
             let Ok(process) = ensure_process(&slot, &launch, &id, &routes).await else {
                 return Vec::new();
             };

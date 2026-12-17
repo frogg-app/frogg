@@ -156,6 +156,7 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/git-operations.e2e.test.ts",
     // The workspace side of a native create: Node's agent-workspace route, auto-archive.
     "src/server/daemon-e2e/agent-workspace-provision.e2e.test.ts",
+    "src/server/daemon-e2e/import-agent-workspace.e2e.test.ts",
   ],
   // An in-process fake relay (never a hosted one). Crypto byte parity is checked separately by
   // packages/relay/src/rust-e2ee-vectors.test.ts and the daemon-rs relay unit tests.

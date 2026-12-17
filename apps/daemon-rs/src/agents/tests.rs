@@ -1265,3 +1265,20 @@ fn compact_snapshot_shares_thinking_sets_and_downgrades_icons() {
     let new = hub.client_entries(vec![json!({ "provider": "x", "modes": modes })], true);
     assert_eq!(new[0]["modes"][0]["icon"], "Rocket");
 }
+
+#[test]
+fn canonical_json_matches_node() {
+    // Same fixture as packages/server/src/server/session/provider/snapshot-hash.test.ts.
+    let snapshot = json!({
+        "thinkingSets": [{ "options": [{ "id": "low", "label": "Low" }], "defaultOptionId": "low" }],
+        "entries": [{ "provider": "codex", "status": "ready", "models": [{ "id": "a", "thinkingSet": 0 }] }],
+    });
+    assert_eq!(
+        canonical_json(&snapshot),
+        r#"{"entries":[{"models":[{"id":"a","thinkingSet":0}],"provider":"codex","status":"ready"}],"thinkingSets":[{"defaultOptionId":"low","options":[{"id":"low","label":"Low"}]}]}"#
+    );
+    assert_eq!(
+        canonical_json(&json!({ "b": 1, "f": 1.5, "g": "é\n", "h": 2.0 })),
+        r#"{"b":1,"f":1.5,"g":"é\n","h":2}"#
+    );
+}

@@ -6,6 +6,7 @@ import {
   type CompactProviderSnapshot,
 } from "@frogg/protocol/provider-snapshot-codec";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import { canonicalSnapshotJson } from "./snapshot-hash.js";
 import {
   isGlobalProviderSnapshotKey,
   resolveSnapshotCwd,
@@ -89,7 +90,7 @@ interface EncodedProviderSnapshot {
 function encodeProviderSnapshot(entries: ProviderSnapshotEntry[]): EncodedProviderSnapshot {
   const compactSnapshot = compactProviderSnapshot(entries);
   const snapshotHash = createHash("sha256")
-    .update(JSON.stringify(compactSnapshot))
+    .update(canonicalSnapshotJson(compactSnapshot))
     .digest("base64url");
   return { compactSnapshot, snapshotHash };
 }
