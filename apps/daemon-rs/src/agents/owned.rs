@@ -79,7 +79,7 @@ impl Hub {
     /// `create_agent_request` for a Hub execution: the workspace side through Node
     /// when there is one, as for any client create.
     pub async fn create_owned(self: &Arc<Self>, message: Value, conn: String) -> Value {
-        if self.node.get().is_some() {
+        if self.node.get().is_some() || crate::workspaces::registry::global().is_some() {
             return self.create_in_workspace(message, conn).await;
         }
         let request_id = message
