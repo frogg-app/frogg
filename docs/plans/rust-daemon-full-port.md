@@ -367,6 +367,13 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   (agent, model, variant, tokens). None of the real
   providers has run against real credentials; that check is left for a live run.
 
+  Since: steering mid-turn (all providers that support it; the rest interrupt and queue),
+  Codex goals, fast mode, rewind and deferred plan approval, OMP sub-agent history replay,
+  OpenCode sub-agents across turns, legacy `git`/`worktreeName` create options on both
+  workspace owners, and real-worktree coverage (`agent-workspace-provision.e2e`). Parity:
+  `rust:agents` and `rust:workspaces+agents` green. Open with Node-owned workspaces only
+  (agents flag alone): Node's workspace descriptors do not see the hub's agent status.
+
 ### Phase 5: MCP, relay, push, voice (L)
 
 - Frogg MCP server (`agent/mcp-server.ts`), connector MCP, and the browser-tools broker.
