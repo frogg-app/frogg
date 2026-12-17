@@ -517,10 +517,13 @@ function card(kind, body, fields, ask, sessions = []) {
   };
   const isUrl = ([, v]) => /^https?:\/\//.test(v);
   const footer = kv.filter((f) => !isUrl(f));
+  // A done card for a commit with no Clean up button landed straight on a line branch: say so, so
+  // the missing button doesn't read as forgotten.
+  const landed = kind === "done" && !ask?.cleanup && footer.some(([k]) => /commit|branch/i.test(k));
   if (footer.length)
     parts.push(sep(false), {
       type: 10,
-      content: `-# ${footer.map((f) => `**${f[0]}** ${href(f) ?? `\`${f[1]}\``}`).join("  ·  ")}`,
+      content: `-# ${footer.map((f) => `**${f[0]}** ${href(f) ?? `\`${f[1]}\``}`).join("  ·  ")}${landed ? "  ·  No clean-up needed" : ""}`,
     });
   buttons.push(...kv.filter(isUrl).map(([k, v]) => ({ label: k, url: v })));
   if (buttons.length)
