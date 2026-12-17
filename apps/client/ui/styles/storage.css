@@ -861,3 +861,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Phone: the title gets its own row so the scan status and buttons below can change width
+   without moving it. */
+@media (max-width: 760px) {
+  .sto > .panel-head > .panel-title {
+    flex-basis: 100%;
+  }
+}
