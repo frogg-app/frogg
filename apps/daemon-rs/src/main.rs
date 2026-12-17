@@ -112,6 +112,8 @@ struct AppState {
     live: Option<Arc<live::LiveCtx>>,
     /// The device-access stores, for a front with no worker (`device_store.rs`).
     devices: Option<Arc<device_store::Devices>>,
+    /// The agent MCP endpoint's own token and settings when no worker runs (`mcp/local.rs`).
+    local_mcp: Option<mcp::LocalMcp>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
     /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
@@ -246,6 +248,8 @@ async fn main() -> anyhow::Result<()> {
                 &config.listen.to_string(),
             ))
         }),
+        local_mcp: (channel.is_none() && !expects_upstream && mcp::enabled())
+            .then(|| mcp::LocalMcp::load(home.as_deref())),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
                 secret: secret.clone(),
@@ -440,6 +444,12 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let bound = listener.local_addr()?;
     relay::transport::set_front_addr(bound);
+    // With no worker the front owns the MCP token, so native agents get it from here.
+    if let Some(inject) = state.local_mcp.as_ref().and_then(|m| m.bind(bound)) {
+        if let Some(hub) = state.agents.as_ref() {
+            hub.set_mcp(&inject.0, &inject.1);
+        }
+    }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
         host = %bound.ip(),
@@ -1317,7 +1327,7 @@ async fn agent_mcp(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
-    if !mcp::enabled() || state.channel_secret.is_none() {
+    if !mcp::enabled() || (state.channel_secret.is_none() && state.local_mcp.is_none()) {
         return web_ui_handler(State(state), ConnectInfo(peer), request).await;
     }
     let (parts, body) = request.into_parts();
@@ -1338,6 +1348,7 @@ async fn agent_mcp(
                 agents: state.agents.clone(),
                 terminals: state.terminal_registry.clone(),
             },
+            local: state.local_mcp.as_ref(),
         },
         &parts.method,
         &parts.headers,
@@ -3091,6 +3102,7 @@ mod tests {
             terminal_registry: None,
             channel_secret: None,
             live: None,
+            local_mcp: None,
             native_workspaces: false,
             files: None,
             http_proxy: http_proxy::HttpProxy::new(),

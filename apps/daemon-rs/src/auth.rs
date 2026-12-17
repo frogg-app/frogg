@@ -170,8 +170,68 @@ impl AuthConfig {
     pub fn password_matches(&self, token: &str) -> bool {
         self.password_hash
             .as_deref()
-            .is_some_and(|hash| bcrypt::verify(token, hash).unwrap_or(false))
+            .is_some_and(|hash| verify_password(token, hash))
     }
+}
+
+/// `verifyDaemonPasswordSync`: a legacy bcrypt hash or Node's
+/// `scrypt$<N>$<r>$<p>$<salt>$<hash>`. Successes are memoised per (hash, token digest), as
+/// in Node, so repeated requests do not each pay the KDF.
+pub fn verify_password(token: &str, hash: &str) -> bool {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    static VERIFIED: Mutex<VecDeque<[u8; 32]>> = Mutex::new(VecDeque::new());
+    let key: [u8; 32] = {
+        let mut h = Sha256::new();
+        h.update(hash.as_bytes());
+        h.update([0]);
+        h.update(Sha256::digest(token.as_bytes()));
+        h.finalize().into()
+    };
+    if VERIFIED.lock().unwrap().contains(&key) {
+        return true;
+    }
+    let ok = if hash.starts_with("$2") {
+        bcrypt::verify(token, hash).unwrap_or(false)
+    } else {
+        verify_scrypt(token, hash).unwrap_or(false)
+    };
+    if ok {
+        let mut verified = VERIFIED.lock().unwrap();
+        verified.push_back(key);
+        while verified.len() > 64 {
+            verified.pop_front();
+        }
+    }
+    ok
+}
+
+fn verify_scrypt(token: &str, hash: &str) -> Option<bool> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let parts: Vec<&str> = hash.split('$').collect();
+    let ["scrypt", n, r, p, salt, expected] = parts.as_slice() else {
+        return None;
+    };
+    let n: u64 = n.parse().ok()?;
+    if !n.is_power_of_two() || n < 2 {
+        return None;
+    }
+    let params = scrypt::Params::new(
+        n.trailing_zeros() as u8,
+        r.parse().ok()?,
+        p.parse().ok()?,
+        32,
+    )
+    .ok()?;
+    let salt = b64.decode(salt).ok()?;
+    let expected = b64.decode(expected).ok()?;
+    if expected.is_empty() {
+        return None;
+    }
+    let mut actual = vec![0u8; expected.len()];
+    scrypt::scrypt(token.as_bytes(), &salt, &params, &mut actual).ok()?;
+    Some(bool::from(actual.as_slice().ct_eq(&expected)))
 }
 
 /// Constant-time comparison against every device, matching the Node code's
@@ -205,6 +265,17 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, ()> {
 #[cfg(test)]
 mod via_tests {
     use super::*;
+
+    #[test]
+    fn verifies_node_scrypt_hashes() {
+        // scrypt("pw-1", 16 bytes of 7, N=1024, r=8, p=1, 32), as hashDaemonPassword lays it out.
+        let hash =
+            "scrypt$1024$8$1$BwcHBwcHBwcHBwcHBwcHBw$j_V8ldW7LEBtQ3V422K4iHWokgqNz7P0MV3FY2TqLHY";
+        assert!(verify_password("pw-1", hash));
+        assert!(verify_password("pw-1", hash));
+        assert!(!verify_password("pw-2", hash));
+        assert!(!verify_password("pw-1", "scrypt$1000$8$1$AA$AA"));
+    }
 
     #[test]
     fn via_names_the_credential_that_passed() {

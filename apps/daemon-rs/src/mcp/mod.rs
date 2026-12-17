@@ -11,9 +11,11 @@
 
 mod activity;
 mod catalog;
+mod local;
 mod todo;
 mod tools;
 
+pub use local::LocalMcp;
 pub use tools::Services;
 
 use std::time::Duration;
@@ -160,6 +162,8 @@ pub struct McpCtx<'a> {
     pub proxy: &'a HttpProxy,
     /// Native services behind `tools/call`; an area left None stays in Node.
     pub services: Services,
+    /// Set when no worker runs: the front's own token and settings, and nothing to forward to.
+    pub local: Option<&'a LocalMcp>,
 }
 
 /// Handles one `/mcp/agents` request. None: a credential this front cannot verify (a
@@ -185,19 +189,21 @@ async fn handle_inner(
     headers: &HeaderMap,
     body: &bytes_body::Bytes,
 ) -> Option<Response> {
-    let (Some(upstream), Some(secret)) = (ctx.upstream.as_deref(), ctx.secret) else {
-        return Some(rpc_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            -32603,
-            "Internal MCP server error",
-        ));
+    let node = ctx.upstream.as_deref().zip(ctx.secret);
+    let info = match (node, ctx.local) {
+        (Some((upstream, secret)), _) => {
+            ctx.proxy
+                .get_json(
+                    upstream,
+                    "/internal/front/mcp",
+                    (FRONT_SECRET_HEADER, secret),
+                )
+                .await
+        }
+        (None, Some(local)) => Some(local.info()),
+        (None, None) => None,
     };
-    let header_pair = (FRONT_SECRET_HEADER, secret);
-    let Some(info) = ctx
-        .proxy
-        .get_json(upstream, "/internal/front/mcp", header_pair)
-        .await
-    else {
+    let Some(info) = info else {
         return Some(rpc_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             -32603,
@@ -222,7 +228,9 @@ async fn handle_inner(
         authorization,
     ) {
         McpAuth::Ok(caller) => caller,
-        McpAuth::Denied(StatusCode::UNAUTHORIZED) => return None,
+        // Node may hold a credential this front cannot check; with no worker the front's
+        // answer is final.
+        McpAuth::Denied(StatusCode::UNAUTHORIZED) if node.is_some() => return None,
         McpAuth::Denied(status) => {
             let error = if status == StatusCode::TOO_MANY_REQUESTS {
                 "Too many failed attempts"
@@ -283,7 +291,7 @@ async fn handle_inner(
     let host = catalog::Host::from_info(&info, caller.as_deref());
     let mut replies = Vec::new();
     for message in messages {
-        let reply = dispatch(&ctx, &host, upstream, secret, caller.as_deref(), message).await;
+        let reply = dispatch(&ctx, &host, node, caller.as_deref(), message).await;
         if let Some(reply) = reply {
             replies.push(reply);
         }
@@ -326,11 +334,11 @@ pub(crate) fn is_request(m: &Value) -> bool {
 async fn dispatch(
     ctx: &McpCtx<'_>,
     host: &catalog::Host,
-    upstream: &str,
-    secret: &str,
+    node: Option<(&str, &str)>,
     caller: Option<&str>,
     message: Value,
 ) -> Option<Value> {
+    let (upstream, secret) = node.unwrap_or(("", ""));
     let request = is_request(&message);
     if request && message.get("method").and_then(Value::as_str) == Some("ping") {
         return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} }));
@@ -365,6 +373,9 @@ async fn dispatch(
         return None;
     }
     let id = message.get("id").cloned().unwrap_or(Value::Null);
+    if node.is_none() {
+        return request.then(|| without_worker(id, &message));
+    }
     let body = json!({ "callerAgentId": caller, "message": message });
     let reply = ctx
         .proxy
@@ -385,6 +396,23 @@ async fn dispatch(
         })),
         _ => None,
     }
+}
+
+/// A request no native path answers and no worker can take: a tool the front does not run
+/// yet is a tool error (as the SDK reports a failing tool), anything else the SDK's
+/// "Method not found".
+fn without_worker(id: Value, message: &Value) -> Value {
+    if message.get("method").and_then(Value::as_str) == Some("tools/call") {
+        let name = message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let text = format!("MCP error -32601: Tool {name} is not available on this daemon");
+        return json!({ "jsonrpc": "2.0", "id": id,
+            "result": { "content": [{ "type": "text", "text": text }], "isError": true } });
+    }
+    json!({ "jsonrpc": "2.0", "id": id,
+        "error": { "code": -32601, "message": "Method not found" } })
 }
 
 // ---------------------------------------------------------------------------------------

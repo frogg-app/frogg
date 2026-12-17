@@ -479,8 +479,8 @@ impl Hub {
         });
     }
 
-    #[cfg(test)]
-    fn set_mcp(&self, url: &str, token: &str) {
+    /// The MCP injection settings, when the front owns them (no worker: `mcp/local.rs`).
+    pub fn set_mcp(&self, url: &str, token: &str) {
         *self.mcp.lock().unwrap() = Some((url.into(), token.into()));
     }
 
