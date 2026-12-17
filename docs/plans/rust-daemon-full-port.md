@@ -462,17 +462,23 @@ Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake 
   the relationship's principal and permissions, so `server_info`, hello rules, scoped broadcasts
   and `hub.execution.agent.validate` (provider catalog) stay Node's. Node does not start its own
   relationship controller under the flag. `daemon-e2e/hub-relationship.e2e.test.ts` covers it.
-- **Left in Node for phase 6:**
-  - Plugin bridges: the host gets no agent, speech, workspace or to-do bridge yet, so plugins
-    using `agent.*`, `speech.*`, `workspaces.*` or `todos.*` see "not available on this host"
-    under the flag. Plugin attention (`publishAttention`) and companion unlock
-    (`isFeatureUnlocked`) still read Node's unstarted service. Next: serve the bridges as
-    host-to-front requests (the stdio channel already accepts them) from native agents and the
-    registry.
-  - Auto-archive on merge and idle sweep (beyond native
-    agents' own `autoArchive`), skills (needs launch policy in native Claude and Codex
-    launches; `brand.rs` now has `DOCS_URL`), `server_info` (tailscale), onboarding and the
-    pair-page CLI.
+- **Also native (phase 6):** plugin host bridges (agents, speech, workspaces, to-dos, attention,
+  companion unlock via `features.report`); `server_info` Tailscale facts
+  (`FROGG_RS_NATIVE_SERVER_INFO`); skills (catalog, `daemon.skills.*`, launch policy in native
+  Claude and Codex launches); idle sweep (`agents/idle.rs`) and auto-archive on merge
+  (`workspaces/merge_archive.rs`, off the front's git snapshot poller, native workspaces plus
+  agents); pairing page (`pair_page.rs`, `/code/:code`, `frogg-daemond --pair-page`); connector
+  (`connector/`) and Companion (`companion/`) under native agents. Onboarding is a Node CLI
+  client; everything it calls is native except the pairing offer (below).
+- **Exit run:** all native flags with a worker: green (217/228, 0 regressions). Without a worker
+  (`run-parity.mjs --no-worker`): the front answers `hello` with a native `server_info`
+  (`hostsvc/hello.rs`); 131/231 passed, 51 failed. Still dropped without a worker:
+  provider catalog (`list_provider_models`, `get_providers_snapshot`, `import_agent`), files and
+  daemon config (native only under `FROGG_RS_NATIVE_STORE`, not in the parity flag list), voice
+  (`set_voice_mode`, dictation, notification audio need the live channel), checkout status,
+  presence (`client_heartbeat`), the pairing offer and device registration, security posture.
+  Several failures are tests that read Node's in-process state and need an in-process-only
+  list for no-worker mode.
 
 ## Cutover and rollback
 
