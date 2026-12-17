@@ -112,6 +112,7 @@ export const NATIVE_FLAGS = [
   "voice",
   "plugins",
   "server_info",
+  "store",
 ];
 
 /**
@@ -217,6 +218,22 @@ export const IN_PROCESS_ONLY = {
 };
 
 /**
+ * Tests that read the in-process Node daemon's objects directly. With `--no-worker` that daemon
+ * serves nothing, so what they read is not what the front did; they are not judged there.
+ * Anything a client can observe over the wire or HTTP stays judged. `file > test title`, or the
+ * bare file when its setup hook reads the object and no test runs.
+ */
+export const NO_WORKER_SKIP = [
+  // beforeAll reads Node's MCP capability token (agentManager.getMcpAuthToken); the tests then
+  // compare tool results with agentManager.getAgent, agentManager.listAgents and agentStorage.
+  "src/server/agent/mcp-parity.e2e.test.ts",
+  // beforeAll authenticates with Node's MCP capability token (agentManager.getMcpAuthToken).
+  "src/server/agent/mcp-native-tools.e2e.test.ts",
+  // Waits on Node's terminalManager.listDirectories() for the worktree terminal bootstrap.
+  "src/server/daemon-e2e/git-operations.e2e.test.ts > archiving a worktree shuts down its terminals but leaves the worktree on disk",
+];
+
+/**
  * Tests that need a provider not yet native under the flag (real provider code, e.g. Claude's
  * on-disk session reader). Not judged in that mode until the provider lands; drop entries as
  * they port.
@@ -287,11 +304,12 @@ export function modeEnv(mode, { front, protocolLog, record, noWorker }) {
 }
 
 /** Tests not judged under a mode's flags; `rust:a+b` skips every flag's. */
-export function skippedTests(flagName) {
-  return (flagName ?? "")
+export function skippedTests(flagName, { noWorker = false } = {}) {
+  const byFlag = (flagName ?? "")
     .split("+")
     .flatMap(flagsFor)
     .flatMap((f) => (IN_PROCESS_ONLY[f] ?? []).concat(PENDING_PORT[f] ?? []));
+  return noWorker ? byFlag.concat(NO_WORKER_SKIP) : byFlag;
 }
 
 function main() {
@@ -350,7 +368,8 @@ function main() {
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
     const flagName = mode.split(":")[1];
-    for (const name of skippedTests(flagName)) map.delete(name);
+    for (const name of skippedTests(flagName, { noWorker: opts.noWorker && mode !== "node" }))
+      map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
     const ok = bad.length === 0 && warnings.length === 0;

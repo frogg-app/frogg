@@ -19,6 +19,15 @@ use crate::files::{self, FilesCtx};
 
 /// `downloadTokenTtlMs` default in `bootstrap.ts`.
 pub const TOKEN_TTL: Duration = Duration::from_millis(60_000);
+
+/// The token lifetime: [`TOKEN_TTL`], or `FROGG_RS_DOWNLOAD_TOKEN_TTL_MS` (the test harness
+/// mirrors Node's `downloadTokenTtlMs` option through it).
+fn token_ttl() -> Duration {
+    std::env::var("FROGG_RS_DOWNLOAD_TOKEN_TTL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(TOKEN_TTL, Duration::from_millis)
+}
 const FILE_TYPE_SAMPLE_BYTES: usize = 8192;
 const CHUNK: usize = 64 * 1024;
 
@@ -153,7 +162,7 @@ pub fn handle(message: &Value, role: Role, ctx: &FilesCtx) -> Value {
             .and_then(|()| downloadable_file_info(cwd, requested));
         match checked {
             Ok(info) => {
-                let entry = store().issue(info, TOKEN_TTL, Instant::now());
+                let entry = store().issue(info, token_ttl(), Instant::now());
                 json!({ "cwd": cwd, "path": entry.path, "token": entry.token,
                     "fileName": entry.file_name, "mimeType": entry.mime_type, "size": entry.size,
                     "error": null, "requestId": request_id })

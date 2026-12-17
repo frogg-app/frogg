@@ -115,6 +115,8 @@ export async function startRustFront(input: {
   port?: number;
   /** `daemon.relay`, which a native relay (FROGG_RS_NATIVE_RELAY) reads from config.json. */
   relay?: { enabled: boolean; endpoint: string; useTls?: boolean };
+  /** Mirrors the test daemon's `downloadTokenTtlMs` for native download tokens. */
+  downloadTokenTtlMs?: number;
   /** Overrides FROGG_RS_UPSTREAM; null runs the front with no Node behind it. */
   upstreamUrl?: string | null;
 }): Promise<RustFront> {
@@ -147,6 +149,9 @@ export async function startRustFront(input: {
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",
+      ...(input.downloadTokenTtlMs !== undefined
+        ? { FROGG_RS_DOWNLOAD_TOKEN_TTL_MS: String(input.downloadTokenTtlMs) }
+        : {}),
       ...(input.channelSecret ? { FROGG_RS_CHANNEL_SECRET: input.channelSecret } : {}),
       ...passthroughEnv(),
       ...(protocolLog && !process.env.RUST_LOG ? { RUST_LOG: "warn" } : {}),
