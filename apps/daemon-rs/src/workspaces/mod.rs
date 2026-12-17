@@ -36,6 +36,7 @@ pub mod registry;
 pub mod runtime_env;
 pub mod setup;
 pub mod stash;
+pub mod streams;
 pub mod watch;
 pub mod worktree_create;
 pub mod worktrees;
@@ -212,6 +213,7 @@ pub fn claims(message: &Value) -> bool {
         || diff::claims(message)
         || branches::claims(message)
         || commits::claims(message)
+        || streams::claims(message)
         || worktrees::claims(message)
         || forge::claims(message)
         || metadata::claims(message)
@@ -287,6 +289,9 @@ pub async fn handle(
     }
     if commits::claims(message) {
         return commits::handle(message, &git::Ctx::load()).await;
+    }
+    if streams::claims(message) {
+        return streams::handle(message).await;
     }
     if branches::claims(message) {
         return branches::handle(message).await;

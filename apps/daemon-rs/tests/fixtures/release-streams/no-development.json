@@ -1,0 +1,46 @@
+{
+  "cwd": "<repo>",
+  "streams": [
+    {
+      "id": "stable",
+      "kind": "stable",
+      "label": "stable",
+      "ref": "refs/heads/stable",
+      "channel": "stable",
+      "exists": false,
+      "head": null,
+      "headDate": null,
+      "version": null,
+      "unreleased": 0,
+      "releases": []
+    },
+    {
+      "id": "development",
+      "kind": "development",
+      "label": "main",
+      "ref": "refs/heads/main",
+      "channel": "beta",
+      "exists": false,
+      "head": null,
+      "headDate": null,
+      "version": null,
+      "unreleased": 0,
+      "releases": []
+    }
+  ],
+  "flows": [],
+  "changes": [],
+  "events": [],
+  "truncated": false,
+  "config": {
+    "development": "main",
+    "stable": "stable",
+    "next": "frogg-next",
+    "upstream": null,
+    "declared": false
+  },
+  "fetchedAt": null,
+  "fetchError": null,
+  "error": null,
+  "requestId": "r"
+}

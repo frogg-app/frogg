@@ -1,0 +1,356 @@
+{
+  "cwd": "<repo>",
+  "streams": [
+    {
+      "id": "upstream-stable",
+      "kind": "upstream-stable",
+      "label": "upstream/stable",
+      "ref": "refs/remotes/upstream/stable",
+      "channel": "stable",
+      "exists": true,
+      "head": "920afd6c57a26e313979e24d3237b8638856782b",
+      "headDate": "2026-01-01T00:06:00+00:00",
+      "version": "1.5.0",
+      "unreleased": 0,
+      "releases": [
+        {
+          "tag": "v1.5.0",
+          "version": "1.5.0",
+          "sha": "920afd6c57a26e313979e24d3237b8638856782b",
+          "date": "2026-01-01T00:07:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "upstream-development",
+      "kind": "upstream-development",
+      "label": "upstream/main",
+      "ref": "refs/remotes/upstream/main",
+      "channel": "beta",
+      "exists": true,
+      "head": "467e2925154842d01f6d023a0d3f4aed9cc0a58c",
+      "headDate": "2026-01-01T00:33:00+00:00",
+      "version": "1.6.0-beta.1",
+      "unreleased": 1,
+      "releases": [
+        {
+          "tag": "v1.6.0-beta.1",
+          "version": "1.6.0-beta.1",
+          "sha": "edd324ab5cc56f3ead58defac94284785d34cef5",
+          "date": "2026-01-01T00:30:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "stable",
+      "kind": "stable",
+      "label": "stable",
+      "ref": "refs/remotes/origin/stable",
+      "channel": "stable",
+      "exists": true,
+      "head": "920afd6c57a26e313979e24d3237b8638856782b",
+      "headDate": "2026-01-01T00:06:00+00:00",
+      "version": "1.5.0",
+      "unreleased": 0,
+      "releases": [
+        {
+          "tag": "v1.5.0",
+          "version": "1.5.0",
+          "sha": "920afd6c57a26e313979e24d3237b8638856782b",
+          "date": "2026-01-01T00:07:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "development",
+      "kind": "development",
+      "label": "main",
+      "ref": "refs/remotes/origin/main",
+      "channel": "beta",
+      "exists": true,
+      "head": "1bcfcb08f3392dc17c4d7cd373601b837ef288d4",
+      "headDate": "2026-01-01T00:44:00+00:00",
+      "version": "1.6.0-beta.1.acme.1",
+      "unreleased": 1,
+      "releases": [
+        {
+          "tag": "v1.6.0-beta.1.acme.1",
+          "version": "1.6.0-beta.1.acme.1",
+          "sha": "b82173512f7fdad8bf45d3d0445f364e10c9c5b3",
+          "date": "2026-01-01T00:41:00+00:00"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "development",
+      "to": "stable",
+      "kind": "promote",
+      "pending": 5,
+      "command": "npm run release:promote"
+    },
+    {
+      "from": "upstream-development",
+      "to": "development",
+      "kind": "sync",
+      "pending": 1,
+      "command": "npm run release:sync-upstream"
+    },
+    {
+      "from": "development",
+      "to": "upstream-development",
+      "kind": "contribute",
+      "pending": 3,
+      "command": "npm run release:contribute -- <commit...>"
+    }
+  ],
+  "changes": [
+    {
+      "sha": "1bcfcb08f3392dc17c4d7cd373601b837ef288d4",
+      "subject": "feat(fork): after the sync",
+      "author": "t",
+      "date": "2026-01-01T00:44:00+00:00",
+      "type": "feat",
+      "scope": "fork",
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        }
+      ]
+    },
+    {
+      "sha": "f42fedf354d00b93e20aa774989a9beef9c852d6",
+      "subject": "fix(core): contributed fix",
+      "author": "t",
+      "date": "2026-01-01T00:25:00+00:00",
+      "type": "fix",
+      "scope": "core",
+      "breaking": false,
+      "origin": "upstream-development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.1"
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "sync",
+          "release": "1.6.0-beta.1.acme.1"
+        }
+      ]
+    },
+    {
+      "sha": "cb4cb0ec200fec7f25518b9f7fa9a7924804537d",
+      "subject": "feat: upstream feature",
+      "author": "t",
+      "date": "2026-01-01T00:23:00+00:00",
+      "type": "feat",
+      "scope": null,
+      "breaking": false,
+      "origin": "upstream-development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.1"
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "sync",
+          "release": "1.6.0-beta.1.acme.1"
+        }
+      ]
+    },
+    {
+      "sha": "f9de35606a43757c4cb215c8f5b32d483c330435",
+      "subject": "fix(core): contributed fix",
+      "author": "t",
+      "date": "2026-01-01T00:19:00+00:00",
+      "type": "fix",
+      "scope": "core",
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.1.acme.1"
+        }
+      ]
+    },
+    {
+      "sha": "8bfdef101c7c34838933619ced47d46d55f1573e",
+      "subject": "feat: fork-only feature",
+      "author": "t",
+      "date": "2026-01-01T00:16:00+00:00",
+      "type": "feat",
+      "scope": null,
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.1.acme.1"
+        }
+      ]
+    },
+    {
+      "sha": "467e2925154842d01f6d023a0d3f4aed9cc0a58c",
+      "subject": "perf: upstream speedup",
+      "author": "t",
+      "date": "2026-01-01T00:33:00+00:00",
+      "type": "perf",
+      "scope": null,
+      "breaking": false,
+      "origin": "upstream-development",
+      "presence": [
+        {
+          "stream": "upstream-stable",
+          "state": "absent",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "upstream-development",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        },
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "pending",
+          "via": null,
+          "release": null
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "sync",
+      "from": "upstream-development",
+      "to": "development",
+      "fromRelease": "1.6.0-beta.1",
+      "toRelease": "1.6.0-beta.1.acme.1",
+      "sha": "32bcb283a50a3b708ec4435e545c9e6e934cc2fb",
+      "date": "2026-01-01T00:36:00+00:00",
+      "count": 0
+    }
+  ],
+  "truncated": false,
+  "config": {
+    "development": "main",
+    "stable": "stable",
+    "next": "frogg-next",
+    "upstream": {
+      "remote": "upstream",
+      "repository": "acme/frogg",
+      "development": "main",
+      "stable": "stable",
+      "follow": "development"
+    },
+    "declared": true
+  },
+  "fetchedAt": null,
+  "fetchError": null,
+  "error": null,
+  "requestId": "r"
+}

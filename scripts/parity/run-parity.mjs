@@ -180,6 +180,7 @@ export const FLAG_SUITES = {
     "src/server/agent/mcp-native-tools.e2e.test.ts",
   ],
   workspaces: [
+    "src/server/daemon-e2e/checkout-streams-graph.e2e.test.ts",
     "src/server/daemon-e2e/git-operations.e2e.test.ts",
     "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts",
     "src/server/daemon-e2e/checkout-pr-merge.e2e.test.ts",

@@ -1,0 +1,1226 @@
+[
+  {
+    "name": "product",
+    "cwd": "work",
+    "steps": [
+      {
+        "in": ".",
+        "git": [
+          "init",
+          "-q",
+          "--bare",
+          "-b",
+          "main",
+          "origin.git"
+        ]
+      },
+      {
+        "in": ".",
+        "git": [
+          "clone",
+          "-q",
+          "origin.git",
+          "work"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "checkout",
+          "-q",
+          "-b",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "app.txt",
+        "text": "chore(release): cut 1.5.0\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.5.0\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.5.0",
+          "-m",
+          "v1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "branch",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "a.txt",
+        "text": "feat(ui): first feature\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "feat(ui): first feature"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-beta.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-beta.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-beta.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-beta.1",
+          "-m",
+          "v1.6.0-beta.1"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "fix.txt",
+        "text": "fix(server)!: crash on start\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "fix(server)!: crash on start"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "fixsha"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-beta.2\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-beta.2\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-beta.2"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-beta.2",
+          "-m",
+          "v1.6.0-beta.2"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "b.txt",
+        "text": "feat: second feature\n\nBREAKING CHANGE: none\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "feat: second feature\n\nBREAKING CHANGE: none"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "cherry-pick",
+          "-x",
+          "fixsha"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-d",
+          "fixsha"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.5.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.5.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.5.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.5.1",
+          "-m",
+          "v1.5.1"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "hot.txt",
+        "text": "fix: stable-only hotfix\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "fix: stable-only hotfix"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "stable",
+          "--tags"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "cherry-pick",
+          "-x",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "merge",
+          "-q",
+          "--no-ff",
+          "--no-commit",
+          "-s",
+          "ours",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "read-tree",
+          "-u",
+          "--reset",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): promote main 1.6.0-beta.2 to stable"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0",
+          "-m",
+          "v1.6.0"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "late.txt",
+        "text": "fix: after the promotion\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "fix: after the promotion"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "c.txt",
+        "text": "docs(readme): mention streams\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "docs(readme): mention streams"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "stable",
+          "--tags"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "fork",
+    "cwd": "fork",
+    "steps": [
+      {
+        "in": ".",
+        "git": [
+          "init",
+          "-q",
+          "--bare",
+          "-b",
+          "main",
+          "origin.git"
+        ]
+      },
+      {
+        "in": ".",
+        "git": [
+          "clone",
+          "-q",
+          "origin.git",
+          "work"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "checkout",
+          "-q",
+          "-b",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "app.txt",
+        "text": "chore(release): cut 1.5.0\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.5.0\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.5.0",
+          "-m",
+          "v1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "branch",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "stable",
+          "--tags"
+        ]
+      },
+      {
+        "in": ".",
+        "git": [
+          "clone",
+          "-q",
+          "--bare",
+          "origin.git",
+          "fork.git"
+        ]
+      },
+      {
+        "in": ".",
+        "git": [
+          "clone",
+          "-q",
+          "fork.git",
+          "fork"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "remote",
+          "add",
+          "upstream",
+          "../origin.git"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "fetch",
+          "-q",
+          "--no-tags",
+          "upstream",
+          "+refs/heads/*:refs/remotes/upstream/*",
+          "+refs/tags/*:refs/remotes/upstream/tags/*"
+        ]
+      },
+      {
+        "in": "fork",
+        "write": "fork.txt",
+        "text": "feat: fork-only feature\n"
+      },
+      {
+        "in": "fork",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "commit",
+          "-qm",
+          "feat: fork-only feature"
+        ]
+      },
+      {
+        "in": "fork",
+        "write": "give.txt",
+        "text": "fix(core): contributed fix\n"
+      },
+      {
+        "in": "fork",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "commit",
+          "-qm",
+          "fix(core): contributed fix"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "u.txt",
+        "text": "feat: upstream feature\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "feat: upstream feature"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "fetch",
+          "-q",
+          "../fork.git",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "cherry-pick",
+          "FETCH_HEAD"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-beta.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-beta.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-beta.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-beta.1",
+          "-m",
+          "v1.6.0-beta.1"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "v.txt",
+        "text": "perf: upstream speedup\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "perf: upstream speedup"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "--tags"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "fetch",
+          "-q",
+          "--no-tags",
+          "upstream",
+          "+refs/heads/*:refs/remotes/upstream/*",
+          "+refs/tags/*:refs/remotes/upstream/tags/*"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "merge",
+          "-q",
+          "--no-ff",
+          "-m",
+          "Merge upstream v1.6.0-beta.1",
+          "upstream/tags/v1.6.0-beta.1"
+        ]
+      },
+      {
+        "in": "fork",
+        "write": "own.txt",
+        "text": "chore(release): cut 1.6.0-beta.1.acme.1\n"
+      },
+      {
+        "in": "fork",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-beta.1.acme.1\"}"
+      },
+      {
+        "in": "fork",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-beta.1.acme.1"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-beta.1.acme.1",
+          "-m",
+          "v1.6.0-beta.1.acme.1"
+        ]
+      },
+      {
+        "in": "fork",
+        "write": "w.txt",
+        "text": "feat(fork): after the sync\n"
+      },
+      {
+        "in": "fork",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "commit",
+          "-qm",
+          "feat(fork): after the sync"
+        ]
+      },
+      {
+        "in": "fork",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "--tags"
+        ]
+      },
+      {
+        "in": "fork",
+        "write": "frogg.json",
+        "text": "{\"streams\":{\"upstream\":{\"follow\":\"development\",\"repository\":\"acme/frogg\"}}}"
+      }
+    ]
+  },
+  {
+    "name": "next-line",
+    "cwd": "work",
+    "steps": [
+      {
+        "in": ".",
+        "git": [
+          "init",
+          "-q",
+          "--bare",
+          "-b",
+          "main",
+          "origin.git"
+        ]
+      },
+      {
+        "in": ".",
+        "git": [
+          "clone",
+          "-q",
+          "origin.git",
+          "work"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "checkout",
+          "-q",
+          "-b",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "app.txt",
+        "text": "chore(release): cut 1.5.0\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.5.0\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.5.0",
+          "-m",
+          "v1.5.0"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "branch",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "s.txt",
+        "text": "chore(release): cut 1.5.0-acme.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.5.0-acme.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.5.0-acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.5.0-acme.1",
+          "-m",
+          "v1.5.0-acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "branch",
+          "-f",
+          "stable"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-rc.1.acme.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-rc.1.acme.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-rc.1.acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-rc.1.acme.1",
+          "-m",
+          "v1.6.0-rc.1.acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "q.txt",
+        "text": "chore(release): cut 1.6.0-beta.2.acme.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-beta.2.acme.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-beta.2.acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-beta.2.acme.1",
+          "-m",
+          "v1.6.0-beta.2.acme.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "-c",
+          "frogg-next"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-next.1\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-next.1\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-next.1"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-next.1",
+          "-m",
+          "v1.6.0-next.1"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-next.10\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-next.10\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-next.10"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-next.10",
+          "-m",
+          "v1.6.0-next.10"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "p.txt",
+        "text": "chore(release): cut 1.6.0-next.2\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"1.6.0-next.2\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "chore(release): cut 1.6.0-next.2"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v1.6.0-next.2",
+          "-m",
+          "v1.6.0-next.2"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "n.txt",
+        "text": "feat(next): next-only work\n"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "feat(next): next-only work"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "switch",
+          "-q",
+          "main"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "push",
+          "-q",
+          "origin",
+          "main",
+          "frogg-next",
+          "--tags"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "frogg.json",
+        "text": "{\"streams\":{\"development\":\"main\",\"stable\":\"main\",\"next\":\"-bad\"}}"
+      }
+    ]
+  },
+  {
+    "name": "no-development",
+    "cwd": "work",
+    "steps": [
+      {
+        "in": ".",
+        "git": [
+          "init",
+          "-q",
+          "-b",
+          "trunk",
+          "work"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "a.txt",
+        "text": "init\n"
+      },
+      {
+        "in": "work",
+        "write": "package.json",
+        "text": "{\"version\":\"0.1.0\"}"
+      },
+      {
+        "in": "work",
+        "git": [
+          "add",
+          "-A"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "commit",
+          "-qm",
+          "init"
+        ]
+      },
+      {
+        "in": "work",
+        "git": [
+          "tag",
+          "-a",
+          "v0.1.0",
+          "-m",
+          "v0.1.0"
+        ]
+      },
+      {
+        "in": "work",
+        "write": "frogg.json",
+        "text": "{ not json"
+      }
+    ]
+  }
+]

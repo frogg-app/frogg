@@ -1,0 +1,112 @@
+{
+  "cwd": "<repo>",
+  "streams": [
+    {
+      "id": "stable",
+      "kind": "stable",
+      "label": "stable",
+      "ref": "refs/heads/stable",
+      "channel": "stable",
+      "exists": true,
+      "head": "aa929a6c8d52f495d0347c8964b70228cbcf3eeb",
+      "headDate": "2026-01-01T00:12:00+00:00",
+      "version": "1.5.0-acme.1",
+      "unreleased": 0,
+      "releases": [
+        {
+          "tag": "v1.5.0-acme.1",
+          "version": "1.5.0-acme.1",
+          "sha": "aa929a6c8d52f495d0347c8964b70228cbcf3eeb",
+          "date": "2026-01-01T00:13:00+00:00"
+        },
+        {
+          "tag": "v1.5.0",
+          "version": "1.5.0",
+          "sha": "920afd6c57a26e313979e24d3237b8638856782b",
+          "date": "2026-01-01T00:07:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "development",
+      "kind": "development",
+      "label": "main",
+      "ref": "refs/remotes/origin/main",
+      "channel": "beta",
+      "exists": true,
+      "head": "5e7f10e7be4c39824876dc21eb4e94edfb7ccec9",
+      "headDate": "2026-01-01T00:23:00+00:00",
+      "version": "1.6.0-beta.2.acme.1",
+      "unreleased": 1,
+      "releases": [
+        {
+          "tag": "v1.6.0-rc.1.acme.1",
+          "version": "1.6.0-rc.1.acme.1",
+          "sha": "12000a033658d320c332065b2959c0374e046dff",
+          "date": "2026-01-01T00:19:00+00:00"
+        },
+        {
+          "tag": "v1.6.0-beta.2.acme.1",
+          "version": "1.6.0-beta.2.acme.1",
+          "sha": "5e7f10e7be4c39824876dc21eb4e94edfb7ccec9",
+          "date": "2026-01-01T00:24:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "next",
+      "kind": "next",
+      "label": "frogg-next",
+      "ref": "refs/remotes/origin/frogg-next",
+      "channel": "beta",
+      "exists": true,
+      "head": "f27e2eab525fdf25acf1aa12c51c1b525719a141",
+      "headDate": "2026-01-01T00:43:00+00:00",
+      "version": "1.6.0-next.2",
+      "unreleased": 2,
+      "releases": [
+        {
+          "tag": "v1.6.0-next.10",
+          "version": "1.6.0-next.10",
+          "sha": "bf59855f532cde6ebd78f0010380594e4e86d9ed",
+          "date": "2026-01-01T00:35:00+00:00"
+        },
+        {
+          "tag": "v1.6.0-next.2",
+          "version": "1.6.0-next.2",
+          "sha": "40adf0b4588986a79d81db871349d354a8962266",
+          "date": "2026-01-01T00:40:00+00:00"
+        },
+        {
+          "tag": "v1.6.0-next.1",
+          "version": "1.6.0-next.1",
+          "sha": "2d219675e824112bc833f090aa7be48b73b1e729",
+          "date": "2026-01-01T00:30:00+00:00"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "development",
+      "to": "stable",
+      "kind": "promote",
+      "pending": 0,
+      "command": "npm run release:promote"
+    }
+  ],
+  "changes": [],
+  "events": [],
+  "truncated": false,
+  "config": {
+    "development": "main",
+    "stable": "stable",
+    "next": "frogg-next",
+    "upstream": null,
+    "declared": true
+  },
+  "fetchedAt": null,
+  "fetchError": null,
+  "error": null,
+  "requestId": "r"
+}

@@ -1,0 +1,259 @@
+{
+  "cwd": "<repo>",
+  "streams": [
+    {
+      "id": "stable",
+      "kind": "stable",
+      "label": "stable",
+      "ref": "refs/remotes/origin/stable",
+      "channel": "stable",
+      "exists": true,
+      "head": "fefb602fb3bf4ae0d46270d234a0125253be0f04",
+      "headDate": "2026-01-01T00:54:00+00:00",
+      "version": "1.6.0",
+      "unreleased": 1,
+      "releases": [
+        {
+          "tag": "v1.6.0",
+          "version": "1.6.0",
+          "sha": "ab291e5c5ecebe4718d62ce9f157764edf71af7e",
+          "date": "2026-01-01T00:51:00+00:00"
+        },
+        {
+          "tag": "v1.5.1",
+          "version": "1.5.1",
+          "sha": "92d7fc62f17f8e005c0f503311424190f15471e9",
+          "date": "2026-01-01T00:36:00+00:00"
+        },
+        {
+          "tag": "v1.5.0",
+          "version": "1.5.0",
+          "sha": "920afd6c57a26e313979e24d3237b8638856782b",
+          "date": "2026-01-01T00:07:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "development",
+      "kind": "development",
+      "label": "main",
+      "ref": "refs/remotes/origin/main",
+      "channel": "beta",
+      "exists": true,
+      "head": "689699e440f527ad80f7a1eca5358dc1dab825c7",
+      "headDate": "2026-01-01T00:58:00+00:00",
+      "version": "1.6.0-beta.2",
+      "unreleased": 3,
+      "releases": [
+        {
+          "tag": "v1.6.0-beta.2",
+          "version": "1.6.0-beta.2",
+          "sha": "d6ea49c776f71b04f52da2f274ebe1ae6b19557b",
+          "date": "2026-01-01T00:25:00+00:00"
+        },
+        {
+          "tag": "v1.6.0-beta.1",
+          "version": "1.6.0-beta.1",
+          "sha": "b91198f16ac987562635f0b74198f987ca03b417",
+          "date": "2026-01-01T00:16:00+00:00"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "development",
+      "to": "stable",
+      "kind": "promote",
+      "pending": 1,
+      "command": "npm run release:promote"
+    },
+    {
+      "from": "stable",
+      "to": "development",
+      "kind": "forward-port",
+      "pending": 1,
+      "command": "git cherry-pick -x fefb602fb"
+    }
+  ],
+  "changes": [
+    {
+      "sha": "689699e440f527ad80f7a1eca5358dc1dab825c7",
+      "subject": "docs(readme): mention streams",
+      "author": "t",
+      "date": "2026-01-01T00:58:00+00:00",
+      "type": "docs",
+      "scope": "readme",
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "pending",
+          "via": null,
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        }
+      ]
+    },
+    {
+      "sha": "2c9985b9eee210988ca59a50eac40fb21f8a3eae",
+      "subject": "fix: stable-only hotfix",
+      "author": "t",
+      "date": "2026-01-01T00:42:00+00:00",
+      "type": "fix",
+      "scope": null,
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "shipped",
+          "via": "promotion",
+          "release": "1.6.0"
+        },
+        {
+          "stream": "development",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        }
+      ]
+    },
+    {
+      "sha": "af79ce06ebe01cc8d3208e257d8bdc2701c28b60",
+      "subject": "feat: second feature",
+      "author": "t",
+      "date": "2026-01-01T00:28:00+00:00",
+      "type": "feat",
+      "scope": null,
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "shipped",
+          "via": "promotion",
+          "release": "1.6.0"
+        },
+        {
+          "stream": "development",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        }
+      ]
+    },
+    {
+      "sha": "f28209d546860377bfc9144210d9dbfe1450118b",
+      "subject": "fix(server)!: crash on start",
+      "author": "t",
+      "date": "2026-01-01T00:19:00+00:00",
+      "type": "fix",
+      "scope": "server",
+      "breaking": true,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "shipped",
+          "via": "promotion",
+          "release": "1.6.0"
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.2"
+        }
+      ]
+    },
+    {
+      "sha": "28cec4dca4127179dc4ce0d14f4723c48fa9454a",
+      "subject": "feat(ui): first feature",
+      "author": "t",
+      "date": "2026-01-01T00:11:00+00:00",
+      "type": "feat",
+      "scope": "ui",
+      "breaking": false,
+      "origin": "development",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "shipped",
+          "via": "promotion",
+          "release": "1.6.0"
+        },
+        {
+          "stream": "development",
+          "state": "shipped",
+          "via": "commit",
+          "release": "1.6.0-beta.1"
+        }
+      ]
+    },
+    {
+      "sha": "fefb602fb3bf4ae0d46270d234a0125253be0f04",
+      "subject": "fix: after the promotion",
+      "author": "t",
+      "date": "2026-01-01T00:54:00+00:00",
+      "type": "fix",
+      "scope": null,
+      "breaking": false,
+      "origin": "stable",
+      "presence": [
+        {
+          "stream": "stable",
+          "state": "landed",
+          "via": "commit",
+          "release": null
+        },
+        {
+          "stream": "development",
+          "state": "absent",
+          "via": null,
+          "release": null
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "backport",
+      "from": "development",
+      "to": "stable",
+      "fromRelease": null,
+      "toRelease": "1.5.1",
+      "sha": "cd545edd5fd58f38b3840635c352390856179389",
+      "date": "2026-01-01T00:30:00+00:00",
+      "count": 1
+    },
+    {
+      "kind": "promote",
+      "from": "development",
+      "to": "stable",
+      "fromRelease": "1.6.0-beta.2",
+      "toRelease": "1.6.0",
+      "sha": "1252b356353f4c9cd4d0478e4eb0de0e7684237c",
+      "date": "2026-01-01T00:46:00+00:00",
+      "count": 0
+    }
+  ],
+  "truncated": false,
+  "config": {
+    "development": "main",
+    "stable": "stable",
+    "next": "frogg-next",
+    "upstream": null,
+    "declared": false
+  },
+  "fetchedAt": null,
+  "fetchError": null,
+  "error": null,
+  "requestId": "r"
+}
