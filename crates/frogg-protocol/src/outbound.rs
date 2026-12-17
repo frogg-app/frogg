@@ -296,6 +296,8 @@ pub enum SessionMessage {
     ProjectBranchesUpdateSettingsResponse(ProjectBranchesUpdateSettingsResponse),
     #[serde(rename = "project.branches.prompt")]
     ProjectBranchesPrompt(ProjectBranchesPrompt),
+    #[serde(rename = "project.branches.report_progress")]
+    ProjectBranchesReportProgress(ProjectBranchesReportProgress),
     #[serde(rename = "daemon.skills.list.response")]
     DaemonSkillsListResponse(DaemonSkillsListResponse),
     #[serde(rename = "daemon.skills.set_enabled.response")]
@@ -8337,6 +8339,24 @@ pub struct ProjectBranchesPromptPayload {
     #[serde(rename = "staleWorktrees")]
     pub stale_worktrees: f64,
     pub cleanable: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesReportProgress {
+    pub payload: ProjectBranchesReportProgressPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesReportProgressPayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    pub completed: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -39153,6 +39153,58 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "project.branches.report_progress"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "phase": {
+                      "type": "string"
+                    },
+                    "item": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "completed": {
+                      "type": "number"
+                    },
+                    "total": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "cwd",
+                    "phase",
+                    "item",
+                    "completed",
+                    "total"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.skills.list.response"
                 },
                 "payload": {
