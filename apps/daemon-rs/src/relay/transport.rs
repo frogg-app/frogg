@@ -9,7 +9,7 @@
 //! this front's own `/ws`, where native handlers serve it and the hello's credential decides
 //! its role. Connector HTTP the relay tunnels over the control socket is answered natively
 //! when the connector is (`crate::connector`, with native agents), else by Node at
-//! `/internal/front/relay-http` (502 while Node is away).
+//! `/internal/front/relay-http` (404 with no Node, as relay-transport.ts with no handler).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -420,7 +420,8 @@ async fn forward_http(ctx: &RelayCtx, request: Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let failed = |status: u16| json!({ "type": "http_response", "id": id, "status": status, "headers": {}, "bodyBase64": null });
     let Some((url, secret)) = ctx.node() else {
-        return failed(502);
+        // No connector and no Node: relay-transport.ts with no HTTP handler answers 404.
+        return failed(404);
     };
     match ctx
         .proxy
