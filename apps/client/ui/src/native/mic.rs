@@ -22,13 +22,41 @@ pub struct Mic {
     pub rate: f64,
 }
 
+/// The error text for a refused microphone; [`open_settings`] is its fix.
+pub const DENIED: &str = "Microphone access was denied";
+
+/// Opens the system page that grants the app the microphone: the app's settings on Android,
+/// the privacy page on Windows and macOS. False where there is no such page (Linux, web).
+pub async fn open_settings() -> bool {
+    use super::{invoke, platform, Platform};
+    match platform() {
+        Platform::Android | Platform::Ios => {
+            super::scan::open_app_settings().await;
+            true
+        }
+        Platform::Windows | Platform::Mac => invoke::<bool>("open_mic_settings", ())
+            .await
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Whether [`open_settings`] has a page to open here.
+pub fn can_open_settings() -> bool {
+    use super::{platform, Platform};
+    matches!(
+        platform(),
+        Platform::Android | Platform::Ios | Platform::Windows | Platform::Mac
+    )
+}
+
 fn js_err(e: JsValue) -> String {
     let name = js_sys::Reflect::get(&e, &"name".into())
         .ok()
         .and_then(|v| v.as_string())
         .unwrap_or_default();
     match name.as_str() {
-        "NotAllowedError" | "SecurityError" => "Microphone access was denied".to_owned(),
+        "NotAllowedError" | "SecurityError" => DENIED.to_owned(),
         "NotFoundError" | "OverconstrainedError" => "No microphone found".to_owned(),
         "NotReadableError" => "The microphone is in use by another app".to_owned(),
         _ => js_sys::Reflect::get(&e, &"message".into())

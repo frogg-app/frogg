@@ -10,6 +10,7 @@
 //! - `set_window_theme { colors: { bg, faint, accent, symbols } }`
 //! - `open_session_window { sessionId, hostId? }` → bool
 //! - `open_external { url }` (http/https/mailto only)
+//! - `open_mic_settings` → bool: the OS microphone privacy page (Windows, macOS); false elsewhere
 //! - `notify { title, body?, sound? }`, `notify_permission` → bool (asks when undecided)
 //! - `pick_files { multiple }` → `[{ name, mime, size, base64 }]`
 //! - `save_text { name, text }` → false when the save dialog was cancelled
@@ -178,6 +179,23 @@ fn open_session_window<R: Runtime>(
 #[tauri::command]
 fn open_external<R: Runtime>(app: AppHandle<R>, url: String) {
     open_external_url(&app, &url);
+}
+
+/// The OS microphone privacy settings, after a refused mic (dictation). False where there is none.
+#[tauri::command]
+fn open_mic_settings<R: Runtime>(app: AppHandle<R>) -> bool {
+    let url = if cfg!(target_os = "windows") {
+        "ms-settings:privacy-microphone"
+    } else if cfg!(target_os = "macos") {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    } else {
+        return false;
+    };
+    let _ = &app;
+    #[cfg(desktop)]
+    return app.opener().open_url(url, None::<&str>).is_ok();
+    #[cfg(not(desktop))]
+    false
 }
 
 #[tauri::command]
@@ -552,6 +570,7 @@ pub fn run() {
             set_window_theme,
             open_session_window,
             open_external,
+            open_mic_settings,
             notify,
             notify_permission,
             pick_files,
