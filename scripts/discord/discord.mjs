@@ -18,7 +18,8 @@
 //                                          --card done|progress|needs|error posts it as a coloured embed (a
 //                                          thread's open progress card is edited into the next card; first line
 //                                          is the headline), --field Name=value (repeatable) adds inline fields,
-//                                          --image <path> (repeatable, cards only) shows it in the card
+//                                          --image <path> (repeatable, cards only) shows it in the card;
+//                                          triage cards draw markdown tables as images
 //   discord.mjs react <msgId> <eyes|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
@@ -47,6 +48,7 @@ import {
   statSync,
 } from "node:fs";
 import { spawn as spawnChild } from "node:child_process";
+import { tablesToImages } from "./table-image.mjs";
 import { answerItem, askQuestion, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -2004,6 +2006,10 @@ async function triage([verb, ...args]) {
     // Local image paths in the text go up as attachments so they show inline, not as dead paths.
     let text = body();
     if (plain < 0) {
+      // Markdown tables don't render in Discord: draw each one as an image in the card.
+      const t = tablesToImages(text);
+      text = t.text;
+      for (const path of t.images) out.push("--image", path);
       text = text.replace(/`?(\/[^\s`'"()<>]+\.(?:png|jpe?g|gif|webp))`?/gi, (m, path) => {
         if (!existsSync(path) || out.includes(path)) return m;
         out.push("--image", path);
