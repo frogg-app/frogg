@@ -150,6 +150,30 @@ impl Hub {
         self.delete(id).map(|_| ())
     }
 
+    /// A Node-owned worktree archive (native agents without native workspaces): archives
+    /// the agents whose cwd is `root` or inside it. Returns all of their ids.
+    pub fn archive_agents_under(&self, root: &str) -> Vec<String> {
+        let inside = |cwd: &str| crate::workspaces::placement::relative_inside(root, cwd).is_some();
+        let agents: Vec<(String, bool)> = {
+            let state = self.state.lock().unwrap();
+            state
+                .agents
+                .iter()
+                .filter(|(_, a)| a.record.get("internal") != Some(&Value::Bool(true)))
+                .filter(|(_, a)| a.str("cwd").is_some_and(inside))
+                .map(|(id, a)| (id.clone(), a.str("archivedAt").is_some()))
+                .collect()
+        };
+        for (id, archived) in &agents {
+            if !archived {
+                if let Err(error) = self.archive(id) {
+                    tracing::warn!(agent = %id, %error, "worktree archive: agent archive failed");
+                }
+            }
+        }
+        agents.into_iter().map(|(id, _)| id).collect()
+    }
+
     /// `removeAgentsForWorkspace` (archive delete): archived agents whose cwd is
     /// `root` or inside it.
     pub fn remove_archived_under(&self, root: &str) {

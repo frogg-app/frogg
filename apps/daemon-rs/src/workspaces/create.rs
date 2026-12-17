@@ -641,6 +641,11 @@ pub async fn provision_for_agent(
     let prompt_title = prompt_title(Some(&first_agent_context));
     // The legacy `git`/`worktreeName` worktree reports setup in the agent's timeline too.
     let legacy = legacy_worktree_request(message, &config_cwd).map_err(plain)?;
+    if legacy.is_none() && target.is_none() {
+        legacy_branch_in_place(message, &requested)
+            .await
+            .map_err(plain)?;
+    }
     let agent_setup = message.get("_mcpAgentSetup") == Some(&json!(true)) || legacy.is_some();
 
     // createWorktreeForRequest
@@ -794,9 +799,119 @@ pub async fn provision_for_agent(
     result
 }
 
+/// `buildAgentSessionConfig`'s `git` options without `createWorktree`: a new branch made from
+/// the base (or the default branch), or the base branch checked out, in the requested cwd.
+/// Ports `GitMutationService.createBranchFromBase` and `checkoutExistingBranch`.
+async fn legacy_branch_in_place(message: &Value, cwd: &str) -> Result<(), String> {
+    let Some(git) = message.get("git").filter(|g| g.is_object()) else {
+        return Ok(());
+    };
+    if git.get("createWorktree") == Some(&json!(true)) {
+        return Ok(());
+    }
+    let trimmed = |k: &str| {
+        text(git, k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let base = trimmed("baseBranch");
+    if git.get("createNewBranch") == Some(&json!(true)) {
+        let branch = text(git, "newBranchName")
+            .filter(|b| !b.is_empty())
+            .map(|b| worktree_create::slugify(&b))
+            .ok_or("New branch name is required")?;
+        super::branches::validate_slug(&branch).map_err(|e| format!("Invalid branch name: {e}"))?;
+        let base = match base {
+            Some(base) => base,
+            None => git::default_branch(cwd)
+                .await
+                .ok()
+                .flatten()
+                .ok_or("Unable to resolve repository default branch")?,
+        };
+        git::assert_safe_ref(&base, "base branch").map_err(|e| e.to_string())?;
+        git::assert_safe_ref(&branch, "new branch").map_err(|e| e.to_string())?;
+        let base_ref = match branch_ref(cwd, &base).await {
+            BranchRef::Local => base.clone(),
+            BranchRef::Remote(remote) => remote,
+            BranchRef::Missing => return Err(format!("Base branch not found: {base}")),
+        };
+        if matches!(branch_ref(cwd, &branch).await, BranchRef::Local) {
+            return Err(format!("Branch already exists: {branch}"));
+        }
+        ensure_clean(cwd).await?;
+        git::run(cwd, &["checkout", "-b", &branch, &base_ref], git::WRITE)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else if let Some(base) = base {
+        git::assert_safe_ref(&base, "branch").map_err(|e| e.to_string())?;
+        let resolved = branch_ref(cwd, &base).await;
+        if matches!(resolved, BranchRef::Missing) {
+            return Err(format!("Branch not found: {base}"));
+        }
+        ensure_clean(cwd).await?;
+        match resolved {
+            BranchRef::Local => {
+                let current = git::read_trimmed(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+                if current.as_deref() != Some(base.as_str()) {
+                    git::run(cwd, &["checkout", &base], git::WRITE)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            BranchRef::Remote(remote) => {
+                git::run(
+                    cwd,
+                    &["checkout", "-b", &base, "--track", &remote],
+                    git::WRITE,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            BranchRef::Missing => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+enum BranchRef {
+    Local,
+    Remote(String),
+    Missing,
+}
+
+/// `validateBranchRef`: a local branch, else `origin/<name>`.
+async fn branch_ref(cwd: &str, name: &str) -> BranchRef {
+    let exists = |r: String| async move {
+        git::run(cwd, &["show-ref", "--verify", "--quiet", &r], git::PROBE)
+            .await
+            .is_ok_and(|o| o.code == 0)
+    };
+    if exists(format!("refs/heads/{name}")).await {
+        BranchRef::Local
+    } else if exists(format!("refs/remotes/origin/{name}")).await {
+        BranchRef::Remote(format!("origin/{name}"))
+    } else {
+        BranchRef::Missing
+    }
+}
+
+async fn ensure_clean(cwd: &str) -> Result<(), String> {
+    let status = git::run(cwd, &["status", "--porcelain"], git::READ)
+        .await
+        .map_err(|e| format!("Unable to inspect git status for {cwd}: {e}"))?;
+    if !status.stdout.trim().is_empty() {
+        return Err(
+            "Working directory has uncommitted changes. Commit or stash before switching branches."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// `normalizeGitOptions` for a worktree: the `git` options, or `worktreeName` as a new
-/// branch and worktree of that name. None when no worktree is asked for. Creating or
-/// checking out a branch in place (no `createWorktree`) is not ported and is ignored.
+/// branch and worktree of that name. None when no worktree is asked for; the in-place
+/// branch options are `legacy_branch_in_place`'s.
 fn legacy_worktree_request(
     message: &Value,
     cwd: &str,
@@ -889,7 +1004,7 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
         }
         let env = setup::runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root).ok();
         if let Some(env) = &env {
-            worktree_terminals(&job, env, false).await;
+            worktree_terminals(&hub, &job, env, false).await;
         }
         let item = match setup::run_setup(&job, &None).await {
             Ok(results) => setup_item(
@@ -914,20 +1029,27 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
 
 /// Node's `worktree-terminals` runtime op: registers the worktree env with its terminals
 /// and, with `bootstrap`, starts the configured ones. None without a terminal manager.
+/// Without native workspaces (Node made the worktree) the hub asks Node directly.
 async fn worktree_terminals(
+    hub: &crate::agents::Hub,
     job: &setup::Job,
     env: &[(String, String)],
     bootstrap: bool,
 ) -> Option<Vec<Value>> {
-    let registry = super::registry::global()?;
     let env: serde_json::Map<String, Value> =
         env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let reply = registry
-        .runtime(
-            json!({ "op": "worktree-terminals", "workspaceId": job.workspace_id,
-            "cwd": job.workspace_cwd, "env": env, "bootstrap": bootstrap }),
-        )
-        .await?;
+    let body = json!({ "op": "worktree-terminals", "workspaceId": job.workspace_id,
+        "cwd": job.workspace_cwd, "env": env, "bootstrap": bootstrap });
+    let reply = match super::registry::global() {
+        Some(registry) => registry.runtime(body).await?,
+        None => match hub
+            .node_post("/internal/front/workspace-runtime", &body)
+            .await?
+        {
+            (200, reply) => reply,
+            _ => return None,
+        },
+    };
     reply.get("terminals")?.as_array().cloned()
 }
 
@@ -954,7 +1076,7 @@ async fn bootstrap_terminals(
         return;
     }
     let started = match env {
-        Some(env) => worktree_terminals(job, env, true).await,
+        Some(env) => worktree_terminals(hub, job, env, true).await,
         None => None,
     };
     let done = match started {
@@ -1003,7 +1125,49 @@ fn created_worktree_json(made: &CreatedWorktree) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testutil::*;
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_git_options_branch_in_place() {
+        let repo = temp_repo();
+        let cwd = repo.display().to_string();
+        let ask = |git: Value| json!({ "git": git });
+        // A new branch from the base, in the checkout itself.
+        legacy_branch_in_place(
+            &ask(json!({ "createNewBranch": true, "newBranchName": "Topic One", "baseBranch": "main" })),
+            &cwd,
+        )
+        .await
+        .unwrap();
+        assert_eq!(head_branch(&repo), "topic-one");
+        let exists = legacy_branch_in_place(
+            &ask(json!({ "createNewBranch": true, "newBranchName": "topic-one" })),
+            &cwd,
+        )
+        .await;
+        assert_eq!(exists.unwrap_err(), "Branch already exists: topic-one");
+        // The base branch checked out.
+        legacy_branch_in_place(&ask(json!({ "baseBranch": "main" })), &cwd)
+            .await
+            .unwrap();
+        assert_eq!(head_branch(&repo), "main");
+        let missing = legacy_branch_in_place(&ask(json!({ "baseBranch": "nope" })), &cwd).await;
+        assert_eq!(missing.unwrap_err(), "Branch not found: nope");
+        // A dirty checkout is left alone.
+        std::fs::write(repo.join("a.txt"), "dirty").unwrap();
+        let dirty = legacy_branch_in_place(&ask(json!({ "baseBranch": "topic-one" })), &cwd).await;
+        assert!(dirty.unwrap_err().contains("uncommitted changes"));
+        assert_eq!(head_branch(&repo), "main");
+        // A worktree request is legacy_worktree_request's.
+        legacy_branch_in_place(
+            &ask(json!({ "createWorktree": true, "createNewBranch": true, "newBranchName": "wt" })),
+            &cwd,
+        )
+        .await
+        .unwrap();
+        assert_eq!(head_branch(&repo), "main");
+    }
 
     #[test]
     fn prompt_titles_and_legacy_context() {

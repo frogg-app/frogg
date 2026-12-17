@@ -2941,7 +2941,7 @@ impl Hub {
         }
     }
 
-    async fn node_post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
+    pub(crate) async fn node_post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
         let node = self.node.get()?;
         let url = node.upstream.borrow().clone()?;
         node.proxy

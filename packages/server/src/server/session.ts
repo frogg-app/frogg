@@ -4170,6 +4170,14 @@ export class Session {
     workspaceId: string;
     labels: Record<string, string>;
     createdWorktree: CreateFroggWorktreeWorkflowResult | null;
+    setupJob?: {
+      workspaceId: string;
+      repoRoot: string;
+      worktreePath: string;
+      branchName: string;
+      workspaceCwd: string;
+      shouldBootstrap: boolean;
+    };
   }> {
     const { config, worktreeName, git, worktree, initialPrompt, attachments } = msg;
     const requestedCwd = resolve(config.cwd);
@@ -4190,16 +4198,34 @@ export class Session {
       firstAgentContext,
       hasLegacyGitOptions: Boolean(git),
     });
+    // The legacy `git`/`worktreeName` options, as `buildAgentSessionConfig` handles them:
+    // a worktree (its setup runs in the agent's timeline, which lives in the front, so the
+    // reply carries a `setupJob`), or a new or checked-out branch in the requested cwd.
+    const legacy: { created: CreateFroggWorktreeWorkflowResult | null } = {
+      created: null,
+    };
+    if (!createdWorktree && (git || worktreeName)) {
+      await this.buildAgentSessionConfig(config, git, worktreeName, firstAgentContext, {
+        capture: (result) => {
+          legacy.created = result;
+        },
+      });
+    }
+    const madeWorktree = createdWorktree ?? legacy.created;
     try {
       const intent = await resolveCreateAgentIntent({
-        explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? msg.workspaceId,
+        explicitWorkspaceId: madeWorktree?.workspace.workspaceId ?? msg.workspaceId,
         caller: caller
-          ? { id: caller.id, cwd: caller.cwd, workspaceId: caller.workspaceId ?? undefined }
+          ? {
+              id: caller.id,
+              cwd: caller.cwd,
+              workspaceId: caller.workspaceId ?? undefined,
+            }
           : null,
         labels: msg.labels,
         resolveWorkspace: async (workspaceId) => {
-          if (createdWorktree?.workspace.workspaceId === workspaceId) {
-            return { workspaceId, cwd: createdWorktree.workspace.cwd };
+          if (madeWorktree?.workspace.workspaceId === workspaceId) {
+            return { workspaceId, cwd: madeWorktree.workspace.cwd };
           }
           const workspace = await this.workspaceRegistry.get(workspaceId);
           if (!workspace || workspace.archivedAt) {
@@ -4219,9 +4245,13 @@ export class Session {
       if (!(await this.filesystem.isDirectory(resolve(intent.cwd)))) {
         throw new Error(`Working directory does not exist or is not a directory: ${intent.cwd}`);
       }
-      if (!createdWorktree && !msg.workspaceId && !caller && trimmedPrompt) {
+      if (!madeWorktree && !msg.workspaceId && !caller && trimmedPrompt) {
         this.workspaceAutoName.scheduleForDirectory(
-          { workspaceId: intent.workspaceId, cwd: intent.cwd, firstAgentContext },
+          {
+            workspaceId: intent.workspaceId,
+            cwd: intent.cwd,
+            firstAgentContext,
+          },
           { currentSelection: this.getFocusedAgentSelectionForCwd(intent.cwd) },
         );
       }
@@ -4229,11 +4259,23 @@ export class Session {
         cwd: intent.cwd,
         workspaceId: intent.workspaceId,
         labels: intent.labels,
-        createdWorktree,
+        createdWorktree: madeWorktree,
+        ...(legacy.created
+          ? {
+              setupJob: {
+                workspaceId: legacy.created.workspace.workspaceId,
+                repoRoot: legacy.created.repoRoot,
+                worktreePath: legacy.created.worktree.worktreePath,
+                branchName: legacy.created.worktree.branchName,
+                workspaceCwd: legacy.created.workspace.cwd,
+                shouldBootstrap: legacy.created.created,
+              },
+            }
+          : {}),
       };
     } catch (error) {
       await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
-        createdWorktree,
+        createdWorktree: madeWorktree,
         createdAgentId: null,
       });
       throw error;
@@ -4294,7 +4336,9 @@ export class Session {
       case "terminal-activity":
         // The front's workspace directory (FROGG_RS_NATIVE_WORKSPACES + AGENTS) folds
         // Node-owned terminal activity into its descriptors.
-        return { contributions: await this.listTerminalActivityContributions() };
+        return {
+          contributions: await this.listTerminalActivityContributions(),
+        };
       case "recovered":
         // The front recreated and unarchived the workspace (workspace.recovery.restore);
         // `agents: false` means the native agent manager already restored the sessions.
@@ -4444,8 +4488,14 @@ export class Session {
   public async describeFrontCreatedWorkspace(input: {
     workspaceId: string;
     worktree?: { branchName: string; worktreePath: string; repoRoot: string };
-    autoName?: { kind: "worktree" | "directory"; firstAgentContext: FirstAgentContext };
-  }): Promise<{ workspace: WorkspaceDescriptorPayload; subscribed: boolean } | null> {
+    autoName?: {
+      kind: "worktree" | "directory";
+      firstAgentContext: FirstAgentContext;
+    };
+  }): Promise<{
+    workspace: WorkspaceDescriptorPayload;
+    subscribed: boolean;
+  } | null> {
     const workspace = await this.workspaceRegistry.get(input.workspaceId);
     if (!workspace) return null;
     let descriptor: WorkspaceDescriptorPayload;
@@ -4468,7 +4518,11 @@ export class Session {
       await this.syncWorkspaceGitObserverForWorkspace(workspace);
       descriptor = await this.describeWorkspaceRecord(workspace);
       void this.workspaceGitService
-        .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
+        .getSnapshot(workspace.cwd, {
+          force: true,
+          includeForge: true,
+          reason: "open_project",
+        })
         .catch(() => undefined);
     }
     if (input.autoName?.kind === "worktree") {
@@ -4486,7 +4540,10 @@ export class Session {
         { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
       );
     }
-    return { workspace: descriptor, subscribed: Boolean(this.workspaceUpdatesSubscription) };
+    return {
+      workspace: descriptor,
+      subscribed: Boolean(this.workspaceUpdatesSubscription),
+    };
   }
 
   private async resolveSessionCreateAgentIntent(input: {
@@ -4930,6 +4987,9 @@ export class Session {
     gitOptions?: GitSetupOptions,
     legacyWorktreeName?: string,
     firstAgentContext?: FirstAgentContext,
+    // The front's native agents run setup themselves: hand back the worktree made, with no
+    // Node setup continuation.
+    front?: { capture: (result: CreateFroggWorktreeWorkflowResult) => void },
   ): Promise<{
     sessionConfig: AgentSessionConfig;
     setupContinuation?: CreateFroggWorktreeWorkflowResult["setupContinuation"];
@@ -4941,8 +5001,23 @@ export class Session {
         worktreesRoot: this.worktreesRoot,
         sessionLogger: this.sessionLogger,
         workspaceGitService: this.workspaceGitService,
-        createFroggWorktree: (input, serviceOptions) =>
-          this.createFroggWorktreeWorkflow(input, {
+        createFroggWorktree: async (input, serviceOptions) => {
+          if (front) {
+            const { setupContinuation: _unused, ...result } =
+              await this.createFroggWorktreeWorkflow(input, {
+                ...serviceOptions,
+                setupContinuation: {
+                  kind: "agent",
+                  terminalManager: null,
+                  appendTimelineItem: async () => false,
+                  emitLiveTimelineItem: async () => false,
+                  logger: this.sessionLogger,
+                },
+              });
+            front.capture(result);
+            return result;
+          }
+          return this.createFroggWorktreeWorkflow(input, {
             ...serviceOptions,
             setupContinuation: {
               kind: "agent",
@@ -4961,7 +5036,8 @@ export class Session {
                 }),
               logger: this.sessionLogger,
             },
-          }),
+          });
+        },
         checkoutExistingBranch: (cwd, branch) =>
           this.gitMutation.checkoutExistingBranch(cwd, branch),
         createBranchFromBase: (params) => this.gitMutation.createBranchFromBase(params),

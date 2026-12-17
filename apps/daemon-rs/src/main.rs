@@ -2216,6 +2216,60 @@ async fn handle_text(
                     }
                 }
             }
+            // Native agents with Node-owned workspaces: archiving a worktree archives the hub's
+            // agents in it too (Node's `archiveWorkspaceContents` cannot see them), and the
+            // response's `removedAgents` names them.
+            if let (Some((_, hub, _)), Some((tx, ctx, conn)), Some(raw)) =
+                (agents_native, live_native, peeked.message)
+            {
+                if raw.get().contains("frogg_worktree_archive_request")
+                    && workspaces::registry::global().is_none()
+                {
+                    if let Some((message, root)) =
+                        serde_json::from_str::<serde_json::Value>(raw.get())
+                            .ok()
+                            .filter(|m| m["type"] == "frogg_worktree_archive_request")
+                            .and_then(|m| {
+                                let root = m.get("worktreePath")?.as_str()?.to_string();
+                                Some((m, root))
+                            })
+                    {
+                        let (tx, ctx, conn, hub, text) = (
+                            tx.clone(),
+                            ctx.clone(),
+                            conn.to_string(),
+                            hub.clone(),
+                            text.to_string(),
+                        );
+                        tokio::spawn(async move {
+                            let ids = hub.archive_agents_under(&root);
+                            let Some(replies) = live::session_request(&message, &ctx, &conn).await
+                            else {
+                                let _ = tx.send(NativeOut::Upstream(text)).await;
+                                return;
+                            };
+                            for mut reply in replies {
+                                if reply["message"]["type"] == "frogg_worktree_archive_response" {
+                                    if let Some(removed) = reply["message"]["payload"]
+                                        .get_mut("removedAgents")
+                                        .and_then(serde_json::Value::as_array_mut)
+                                    {
+                                        for id in &ids {
+                                            if !removed.iter().any(|r| r == id) {
+                                                removed.push(json!(id));
+                                            }
+                                        }
+                                    }
+                                }
+                                if tx.send(NativeOut::Client(reply.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        return true;
+                    }
+                }
+            }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
             if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
                 if raw.get().contains("agent") {
