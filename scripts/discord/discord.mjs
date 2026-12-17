@@ -557,6 +557,10 @@ async function reply(args) {
   if (st >= 0) [statusId] = args.splice(st, 2).slice(1);
   const mi = args.indexOf("--multi");
   if (mi >= 0) args.splice(mi, 1);
+  // --cleanup: a lone "Clean up" button on a closing card. The click comes back to the owner as an
+  // answer and it runs scripts/discord/cleanup; the item is still marked done, not needs-user.
+  const cu = args.indexOf("--cleanup");
+  if (cu >= 0) args.splice(cu, 1);
   const o = args.indexOf("--ask");
   if (o >= 0) [options] = args.splice(o, 2).slice(1);
   const t = args.indexOf("--title");
@@ -574,7 +578,7 @@ async function reply(args) {
       .split("|")
       .map((x) => x.trim())
       .filter(Boolean);
-    if (opts.length < 2 || opts.length > MAX_ASK)
+    if (opts.length < (cu >= 0 ? 1 : 2) || opts.length > MAX_ASK)
       throw new Error(`--ask takes 2-${MAX_ASK} options separated by |`);
     ask = opts.map((opt, i) => ({
       i,
@@ -582,6 +586,7 @@ async function reply(args) {
       danger: opt.startsWith("!"),
     }));
     ask.multi = mi >= 0;
+    ask.cleanup = cu >= 0;
   }
   const { channelId } = settings();
   const state = loadState();
@@ -759,10 +764,11 @@ async function reply(args) {
         await api(`/channels/${tid}/messages/${askId}`)
           .then((m) => cardStatus(tid, m, "clear"))
           .catch(() => {});
-    if (!loadState().ledger[doneId]?.status) mark(doneId, ask ? "needs-user" : "done");
+    if (!loadState().ledger[doneId]?.status)
+      mark(doneId, ask && !ask.cleanup ? "needs-user" : "done");
     // A closing reply also settles the thread's earlier held items (an interim `hold` the agent later
     // answered under a newer message), so the watch doesn't nudge a finished thread.
-    if (!ask) {
+    if (!ask || ask.cleanup) {
       const st = loadState();
       const held = (id) => {
         const e = st.ledger[id];
@@ -2028,8 +2034,14 @@ async function triage([verb, ...args]) {
       return react([cur.item, args[0], ...inArgs]);
     case "say": // interim update: a progress card, edited in place; the status react follows it
       return reply(withFlags(cur.item ? ["--status", cur.item] : [], "progress"));
-    case "done": // final answer: ✅, marked done, thread's other statuses cleared
-      return reply(withFlags(cur.item ? ["--done", cur.item] : [], "done"));
+    case "done": {
+      // final answer: ✅, marked done, thread's other statuses cleared. --cleanup adds the
+      // "Clean up 🧹" button for a pushed branch.
+      const c = args.indexOf("--cleanup");
+      if (c >= 0) args.splice(c, 1);
+      const extra = c >= 0 ? ["--ask", "Clean up 🧹", "--cleanup"] : [];
+      return reply(withFlags([...extra, ...(cur.item ? ["--done", cur.item] : [])], "done"));
+    }
     case "ask": {
       // ask "A|B|C" text: numbered options the user clicks; marked needs-user
       const a = args.indexOf("--ask"); // accept `ask --ask "A|B"` as well as `ask "A|B"`
@@ -2057,8 +2069,10 @@ async function triage([verb, ...args]) {
       return;
     case "read": // the item's thread so far
       return thread(cur.root);
+    case "close": // archive the item's thread (after the Clean up button's cleanup)
+      return close(cur.root);
     default:
-      throw new Error("triage phase|say|done|ask|skip|hold|read [--item <id>]");
+      throw new Error("triage phase|say|done|ask|skip|hold|read|close [--item <id>]");
   }
 }
 

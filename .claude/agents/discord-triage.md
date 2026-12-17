@@ -44,6 +44,11 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   work runs on in your turn; finish it, or close with what is left as the outcome.
 - `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
+- `triage done --cleanup`: on the card that reports a pushed or merged branch, adds a **Clean up 🧹**
+  button. Nothing happens unless it is clicked. The click comes back as `[answer ...] picked Clean up 🧹`:
+  run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the branch locally and
+  on origin only if merged into `frogg-next`/`main`, prunes merged local branches), then
+  `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
 
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
