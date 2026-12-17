@@ -470,15 +470,15 @@ Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake 
   agents); pairing page (`pair_page.rs`, `/code/:code`, `frogg-daemond --pair-page`); connector
   (`connector/`) and Companion (`companion/`) under native agents. Onboarding is a Node CLI
   client; everything it calls is native except the pairing offer (below).
-- **Exit run:** all native flags with a worker: green (217/228, 0 regressions). Without a worker
-  (`run-parity.mjs --no-worker`): the front answers `hello` with a native `server_info`
-  (`hostsvc/hello.rs`); 131/231 passed, 51 failed. Still dropped without a worker:
-  provider catalog (`list_provider_models`, `get_providers_snapshot`, `import_agent`), files and
-  daemon config (native only under `FROGG_RS_NATIVE_STORE`, not in the parity flag list), voice
-  (`set_voice_mode`, dictation, notification audio need the live channel), checkout status,
-  presence (`client_heartbeat`), the pairing offer and device registration, security posture.
-  Several failures are tests that read Node's in-process state and need an in-process-only
-  list for no-worker mode.
+- **Exit run (done):** `run-parity.mjs --no-worker --modes
+rust:terminals+workspaces+agents+relay+mcp+push+voice+plugins+server_info+store` passes
+  191/237, 0 regressions, 0 protocol warnings (46 skipped: in-process-only tests that read Node
+  objects directly). With no worker the front answers `hello` with a native `server_info`
+  (device, principal, security posture), pairing and claim offers, device registration, daemon
+  config, relay hello, checkout status including `checkout.streams.get_graph`, and Hub
+  executions. Known test race: agent-workspace-provision "autoArchive archives the agent"
+  checks the worktree exists after create while the fake turn and auto-archive can already have
+  removed it; it failed once in two full runs.
 
 ## Cutover and rollback
 
