@@ -530,7 +530,8 @@ function card(kind, body, fields, ask, sessions = []) {
     });
   // --cleanup: the Clean up button sits in the bottom row, after Open in Frogg.
   if (ask?.cleanup) {
-    const btn = askRows(ask)[0].components[0];
+    // The emoji goes in the button's emoji slot: inline in the label, mobile clients truncate it.
+    const btn = { ...askRows(ask)[0].components[0], label: "Clean up", emoji: { name: "🧹" } };
     const row = buttons.length ? parts.at(-1) : null;
     if (row && row.components.length < 5) row.components.push(btn);
     else parts.push({ type: 1, components: [btn] });
