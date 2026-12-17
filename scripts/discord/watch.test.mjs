@@ -190,3 +190,7 @@ test("fallbackDue: posts once, 5 minutes after an unanswered wake", () => {
     false,
   );
 });
+
+test("classify: an owner missing from the list (archived by the reaper) is stopped", () => {
+  assert.equal(classify([]), "stopped");
+});
