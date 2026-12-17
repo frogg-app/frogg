@@ -273,7 +273,11 @@ async function resolveSessionCreateAgent(
   };
   const prompt = buildAgentPrompt(trimmedPrompt ?? "", input.images, input.attachments);
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
-  const clientMessageId = normalizeClientMessageId(input.clientMessageId);
+  // A relayed prompt (Discord bridge) may arrive without a client message id; the
+  // initial user_message row is only recorded with one, so mint it to keep the sender.
+  const clientMessageId =
+    normalizeClientMessageId(input.clientMessageId) ??
+    (input.sender ? resolveClientMessageId(undefined) : undefined);
   const runOptions: AgentRunOptions | undefined =
     input.outputSchema || clientMessageId
       ? {
@@ -302,7 +306,7 @@ async function resolveSessionCreateAgent(
     background: true,
     promptFailure: "throw",
     promptLogger: dependencies.logger.child({
-      clientMessageId: resolveClientMessageId(input.clientMessageId),
+      clientMessageId: clientMessageId ?? resolveClientMessageId(undefined),
     }),
   };
 }
