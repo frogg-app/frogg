@@ -4,6 +4,11 @@
 //   bar:      Label: 12
 //   timeline: 14:05 | Label | ok|fail|run|skip
 //   grid:     first line is the header (| col | col), then Row | ok | fail | run | skip
+//   diff:     path/to/file +12 -3
+//   stats:    Label: value            (2-4 big tiles)
+//   spark:    Label: 3 5 4 8 12       (one trend per line)
+//   flow:     A -> B -> C             (one chain per row)
+//   meter:    Label: 63/100 or Label: 63%
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -119,13 +124,160 @@ export function gridSvg(lines) {
   return frame(W, (data.length + 1) * RH + 20, body);
 }
 
-const KINDS = { bar: barSvg, timeline: timelineSvg, grid: gridSvg };
-const BLOCK = /```chart[ \t]+(bar|timeline|grid)[ \t]*\n([\s\S]*?)```/g;
+export function diffSvg(lines) {
+  const items = lines.map((l) => {
+    const m = l.match(/^(.*?)\s+\+(\d+)\s+-(\d+)\s*$/);
+    return m ? [cut(m[1], 40), +m[2], +m[3]] : [cut(l, 40), 0, 0];
+  });
+  const max = Math.max(1, ...items.map(([, a, d]) => a + d));
+  const LW = Math.max(...items.map(([l]) => l.length)) * 12.5 + 40,
+    BW = 300,
+    RH = 44,
+    W = LW + BW + 170;
+  const body = items.flatMap(([l, a, d], i) => {
+    const y = 20 + i * RH,
+      aw = (a / max) * BW,
+      dw = (d / max) * BW;
+    return [
+      text(24, y + 29, l, { font: MONO, size: 20 }),
+      `<rect x="${LW}" y="${y + 10}" width="${aw}" height="22" rx="4" fill="${STATUS.ok}"/>`,
+      `<rect x="${LW + aw}" y="${y + 10}" width="${dw}" height="22" rx="4" fill="${STATUS.fail}"/>`,
+      text(LW + BW + 16, y + 29, `+${a}`, { fill: STATUS.ok, weight: "bold", size: 20 }),
+      text(LW + BW + 86, y + 29, `−${d}`, { fill: STATUS.fail, weight: "bold", size: 20 }),
+    ];
+  });
+  return frame(W, items.length * RH + 40, body);
+}
+
+export function statsSvg(lines) {
+  const items = lines.slice(0, 4).map((l) => {
+    const i = l.indexOf(":");
+    return [l.slice(0, i).trim(), l.slice(i + 1).trim()];
+  });
+  const TW = 260,
+    TH = 150,
+    G = 16,
+    W = items.length * (TW + G) + G;
+  const body = items.flatMap(([l, v], i) => {
+    const x = G + i * (TW + G);
+    return [
+      `<rect x="${x}" y="${G}" width="${TW}" height="${TH}" rx="10" fill="${PANEL}"/>`,
+      text(x + 24, G + 90, cut(v, 10), { size: 56, weight: "bold", fill: ACCENT }),
+      text(x + 24, G + 130, cut(l, 20), { size: 20, fill: DIM }),
+    ];
+  });
+  return frame(W, TH + G * 2, body);
+}
+
+export function sparkSvg(lines) {
+  const items = lines.map((l) => {
+    const i = l.indexOf(":");
+    return [
+      cut(l.slice(0, i).trim(), 22),
+      l
+        .slice(i + 1)
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number)
+        .filter((n) => !Number.isNaN(n)),
+    ];
+  });
+  const LW = Math.max(...items.map(([l]) => l.length)) * 12 + 40,
+    SW = 420,
+    RH = 64,
+    W = LW + SW + 120;
+  const body = items.flatMap(([l, vs], i) => {
+    const y = 20 + i * RH,
+      lo = Math.min(...vs),
+      hi = Math.max(...vs),
+      span = hi - lo || 1;
+    const pts = vs.map((v, j) => [
+      LW + (j / Math.max(1, vs.length - 1)) * SW,
+      y + 50 - ((v - lo) / span) * 40,
+    ]);
+    const [lx, ly] = pts[pts.length - 1] ?? [LW, y + 30];
+    return [
+      text(24, y + 38, l),
+      `<polyline points="${pts.map((p) => p.join(",")).join(" ")}" fill="none" stroke="${ACCENT}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`,
+      `<circle cx="${lx}" cy="${ly}" r="5" fill="${ACCENT}"/>`,
+      text(LW + SW + 20, y + 38, vs[vs.length - 1] ?? "", { weight: "bold" }),
+    ];
+  });
+  return frame(W, items.length * RH + 40, body);
+}
+
+export function flowSvg(lines) {
+  const rows = lines.map((l) => l.split(/\s*(?:->|→)\s*/).map((n) => cut(n.trim(), 18)));
+  const BW = Math.max(...rows.flat().map((n) => n.length)) * 12.5 + 40,
+    BH = 56,
+    AG = 60,
+    RH = BH + 40;
+  const W = Math.max(...rows.map((r) => r.length)) * (BW + AG) - AG + 40;
+  const body = [];
+  rows.forEach((r, i) =>
+    r.forEach((n, j) => {
+      const x = 20 + j * (BW + AG),
+        y = 20 + i * RH;
+      body.push(
+        `<rect x="${x}" y="${y}" width="${BW}" height="${BH}" rx="10" fill="${PANEL}" stroke="${ACCENT}" stroke-width="2"/>`,
+        text(x + BW / 2, y + 36, n, { anchor: "middle" }),
+      );
+      if (j < r.length - 1) {
+        // Drawn arrowhead: ImageMagick ignores SVG markers.
+        const ax = x + BW + AG - 6,
+          ay = y + BH / 2;
+        body.push(
+          `<line x1="${x + BW + 6}" y1="${ay}" x2="${ax - 10}" y2="${ay}" stroke="${DIM}" stroke-width="3"/>`,
+          `<polygon points="${ax - 14},${ay - 8} ${ax},${ay} ${ax - 14},${ay + 8}" fill="${DIM}"/>`,
+        );
+      }
+    }),
+  );
+  return frame(W, rows.length * RH, body);
+}
+
+export function meterSvg(lines) {
+  const items = lines.map((l) => {
+    const i = l.indexOf(":"),
+      v = l.slice(i + 1).trim();
+    const m = v.match(/^([\d.]+)\s*(?:\/\s*([\d.]+)|%)?/);
+    const pct = m ? Math.min(1, +m[1] / (m[2] ? +m[2] : 100)) : 0;
+    return [cut(l.slice(0, i).trim(), 22), v, pct];
+  });
+  const LW = Math.max(...items.map(([l]) => l.length)) * 12 + 40,
+    BW = 440,
+    RH = 56,
+    W = LW + BW + 150;
+  const body = items.flatMap(([l, v, p], i) => {
+    const y = 20 + i * RH,
+      fill = [STATUS.fail, STATUS.run, ACCENT][p >= 0.9 ? 0 : 2 - Number(p >= 0.7)];
+    return [
+      text(24, y + 34, l),
+      `<rect x="${LW}" y="${y + 14}" width="${BW}" height="26" rx="13" fill="${PANEL}"/>`,
+      `<rect x="${LW}" y="${y + 14}" width="${Math.max(26, p * BW)}" height="26" rx="13" fill="${fill}"/>`,
+      text(LW + BW + 16, y + 34, cut(v, 10), { weight: "bold" }),
+    ];
+  });
+  return frame(W, items.length * RH + 40, body);
+}
+
+const KINDS = {
+  bar: barSvg,
+  timeline: timelineSvg,
+  grid: gridSvg,
+  diff: diffSvg,
+  stats: statsSvg,
+  spark: sparkSvg,
+  flow: flowSvg,
+  meter: meterSvg,
+};
+const BLOCK = /```chart[ \t]+(\w+)[ \t]*\n([\s\S]*?)```/g;
 
 // Returns { text, images }: each chart block swapped for a PNG path. A block that fails stays as text.
 export function chartsToImages(src) {
   const images = [];
   const out = src.replace(BLOCK, (block, kind, raw) => {
+    if (!KINDS[kind]) return block;
     const lines = raw
       .split("\n")
       .map((l) => l.trim())
