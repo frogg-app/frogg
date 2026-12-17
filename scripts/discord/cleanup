@@ -1,0 +1,30 @@
+#!/bin/sh
+# Clean up after a pushed Discord change: the "Clean up 🧹" button on a `triage done --cleanup` card.
+# Usage: scripts/discord/cleanup <branch> [worktree path]
+# Removes the worktree, deletes the branch locally and on origin when it is merged into
+# origin/frogg-next or origin/main (never stable), prunes other merged local branches, and closes
+# the thread of your current Discord item. Unmerged branches are kept and reported.
+set -u
+branch=${1:?usage: cleanup <branch> [worktree]}
+wt=${2:-}
+dir=$(dirname "$0")
+case $branch in main|frogg-next|stable|HEAD) echo "refusing to delete $branch" >&2; exit 1 ;; esac
+git fetch -q --prune origin
+merged() { for b in origin/frogg-next origin/main; do git merge-base --is-ancestor "$1" "$b" 2>/dev/null && return 0; done; return 1; }
+[ -z "$wt" ] && wt=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=$2} $0=="branch " b{print w}')
+if [ -n "$wt" ]; then git worktree remove --force "$wt" && echo "removed worktree $wt"; fi
+git worktree prune
+ref=$branch; git rev-parse -q --verify "refs/heads/$branch" >/dev/null || ref=origin/$branch
+if merged "$ref"; then
+  git branch -D "$branch" 2>/dev/null && echo "deleted local $branch"
+  git ls-remote --exit-code --heads origin "$branch" >/dev/null && git push -q origin --delete "$branch" && echo "deleted origin/$branch"
+else
+  echo "kept $branch: not merged into frogg-next or main"
+fi
+# Other local branches already merged and not checked out anywhere.
+for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+  case $b in main|frogg-next|stable) continue ;; esac
+  git worktree list --porcelain | grep -qx "branch refs/heads/$b" && continue
+  merged "$b" && git branch -D "$b" >/dev/null && echo "deleted merged local $b"
+done
+# The thread closes after the reply: `triage done --plain "Cleaned up" && triage close`.
