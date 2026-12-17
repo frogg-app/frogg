@@ -96,6 +96,47 @@ test("session create forwards clientMessageId to the initial prompt run options"
   });
 });
 
+test("session create stamps a relayed sender on the initial prompt without a clientMessageId", async () => {
+  const snapshot = {
+    id: "agent-1",
+    provider: "codex",
+    cwd: "/tmp/frogg-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent: vi.fn(async () => snapshot),
+      getAgent: vi.fn(() => snapshot),
+      tryRunOutOfBand: vi.fn(() => false),
+      queueBehindContinuation: vi.fn(async () => null),
+      hasInFlightRun: vi.fn(() => false),
+      streamAgent,
+      waitForAgentRunStart: vi.fn(async () => undefined),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: { provider: "codex", cwd: "/tmp/frogg-create-test" },
+    workspaceId: "ws-create-test",
+    initialPrompt: "hello from create",
+    sender: { principalId: "discord:1", displayName: "Ann", source: "discord" } as never,
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+    buildSessionConfig: async (config) => ({ sessionConfig: config }),
+  });
+
+  expect(streamAgent).toHaveBeenCalledWith("agent-1", "hello from create", {
+    clientMessageId: expect.any(String),
+    sender: { principalId: "discord:1", displayName: "Ann", source: "discord" },
+  });
+});
+
 test("session create validates the requested mode against the provider's modes", async () => {
   const snapshot = {
     id: "agent-1",
