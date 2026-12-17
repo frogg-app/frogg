@@ -1138,3 +1138,64 @@ async fn stored_history_restores_provider_subagents() {
     }
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn provider_catalog_and_import_answer_natively() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(mock::MockProvider::new("claude"))]);
+    let cwd = home.to_str().unwrap();
+    let models = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_models_request", "requestId": "m", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(models["type"], "list_provider_models_response");
+    assert_eq!(models["payload"]["error"], Value::Null, "{models}");
+    assert_eq!(models["payload"]["models"][0]["provider"], "claude");
+    let unknown = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_models_request", "requestId": "u", "provider": "nope" }),
+    )
+    .await;
+    assert_eq!(unknown["payload"]["error"], "Unknown provider: nope");
+    let snapshot = call(
+        &hub,
+        &conn(),
+        json!({ "type": "get_providers_snapshot_request", "requestId": "s", "cwd": cwd }),
+    )
+    .await;
+    assert_eq!(snapshot["type"], "get_providers_snapshot_response");
+    let entries = snapshot["payload"]["entries"].as_array().unwrap();
+    let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
+    assert_eq!(claude["status"], "ready", "{claude}");
+    assert!(entries.iter().any(|e| e["provider"] == "codex"));
+
+    let import = json!({ "type": "import_agent_request", "requestId": "i",
+                         "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
+    let imported = call(&hub, &conn(), import.clone()).await;
+    assert_eq!(imported["payload"]["status"], "agent_resumed", "{imported}");
+    let id = imported["payload"]["agentId"].as_str().unwrap().to_string();
+    let again = call(&hub, &conn(), import.clone()).await;
+    assert_eq!(again["payload"]["status"], "agent_create_failed");
+    assert!(again["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("already imported"));
+    // Archived: importing the same session brings the same agent back.
+    hub.archive(&id).unwrap();
+    let back = call(&hub, &conn(), import).await;
+    assert_eq!(back["payload"]["status"], "agent_resumed", "{back}");
+    assert_eq!(back["payload"]["agentId"], id.as_str());
+    let missing = call(
+        &hub,
+        &conn(),
+        json!({ "type": "import_agent_request", "requestId": "x", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(
+        missing["payload"]["error"],
+        "Import requires providerId and providerHandleId"
+    );
+}

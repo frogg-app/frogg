@@ -82,6 +82,9 @@ pub const CLAIMED: &[&str] = &[
     "agent.provider_subagents.list.request",
     "agent.provider_subagents.timeline.get.request",
     "set_agent_feature_request",
+    "list_provider_models_request",
+    "get_providers_snapshot_request",
+    "import_agent_request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -884,6 +887,16 @@ impl Hub {
                 vec![session_frame(hub.create_in_workspace(message, front).await)]
             }));
         }
+        if matches!(
+            kind,
+            "list_provider_models_request" | "get_providers_snapshot_request"
+        ) {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.provider_catalog(&message).await)]
+            }));
+        }
         if kind == "list_commands_request" {
             let hub = self.clone();
             let message = message.clone();
@@ -964,6 +977,7 @@ impl Hub {
                 let request = json!({ "config": config });
                 reply(self.create(&request, &request_id, Some(handle)))
             }
+            "import_agent_request" => reply(self.import(message, &request_id)),
             "fetch_agents_request" => {
                 if message.get("subscribe").is_some() {
                     conn.lock().unwrap().subscribed = true;
@@ -2555,6 +2569,159 @@ impl Hub {
             entry
         });
         futures_util::future::join_all(entries).await
+    }
+
+    /// `list_provider_models_request` (selectable models of one provider) and
+    /// `get_providers_snapshot_request` (full entries; the compact encoding is an
+    /// optional COMPAT optimization clients fall back from).
+    async fn provider_catalog(&self, message: &Value) -> Value {
+        let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
+        let cwd = message
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let cwd_path = cwd.map(|c| expand_home(c).to_string_lossy().into_owned());
+        let at = now();
+        if message["type"] == "get_providers_snapshot_request" {
+            let entries = self
+                .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
+                .await;
+            let mut payload = json!({
+                "entries": entries, "generatedAt": at, "requestId": request_id,
+            });
+            if let Some(c) = cwd_path {
+                payload["cwd"] = json!(c);
+            }
+            return json!({ "type": "get_providers_snapshot_response", "payload": payload });
+        }
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let entry = self
+            .provider_snapshot(cwd_path.as_deref().unwrap_or(""), Some(provider))
+            .await
+            .into_iter()
+            .next();
+        let mut payload = json!({ "provider": provider, "fetchedAt": at, "requestId": request_id });
+        match entry {
+            None => payload["error"] = json!(format!("Unknown provider: {provider}")),
+            Some(e) if e["enabled"] == false => {
+                payload["error"] = json!(format!("Provider {provider} is disabled"))
+            }
+            Some(e) if e["status"] == "ready" => {
+                let models: Vec<Value> = e["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|m| m.get("isSelectable") != Some(&Value::Bool(false)))
+                    .cloned()
+                    .collect();
+                payload["models"] = json!(models);
+                payload["error"] = Value::Null;
+            }
+            Some(e) if e["status"] == "error" => {
+                payload["error"] = e
+                    .get("error")
+                    .cloned()
+                    .unwrap_or_else(|| json!(format!("Failed to list models for {provider}")))
+            }
+            Some(_) => payload["error"] = json!(format!("Provider {provider} is not available")),
+        }
+        json!({ "type": "list_provider_models_response", "payload": payload })
+    }
+
+    /// `import_agent_request` (`importProviderSession`): adopts a provider session
+    /// as an agent, or unarchives the agent that already holds it.
+    fn import(self: &Arc<Self>, message: &Value, request_id: &str) -> Value {
+        let failed = |error: String| {
+            json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }})
+        };
+        let text = |a: &str, b: &str| {
+            message
+                .get(a)
+                .or_else(|| message.get(b))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let (Some(provider), Some(handle)) = (
+            text("providerId", "provider"),
+            text("providerHandleId", "sessionId"),
+        ) else {
+            return failed("Import requires providerId and providerHandleId".into());
+        };
+        let Some(cwd) = text("cwd", "cwd") else {
+            return failed("Import requires cwd from the selected provider session".into());
+        };
+        let labels = message.get("labels").cloned().unwrap_or(json!({}));
+        let holder = {
+            let state = self.state.lock().unwrap();
+            state
+                .agents
+                .iter()
+                .filter(|(_, a)| {
+                    a.str("provider") == Some(provider.as_str())
+                        && a.record
+                            .get("persistence")
+                            .and_then(|p| p.get("sessionId"))
+                            .and_then(Value::as_str)
+                            == Some(handle.as_str())
+                })
+                .map(|(id, a)| {
+                    let archived = a.record.get("archivedAt").is_some_and(|v| !v.is_null());
+                    (id.clone(), archived, a.str("cwd").unwrap_or("").to_string())
+                })
+                .min_by_key(|(_, archived, _)| *archived)
+        };
+        if let Some((id, archived, held_cwd)) = holder {
+            if !archived {
+                return failed(format!("Provider session is already imported: {handle}"));
+            }
+            let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
+            if canon(&held_cwd) != canon(&cwd) {
+                return failed(format!(
+                    "Provider session cwd does not match import cwd: {handle}"
+                ));
+            }
+            let mut state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get_mut(&id) else {
+                return failed(format!("Agent not found: {id}"));
+            };
+            agent.record.remove("archivedAt");
+            if let Some(ws) = message.get("workspaceId").filter(|w| w.is_string()) {
+                agent.record.insert("workspaceId".into(), ws.clone());
+            }
+            if let (Some(Value::Object(have)), Value::Object(add)) =
+                (agent.record.get_mut("labels"), &labels)
+            {
+                for (k, v) in add {
+                    have.insert(k.clone(), v.clone());
+                }
+            }
+            self.persist(agent);
+            let snapshot = self.snapshot(agent);
+            let size = agent.timeline.rows.len();
+            self.publish(&mut state, &id);
+            return json!({ "type": "status", "payload": {
+                "status": "agent_resumed", "agentId": id, "requestId": request_id,
+                "agent": snapshot, "timelineSize": size,
+            }});
+        }
+        let resume = json!({
+            "provider": provider, "sessionId": handle, "nativeHandle": handle,
+            "metadata": { "cwd": cwd },
+        });
+        let mut request = json!({
+            "config": { "provider": provider, "cwd": cwd }, "labels": labels,
+        });
+        if let Some(ws) = message.get("workspaceId").filter(|w| w.is_string()) {
+            request["workspaceId"] = ws.clone();
+        }
+        self.create(&request, request_id, Some(&resume))
     }
 
     /// True when the provider computes draft features natively.
