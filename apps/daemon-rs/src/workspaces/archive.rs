@@ -30,6 +30,11 @@ pub fn terminals_native() -> bool {
     TERMINALS.get().is_some()
 }
 
+/// The native terminal registry, when terminals are this front's.
+pub fn native_terminals() -> Option<Arc<crate::terminals::Registry>> {
+    TERMINALS.get().cloned()
+}
+
 pub fn install_terminals(registry: Arc<crate::terminals::Registry>) {
     let _ = TERMINALS.set(registry);
 }

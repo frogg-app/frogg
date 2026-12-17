@@ -88,6 +88,27 @@ pub fn setup_commands(cwd: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// `getWorktreeTerminalSpecs`: (trimmed name, trimmed command) of each entry with a command.
+pub fn terminal_spec_list(cwd: &str) -> Vec<(Option<String>, String)> {
+    read_config(cwd)
+        .ok()
+        .flatten()
+        .and_then(|c| c.pointer("/worktree/terminals").cloned())
+        .and_then(|t| t.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| {
+            let command = t.get("command")?.as_str()?.trim();
+            let name = t
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty());
+            (!command.is_empty()).then(|| (name.map(str::to_string), command.to_string()))
+        })
+        .collect()
+}
+
 /// How many `worktree.terminals` entries have a command (`getWorktreeTerminalSpecs`).
 pub fn terminal_specs(cwd: &str) -> usize {
     read_config(cwd)

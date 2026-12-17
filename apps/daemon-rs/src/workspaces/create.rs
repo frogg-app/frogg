@@ -1036,6 +1036,15 @@ async fn worktree_terminals(
     env: &[(String, String)],
     bootstrap: bool,
 ) -> Option<Vec<Value>> {
+    // No worker: the native terminals start them. The env reaches them through the persisted
+    // runtime env (`runtime_env::for_cwd`, Node's registerCwdEnv), so only the bootstrap is
+    // left. With a worker they stay in Node's terminal manager, as before.
+    if let Some(terminals) = super::archive::native_terminals().filter(|_| !hub.has_node()) {
+        if !bootstrap {
+            return Some(Vec::new());
+        }
+        return Some(start_native_terminals(&terminals, job, env).await);
+    }
     let env: serde_json::Map<String, Value> =
         env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let body = json!({ "op": "worktree-terminals", "workspaceId": job.workspace_id,
@@ -1051,6 +1060,55 @@ async fn worktree_terminals(
         },
     };
     reply.get("terminals")?.as_array().cloned()
+}
+
+/// `WORKTREE_BOOTSTRAP_TERMINAL_READY_TIMEOUT_MS`.
+const TERMINAL_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// `startWorktreeTerminals` against the native registry: each configured terminal starts,
+/// gets its first output (or the ready timeout) and then its command.
+async fn start_native_terminals(
+    terminals: &Arc<crate::terminals::Registry>,
+    job: &setup::Job,
+    env: &[(String, String)],
+) -> Vec<Value> {
+    let specs = setup::terminal_spec_list(&job.workspace_cwd);
+    let starts = specs.into_iter().map(|(name, command)| {
+        let terminals = terminals.clone();
+        async move {
+            let launch = crate::terminals::resolve_launch_for_host(None, &[], None);
+            let created = terminals.create_with_env(
+                crate::terminals::Create {
+                    cwd: &job.workspace_cwd,
+                    workspace_id: &job.workspace_id,
+                    name: name.as_deref(),
+                    launch: &launch,
+                    explicit_command: false,
+                    rows: 24,
+                    cols: 80,
+                },
+                env,
+            );
+            let info = match created {
+                Ok(info) => info,
+                Err(err) => {
+                    tracing::warn!(%command, error = %err, "Failed to bootstrap worktree terminal");
+                    return json!({ "name": name, "command": command, "status": "failed",
+                        "terminalId": null, "error": err.to_string() });
+                }
+            };
+            if let Some(session) = terminals.session(&info.id) {
+                let (_, mut output) = session.subscribe_at();
+                if session.visible_text().trim().is_empty() {
+                    let _ = tokio::time::timeout(TERMINAL_READY_TIMEOUT, output.recv()).await;
+                }
+                let _ = session.write_input(format!("{command}\r").as_bytes());
+            }
+            json!({ "name": info.name, "command": command,
+                "status": "started", "terminalId": info.id, "error": null })
+        }
+    });
+    futures_util::future::join_all(starts).await
 }
 
 /// `runWorktreeTerminalBootstrap`.

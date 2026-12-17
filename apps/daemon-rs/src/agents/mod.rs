@@ -3511,6 +3511,11 @@ impl Hub {
         }
     }
 
+    /// Whether a Node worker is attached over the session channel.
+    pub(crate) fn has_node(&self) -> bool {
+        self.node.get().is_some()
+    }
+
     pub(crate) async fn node_post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
         let node = self.node.get()?;
         let url = node.upstream.borrow().clone()?;
