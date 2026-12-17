@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { createLocalTokenFile } from "../local-token.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 
 const FAKE_SIDECAR = fileURLToPath(
@@ -157,6 +158,106 @@ describe("voice mode readiness", () => {
     });
     expect(await ctx.client.fetchNotificationAudio(randomUUID())).toBeNull();
   });
+});
+
+// Spoken alerts: an agent that needs attention carries spoken text and an audio path; the
+// audio is synthesized by the remote TTS and served over the session and over HTTP. Holds in
+// every mode: Node raises the alert for its agents, the front for native ones (with or
+// without a worker behind it).
+describe("spoken alerts", () => {
+  let api: FakeSpeechApi;
+  let ctx: DaemonTestContext;
+  let cwd: string;
+  const frames: Frame[] = [];
+
+  beforeAll(async () => {
+    api = await startFakeSpeechApi();
+    ctx = await createDaemonTestContext({
+      configJson: {
+        providers: { openai: { apiKey: "sk-test-local", baseUrl: api.baseUrl } },
+        features: {
+          dictation: { enabled: false },
+          voice: { notifications: { enabled: true } },
+          voiceMode: { enabled: true, stt: { provider: "openai" }, tts: { provider: "openai" } },
+        },
+      },
+      // Node takes its speech settings here; the front reads config.json above.
+      openai: { tts: { apiKey: "sk-test-local", baseUrl: api.baseUrl } },
+      speech: {
+        providers: {
+          dictationStt: { provider: "openai", explicit: true, enabled: false },
+          voiceTurnDetection: { provider: "local", explicit: true, enabled: false },
+          voiceStt: { provider: "openai", explicit: true, enabled: false },
+          voiceTts: { provider: "openai", explicit: true, enabled: true },
+        },
+        notifications: { enabled: true },
+      },
+    });
+    ctx.client.subscribeRawMessages((m) => frames.push(m as unknown as Frame));
+    cwd = mkdtempSync(path.join(tmpdir(), "spoken-alert-"));
+  }, 60_000);
+
+  afterAll(async () => {
+    await ctx?.cleanup();
+    await new Promise<void>((resolve) => api.server.close(() => resolve()));
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("a finished agent's alert is synthesized and served by id", async () => {
+    await ctx.client.fetchAgents({ subscribe: { subscriptionId: "spoken-alerts" } });
+    const agent = await ctx.client.createAgent({ provider: "claude", cwd, title: "Alerts" });
+    // Present, but looking at another agent: the in-app notice carries the alert.
+    ctx.client.sendHeartbeat({
+      deviceType: "web",
+      focusedAgentId: "someone-else",
+      lastActivityAt: new Date().toISOString(),
+      appVisible: true,
+    });
+    await ctx.client.sendMessage(agent.id, "Say 'hello' and nothing else");
+
+    interface Alert {
+      id: string;
+      spokenText?: string;
+      audioUrl?: string;
+      data?: Record<string, unknown>;
+    }
+    const notification = await waitFor(() => {
+      for (const f of frames) {
+        const p = f.payload as {
+          agentId?: string;
+          notification?: Alert;
+          event?: { type?: string; notification?: Alert };
+        };
+        if (p?.agentId !== agent.id) continue;
+        let n: Alert | undefined;
+        if (f.type === "agent_attention_required") n = p.notification;
+        else if (f.type === "agent_stream" && p.event?.type === "attention_required")
+          n = p.event.notification;
+        if (n?.spokenText) return n;
+      }
+      return undefined;
+    }, 45_000);
+    const id = String(notification.id);
+    expect(notification.spokenText).toContain("Alerts");
+    expect(notification.spokenText).toContain("finished");
+    expect(notification.audioUrl).toBe(`/api/notifications/${id}/audio`);
+    expect(notification.data).toMatchObject({ notificationId: id, agentId: agent.id });
+
+    const audio = await ctx.client.fetchNotificationAudio(id);
+    expect(audio?.mimeType).toBe("audio/wav");
+    const bytes = Buffer.from(String(audio?.base64), "base64");
+    expect(bytes.subarray(0, 4).toString()).toBe("RIFF");
+    expect(api.speech.map((s) => s.input)).toContain(notification.spokenText);
+
+    // Behind the daemon's bearer gate, as the app fetches it.
+    const token = createLocalTokenFile(ctx.daemon.froggHome).ensure();
+    const res = await fetch(`http://127.0.0.1:${ctx.daemon.port}${notification.audioUrl}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+  }, 60_000);
 });
 
 for (const provider of ["openai", "local"] as const) {

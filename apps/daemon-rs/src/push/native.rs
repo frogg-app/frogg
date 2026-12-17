@@ -2,8 +2,8 @@
 //! the attention decision and delivery, all here.
 //!
 //! - `register_push_token`, `push.unregister.request` and the token renewal on
-//!   `client_heartbeat` are handled per connection ([`ConnPush`]); heartbeats still reach Node,
-//!   which uses them for terminal focus.
+//!   `client_heartbeat` are handled per connection ([`ConnPush`]); heartbeats still reach a worker,
+//!   which uses them for terminal focus; with no worker they stop here (`claim_push`).
 //! - Attention comes from the native agent hub (`FROGG_RS_NATIVE_AGENTS`), which also gets its
 //!   in-app `agent_attention_required` notices from here, or from Node's outbox while Node runs
 //!   agents and terminals: each event carries the focus target, and this side applies the policy.
@@ -38,6 +38,7 @@ pub struct PushService {
     conns: Mutex<HashMap<u64, Conn>>,
     next_id: std::sync::atomic::AtomicU64,
     server_id: String,
+    home: std::path::PathBuf,
 }
 
 /// What the connection loop does with a frame after [`ConnPush::intercept`].
@@ -60,6 +61,7 @@ impl PushService {
             conns: Mutex::new(HashMap::new()),
             next_id: Default::default(),
             server_id,
+            home: home.to_path_buf(),
         })
     }
 
@@ -177,6 +179,7 @@ impl PushService {
             event.last_message.as_deref(),
             event.permission.as_ref(),
         );
+        let notification = self.attach_spoken_alert(notification, &event, workspace_id);
         let target = FocusTarget::Agent {
             id: event.agent_id.clone(),
         };
@@ -220,6 +223,41 @@ impl PushService {
                 json!({ "type": "session", "message": message })
             });
         }
+    }
+
+    /// `attachSpokenAlert`: with spoken alerts on, the text to speak and where its audio will be;
+    /// synthesis runs in the background (`voice::alerts`).
+    fn attach_spoken_alert(
+        &self,
+        notification: Value,
+        event: &crate::agents::Attention,
+        workspace_id: &str,
+    ) -> Value {
+        if !crate::voice::conn::enabled() {
+            return notification;
+        }
+        let alerts = crate::voice::alerts::Alerts::shared();
+        if !alerts.available() {
+            return notification;
+        }
+        let workspace = crate::store::registry::load_workspaces(
+            &crate::store::Layout::new(&self.home).workspaces_file(),
+        )
+        .into_iter()
+        .find(|w| w.workspace_id == workspace_id)
+        .map(|w| w.title.unwrap_or(w.display_name));
+        let text = super::notification::spoken_text(
+            event.reason,
+            event.title.as_deref(),
+            workspace.as_deref(),
+            event.last_message.as_deref(),
+            event.permission.as_ref(),
+        );
+        let id = uuid::Uuid::new_v4().to_string();
+        if !alerts.prepare(&id, &text) {
+            return notification;
+        }
+        super::notification::with_spoken(notification, &id, &text)
     }
 
     /// Node's queued attention (agents and terminals Node still runs) and plain pushes.

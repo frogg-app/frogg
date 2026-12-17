@@ -3,7 +3,7 @@
 //! The front reads the speech config itself (`config.rs`) and serves `dictation_stream_*`
 //! when dictation STT is the remote OpenAI-compatible provider, or local models through the
 //! speech sidecar. With dictation off (or local models and no sidecar) streams go to Node,
-//! which answers, errors included.
+//! which answers, errors included; with no worker the front answers those errors itself.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -42,6 +42,8 @@ pub struct ConnVoice {
     tx: mpsc::UnboundedSender<Event>,
     /// Streams this front owns; everything else on the wire goes to Node.
     native: HashSet<String>,
+    /// A Node worker sits behind this front; without one every voice message is answered here.
+    worker: bool,
 }
 
 const KINDS: [&str; 4] = [
@@ -58,6 +60,7 @@ impl ConnVoice {
         speech: Arc<Speech>,
         hub: Option<Arc<crate::agents::Hub>>,
         emit: mpsc::Sender<Value>,
+        worker: bool,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let mode = hub.map(|hub| super::mode::VoiceMode::new(speech.clone(), hub, emit.clone()));
@@ -68,6 +71,7 @@ impl ConnVoice {
             emit,
             tx,
             native: HashSet::new(),
+            worker,
         }
     }
 
@@ -102,14 +106,27 @@ impl ConnVoice {
             if self.speech.servable(config.dictation_route()).is_some() {
                 tracing::debug!(dictation_id = id, "dictation served natively");
                 self.native.insert(id.to_owned());
-            } else {
+            } else if self.worker {
                 // Node owns it now (local STT, or unconfigured): it answers, errors included.
                 self.native.remove(id);
                 return false;
+            } else {
+                // No worker: Node's `handleStart` error, from here.
+                self.native.remove(id);
+                let _ = self.emit.try_send(json!({
+                    "type": "dictation_stream_error",
+                    "payload": {
+                        "dictationId": id,
+                        "error": "Dictation STT not configured",
+                        "retryable": false,
+                    },
+                }));
+                return true;
             }
         }
         if !self.native.contains(id) {
-            return false;
+            // No worker: a stream nobody started is dropped, as Node ignores unknown ids.
+            return !self.worker;
         }
         if kind == "dictation_stream_cancel" {
             self.native.remove(id);
@@ -119,7 +136,9 @@ impl ConnVoice {
 }
 
 impl ConnVoice {
-    /// Spoken-alert audio already in the shared cache is served here; the rest goes to Node.
+    /// Spoken-alert audio already in the shared cache, or synthesized here (`alerts::Alerts`),
+    /// is served here; a miss goes to Node while a worker runs, else it is retried or answered
+    /// with no audio here.
     fn claim_alert_audio(&self, message: &Value) -> bool {
         let s = |k: &str| {
             message
@@ -129,17 +148,18 @@ impl ConnVoice {
                 .to_owned()
         };
         let (request_id, id) = (s("requestId"), s("notificationId"));
-        let Some(home) = self.speech.home().map(std::path::Path::to_path_buf) else {
-            return false;
-        };
-        if super::alerts::cached(&home, &id).is_none() {
+        let home = self.speech.home().map(std::path::Path::to_path_buf);
+        let cached = home
+            .as_deref()
+            .is_some_and(|h| super::alerts::cached(h, &id).is_some());
+        let alerts = super::alerts::Alerts::shared();
+        if !cached && self.worker && !alerts.owns(&id) {
             return false;
         }
         let emit = self.emit.clone();
         tokio::spawn(async move {
-            if let Some(reply) = super::alerts::respond(&home, &request_id, &id).await {
-                let _ = emit.send(reply).await;
-            }
+            let reply = alerts.read(&request_id, &id).await;
+            let _ = emit.send(reply).await;
         });
         true
     }

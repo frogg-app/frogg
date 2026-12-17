@@ -1178,6 +1178,63 @@ async fn status(
     .into_response()
 }
 
+/// `/api/notifications/:id/audio` (`notifications/audio-route.ts`): with native voice, alerts
+/// this front raised or that sit in the cache are served here; the rest is the worker's.
+async fn notification_audio(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    let id = id.trim().to_owned();
+    let alerts = voice::alerts::Alerts::shared;
+    let ours = voice::conn::enabled()
+        && (!state.expects_upstream
+            || alerts().owns(&id)
+            || state
+                .home
+                .as_deref()
+                .is_some_and(|h| voice::alerts::cached(h, &id).is_some()));
+    if !ours {
+        return web_ui_handler(State(state), ConnectInfo(peer), request).await;
+    }
+    let client = state.client(peer, request.headers());
+    if let Some(rejection) = gate_daemon_route(
+        &state,
+        &client,
+        request.method(),
+        request.uri().path(),
+        request.headers(),
+    ) {
+        return rejection;
+    }
+    if id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing notification id" })),
+        )
+            .into_response();
+    }
+    match alerts().entry(&id).await {
+        Some((bytes, mime)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, mime.to_owned()),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "private, max-age=3600".to_owned(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No audio for this notification" })),
+        )
+            .into_response(),
+    }
+}
+
 /// `/mcp/agents`: native under `FROGG_RS_NATIVE_MCP` (`mcp/`), else Node's, like any other
 /// path the front does not serve.
 async fn agent_mcp(
@@ -1385,6 +1442,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/code/:code", get(pairing_code_page))
         .route("/pair", get(pairing_query_page))
         .route("/api/files/download", get(files_download))
+        .route("/api/notifications/:id/audio", get(notification_audio))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))
         // The Claude connector (connector/), with native agents; Node's otherwise.
@@ -1653,6 +1711,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         || state.agents.is_some()
         || state.push.is_some()
         || state.plugins.is_some()
+        || voice::conn::enabled()
         || browser::enabled())
         && client.role.is_some())
     .then_some(native_tx);
@@ -1676,8 +1735,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     // Native voice (FROGG_RS_NATIVE_VOICE): dictation, and voice mode with native agents.
-    let mut dictation = match (&state.live, &native_tx) {
-        (Some(live), Some(tx)) if voice::conn::enabled() => {
+    // Gated on the flag alone: it needs no worker (Node answers only what it is handed).
+    let mut dictation = match &native_tx {
+        Some(tx) if voice::conn::enabled() => {
             let (emit_tx, mut emit_rx) = mpsc::channel::<serde_json::Value>(64);
             let tx = tx.clone();
             tokio::spawn(async move {
@@ -1692,6 +1752,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 voice::service::shared(),
                 state.agents.clone(),
                 emit_tx,
+                state.expects_upstream,
             ))
         }
         _ => None,
@@ -1991,7 +2052,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if browser_conn.as_ref().is_some_and(|b| b.claim(&text, &session)) {
                             continue;
                         }
-                        if let Some(reply) = push_conn.as_ref().and_then(|p| claim_push(p, &text)) {
+                        if let Some(reply) = push_conn
+                            .as_ref()
+                            .and_then(|p| claim_push(p, &text, !state.expects_upstream)) {
                             if let Some(reply) = reply {
                                 if socket.send(Message::Text(reply.to_string())).await.is_err() {
                                     break;
@@ -2098,7 +2161,13 @@ fn validate_against_schema(text: &str) {
 }
 
 /// Push registration RPCs the native push service owns (`push/native.rs`); `Some` when claimed.
-fn claim_push(conn: &push::native::ConnPush, text: &str) -> Option<Option<serde_json::Value>> {
+/// With no worker the heartbeat ends here too: presence is all it feeds (native terminals keep
+/// no attention state for it to clear), and Node answers it with nothing.
+fn claim_push(
+    conn: &push::native::ConnPush,
+    text: &str,
+    workerless: bool,
+) -> Option<Option<serde_json::Value>> {
     if !(text.contains("push") || text.contains("client_heartbeat")) {
         return None;
     }
@@ -2106,7 +2175,14 @@ fn claim_push(conn: &push::native::ConnPush, text: &str) -> Option<Option<serde_
     if frame.get("type").and_then(|t| t.as_str()) != Some("session") {
         return None;
     }
-    match conn.intercept(frame.get("message")?) {
+    let message = frame.get("message")?;
+    match conn.intercept(message) {
+        push::native::Intercept::Forward
+            if workerless
+                && message.get("type").and_then(|t| t.as_str()) == Some("client_heartbeat") =>
+        {
+            Some(None)
+        }
         push::native::Intercept::Forward => None,
         push::native::Intercept::Claimed(reply) => Some(reply),
     }
