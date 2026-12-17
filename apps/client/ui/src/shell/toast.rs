@@ -48,7 +48,9 @@ impl ToastKind {
 #[derive(Clone)]
 pub struct ToastAction {
     pub label: String,
-    pub run: Callback<()>,
+    /// A plain closure, not a `Callback`: a toast outlives the reactive owner that raised it
+    /// (an effect re-run disposes its Callbacks while the toast is still up).
+    pub run: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -107,7 +109,7 @@ impl Toast {
     ) -> Self {
         self.secondary = Some(ToastAction {
             label: label.into(),
-            run: Callback::new(move |_| run()),
+            run: std::sync::Arc::new(run),
         });
         self
     }
@@ -119,7 +121,7 @@ impl Toast {
     ) -> Self {
         self.action = Some(ToastAction {
             label: label.into(),
-            run: Callback::new(move |_| run()),
+            run: std::sync::Arc::new(run),
         });
         self
     }
@@ -443,7 +445,7 @@ pub fn ToastHost() -> impl IntoView {
                             toasts.dismiss(id);
                         }
                         if let Some(a) = &action {
-                            a.run.run(());
+                            (a.run)();
                         }
                     };
                     let act_label = t.action.as_ref().map(|a| a.label.clone());
@@ -451,7 +453,7 @@ pub fn ToastHost() -> impl IntoView {
                     let act2 = move || {
                         toasts.dismiss(id);
                         if let Some(a) = &second {
-                            a.run.run(());
+                            (a.run)();
                         }
                     };
                     let act2_label = t.secondary.as_ref().map(|a| a.label.clone());
