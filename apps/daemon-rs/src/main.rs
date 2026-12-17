@@ -2861,6 +2861,12 @@ fn spawn_native_workspace(
             if let Some(registry) = workspaces::registry::global() {
                 registry.notify_node().await;
             }
+            if let Some(id) = message
+                .get("workspaceId")
+                .and_then(serde_json::Value::as_str)
+            {
+                workspaces::directory::flush([id.to_string()]).await;
+            }
         }
         let _ = native
             .send(NativeOut::Client(outcome.reply.to_string()))

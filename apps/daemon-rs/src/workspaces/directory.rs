@@ -154,6 +154,15 @@ pub fn nudge<I: IntoIterator<Item = String>>(ids: I) {
     }
 }
 
+/// Marks workspaces dirty and runs the pass now, so subscribers have the update before the
+/// caller replies (Node publishes a registry mutation before it answers).
+pub async fn flush<I: IntoIterator<Item = String>>(ids: I) {
+    if let Some(d) = global() {
+        d.dirty.lock().unwrap().ids.extend(ids);
+        d.run_pass().await;
+    }
+}
+
 pub fn nudge_all() {
     if let Some(d) = global() {
         d.mark_all();
