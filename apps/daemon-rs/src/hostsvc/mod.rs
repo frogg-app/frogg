@@ -1,9 +1,11 @@
-//! Phase 6 host services: opt-in usage statistics (`usage_stats.rs`) and the machine's
-//! Tailscale node (`tailscale.rs`). `FROGG_RS_NATIVE_HOST` moves the usage reporter here; Node
-//! still builds `server_info`, so the Tailscale monitor is ready for when that moves.
+//! Phase 6 host services: opt-in usage statistics (`usage_stats.rs`), the machine's Tailscale
+//! node (`tailscale.rs`) and `server_info`. `FROGG_RS_NATIVE_HOST` moves the usage reporter here.
+//! With a worker, Node builds `server_info` and the front patches host facts on
+//! (`server_info.rs`); without one, `hello.rs` answers the handshake and builds it here.
 
 #![allow(dead_code)]
 
+pub mod hello;
 pub mod server_info;
 pub mod tailscale;
 pub mod usage_stats;

@@ -1190,6 +1190,15 @@ impl Attachments {
                     json!({ "requestId": request_id, "success": success, "error": error }),
                 ))
             }
+            // No Node to own the id: answer as Node does for an unknown terminal.
+            "subscribe_terminal_request" if !node => Action::Reply(session_message(
+                "subscribe_terminal_response",
+                json!({ "terminalId": terminal_id, "error": "Terminal not found", "requestId": request_id }),
+            )),
+            "capture_terminal_request" if !node => Action::Reply(session_message(
+                "capture_terminal_response",
+                json!({ "terminalId": terminal_id, "lines": [], "totalLines": 0, "requestId": request_id }),
+            )),
             _ => Action::Forward,
         }
     }

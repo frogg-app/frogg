@@ -1,0 +1,247 @@
+//! The session handshake when this front runs with no Node worker: the `hello` checks of
+//! `handleVerifiedHello` and the `server_info` status of `buildServerInfoStatusPayload`
+//! (websocket-server.ts). With a worker, Node answers `hello` and this is unused.
+//!
+//! Only what the native runtime serves is advertised. Node features gated on services
+//! the front does not run (device access, presence, security posture, host resources,
+//! storage, provider accounts, workspace labels, project todos, update/service control,
+//! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
+
+use crate::auth::Role;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// `WS_PROTOCOL_VERSION` in websocket-server.ts.
+pub const PROTOCOL_VERSION: i64 = 1;
+/// `WS_CLOSE_INVALID_HELLO`.
+pub const CLOSE_INVALID_HELLO: u16 = 4002;
+/// `WS_CLOSE_INCOMPATIBLE_PROTOCOL`.
+pub const CLOSE_INCOMPATIBLE_PROTOCOL: u16 = 4003;
+
+/// Why a `hello` is refused, as the close Node sends.
+#[derive(Debug, PartialEq)]
+pub struct Refusal {
+    pub code: u16,
+    pub reason: &'static str,
+}
+
+/// Checks a raw `hello` frame. `Ok(client_id)` when it is accepted.
+pub fn check(text: &str) -> Result<String, Refusal> {
+    let invalid = Refusal {
+        code: CLOSE_INVALID_HELLO,
+        reason: "Invalid hello",
+    };
+    let hello: Value = serde_json::from_str(text).map_err(|_| invalid)?;
+    if hello.get("protocolVersion").and_then(Value::as_i64) != Some(PROTOCOL_VERSION) {
+        return Err(Refusal {
+            code: CLOSE_INCOMPATIBLE_PROTOCOL,
+            reason: "Incompatible protocol version",
+        });
+    }
+    let client_id = hello
+        .get("clientId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if client_id.is_empty() {
+        return Err(Refusal {
+            code: CLOSE_INVALID_HELLO,
+            reason: "Invalid hello",
+        });
+    }
+    Ok(client_id.to_string())
+}
+
+/// `session.clientKey()`.
+pub fn client_key(client_id: &str) -> String {
+    let digest = Sha256::digest(format!("frogg-client:{client_id}").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..16].to_string()
+}
+
+/// What the native runtime serves, from the per-module flags.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Native {
+    pub workspaces: bool,
+    pub files: bool,
+    pub agents: bool,
+    pub terminals: bool,
+    pub plugins: bool,
+    pub connector: bool,
+}
+
+pub struct Facts<'a> {
+    pub server_id: &'a str,
+    pub hostname: &'a str,
+    pub version: &'a str,
+    pub role: Role,
+    pub client_id: &'a str,
+    pub native: Native,
+}
+
+fn role_str(role: Role) -> &'static str {
+    match role {
+        Role::Viewer => "viewer",
+        Role::Operator => "operator",
+        Role::Owner => "owner",
+    }
+}
+
+/// The `server_info` status frame, field order as Node's.
+pub fn server_info(facts: &Facts) -> Value {
+    let permissions: Vec<&str> = crate::authz::Permission::ALL
+        .iter()
+        .filter(|p| facts.role >= p.min_role())
+        .map(|p| p.as_str())
+        .collect();
+    let mut payload = Map::new();
+    payload.insert("status".into(), json!("server_info"));
+    payload.insert("brand".into(), crate::branding::identity());
+    payload.insert("serverId".into(), json!(facts.server_id));
+    payload.insert("hostname".into(), json!(facts.hostname));
+    payload.insert("version".into(), json!(facts.version));
+    payload.insert("permissions".into(), json!(permissions));
+    payload.insert("callerRole".into(), json!(role_str(facts.role)));
+    // Node stamps an owner's messages as the "owner" principal; other principals are
+    // registered devices the front does not track.
+    if facts.role == Role::Owner {
+        payload.insert("callerPrincipalId".into(), json!("owner"));
+    }
+    payload.insert("callerClientKey".into(), json!(client_key(facts.client_id)));
+    payload.insert("desktopManaged".into(), json!(false));
+    // The Companion patch (companion/mod.rs) replaces this when it runs here.
+    payload.insert(
+        "capabilities".into(),
+        json!({ "companion": { "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE } }),
+    );
+    payload.insert("chatProviders".into(), json!(["claude"]));
+    payload.insert("features".into(), Value::Object(features(&facts.native)));
+    json!({ "type": "session", "message": { "type": "status", "payload": payload } })
+}
+
+fn features(n: &Native) -> Map<String, Value> {
+    let mut f = Map::new();
+    let mut on = |key: &str, cond: bool| {
+        if cond {
+            f.insert(key.into(), json!(true));
+        }
+    };
+    on("deviceRoles", true);
+    on("chats", n.agents);
+    on("messageSender", n.agents);
+    on("messageOnBehalfOf", n.agents);
+    on("claudeConnector", n.connector);
+    on("directorySync", n.files);
+    on("directoryZip", n.files);
+    on("terminalStartCommand", n.terminals);
+    on("archivedChats", n.agents);
+    on("providerAgentDefinitions", n.agents);
+    on("agentCleanCut", n.agents);
+    on("agentShellEscape", n.agents);
+    on("agentMessageSender", n.agents);
+    on("plugins", n.plugins);
+    on("workspaceCreatedAt", n.workspaces);
+    on("providersSnapshot", n.agents);
+    on("providersSnapshotCwd", n.agents);
+    on("checkoutRefresh", n.workspaces);
+    on("workspaceMultiplicity", n.workspaces);
+    on("projectRemove", n.workspaces);
+    on("projectAdd", n.workspaces);
+    on("projectImport", n.workspaces);
+    on("projectList", n.workspaces);
+    on("worktreeRestore", n.workspaces);
+    on("workspaceRecovery", n.workspaces);
+    on("archiveView", n.workspaces);
+    on("workspaceFileEditing", n.files);
+    on("terminal-restore-modes", n.terminals);
+    on("terminal-input-mode-replay", n.terminals);
+    on("terminal-size-ownership", n.terminals);
+    on("rewind", n.agents);
+    on("agentTimelinePromptIndex", n.agents);
+    on("agentHistorySearch", n.agents);
+    on("agentDetach", n.agents);
+    on("agentThinkingUpdate", n.agents);
+    on("agentForkContext", n.agents);
+    on("agentForkContextCursor", n.agents);
+    on("providerSubagents", n.agents);
+    on("workspacePinning", n.workspaces);
+    on("projectCreateDirectory", n.workspaces);
+    on("commitsList", n.workspaces);
+    on("commitBaseClassification", n.workspaces);
+    on("selectiveAgentTimeline", n.agents);
+    on("canonicalSubmittedPrompts", n.agents);
+    on("stableProjectIdentity", n.workspaces);
+    on("workspaceScriptManagement", n.workspaces);
+    on("projectCustomIcon", n.workspaces);
+    on("fsEntryOps", n.files);
+    on("fsEntryDuplicate", n.files);
+    on("checkoutDiscardChanges", n.workspaces);
+    on("agentConfigApply", n.agents);
+    // Node advertises these as booleans even when off.
+    f.insert("projectTodos".into(), json!(false));
+    f.insert("projectTodoOrder".into(), json!(false));
+    f.insert("daemonSelfUpdate".into(), json!(false));
+    f.insert("daemonUpdateRuns".into(), json!(false));
+    f.insert("daemonService".into(), json!(false));
+    f.insert("daemonUpdateProgressBytes".into(), json!(false));
+    f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_version_and_client_id() {
+        assert_eq!(
+            check(r#"{"type":"hello","clientId":" c1 ","protocolVersion":1}"#),
+            Ok("c1".into())
+        );
+        assert_eq!(
+            check(r#"{"type":"hello","clientId":"c","protocolVersion":2}"#)
+                .unwrap_err()
+                .code,
+            CLOSE_INCOMPATIBLE_PROTOCOL
+        );
+        assert_eq!(
+            check(r#"{"type":"hello","clientId":"  ","protocolVersion":1}"#)
+                .unwrap_err()
+                .code,
+            CLOSE_INVALID_HELLO
+        );
+    }
+
+    #[test]
+    fn client_key_matches_node() {
+        // createHash("sha256").update("frogg-client:abc").digest("hex").slice(0, 16)
+        assert_eq!(client_key("abc"), "763b8b9f93429435");
+    }
+
+    #[test]
+    fn server_info_follows_role_and_flags() {
+        let facts = Facts {
+            server_id: "srv",
+            hostname: "h",
+            version: "1",
+            role: Role::Viewer,
+            client_id: "c",
+            native: Native {
+                agents: true,
+                ..Native::default()
+            },
+        };
+        let frame = server_info(&facts);
+        let p = &frame["message"]["payload"];
+        assert_eq!(p["status"], "server_info");
+        assert_eq!(p["callerRole"], "viewer");
+        assert!(p.get("callerPrincipalId").is_none());
+        assert_eq!(p["permissions"], json!(["daemon.read", "workspace.read"]));
+        assert_eq!(p["features"]["rewind"], true);
+        assert!(p["features"].get("projectList").is_none());
+        let keys: Vec<_> = p.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys[..5],
+            ["status", "brand", "serverId", "hostname", "version"]
+        );
+    }
+}

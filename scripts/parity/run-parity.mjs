@@ -246,6 +246,7 @@ function parseArgs(argv) {
     else if (arg === "--record") opts.record = path.resolve(argv[++i]);
     else if (arg === "--all") opts.all = true;
     else if (arg === "--write-baseline") opts.writeBaseline = true;
+    else if (arg === "--no-worker") opts.noWorker = true;
     else if (arg === "--native-all") opts.modes.push(...NATIVE_FLAGS.map((f) => `rust:${f}`));
     else throw new Error(`unknown argument ${arg}`);
   }
@@ -261,7 +262,7 @@ function findFront(explicit) {
   return null;
 }
 
-export function modeEnv(mode, { front, protocolLog, record }) {
+export function modeEnv(mode, { front, protocolLog, record, noWorker }) {
   if (mode === "node") return { FROGG_TEST_RS_FRONT: "" };
   const [kind, flag] = mode.split(":");
   if (kind !== "rust") throw new Error(`unknown mode ${mode}`);
@@ -283,6 +284,7 @@ export function modeEnv(mode, { front, protocolLog, record }) {
     if (flags.includes("agents")) env.FROGG_RS_FAKE_PROVIDERS = "1";
   }
   if (record && !flag) env.FROGG_RS_RECORD_DIR = record;
+  if (noWorker) env.FROGG_TEST_RS_NO_WORKER = "1";
   return env;
 }
 
@@ -314,7 +316,7 @@ function main() {
     const protocolLog = path.join(scratch, `${mode.replace(":", "-")}.protocol.log`);
     const env = {
       ...process.env,
-      ...modeEnv(mode, { front, protocolLog, record: opts.record }),
+      ...modeEnv(mode, { front, protocolLog, record: opts.record, noWorker: opts.noWorker }),
     };
     // Clear inherited native flags so each mode turns on exactly its own.
     for (const key of Object.keys(env)) {

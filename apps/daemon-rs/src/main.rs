@@ -1736,6 +1736,16 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let host_facts = hostsvc::server_info::facts();
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
     let mut last_server_info: Option<String> = None;
+    // The handshake this front answers itself when it has no worker (`hostsvc::hello`).
+    let role_known = client.role.is_some() && !state.expects_upstream;
+    let native_features = hostsvc::hello::Native {
+        workspaces: state.native_workspaces,
+        files: state.files.is_some(),
+        agents: state.agents.is_some(),
+        terminals: state.terminal_registry.is_some(),
+        plugins: state.plugins.is_some(),
+        connector: state.agents.is_some() && state.home.is_some(),
+    };
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     let live_native = native_tx
         .as_ref()
@@ -1989,6 +1999,47 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
+                        let native_hello = role_known
+                            && matches!(link, Link::Absent)
+                            && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
+                        if native_hello {
+                            match hostsvc::hello::check(&text) {
+                                Ok(client_id) => {
+                                    let frame = hostsvc::hello::server_info(&hostsvc::hello::Facts {
+                                        server_id: &state.server_id,
+                                        hostname: &state.hostname,
+                                        version: DAEMON_VERSION,
+                                        role: client.role.unwrap_or(auth::Role::Viewer),
+                                        client_id: &client_id,
+                                        native: native_features,
+                                    })
+                                    .to_string();
+                                    handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session).await;
+                                    presence.observe(session.client().map(|c| c.client_id.as_str()));
+                                    if let Some(browser) = browser_conn.as_ref() {
+                                        browser.sync(&session);
+                                    }
+                                    let frame = companion::runtime()
+                                        .and_then(|rt| rt.patch_server_info(&frame))
+                                        .unwrap_or(frame);
+                                    last_server_info = Some(frame.clone());
+                                    let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
+                                    if socket.send(Message::Text(frame)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(refusal) => {
+                                    let _ = socket
+                                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                                            code: refusal.code,
+                                            reason: refusal.reason.into(),
+                                        })))
+                                        .await;
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         if let Some(browser) = browser_conn.as_ref() {
@@ -2100,6 +2151,10 @@ async fn handle_text(
             if let Some((_, _, conn)) = agents_native {
                 conn.lock().unwrap().observe_hello(text);
             }
+            // No worker: the connection loop answers the handshake natively.
+            if matches!(upstream, Link::Absent) && role.is_some() {
+                return true;
+            }
             forward(text, upstream).await
         }
         "session" => {
@@ -2110,6 +2165,26 @@ async fn handle_text(
                         Some(reply) => socket.send(Message::Text(reply.to_string())).await.is_ok(),
                         None => true,
                     };
+                }
+            }
+            // No worker: answer the session `ping` (session.ts) here.
+            if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
+                if raw.get().contains("\"ping\"") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if message.get("type").and_then(|t| t.as_str()) == Some("ping") {
+                            let now = companion::now_ms();
+                            let mut payload = serde_json::Map::new();
+                            for key in ["requestId", "clientSentAt"] {
+                                if let Some(v) = message.get(key) {
+                                    payload.insert(key.into(), v.clone());
+                                }
+                            }
+                            payload.insert("serverReceivedAt".into(), json!(now));
+                            payload.insert("serverSentAt".into(), json!(now));
+                            let pong = json!({ "type": "session", "message": { "type": "pong", "payload": payload } });
+                            return socket.send(Message::Text(pong.to_string())).await.is_ok();
+                        }
+                    }
                 }
             }
             if let (Some(dictation), Some(raw)) = (dictation, peeked.message) {
@@ -2580,7 +2655,20 @@ async fn forward(text: &str, upstream: &mut Link) -> bool {
 /// its messages, which looks like a hung UI rather than a dropped connection.
 async fn deliver(link: &mut Link, frame: proxy::Frame) -> bool {
     match link {
-        Link::Absent => true,
+        Link::Absent => {
+            if let proxy::Frame::Text(text) = &frame {
+                let ty = serde_json::from_str::<serde_json::Value>(text)
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/message/type")
+                            .or_else(|| v.get("type"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    });
+                tracing::debug!(target: "frogg::workerless", message_type = ?ty, "no worker for message");
+            }
+            true
+        }
         Link::Pending(queued) => {
             if queued.len() >= MAX_PENDING_FRAMES {
                 tracing::warn!(

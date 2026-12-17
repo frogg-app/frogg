@@ -153,6 +153,8 @@ export async function createTestFroggDaemon(
                 }
               : {}),
             ...(frontPort !== null ? { port: frontPort } : {}),
+            // Exit-run check: the front alone, with nothing proxied to this Node daemon.
+            ...(process.env.FROGG_TEST_RS_NO_WORKER === "1" ? { upstreamUrl: null } : {}),
           })
         : null;
       const port = front?.port ?? listenTarget.port;
