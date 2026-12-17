@@ -18,6 +18,7 @@ mod companion;
 mod config;
 mod connector;
 mod daemon_config;
+mod daemon_config_store;
 mod envelope;
 mod files;
 mod frames;
@@ -2241,6 +2242,19 @@ async fn handle_text(
                         Some(reply) => socket.send(Message::Text(reply.to_string())).await.is_ok(),
                         None => true,
                     };
+                }
+            }
+            // No worker: daemon config get/set against config.json (daemon-config-store.ts).
+            if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
+                if raw.get().contains("_daemon_config_request") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let reply = daemon_config::resolve_home()
+                            .and_then(|home| daemon_config_store::handle(&home, &message));
+                        if let Some(reply) = reply {
+                            let frame = json!({ "type": "session", "message": reply });
+                            return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
                 }
             }
             // No worker: answer the session `ping` (session.ts) here.

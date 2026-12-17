@@ -1,0 +1,682 @@
+//! `get_daemon_config_request` / `set_daemon_config_request` answered by the front
+//! when no Node worker runs (`daemon-config-store.ts`). The mutable config is
+//! resolved from `$FROGG_HOME/config.json` the way `resolveConfigFromPersisted` +
+//! `createInitialMutableDaemonConfig` do, and a patch is merged into the persisted
+//! file the way `mergeMutablePatchIntoPersistedConfig` does. Readers in this
+//! daemon re-read `config.json`, so a patch applies as soon as it is written.
+
+use serde_json::{json, Map, Value};
+use std::path::Path;
+
+static BRAND_JSON: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../.generated/branding/brand.json"
+));
+
+fn brand() -> Value {
+    serde_json::from_str(BRAND_JSON).unwrap_or(Value::Null)
+}
+
+/// `isRecord`.
+fn is_record(v: &Value) -> bool {
+    v.is_object()
+}
+
+fn env_bool(name: &str) -> Option<bool> {
+    match std::env::var(name)
+        .ok()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn env_positive(name: &str) -> Option<u64> {
+    std::env::var(name)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+}
+
+fn brand_env(key: &str) -> Option<String> {
+    std::env::var(format!("{}_{key}", crate::branding::ENV_PREFIX)).ok()
+}
+
+fn load(home: &Path) -> Value {
+    std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+/// The mutable view of a persisted config (`createInitialMutableDaemonConfig`
+/// over `resolveConfigFromPersisted`).
+pub fn resolve(persisted: &Value) -> Value {
+    let brand = brand();
+    let d = persisted.get("daemon").cloned().unwrap_or(Value::Null);
+    let at = |p: &str| d.pointer(p).cloned().filter(|v| !v.is_null());
+    let bool_at = |p: &str| at(p).and_then(|v| v.as_bool());
+
+    let relay_env_enabled = env_bool("FROGG_RELAY_ENABLED");
+    let relay = json!({
+        "enabled": relay_env_enabled.or(bool_at("/relay/enabled")).unwrap_or(false),
+        "endpoint": std::env::var("FROGG_RELAY_ENDPOINT").ok()
+            .or_else(|| at("/relay/endpoint").and_then(|v| v.as_str().map(str::to_owned)))
+            .unwrap_or_default().trim(),
+        "useTls": env_bool("FROGG_RELAY_USE_TLS").or(bool_at("/relay/useTls")).unwrap_or(true),
+        "endpointMutable": std::env::var_os("FROGG_RELAY_ENDPOINT").is_none()
+            && std::env::var_os("FROGG_RELAY_USE_TLS").is_none(),
+    });
+    let mut cors: Vec<String> = at("/cors/allowedOrigins")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    if let Ok(extra) = std::env::var("FROGG_CORS_ORIGINS") {
+        cors.extend(extra.split(',').map(|s| s.trim().to_string()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    cors.retain(|s| !s.is_empty() && seen.insert(s.clone()));
+
+    let git = json!({
+        "maxProcessesPerSecond": env_positive("FROGG_GIT_MAX_PROCESSES_PER_SECOND")
+            .or_else(|| at("/git/maxProcessesPerSecond").and_then(|v| v.as_u64()))
+            .unwrap_or(2048),
+        "maxProcessConcurrency": env_positive("FROGG_GIT_MAX_PROCESS_CONCURRENCY")
+            .or_else(|| env_positive("FROGG_GIT_CONCURRENCY"))
+            .or_else(|| at("/git/maxProcessConcurrency").and_then(|v| v.as_u64()))
+            .unwrap_or(8),
+    });
+    let superseded = brand.get("legacyFrogg") == Some(&Value::Bool(true));
+    let persisted_base = ["pairingBaseUrl", "baseUrl"].iter().find_map(|k| {
+        persisted
+            .pointer(&format!("/app/{k}"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty() && !(superseded && s == "https://frogg.app/pair"))
+    });
+    let base_url = brand_env("PAIRING_BASE_URL")
+        .or_else(|| std::env::var("FROGG_APP_BASE_URL").ok())
+        .or(persisted_base)
+        .unwrap_or_else(|| crate::branding::PAIRING_URL.to_string());
+
+    let legacy_clean_cut = d.get("autoCleanCutOnColdCache") != Some(&Value::Bool(false));
+    let mut clean_cut = json!({
+        "auto": {
+            "usageLimit": bool_at("/cleanCut/auto/usageLimit").unwrap_or(legacy_clean_cut),
+            "daemonRestart": bool_at("/cleanCut/auto/daemonRestart").unwrap_or(legacy_clean_cut),
+        },
+    });
+    if let Some(v) = at("/cleanCut/idleThresholdMinutes") {
+        clean_cut["idleThresholdMinutes"] = v;
+    }
+    if let Some(v) = at("/cleanCut/summaryModel").filter(|v| v.is_object()) {
+        clean_cut["summaryModel"] = v;
+    }
+    clean_cut["providers"] = at("/cleanCut/providers").unwrap_or_else(|| json!({}));
+
+    let mut alerts = json!({
+        "enabled": true, "warnBytes": 20u64 * 1024 * 1024 * 1024,
+        "criticalBytes": 50u64 * 1024 * 1024 * 1024, "notifyAt": "warn",
+    });
+    if let Some(Value::Object(stored)) = at("/storage/alerts") {
+        for (k, v) in stored {
+            alerts[k] = v;
+        }
+    }
+    if let (Some(c), Some(w)) = (
+        alerts["criticalBytes"].as_f64(),
+        alerts["warnBytes"].as_f64(),
+    ) {
+        if w > c {
+            alerts["criticalBytes"] = alerts["warnBytes"].clone();
+        }
+    }
+    let auto_update = json!({
+        "enabled": env_bool("FROGG_AUTO_UPDATE").or(bool_at("/autoUpdate/enabled")).unwrap_or(false),
+        "channel": at("/autoUpdate/channel").unwrap_or_else(|| json!("stable")),
+        "checkIntervalHours": at("/autoUpdate/checkIntervalHours").unwrap_or_else(|| json!(24)),
+        "quietHours": at("/autoUpdate/quietHours").unwrap_or(Value::Null),
+    });
+    // `extractProviderOverrides`: entries that are objects.
+    let providers: Map<String, Value> = persisted
+        .pointer("/agents/providers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.is_object())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut out = json!({
+        "relay": relay,
+        "mcp": {
+            "enabled": bool_at("/mcp/enabled").unwrap_or(true),
+            "injectIntoAgents": bool_at("/mcp/injectIntoAgents").unwrap_or(false),
+        },
+    });
+    let o = out.as_object_mut().unwrap();
+    if let Some(h) = at("/hostnames").or_else(|| at("/allowedHosts")) {
+        o.insert("hostnames".into(), h);
+    }
+    o.insert("cors".into(), json!({ "allowedOrigins": cors }));
+    o.insert(
+        "trustedProxies".into(),
+        at("/trustedProxies").unwrap_or_else(|| json!(["loopback"])),
+    );
+    o.insert(
+        "trustLan".into(),
+        json!(brand_env("TRUST_LAN")
+            .and_then(|_| env_bool(&format!("{}_TRUST_LAN", crate::branding::ENV_PREFIX)))
+            .or(bool_at("/auth/trustLan"))
+            .unwrap_or(crate::branding::DEFAULT_TRUST_LAN)),
+    );
+    o.insert(
+        "claimMode".into(),
+        json!(
+            env_bool(&format!("{}_CLAIM_MODE", crate::branding::ENV_PREFIX))
+                .or(bool_at("/auth/claimMode"))
+                .or(brand.pointer("/daemon/claimMode").and_then(Value::as_bool))
+                .unwrap_or(false)
+        ),
+    );
+    o.insert("git".into(), git);
+    o.insert("app".into(), json!({ "baseUrl": base_url }));
+    if let Some(t) = persisted
+        .pointer("/agents/catalogRefreshTimeoutMs")
+        .filter(|v| !v.is_null())
+    {
+        o.insert("catalogRefreshTimeoutMs".into(), t.clone());
+    }
+    o.insert(
+        "browserTools".into(),
+        json!({ "enabled": bool_at("/browserTools/enabled").unwrap_or(false) }),
+    );
+    o.insert("providers".into(), Value::Object(providers));
+    o.insert(
+        "metadataGeneration".into(),
+        json!({ "providers": persisted.pointer("/agents/metadataGeneration/providers")
+            .cloned().filter(Value::is_array).unwrap_or_else(|| json!([])) }),
+    );
+    o.insert(
+        "autoArchiveAfterMerge".into(),
+        json!(bool_at("/autoArchiveAfterMerge").unwrap_or(false)),
+    );
+    o.insert(
+        "autoArchiveIdleAgentsAfterDays".into(),
+        at("/autoArchiveIdleAgentsAfterDays").unwrap_or_else(|| json!(0)),
+    );
+    o.insert(
+        "autoResumeOnUsageLimit".into(),
+        json!(d.get("autoResumeOnUsageLimit") != Some(&Value::Bool(false))),
+    );
+    o.insert(
+        "archiveCleanup".into(),
+        json!(d.get("archiveCleanup") != Some(&Value::Bool(false))),
+    );
+    o.insert(
+        "usageStats".into(),
+        json!(d.get("usageStats") == Some(&Value::Bool(true))),
+    );
+    o.insert("cleanCut".into(), clean_cut);
+    o.insert(
+        "companionModel".into(),
+        persisted
+            .pointer("/features/companion/model")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    o.insert(
+        "hostSettings".into(),
+        json!({ "hiddenSections": at("/hostSettings/hiddenSections")
+            .or_else(|| brand.pointer("/hostSettings/hiddenSections").cloned())
+            .unwrap_or_else(|| json!([])) }),
+    );
+    o.insert("storage".into(), json!({ "alerts": alerts }));
+    o.insert("autoUpdate".into(), auto_update);
+    o.insert(
+        "enableTerminalAgentHooks".into(),
+        json!(bool_at("/enableTerminalAgentHooks").unwrap_or(false)),
+    );
+    o.insert(
+        "appendSystemPrompt".into(),
+        at("/appendSystemPrompt").unwrap_or_else(|| json!("")),
+    );
+    if let Some(p) = at("/terminalProfiles") {
+        o.insert("terminalProfiles".into(), p);
+    }
+    out
+}
+
+/// `daemonConfigStore.get()`.
+pub fn get(home: &Path) -> Value {
+    resolve(&load(home))
+}
+
+/// `mergeCleanCutPatch`: `null` clears a value; an emptied provider is dropped.
+fn merge_clean_cut(current: Option<&Value>, patch: &Value) -> Value {
+    let mut next = current
+        .cloned()
+        .filter(is_record)
+        .unwrap_or_else(|| json!({}));
+    let apply = |target: &mut Value, patch: &Value| {
+        for key in ["idleThresholdMinutes", "summaryModel"] {
+            match patch.get(key) {
+                Some(Value::Null) => {
+                    target.as_object_mut().map(|o| o.remove(key));
+                }
+                Some(v) => target[key] = v.clone(),
+                None => {}
+            }
+        }
+    };
+    if let Some(auto) = patch.get("auto").filter(|a| a.is_object()) {
+        let mut merged = next
+            .get("auto")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        for key in ["usageLimit", "daemonRestart"] {
+            if let Some(v) = auto.get(key) {
+                merged[key] = v.clone();
+            }
+        }
+        next["auto"] = merged;
+    }
+    apply(&mut next, patch);
+    if let Some(Value::Object(providers_patch)) = patch.get("providers") {
+        let mut providers = next
+            .get("providers")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (id, p) in providers_patch {
+            if p.is_null() {
+                providers.remove(id);
+                continue;
+            }
+            let mut entry = providers
+                .get(id)
+                .cloned()
+                .filter(is_record)
+                .unwrap_or_else(|| json!({}));
+            apply(&mut entry, p);
+            if entry.as_object().is_some_and(|o| !o.is_empty()) {
+                providers.insert(id.clone(), entry);
+            } else {
+                providers.remove(id);
+            }
+        }
+        next["providers"] = Value::Object(providers);
+    }
+    next
+}
+
+/// `mergeMutablePatchIntoPersistedConfig` over `pickSupportedPatchFields`.
+pub fn merge_patch(persisted: &Value, patch: &Value) -> Value {
+    let mut next = persisted.clone();
+    if !next.is_object() {
+        next = json!({});
+    }
+    let has = |k: &str| {
+        patch.get(k).is_some_and(|v| !v.is_null())
+            || patch.get(k) == Some(&Value::Null) && k == "companionModel"
+    };
+    let remove: Vec<String> = patch
+        .get("removeProviders")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // daemon
+    let mut daemon = next
+        .get("daemon")
+        .cloned()
+        .filter(is_record)
+        .unwrap_or_else(|| json!({}));
+    if let Some(relay) = patch.get("relay").filter(|r| r.is_object()) {
+        let mut updates = Map::new();
+        let env_enabled = std::env::var_os("FROGG_RELAY_ENABLED").is_some();
+        let env_endpoint = std::env::var_os("FROGG_RELAY_ENDPOINT").is_some()
+            || std::env::var_os("FROGG_RELAY_USE_TLS").is_some();
+        if let Some(v) = relay.get("enabled").filter(|_| !env_enabled) {
+            updates.insert("enabled".into(), v.clone());
+        }
+        if !env_endpoint {
+            if let Some(v) = relay.get("endpoint").and_then(Value::as_str) {
+                updates.insert("endpoint".into(), json!(v.trim()));
+            }
+            if let Some(v) = relay.get("useTls") {
+                updates.insert("useTls".into(), v.clone());
+            }
+        }
+        if !updates.is_empty() {
+            let mut r = daemon
+                .get("relay")
+                .cloned()
+                .filter(is_record)
+                .unwrap_or_else(|| json!({}));
+            for (k, v) in updates {
+                r[k] = v;
+            }
+            daemon["relay"] = r;
+        }
+    }
+    if let Some(v) = patch.pointer("/mcp/injectIntoAgents") {
+        let mut m = daemon
+            .get("mcp")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        m["injectIntoAgents"] = v.clone();
+        daemon["mcp"] = m;
+    }
+    if let Some(v) = patch.pointer("/browserTools/enabled") {
+        let mut b = daemon
+            .get("browserTools")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        b["enabled"] = v.clone();
+        daemon["browserTools"] = b;
+    }
+    if let Some(v) = patch.pointer("/hostSettings/hiddenSections") {
+        daemon["hostSettings"] = json!({ "hiddenSections": v });
+    }
+    if let Some(Value::Object(a)) = patch.pointer("/storage/alerts") {
+        let mut alerts = daemon
+            .pointer("/storage/alerts")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        for (k, v) in a {
+            alerts[k] = v.clone();
+        }
+        daemon["storage"] = json!({ "alerts": alerts });
+    }
+    for key in [
+        "autoArchiveAfterMerge",
+        "autoArchiveIdleAgentsAfterDays",
+        "autoResumeOnUsageLimit",
+        "archiveCleanup",
+        "usageStats",
+    ] {
+        if let Some(v) = patch.get(key).filter(|v| !v.is_null()) {
+            daemon[key] = v.clone();
+        }
+    }
+    if let Some(cc) = patch.get("cleanCut").filter(|v| v.is_object()) {
+        let merged = merge_clean_cut(daemon.get("cleanCut"), cc);
+        let both = merged.pointer("/auto/usageLimit").is_some()
+            && merged.pointer("/auto/daemonRestart").is_some();
+        daemon["cleanCut"] = merged;
+        if both {
+            daemon
+                .as_object_mut()
+                .map(|o| o.remove("autoCleanCutOnColdCache"));
+        }
+    }
+    if let Some(Value::Object(au)) = patch.get("autoUpdate") {
+        let mut a = daemon
+            .get("autoUpdate")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        for (k, v) in au {
+            a[k] = v.clone();
+        }
+        daemon["autoUpdate"] = a;
+    }
+    for key in [
+        "enableTerminalAgentHooks",
+        "appendSystemPrompt",
+        "terminalProfiles",
+    ] {
+        if let Some(v) = patch.get(key).filter(|v| !v.is_null()) {
+            daemon[key] = v.clone();
+        }
+    }
+    if patch.get("trustLan").is_some_and(Value::is_boolean)
+        || patch.get("claimMode").is_some_and(Value::is_boolean)
+    {
+        let mut auth = daemon
+            .get("auth")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        for key in ["trustLan", "claimMode"] {
+            if let Some(v) = patch.get(key).filter(|v| v.is_boolean()) {
+                auth[key] = v.clone();
+            }
+        }
+        daemon["auth"] = auth;
+    }
+    let o = next.as_object_mut().unwrap();
+    if daemon.as_object().is_some_and(|d| !d.is_empty()) {
+        o.insert("daemon".into(), daemon);
+    } else {
+        o.remove("daemon");
+    }
+
+    // agents (`mergeMutableAgentPatch`)
+    let providers_patch = patch.get("providers").filter(|v| v.is_object());
+    let metadata_patch = patch
+        .pointer("/metadataGeneration/providers")
+        .filter(|v| v.is_array());
+    if providers_patch.is_some() || metadata_patch.is_some() || !remove.is_empty() {
+        let mut agents = o
+            .get("agents")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        let mut overrides = agents.get("providers").and_then(Value::as_object).cloned();
+        if let Some(ov) = overrides.as_mut() {
+            for r in &remove {
+                ov.remove(r);
+            }
+        }
+        let patch_map = providers_patch.and_then(Value::as_object);
+        if overrides.is_some() || patch_map.is_some_and(|m| !m.is_empty()) {
+            let mut ov = overrides.unwrap_or_default();
+            for (id, cfg) in patch_map.into_iter().flatten() {
+                let mut entry = ov
+                    .get(id)
+                    .cloned()
+                    .filter(is_record)
+                    .unwrap_or_else(|| json!({}));
+                if let Value::Object(fields) = cfg {
+                    for (k, v) in fields {
+                        entry[k] = v.clone();
+                    }
+                }
+                ov.insert(id.clone(), entry);
+            }
+            agents["providers"] = Value::Object(ov);
+        } else {
+            agents.as_object_mut().map(|a| a.remove("providers"));
+        }
+        if let Some(list) = metadata_patch {
+            agents["metadataGeneration"] = json!({ "providers": list });
+        } else if !remove.is_empty() {
+            if let Some(list) = agents
+                .pointer("/metadataGeneration/providers")
+                .and_then(Value::as_array)
+                .cloned()
+            {
+                let kept: Vec<Value> = list
+                    .into_iter()
+                    .filter(|e| {
+                        !e.get("provider")
+                            .and_then(Value::as_str)
+                            .is_some_and(|p| remove.iter().any(|r| r == p))
+                    })
+                    .collect();
+                agents["metadataGeneration"] = json!({ "providers": kept });
+            }
+        }
+        if agents.as_object().is_some_and(|a| !a.is_empty()) {
+            o.insert("agents".into(), agents);
+        } else {
+            o.remove("agents");
+        }
+    }
+
+    if has("companionModel") {
+        let mut features = o
+            .get("features")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        let mut companion = features
+            .get("companion")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        match patch.get("companionModel") {
+            Some(Value::String(m)) => companion["model"] = json!(m),
+            _ => {
+                companion.as_object_mut().map(|c| c.remove("model"));
+            }
+        }
+        features["companion"] = companion;
+        o.insert("features".into(), features);
+    }
+    next
+}
+
+/// `daemonConfigStore.patch()`: Err when a launch override owns the relay.
+pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
+    if patch.pointer("/relay/enabled").is_some()
+        && std::env::var_os("FROGG_RELAY_ENABLED").is_some()
+    {
+        return Err("Relay is controlled by a daemon launch override. Remove FROGG_RELAY_ENABLED or the relay CLI flag before changing it here.".into());
+    }
+    if (patch.pointer("/relay/endpoint").is_some() || patch.pointer("/relay/useTls").is_some())
+        && (std::env::var_os("FROGG_RELAY_ENDPOINT").is_some()
+            || std::env::var_os("FROGG_RELAY_USE_TLS").is_some())
+    {
+        return Err("Relay endpoint is controlled by a daemon launch override. Remove FROGG_RELAY_ENDPOINT, FROGG_RELAY_USE_TLS, or the relay TLS CLI flag before changing it here.".into());
+    }
+    let persisted = load(home);
+    let next = merge_patch(&persisted, patch);
+    if resolve(&next) != resolve(&persisted) || next != persisted {
+        crate::store::atomic::write_json_atomic(&home.join("config.json"), &next)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(resolve(&next))
+}
+
+/// The session reply for a claimed request, or None when it is not one.
+pub fn handle(home: &Path, message: &Value) -> Option<Value> {
+    let request_id = message.get("requestId")?.as_str()?;
+    match message.get("type").and_then(Value::as_str)? {
+        "get_daemon_config_request" => Some(json!({
+            "type": "get_daemon_config_response",
+            "payload": { "requestId": request_id, "config": get(home) },
+        })),
+        "set_daemon_config_request" => {
+            let config = message.get("config").cloned().unwrap_or(json!({}));
+            Some(match patch(home, &config) {
+                Ok(config) => json!({
+                    "type": "set_daemon_config_response",
+                    "payload": { "requestId": request_id, "config": config },
+                }),
+                Err(error) => json!({
+                    "type": "rpc_error",
+                    "payload": { "requestId": request_id, "requestType": "set_daemon_config_request",
+                                 "error": error, "code": "daemon_config_failed" },
+                }),
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("frogg-dcs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn defaults_and_patch_round_trip() {
+        let h = home();
+        let initial = get(&h);
+        assert_eq!(initial["metadataGeneration"], json!({ "providers": [] }));
+        assert_eq!(initial["mcp"]["enabled"], true);
+        assert_eq!(initial["autoResumeOnUsageLimit"], true);
+        assert_eq!(
+            initial["cleanCut"]["auto"],
+            json!({ "usageLimit": true, "daemonRestart": true })
+        );
+        let next = patch(
+            &h,
+            &json!({ "metadataGeneration": { "providers": [{ "provider": "mock", "model": "m" }] },
+                     "autoArchiveAfterMerge": true, "companionModel": "c",
+                     "cleanCut": { "auto": { "usageLimit": false } } }),
+        )
+        .unwrap();
+        assert_eq!(
+            next["metadataGeneration"]["providers"][0]["provider"],
+            "mock"
+        );
+        assert_eq!(next["autoArchiveAfterMerge"], true);
+        assert_eq!(next["companionModel"], "c");
+        assert_eq!(next["cleanCut"]["auto"]["usageLimit"], false);
+        let stored = load(&h);
+        assert_eq!(
+            stored["agents"]["metadataGeneration"]["providers"][0]["model"],
+            "m"
+        );
+        assert_eq!(stored["features"]["companion"]["model"], "c");
+        assert_eq!(stored["daemon"]["autoArchiveAfterMerge"], true);
+        // null clears the companion model; removeProviders drops metadata entries.
+        let cleared = patch(
+            &h,
+            &json!({ "companionModel": null, "removeProviders": ["mock"] }),
+        )
+        .unwrap();
+        assert_eq!(cleared["companionModel"], Value::Null);
+        assert_eq!(cleared["metadataGeneration"]["providers"], json!([]));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn handles_get_and_set_requests() {
+        let h = home();
+        let reply = handle(
+            &h,
+            &json!({ "type": "set_daemon_config_request", "requestId": "r",
+                                         "config": { "usageStats": true } }),
+        )
+        .unwrap();
+        assert_eq!(reply["type"], "set_daemon_config_response");
+        assert_eq!(reply["payload"]["config"]["usageStats"], true);
+        let got = handle(
+            &h,
+            &json!({ "type": "get_daemon_config_request", "requestId": "g" }),
+        )
+        .unwrap();
+        assert_eq!(got["payload"]["config"]["usageStats"], true);
+        assert!(handle(&h, &json!({ "type": "other", "requestId": "x" })).is_none());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+}
