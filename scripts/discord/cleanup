@@ -22,9 +22,11 @@ else
   echo "kept $branch: not merged into frogg-next or main"
 fi
 # Other local branches already merged and not checked out anywhere.
-for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
-  case $b in main|frogg-next|stable) continue ;; esac
-  git worktree list --porcelain | grep -qx "branch refs/heads/$b" && continue
-  merged "$b" && git branch -D "$b" >/dev/null && echo "deleted merged local $b"
+for base in origin/frogg-next origin/main; do
+  git for-each-ref --merged "$base" --format='%(refname:short)' refs/heads | while read -r b; do
+    case $b in main|frogg-next|stable) continue ;; esac
+    git worktree list --porcelain | grep -qx "branch refs/heads/$b" && continue
+    git branch -D "$b" >/dev/null 2>&1 && echo "deleted merged local $b"
+  done
 done
 # The thread closes after the reply: `triage done --plain "Cleaned up" && triage close`.
