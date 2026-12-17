@@ -115,8 +115,6 @@ pub fn install(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Arc<R
                 changed: broadcast::channel(16).0,
             });
             rt.spawn_observer();
-            let first = rt.clone();
-            tokio::spawn(async move { first.refresh().await });
             rt
         })
         .clone()
@@ -157,6 +155,16 @@ impl Runtime {
     /// `companion.refresh`: the CLI probes at most every 15 s, unless the picked model
     /// changed (it should reach the next session, not wait out the cache).
     pub async fn refresh(&self) {
+        self.refresh_with(true).await;
+    }
+
+    /// The boot probe, before the listener opens: like Node, which resolves the capability
+    /// while it starts, the first `server_info` already carries it, so nothing is re-sent.
+    pub async fn refresh_at_boot(&self) {
+        self.refresh_with(false).await;
+    }
+
+    async fn refresh_with(&self, notify: bool) {
         let persisted = persisted(&self.home);
         let model_key = persisted
             .pointer("/features/companion/model")
@@ -189,7 +197,7 @@ impl Runtime {
             *current = next;
             changed
         };
-        if changed {
+        if changed && notify {
             let _ = self.changed.send(());
         }
     }

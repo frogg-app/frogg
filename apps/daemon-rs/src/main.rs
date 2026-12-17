@@ -389,7 +389,7 @@ async fn main() -> anyhow::Result<()> {
     if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
         let weak = Arc::downgrade(&state);
         let hub_for_mcp = hub.clone();
-        companion::install(
+        let companion = companion::install(
             home,
             hub.clone(),
             Arc::new(move |params| {
@@ -412,6 +412,15 @@ async fn main() -> anyhow::Result<()> {
                 })
             }),
         );
+        // A slow CLI probe must not hold the listener: past the bound it finishes in the
+        // background and reaches each connection's next server_info, as in Node.
+        let boot = tokio::spawn(async move { companion.refresh_at_boot().await });
+        if tokio::time::timeout(std::time::Duration::from_secs(3), boot)
+            .await
+            .is_err()
+        {
+            tracing::debug!("companion capability probe still running at listen");
+        }
     }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
