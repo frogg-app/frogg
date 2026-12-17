@@ -931,7 +931,7 @@ async function startWorkspaceReconciliation(input: {
 }
 
 /**
- * The Claude connector's local routes (`/connector/*` and its RFC 8414/9728 discovery paths).
+ * The connector's local routes (`/connector/*` and its RFC 8414/9728 discovery paths).
  * With native agents the Rust front serves them (apps/daemon-rs/src/connector) and this worker
  * mounts nothing.
  */

@@ -1618,8 +1618,15 @@ mod tests {
             assert_eq!(out.reply["message"]["type"], RESPONSE);
             let mut payload = payload(&out).clone();
             payload["cwd"] = json!("<repo>");
-            let got = format!("{}\n", serde_json::to_string_pretty(&payload).unwrap());
-            let want = std::fs::read_to_string(fixtures().join(format!("{name}.json"))).unwrap();
+            // Git 2.5x prints a UTC `%cI`/`iso-strict` date with `Z`, older git with `+00:00`;
+            // Node and Rust both pass git's string through, so compare them in one spelling.
+            let utc = |s: String| s.replace("+00:00\"", "Z\"");
+            let got = utc(format!(
+                "{}\n",
+                serde_json::to_string_pretty(&payload).unwrap()
+            ));
+            let want =
+                utc(std::fs::read_to_string(fixtures().join(format!("{name}.json"))).unwrap());
             assert!(got == want, "{name} differs from its golden:\n{got}");
             let _ = std::fs::remove_dir_all(root);
         }
