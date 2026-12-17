@@ -43,14 +43,14 @@ function statusOf(raw) {
   return "skip";
 }
 
-export function barSvg(lines) {
+export function barSvg(lines, fit = 0) {
   const items = lines.map((l) => {
     const i = l.lastIndexOf(":");
     return [cut(l.slice(0, i).trim(), 28), Number(l.slice(i + 1)) || 0];
   });
   const max = Math.max(1, ...items.map(([, v]) => v));
   const LW = Math.max(...items.map(([l]) => l.length)) * 12.5 + 40,
-    BW = 520,
+    BW = fit ? fit - LW - 110 : 520,
     RH = 48,
     W = LW + BW + 110;
   const body = items.flatMap(([l, v], i) => {
@@ -66,10 +66,10 @@ export function barSvg(lines) {
   return frame(W, items.length * RH + 40, body);
 }
 
-export function timelineSvg(lines) {
+export function timelineSvg(lines, fit = 0) {
   const items = lines.map((l) => l.split("|").map((c) => c.trim()));
   const RH = 60,
-    W = 760;
+    W = fit || 760;
   const body = [
     `<line x1="120" y1="20" x2="120" y2="${items.length * RH + 20}" stroke="${PANEL}" stroke-width="4"/>`,
   ];
@@ -84,7 +84,7 @@ export function timelineSvg(lines) {
   return frame(W, items.length * RH + 40, body);
 }
 
-export function gridSvg(lines) {
+export function gridSvg(lines, fit = 0) {
   const rows = lines.map((l) =>
     l
       .trim()
@@ -94,7 +94,9 @@ export function gridSvg(lines) {
   );
   const [head, ...data] = rows;
   const LW = Math.max(...data.map((r) => r[0].length), 4) * 12.5 + 40,
-    CW = Math.max(110, ...head.slice(1).map((h) => h.length * 13 + 30)),
+    CW = fit
+      ? (fit - LW - 20) / (head.length - 1)
+      : Math.max(110, ...head.slice(1).map((h) => h.length * 13 + 30)),
     RH = 52;
   const W = LW + CW * (head.length - 1) + 20;
   const body = [`<rect x="10" y="10" width="${W - 20}" height="${RH}" rx="8" fill="${PANEL}"/>`];
@@ -125,14 +127,14 @@ export function gridSvg(lines) {
   return frame(W, (data.length + 1) * RH + 20, body);
 }
 
-export function diffSvg(lines) {
+export function diffSvg(lines, fit = 0) {
   const items = lines.map((l) => {
     const m = l.match(/^(.*?)\s+\+(\d+)\s+-(\d+)\s*$/);
     return m ? [cut(m[1], 40), +m[2], +m[3]] : [cut(l, 40), 0, 0];
   });
   const max = Math.max(1, ...items.map(([, a, d]) => a + d));
   const LW = Math.max(...items.map(([l]) => l.length)) * 12.5 + 40,
-    BW = 300,
+    BW = fit ? fit - LW - 170 : 300,
     RH = 44,
     W = LW + BW + 170;
   const body = items.flatMap(([l, a, d], i) => {
@@ -150,14 +152,14 @@ export function diffSvg(lines) {
   return frame(W, items.length * RH + 40, body);
 }
 
-export function statsSvg(lines) {
+export function statsSvg(lines, fit = 0) {
   const items = lines.slice(0, 4).map((l) => {
     const i = l.indexOf(":");
     return [l.slice(0, i).trim(), l.slice(i + 1).trim()];
   });
-  const TW = 260,
+  const G = 16,
+    TW = fit ? (fit - G) / items.length - G : 260,
     TH = 150,
-    G = 16,
     W = items.length * (TW + G) + G;
   const body = items.flatMap(([l, v], i) => {
     const x = G + i * (TW + G);
@@ -170,7 +172,7 @@ export function statsSvg(lines) {
   return frame(W, TH + G * 2, body);
 }
 
-export function sparkSvg(lines) {
+export function sparkSvg(lines, fit = 0) {
   const items = lines.map((l) => {
     const i = l.indexOf(":");
     return [
@@ -184,7 +186,7 @@ export function sparkSvg(lines) {
     ];
   });
   const LW = Math.max(...items.map(([l]) => l.length)) * 12 + 40,
-    SW = 420,
+    SW = fit ? fit - LW - 120 : 420,
     RH = 64,
     W = LW + SW + 120;
   const body = items.flatMap(([l, vs], i) => {
@@ -207,11 +209,14 @@ export function sparkSvg(lines) {
   return frame(W, items.length * RH + 40, body);
 }
 
-export function flowSvg(lines) {
+export function flowSvg(lines, fit = 0) {
   const rows = lines.map((l) => l.split(/\s*(?:->|→)\s*/).map((n) => cut(n.trim(), 18)));
-  const BW = Math.max(...rows.flat().map((n) => n.length)) * 12.5 + 40,
-    BH = 56,
+  const most = Math.max(...rows.map((r) => r.length)),
     AG = 60,
+    BW = fit
+      ? (fit - 40 + AG) / most - AG
+      : Math.max(...rows.flat().map((n) => n.length)) * 12.5 + 40,
+    BH = 56,
     RH = BH + 40;
   const W = Math.max(...rows.map((r) => r.length)) * (BW + AG) - AG + 40;
   const body = [];
@@ -237,7 +242,7 @@ export function flowSvg(lines) {
   return frame(W, rows.length * RH, body);
 }
 
-export function meterSvg(lines) {
+export function meterSvg(lines, fit = 0) {
   const items = lines.map((l) => {
     const i = l.indexOf(":"),
       v = l.slice(i + 1).trim();
@@ -246,7 +251,7 @@ export function meterSvg(lines) {
     return [cut(l.slice(0, i).trim(), 22), v, pct];
   });
   const LW = Math.max(...items.map(([l]) => l.length)) * 12 + 40,
-    BW = 440,
+    BW = fit ? fit - LW - 150 : 440,
     RH = 56,
     W = LW + BW + 150;
   const body = items.flatMap(([l, v, p], i) => {
@@ -274,32 +279,45 @@ const KINDS = {
 };
 const BLOCK = /```chart[ \t]+(\w+)([^\n]*)\n([\s\S]*?)```/g;
 
+// Charts in one card share a width (at least MIN_FIT px), and each one's content stretches to fill it.
+const MIN_FIT = 900;
+const widthOf = (svg) => Number(svg.match(/width="([\d.]+)"/)[1]);
+
 // Returns { text, images }: each chart block swapped for a PNG path. A block that fails stays as text.
 export function chartsToImages(src) {
-  const images = [];
-  const out = src.replace(BLOCK, (block, kind, title, raw) => {
-    if (!KINDS[kind]) return block;
+  const found = [];
+  for (const [block, kind, title, raw] of src.matchAll(BLOCK)) {
     const lines = raw
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean);
-    if (!lines.length) return block;
+    if (!KINDS[kind] || !lines.length) continue;
+    try {
+      found.push({ block, kind, title: title.trim(), lines, w: widthOf(KINDS[kind](lines)) });
+    } catch {
+      // stays as text
+    }
+  }
+  const fit = Math.max(MIN_FIT, ...found.map((f) => f.w));
+  const images = [];
+  let out = src;
+  for (const f of found) {
     const dir = mkdtempSync(join(tmpdir(), "discord-chart-"));
     const svg = join(dir, "chart.svg"),
       png = join(dir, "chart.png");
     try {
-      writeFileSync(svg, titled(KINDS[kind](lines), title.trim()));
+      writeFileSync(svg, titled(KINDS[f.kind](f.lines, fit), f.title));
     } catch {
-      return block;
+      continue;
     }
     if (
       spawnSync("convert", ["-background", "none", "-density", "144", svg, `PNG32:${png}`])
         .status !== 0
     )
-      return block;
+      continue;
     images.push(png);
-    return "";
-  });
+    out = out.replace(f.block, "");
+  }
   return { text: out.replace(/\n{3,}/g, "\n\n").trim(), images };
 }
 
