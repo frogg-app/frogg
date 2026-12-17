@@ -266,6 +266,7 @@ pub struct Attention {
     pub agent_id: String,
     pub provider: String,
     pub workspace_id: Option<String>,
+    pub title: Option<String>,
     /// `finished`, `error` or `permission`.
     pub reason: &'static str,
     pub last_message: Option<String>,
@@ -523,6 +524,7 @@ impl Hub {
             agent_id: agent.str("id").unwrap_or("").to_string(),
             provider: agent.str("provider").unwrap_or("").to_string(),
             workspace_id: agent.str("workspaceId").map(str::to_owned),
+            title: agent.str("title").map(str::to_owned),
             reason,
             last_message: agent.last_message.clone(),
             permission,
@@ -947,7 +949,10 @@ impl Hub {
                 }));
             }
         }
-        if kind == "create_agent_request" && self.node.get().is_some() {
+        // A workspace comes from Node, or from the front when it owns workspaces (no worker).
+        if kind == "create_agent_request"
+            && (self.node.get().is_some() || crate::workspaces::registry::global().is_some())
+        {
             let hub = self.clone();
             let message = message.clone();
             let front = conn.lock().unwrap().front.clone();
