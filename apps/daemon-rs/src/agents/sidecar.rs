@@ -66,6 +66,9 @@ pub struct SidecarProvider {
     handles: Arc<Mutex<HashMap<String, Value>>>,
     capabilities: Value,
     modes: Value,
+    /// Claude itself or a config.json provider with `extends: "claude"`: its
+    /// transcripts are Claude Code's, read natively.
+    claude_based: bool,
 }
 
 impl SidecarProvider {
@@ -79,6 +82,7 @@ impl SidecarProvider {
 
     pub fn claude(launch: SidecarLaunch) -> Self {
         Self {
+            claude_based: true,
             id: "claude".into(),
             launch,
             process: Arc::default(),
@@ -230,9 +234,22 @@ impl Provider for SidecarProvider {
             self.id.clone(),
             self.routes.clone(),
         );
+        let claude_based = self.claude_based;
+        let labels_ready = super::claude_history::has_model_labels();
         Box::pin(async move {
             // Claude's transcripts are read natively; Node replays only what isn't on disk.
-            if id == "claude" {
+            if claude_based {
+                // Sub-agent subtitles name models by the CLI catalog's labels.
+                if !labels_ready {
+                    if let Ok(process) = ensure_process(&slot, &launch, &id, &routes).await {
+                        if let Ok(reply) = process
+                            .request("models.list", json!({}), Some(RPC_TIMEOUT))
+                            .await
+                        {
+                            super::claude_history::record_model_labels(&reply["models"]);
+                        }
+                    }
+                }
                 let handle = persistence.clone();
                 let native = tokio::task::spawn_blocking(move || claude_native_history(&handle))
                     .await
@@ -336,12 +353,17 @@ impl Provider for SidecarProvider {
             self.routes.clone(),
         );
         let cwd = cwd.to_string();
+        let claude_based = self.claude_based;
         Box::pin(async move {
             let process = ensure_process(&slot, &launch, &id, &routes).await?;
             let reply = process
                 .request("models.list", json!({ "cwd": cwd }), Some(RPC_TIMEOUT))
                 .await?;
-            Ok(reply.get("models").cloned().unwrap_or(json!([])))
+            let models = reply.get("models").cloned().unwrap_or(json!([]));
+            if claude_based {
+                super::claude_history::record_model_labels(&models);
+            }
+            Ok(models)
         })
     }
     fn rewind(

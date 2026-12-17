@@ -356,7 +356,14 @@ fn encode_snapshot(entries: &[Value]) -> (Value, String) {
         })
         .collect();
     let snapshot = json!({ "entries": compact, "thinkingSets": sets });
-    let hash = sha2::Sha256::digest(canonical_json(&snapshot).as_bytes());
+    // `snapshotHashInput`: an entry's `fetchedAt` is this daemon's, not the catalog's.
+    let mut input = snapshot.clone();
+    for entry in input["entries"].as_array_mut().into_iter().flatten() {
+        if let Some(o) = entry.as_object_mut() {
+            o.remove("fetchedAt");
+        }
+    }
+    let hash = sha2::Sha256::digest(canonical_json(&input).as_bytes());
     let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
     (snapshot, hash)
 }

@@ -19,3 +19,18 @@ export function canonicalSnapshotJson(value: unknown): string {
     .map((key) => `${JSON.stringify(key)}:${canonicalSnapshotJson(record[key])}`);
   return `{${members.join(",")}}`;
 }
+
+/**
+ * What a snapshot hash covers: the compact snapshot without each entry's
+ * `fetchedAt`, which records when this daemon last fetched rather than what the
+ * client would show, so two daemons with the same catalog hash alike.
+ */
+export function snapshotHashInput<T extends { entries: readonly object[] }>(snapshot: T): T {
+  return {
+    ...snapshot,
+    entries: snapshot.entries.map((entry) => {
+      const { fetchedAt: _fetchedAt, ...rest } = entry as { fetchedAt?: unknown };
+      return rest;
+    }),
+  };
+}

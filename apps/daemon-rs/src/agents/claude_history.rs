@@ -590,7 +590,55 @@ fn observed_model(v: Option<&Value>) -> Option<String> {
         .filter(|m| m != "<synthetic>")
 }
 
-/// `buildClaudeSubagentSubtitle` (model labels need the CLI catalog; the id stands in).
+/// Model id -> label from the Claude CLI's catalog (`recordClaudeModelCapabilities`).
+static MODEL_LABELS: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// Records the labels of a Claude catalog (`AgentModelDefinition[]`).
+pub fn record_model_labels(models: &Value) {
+    let Some(models) = models.as_array() else {
+        return;
+    };
+    let mut labels = MODEL_LABELS.write().unwrap();
+    for m in models {
+        if let (Some(id), Some(label)) = (
+            m.get("id")
+                .and_then(Value::as_str)
+                .and_then(trimmed_non_empty),
+            m.get("label")
+                .and_then(Value::as_str)
+                .and_then(trimmed_non_empty),
+        ) {
+            labels.retain(|(i, _)| *i != id);
+            labels.push((id, label));
+        }
+    }
+}
+
+pub fn has_model_labels() -> bool {
+    !MODEL_LABELS.read().unwrap().is_empty()
+}
+
+/// `resolveClaudeModelLabel` (`lookupClaudeModelByAnyId`): exact id, the id
+/// without a dated suffix, then any catalog id the id contains; else the id.
+fn model_label(model: &str) -> String {
+    let labels = MODEL_LABELS.read().unwrap();
+    let find = |id: &str| labels.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone());
+    let undated = model
+        .rsplit_once('-')
+        .filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(base, _)| base);
+    find(model)
+        .or_else(|| undated.and_then(find))
+        .or_else(|| {
+            labels
+                .iter()
+                .find(|(i, _)| model.contains(i.as_str()))
+                .map(|(_, l)| l.clone())
+        })
+        .unwrap_or_else(|| model.to_string())
+}
+
+/// `buildClaudeSubagentSubtitle`.
 fn subagent_subtitle(
     title: Option<&str>,
     model: Option<&str>,
@@ -621,7 +669,7 @@ fn subagent_subtitle(
     });
     let parts: Vec<String> = [
         title.and_then(trimmed_non_empty),
-        model.and_then(trimmed_non_empty),
+        model.and_then(trimmed_non_empty).map(|m| model_label(&m)),
         effort,
         tokens,
     ]
@@ -2069,16 +2117,44 @@ fn encode_uri_component(segment: &str) -> String {
     out
 }
 
-/// `escapeMarkdownImageSource` for an absolute POSIX path (`file://` URI).
+fn encode_file_path(path: &str) -> String {
+    path.split('/')
+        .map(encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `windowsFileUri`: drive paths (`C:\\x`, `\\\\?\\C:\\x`) and UNC shares.
+fn windows_file_uri(path: &str) -> Option<String> {
+    let network = path.starts_with("\\\\");
+    let mut normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    if lower.starts_with("//?/unc/") {
+        normalized = format!("//{}", &normalized[8..]);
+    } else if lower.starts_with("//?/") && is_drive(&normalized[4..]) {
+        normalized = normalized[4..].to_string();
+    }
+    if is_drive(&normalized) {
+        let (drive, rest) = normalized.split_at(2);
+        return Some(format!("file:///{drive}{}", encode_file_path(rest)));
+    }
+    if network && normalized.starts_with("//") {
+        return Some(format!("file:{}", encode_file_path(&normalized)));
+    }
+    None
+}
+
+fn is_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
+}
+
+/// `escapeMarkdownImageSource`: a Windows or POSIX path as a `file:` URI.
 fn markdown_image_source(path: &str) -> String {
-    let source = if path.starts_with('/') {
-        format!(
-            "file://{}",
-            path.split('/')
-                .map(encode_uri_component)
-                .collect::<Vec<_>>()
-                .join("/")
-        )
+    let source = if let Some(uri) = windows_file_uri(path) {
+        uri
+    } else if path.starts_with('/') {
+        format!("file://{}", encode_file_path(path))
     } else {
         path.to_string()
     };
@@ -3077,6 +3153,35 @@ fn speak_detail(input: &Value) -> Parsed<Option<Value>> {
 }
 
 #[cfg(test)]
+mod windows_path_tests {
+    use super::markdown_image_source;
+
+    #[test]
+    fn windows_paths_become_file_uris() {
+        assert_eq!(
+            markdown_image_source("C:\\Users\\me\\a b.png"),
+            "file:///C:/Users/me/a%20b.png"
+        );
+        assert_eq!(
+            markdown_image_source("\\\\?\\C:\\x\\y.png"),
+            "file:///C:/x/y.png"
+        );
+        assert_eq!(
+            markdown_image_source("\\\\server\\share\\y.png"),
+            "file://server/share/y.png"
+        );
+        assert_eq!(
+            markdown_image_source("\\\\?\\UNC\\server\\share\\y.png"),
+            "file://server/share/y.png"
+        );
+        assert_eq!(
+            markdown_image_source("/tmp/a(1).png"),
+            "file:///tmp/a(1\\).png"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3792,5 +3897,26 @@ mod tests {
         let f = Fixture::new();
         assert!(load(&f.config, f.cwd.to_str().unwrap(), "s1").is_none());
         assert!(find_transcript(&[f.config.clone()], f.cwd.to_str().unwrap(), "../x").is_none());
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn subtitles_use_catalog_labels() {
+        record_model_labels(&serde_json::json!([
+            { "id": "zz-test-model", "label": "ZZ Test" },
+        ]));
+        assert_eq!(model_label("zz-test-model"), "ZZ Test");
+        assert_eq!(model_label("zz-test-model-20260101"), "ZZ Test");
+        assert_eq!(model_label("gateway/zz-test-model"), "ZZ Test");
+        assert_eq!(model_label("other"), "other");
+        assert_eq!(
+            subagent_subtitle(Some("Explore"), Some("zz-test-model"), Some("xhigh"), None)
+                .as_deref(),
+            Some("Explore · ZZ Test · Extra High")
+        );
     }
 }

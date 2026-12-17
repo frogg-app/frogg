@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canonicalSnapshotJson } from "./snapshot-hash.js";
+import { canonicalSnapshotJson, snapshotHashInput } from "./snapshot-hash.js";
 
 describe("canonicalSnapshotJson", () => {
   it("sorts keys at every depth and drops undefined members", () => {
@@ -18,6 +18,18 @@ describe("canonicalSnapshotJson", () => {
       }),
     ).toBe(
       '{"entries":[{"models":[{"id":"a","thinkingSet":0}],"provider":"codex","status":"ready"}],"thinkingSets":[{"defaultOptionId":"low","options":[{"id":"low","label":"Low"}]}]}',
+    );
+  });
+});
+
+describe("snapshotHashInput", () => {
+  it("leaves fetchedAt out", () => {
+    const input = snapshotHashInput({
+      entries: [{ provider: "claude", fetchedAt: "2026-01-01T00:00:00.000Z", status: "ready" }],
+      thinkingSets: [],
+    });
+    expect(canonicalSnapshotJson(input)).toBe(
+      '{"entries":[{"provider":"claude","status":"ready"}],"thinkingSets":[]}',
     );
   });
 });
