@@ -157,6 +157,8 @@ describe("DaemonServiceInstaller install hand-off", () => {
     s.handOff();
     expect(f.spawned[0].program).toBe("/bin/sh");
     expect(f.spawned[0].args[1]).toMatch(/daemon stop.*daemon install-service/);
+    // Restarts the stopped daemon when the install fails.
+    expect(f.spawned[0].args[1]).toMatch(/daemon install-service[^;]*\|\| "\$0" daemon start/);
   });
 
   it("shows no last result while the run has only truncated the file", () => {

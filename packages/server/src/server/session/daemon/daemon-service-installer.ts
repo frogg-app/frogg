@@ -310,16 +310,21 @@ export class DaemonServiceInstaller {
     const inside = this.deps.insideUnit();
     // Not under the service: this daemon holds the port, so it stops first and the service's
     // own daemon takes over. Under the service, install-service's `systemctl restart` does it.
-    const script = [
-      inside ? null : `"$0" daemon stop --home "$1" >/dev/null 2>&1`,
-      `"$0" daemon install-service --json --home "$1" >"$2" 2>&1`,
-    ]
-      .filter(Boolean)
-      .join("; ");
+    // A failed install must not leave the user with no daemon: bring the old one back.
+    const script = inside
+      ? `"$0" daemon install-service --json --home "$1" >"$2" 2>&1`
+      : `"$0" daemon stop --home "$1" >/dev/null 2>&1; ` +
+        `"$0" daemon install-service --json --home "$1" >"$2" 2>&1 || ` +
+        `"$0" daemon start --home "$1" >/dev/null 2>&1`;
     const shArgs = ["-c", script, launcher, home, resultFile];
     const env: NodeJS.ProcessEnv = { ...this.deps.env, [`${brand.envPrefix}_HOME`]: home };
     delete env.NOTIFY_SOCKET;
     delete env.INVOCATION_ID;
+    // `systemctl --user` needs the user bus; a daemon started outside a login session lacks it.
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (this.deps.platform === "linux" && !env.XDG_RUNTIME_DIR && uid !== null) {
+      env.XDG_RUNTIME_DIR = `/run/user/${uid}`;
+    }
     if (this.deps.platform === "linux" && inside) {
       const setenv = new Map<string, string>();
       for (const key of ["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "FROGG_LISTEN"]) {
