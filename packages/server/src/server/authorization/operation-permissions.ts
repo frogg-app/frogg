@@ -528,6 +528,7 @@ const OUTBOUND_PERMISSION = {
   "project.branches.delete.response": "workspace.write",
   "project.branches.get_report.response": "workspace.read",
   "project.branches.prompt": "workspace.read",
+  "project.branches.report_progress": "workspace.read",
   "project.branches.update_settings.response": "workspace.write",
   "project.update": "workspace.read",
   project_icon_response: "workspace.read",

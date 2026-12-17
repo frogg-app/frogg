@@ -2097,8 +2097,10 @@ export class VoiceAssistantWebSocketServer {
     return this.daemonRuntimeConfig?.hostResources ? { hostResources: true } : {};
   }
 
-  private branchHygieneFeature(): { branchHygiene?: true } {
-    return this.daemonRuntimeConfig?.hostResources?.branchHygiene ? { branchHygiene: true } : {};
+  private branchHygieneFeature(): { branchHygiene?: true; branchReportProgress?: true } {
+    return this.daemonRuntimeConfig?.hostResources?.branchHygiene
+      ? { branchHygiene: true, branchReportProgress: true }
+      : {};
   }
 
   private storageAlertsFeature(): { storageAlerts?: true } {

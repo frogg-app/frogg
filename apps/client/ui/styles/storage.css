@@ -868,3 +868,11 @@
     flex-basis: 100%;
   }
 }
+
+/* Branch report: the branch or worktree being checked right now. */
+.sto-an-empty .br-progress {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

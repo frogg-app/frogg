@@ -109,6 +109,14 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message.split("\n")[0]! : String(error);
 }
 
+/** One `project.branches.report_progress` step (without requestId/cwd). */
+export interface BranchReportProgress {
+  phase: string;
+  item: string | null;
+  completed: number;
+  total: number | null;
+}
+
 export class BranchHygieneService {
   private readonly last = new Map<string, number>();
   private settingsCache: Record<string, Partial<BranchHygieneSettings>> | null = null;
@@ -200,10 +208,23 @@ export class BranchHygieneService {
     return existing;
   }
 
-  async report(cwd: string, options: { refresh?: boolean } = {}): Promise<BranchHygieneReport> {
+  async report(
+    cwd: string,
+    options: { refresh?: boolean; onProgress?: (progress: BranchReportProgress) => void } = {},
+  ): Promise<BranchHygieneReport> {
     const repoRoot = await this.resolveRepoRoot(cwd);
     const now = this.options.now?.() ?? Date.now();
     const remote = await this.pickRemote(repoRoot);
+    // Progress frames are throttled; the last item of each phase always goes out.
+    let lastSent = 0;
+    const progress = (p: BranchReportProgress, force = false) => {
+      if (!options.onProgress) return;
+      const t = Date.now();
+      if (!force && t - lastSent < 100) return;
+      lastSent = t;
+      options.onProgress(p);
+    };
+    progress({ phase: "fetching", item: remote, completed: 0, total: null }, true);
     if (remote && options.refresh !== false && this.options.fetch !== false) {
       await git(repoRoot, ["fetch", "--prune", "--quiet", remote]).catch((error) =>
         this.options.logger.debug({ err: error, repoRoot }, "branch hygiene fetch failed"),
@@ -237,11 +258,32 @@ export class BranchHygieneService {
         ])
       ).stdout,
     );
+    const remotes = remote
+      ? parseRefs(
+          (
+            await git(repoRoot, [
+              "for-each-ref",
+              "--format=%(refname:short)\t%(committerdate:unix)",
+              `refs/remotes/${remote}`,
+            ])
+          ).stdout,
+        ).filter((ref) => ref.name !== remote && ref.name.startsWith(`${remote}/`))
+      : [];
+    const entries = (await this.options.worktrees.list()).filter(
+      (entry) => path.resolve(entry.repoRoot) === path.resolve(repoRoot),
+    );
+    const total = locals.length + remotes.length + entries.length;
+    let completed = 0;
+    const done = (phase: string, item: string) => {
+      completed += 1;
+      progress({ phase, item, completed, total }, completed === total);
+    };
+    progress({ phase: "branches", item: null, completed, total }, true);
     const mergedOf = async (ref: string, name: string) =>
       isProtectedBranch(name, protectedNames) ? null : findMergedInto(repoRoot, ref, bases);
     items.push(
-      ...(await mapLimit(locals, 6, async (ref) =>
-        classifyBranch(
+      ...(await mapLimit(locals, 6, async (ref) => {
+        const item = classifyBranch(
           {
             kind: "local",
             branch: ref.name,
@@ -256,23 +298,16 @@ export class BranchHygieneService {
             protectedNames,
           },
           { now },
-        ),
-      )),
+        );
+        done("branches", ref.name);
+        return item;
+      })),
     );
     if (remote) {
-      const remotes = parseRefs(
-        (
-          await git(repoRoot, [
-            "for-each-ref",
-            "--format=%(refname:short)\t%(committerdate:unix)",
-            `refs/remotes/${remote}`,
-          ])
-        ).stdout,
-      ).filter((ref) => ref.name !== remote && ref.name.startsWith(`${remote}/`));
       items.push(
         ...(await mapLimit(remotes, 6, async (ref) => {
           const branch = ref.name.slice(remote.length + 1);
-          return classifyBranch(
+          const item = classifyBranch(
             {
               kind: "remote",
               branch,
@@ -287,13 +322,15 @@ export class BranchHygieneService {
             },
             { now },
           );
+          done("branches", ref.name);
+          return item;
         })),
       );
     }
-    const entries = (await this.options.worktrees.list()).filter(
-      (entry) => path.resolve(entry.repoRoot) === path.resolve(repoRoot),
-    );
-    items.push(...entries.map((entry) => classifyWorktree(entry)));
+    for (const entry of entries) {
+      items.push(classifyWorktree(entry));
+      done("worktrees", entry.branch ?? path.basename(entry.path));
+    }
 
     const counts = countItems(items);
     return {

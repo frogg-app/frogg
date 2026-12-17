@@ -96,7 +96,15 @@ pub fn BranchesView() -> impl IntoView {
                     <div class="sto-an-empty">
                         <span class="sto-wait-dot"></span>
                         <b>"Reading branches"</b>
-                        <span class="faint">"Checking which branches are merged, which lost their upstream and which worktrees are finished."</span>
+                        {move || match b.progress.get() {
+                            Some(p) => view! {
+                                <span class="faint t-mono sto-small br-progress">{p.label()}</span>
+                                {p.count().map(|c| view! { <span class="faint t-mono sto-small">{c}</span> })}
+                            }.into_any(),
+                            None => view! {
+                                <span class="faint">"Checking which branches are merged, which lost their upstream and which worktrees are finished."</span>
+                            }.into_any(),
+                        }}
                     </div>
                 })}
                 <div class="br-groups" class:busy=move || b.busy()>
