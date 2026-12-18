@@ -246,20 +246,6 @@ pub fn StoragePanel() -> impl IntoView {
     view! {
         <div class="panel sto">
             <PanelHead title=Signal::derive(move || format!("Storage · {}", host()))>
-                <ScanState />
-                <Button
-                    label=Signal::derive(move || if s.report.with(Option::is_some) { "Rescan".to_string() } else { "Run disk map".to_string() })
-                    kind=ButtonKind::Ghost
-                    icon=Ico::RefreshCw
-                    disabled=Signal::derive(move || s.scanning.get())
-                    on_press=Callback::new(move |_| {
-                        let fresh = s.report.with_untracked(Option::is_some);
-                        if view_tab.get_untracked() == "clean" {
-                            view_tab.set("map".into());
-                        }
-                        s.scan(fresh);
-                    })
-                />
                 {move || crate::state::disk_job::job().get().map(|j| view! {
                     <button class="sto-job-chip t-mono" title="Cleanup running in the background" on:click=move |_| s.clean.set(Clean::Running)>
                         <span class="sto-prog"><i style=format!("width:{:.1}%", j.fraction() * 100.0)></i></span>
@@ -294,6 +280,20 @@ pub fn StoragePanel() -> impl IntoView {
                         />
                         <span class="sp"></span>
                         <Picked />
+                        <ScanState />
+                        <Button
+                            label=Signal::derive(move || if s.report.with(Option::is_some) { "Rescan".to_string() } else { "Run disk map".to_string() })
+                            kind=ButtonKind::Ghost
+                            icon=Ico::RefreshCw
+                            disabled=Signal::derive(move || s.scanning.get())
+                            on_press=Callback::new(move |_| {
+                                let fresh = s.report.with_untracked(Option::is_some);
+                                if view_tab.get_untracked() == "clean" {
+                                    view_tab.set("map".into());
+                                }
+                                s.scan(fresh);
+                            })
+                        />
                     </div>
                     {move || match view_tab.get().as_str() {
                         "clean" => view! { <super::storage_clean::CleanUp /> }.into_any(),
