@@ -109,6 +109,38 @@ describe("MockLoadTestAgentClient", () => {
     expect(events.at(-1)).toMatchObject({ type: "turn_completed", provider: "mock" });
   });
 
+  test("keeps one history event per streamed message, not one per token", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    for (const prompt of ["First turn.", "Second turn."]) {
+      const result = session.run(prompt);
+      await vi.runAllTimersAsync();
+      await result;
+    }
+
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) history.push(event);
+    const textOf = (list: AgentStreamEvent[], type: "assistant_message" | "reasoning") =>
+      list
+        .flatMap((event) =>
+          event.type === "timeline" && event.item.type === type ? [event.item.text] : [],
+        )
+        .join("");
+    const streamed = events.filter((event) => event.type === "timeline").length;
+    expect(streamed).toBeGreaterThan(200);
+    // A turn's tokens collapse into a handful of events; the text is unchanged.
+    expect(history.length).toBeLessThan(streamed / 10);
+    expect(textOf(history, "assistant_message")).toBe(textOf(events, "assistant_message"));
+    expect(textOf(history, "reasoning")).toBe(textOf(events, "reasoning"));
+  });
+
   test("can withhold the provider user-message echo until an immediate interrupt", async () => {
     vi.useFakeTimers();
     const client = new MockLoadTestAgentClient();
