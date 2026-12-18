@@ -218,6 +218,14 @@ export function nextFroggNextVersion({ nextVersion, developmentVersion }) {
   const current = /^(?<core>\d+\.\d+\.\d+)-next\.(?<n>\d+)$/.exec(nextVersion ?? "")?.groups;
   if (current && current.core === development.baseVersion)
     return `${current.core}-next.${Number(current.n) + 1}`;
+  // Frogg Next may lead the development line by a minor or major (1.8 ships the Rust daemon
+  // while main is on 1.7): it keeps its own numbering. A patch-only lead means it is out of sync.
+  if (current && compareCore(current.core, development.baseVersion) > 0) {
+    const [major, minor] = current.core.split(".");
+    const [devMajor, devMinor] = development.baseVersion.split(".");
+    if (major !== devMajor || minor !== devMinor)
+      return `${current.core}-next.${Number(current.n) + 1}`;
+  }
   if (current && compareCore(current.core, development.baseVersion) > 0)
     throw new Error(
       `The next branch (${nextVersion}) is ahead of the development line (${developmentVersion}); sync it first.`,

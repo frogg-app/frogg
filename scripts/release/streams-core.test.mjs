@@ -263,8 +263,17 @@ test("Frogg Next prereleases follow the development line's core", () => {
   );
   assert.throws(
     () =>
-      nextFroggNextVersion({ nextVersion: "1.7.0-next.1", developmentVersion: "1.6.15-beta.1" }),
+      nextFroggNextVersion({ nextVersion: "1.6.16-next.1", developmentVersion: "1.6.15-beta.1" }),
     /ahead of the development line/,
+  );
+  // A minor or major lead is Frogg Next's own line (1.8 while main is on 1.7).
+  assert.equal(
+    nextFroggNextVersion({ nextVersion: "1.8.0-next.0", developmentVersion: "1.7.3-beta.3" }),
+    "1.8.0-next.1",
+  );
+  assert.equal(
+    nextFroggNextVersion({ nextVersion: "2.0.0-next.3", developmentVersion: "1.7.3-beta.3" }),
+    "2.0.0-next.4",
   );
 });
 
