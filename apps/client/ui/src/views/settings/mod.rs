@@ -326,7 +326,8 @@ pub const SECTIONS: &[Section] = &[
     ),
     sec("service", "Service", H, &["service"]),
     // Project
-    sec("workspaces", "Worktrees", P, &["worktrees", "branches"]),
+    sec("workspaces", "Worktrees", P, &["worktrees"]),
+    sec("branches", "Branches", P, &["branches"]),
     sec("scripts", "Scripts & services", P, &["scripts"]),
     sec("project", "CI & branches", P, &["ci"]),
     sec("metadata", "Generated text", P, &["metadata"]),

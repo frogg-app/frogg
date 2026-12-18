@@ -276,6 +276,10 @@ pub struct Branches {
 thread_local! {
     static STORE: Cell<Option<Branches>> = const { Cell::new(None) };
     static SEQ: Cell<u64> = const { Cell::new(0) };
+    /// Last report per project cwd (this host), so reopening or switching back shows it at once
+    /// while a fresh read runs in the background.
+    static CACHE: std::cell::RefCell<std::collections::HashMap<String, Report>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 fn bump() -> u64 {
@@ -291,6 +295,7 @@ fn current(seq: u64) -> bool {
 
 fn reset(b: Branches) {
     bump();
+    CACHE.with(|c| c.borrow_mut().clear());
     b.target.set(None);
     b.loading.set(false);
     b.deleting.set(false);
@@ -392,6 +397,15 @@ impl Branches {
             self.picked.set(vec![]);
             self.outcome.set(None);
         }
+        if self
+            .report
+            .with_untracked(|r| r.as_ref().is_none_or(|r| r.cwd != cwd))
+        {
+            if let Some(hit) = CACHE.with(|c| c.borrow().get(&cwd).cloned()) {
+                self.report.set(Some(hit));
+                self.picked.set(vec![]);
+            }
+        }
         if mock_mode() {
             let (r, s, _) = parse_report(&super::branches_mock::report());
             set_timeout(
@@ -442,6 +456,9 @@ impl Branches {
             // Keep ticks that still name a cleanable item.
             self.picked
                 .try_update(|p| p.retain(|id| r.items.iter().any(|i| &i.id == id && i.cleanable)));
+        }
+        if let Some(r) = &r {
+            CACHE.with(|c| c.borrow_mut().insert(r.cwd.clone(), r.clone()));
         }
         self.report.try_set(r);
         if s.is_some() {

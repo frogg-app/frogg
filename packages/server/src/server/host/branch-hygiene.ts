@@ -15,6 +15,7 @@ import {
 import {
   findMergedInto,
   mapLimit,
+  mergedBatch,
   parseWorktreeList,
   type WorktreeEntry,
 } from "./worktree-inventory.js";
@@ -196,16 +197,14 @@ export class BranchHygieneService {
   private async baseRefs(repoRoot: string, remote: string | null, def: string | null) {
     const names = [...new Set([...(def ? [def] : []), ...BASE_NAMES])];
     const candidates = names.flatMap((n) => (remote ? [`${remote}/${n}`, n] : [n]));
-    const existing: string[] = [];
-    for (const ref of candidates) {
-      const ok = await git(
-        repoRoot,
-        ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
-        [0, 1, 128],
-      ).catch(() => null);
-      if (ok?.exitCode === 0) existing.push(ref);
-    }
-    return existing;
+    const ok = await Promise.all(
+      candidates.map((ref) =>
+        git(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], [0, 1, 128])
+          .then((r) => r.exitCode === 0)
+          .catch(() => false),
+      ),
+    );
+    return candidates.filter((_, i) => ok[i]);
   }
 
   async report(
@@ -225,6 +224,8 @@ export class BranchHygieneService {
       options.onProgress(p);
     };
     progress({ phase: "fetching", item: remote, completed: 0, total: null }, true);
+    // The open-PR lookup (network) runs alongside the fetch.
+    const prsPending = (this.options.openPrBranches ?? ghOpenPrBranches)(repoRoot);
     if (remote && options.refresh !== false && this.options.fetch !== false) {
       await git(repoRoot, ["fetch", "--prune", "--quiet", remote]).catch((error) =>
         this.options.logger.debug({ err: error, repoRoot }, "branch hygiene fetch failed"),
@@ -233,7 +234,12 @@ export class BranchHygieneService {
     const def = await this.defaultBranch(repoRoot, remote);
     const protectedNames = def ? [def] : [];
     const bases = await this.baseRefs(repoRoot, remote, def);
-    const prs = await (this.options.openPrBranches ?? ghOpenPrBranches)(repoRoot);
+    const batch = await mergedBatch(
+      repoRoot,
+      bases,
+      remote ? ["refs/heads", `refs/remotes/${remote}`] : ["refs/heads"],
+    );
+    const prs = await prsPending;
 
     const worktreeList = parseWorktreeList(
       (await git(repoRoot, ["worktree", "list", "--porcelain"])).stdout,
@@ -280,7 +286,7 @@ export class BranchHygieneService {
     };
     progress({ phase: "branches", item: null, completed, total }, true);
     const mergedOf = async (ref: string, name: string) =>
-      isProtectedBranch(name, protectedNames) ? null : findMergedInto(repoRoot, ref, bases);
+      isProtectedBranch(name, protectedNames) ? null : findMergedInto(repoRoot, ref, bases, batch);
     items.push(
       ...(await mapLimit(locals, 6, async (ref) => {
         const item = classifyBranch(
