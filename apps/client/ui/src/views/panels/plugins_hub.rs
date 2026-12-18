@@ -189,8 +189,11 @@ pub fn PluginsPanel() -> impl IntoView {
     let query = RwSignal::new(String::new());
     let ask = RwSignal::new(None::<Ask>);
     let open = open_sig();
+    if mock_mode() {
+        mock_fill(l, contrib, open);
+    }
     Effect::new(move |_| {
-        if online() {
+        if online() && !mock_mode() {
             l.load_installed();
             contrib.load();
         }
@@ -220,6 +223,88 @@ pub fn PluginsPanel() -> impl IntoView {
             }}
             <Confirm ask=ask />
         </div>
+    }
+}
+
+/// `?mock=plugins` in the page URL (dev preview and screenshots): canned host plugins, catalog
+/// and policy; `&open=<id>&tab=<tab>` opens that plugin's page.
+fn mock_mode() -> bool {
+    mock_query().is_some()
+}
+
+fn mock_query() -> Option<String> {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .filter(|q| q.contains("mock=plugins"))
+}
+
+fn mock_fill(l: Lists, contrib: Contrib, open: RwSignal<Option<Open>>) {
+    let plugin = |id: &str, name: &str, ver: &str, caps: &[&str], extra: Value| {
+        let mut v = serde_json::json!({
+            "id": id, "name": name, "version": ver, "apiVersion": 2, "scope": "host",
+            "source": "repo", "repoUrl": "https://plugins.frogg.app/index.json",
+            "devPath": null, "enabled": true, "status": "active", "error": null,
+            "installedAt": "2026-12-01T10:00:00.000Z", "author": "Frogg", "homepage": null,
+            "description": format!("{name}: a sample plugin for the preview."),
+            "capabilities": caps, "grantedCapabilities": caps,
+            "updateAvailable": null, "preinstalled": false, "remoteControl": false,
+        });
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        v
+    };
+    l.installed.set(Some(vec![
+        plugin("frogg.discord", "Discord", "1.4.2",
+            &["settings.store", "network", "agent.read", "agent.write", "agent.manage", "agent.permissions", "ui.contribute"],
+            serde_json::json!({ "remoteControl": true, "updateAvailable": "1.5.0", "preinstalled": true })),
+        plugin("frogg.linear", "Linear", "0.9.0", &["settings.store", "workspaces.read"],
+            serde_json::json!({})),
+        plugin("frogg.github-actions", "GitHub Actions", "2.1.0",
+            &["settings.store", "workspaces.read", "network"],
+            serde_json::json!({ "enabled": false })),
+        plugin("dev.metrics", "Metrics", "0.1.0", &["settings.store"],
+            serde_json::json!({ "source": "dev", "repoUrl": null, "devPath": "/home/me/metrics",
+                "status": "error", "error": "plugin crashed: ENOENT dist/index.js" })),
+    ]));
+    l.catalog.set(Some(vec![
+        plugin(
+            "frogg.slack",
+            "Slack",
+            "1.0.0",
+            &["settings.store", "agent.write", "network"],
+            serde_json::json!({}),
+        ),
+        plugin(
+            "frogg.jira",
+            "Jira",
+            "0.4.1",
+            &["settings.store", "workspaces.read"],
+            serde_json::json!({}),
+        ),
+    ]));
+    l.policy.set(serde_json::json!({
+        "enabled": true, "allowUserRepos": true, "developerMode": "allowed",
+        "developerModeEnabled": true, "apiVersions": [2], "remoteControl": "allowed",
+        "allowRemoteControl": true, "autoUpdate": "brand-repos",
+    }));
+    contrib.0.set(serde_json::json!({ "contributions": [{
+        "pluginId": "frogg.discord",
+        "panels": [{ "id": "threads", "title": "Discord threads" }],
+        "commands": [{ "id": "relay", "title": "Relay to Discord" }],
+    }]}));
+    let q = mock_query().unwrap_or_default();
+    let param = |k: &str| {
+        q.trim_start_matches('?')
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(&format!("{k}=")).map(str::to_owned))
+    };
+    if let Some(id) = param("open") {
+        open.set(Some(Open {
+            target: "host".into(),
+            id,
+            tab: param("tab").unwrap_or_else(|| "overview".into()),
+        }));
     }
 }
 
