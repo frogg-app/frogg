@@ -94,6 +94,10 @@ struct Session {
     init: Mutex<Value>,
     /// True while a turn runs (steering writes into it).
     busy: AtomicBool,
+    /// The model's context window, from a result's `modelUsage` (`recordModelUsage`).
+    context_window: Mutex<Option<f64>>,
+    /// Results seen on this process (`completedResultTurns`).
+    results: AtomicU64,
 }
 
 impl Session {
@@ -483,6 +487,8 @@ fn spawn_session(
         model: Mutex::new(model.map(str::to_owned)),
         init: Mutex::new(Value::Null),
         busy: AtomicBool::new(false),
+        context_window: Mutex::new(None),
+        results: AtomicU64::new(0),
     });
     let tail = Arc::new(Mutex::new(String::new()));
     let stderr_done = {
@@ -603,10 +609,14 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
             }
         }
         kind => {
-            if kind == "system" && str_of(&frame, "subtype") == Some("init") {
-                if let Some(id) = str_of(&frame, "session_id") {
-                    *session.session_id.lock().unwrap() = Some(id.to_string());
+            if kind == "system" {
+                if str_of(&frame, "subtype") == Some("init") {
+                    if let Some(id) = str_of(&frame, "session_id") {
+                        *session.session_id.lock().unwrap() = Some(id.to_string());
+                    }
                 }
+                // `init` and `status` carry the CLI's mode, which it changes itself (approving
+                // ExitPlanMode leaves plan mode); the turn reports it as `mode_changed`.
                 if let Some(mode) = str_of(&frame, "permissionMode") {
                     *session.mode.lock().unwrap() = Some(mode.to_string());
                 }
@@ -736,17 +746,68 @@ fn permission_result(request: &Value, response: &Value, tool_use_id: Option<&str
     result
 }
 
-/// `convertUsage` for a `result` frame.
-fn usage(result: &Value) -> Option<Value> {
+fn num(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64).filter(|n| n.is_finite())
+}
+
+/// `readUsageTokenTotal`: input, cache writes, cache reads and output.
+fn usage_total(u: &Value) -> Option<f64> {
+    let total: f64 = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "output_tokens",
+    ]
+    .iter()
+    .map(|k| num(u.get(*k)).unwrap_or(0.0))
+    .sum();
+    (total > 0.0).then_some(total)
+}
+
+/// `extractContextWindowSize`: the largest `contextWindow` in a result's `modelUsage`.
+fn context_window_of(model_usage: Option<&Value>) -> Option<f64> {
+    model_usage?
+        .as_object()?
+        .values()
+        .filter_map(|m| num(m.get("contextWindow")).filter(|n| *n > 0.0))
+        .reduce(f64::max)
+}
+
+/// `buildResultUsage` for a `result` frame: token totals, cost and the context meter.
+/// `stream_used` is the last request's input plus output, from the partials.
+fn usage(result: &Value, session: &Session, stream_used: Option<f64>) -> Option<Value> {
     let u = result.get("usage")?;
-    let n = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let first = session.results.fetch_add(1, Ordering::SeqCst) == 0;
+    let n = |k: &str| num(u.get(k)).unwrap_or(0.0);
     let mut out = json!({
         "inputTokens": n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"),
         "cachedInputTokens": n("cache_read_input_tokens"),
         "outputTokens": n("output_tokens"),
     });
-    if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64) {
+    if let Some(cost) = num(result.get("total_cost_usd")) {
         out["totalCostUsd"] = json!(cost);
+    }
+    let window = {
+        let mut known = session.context_window.lock().unwrap();
+        if let Some(w) = context_window_of(result.get("modelUsage")) {
+            *known = Some(w);
+        }
+        *known
+    };
+    if let Some(w) = window {
+        out["contextWindowMaxTokens"] = json!(w);
+    }
+    // The result's totals add up every request of the turn; the context holds the last one.
+    let last_iteration = u
+        .get("iterations")
+        .and_then(Value::as_array)
+        .and_then(|i| i.iter().rev().find(|v| v.is_object()))
+        .and_then(usage_total);
+    let used = stream_used
+        .or(last_iteration)
+        .or_else(|| first.then(|| usage_total(u)).flatten());
+    if let Some(used) = used {
+        out["contextWindowUsedTokens"] = json!(used);
     }
     Some(out)
 }
@@ -758,11 +819,76 @@ struct TurnMapper {
     /// Message ids whose text or reasoning already streamed as partials.
     streamed: std::collections::HashSet<String>,
     current: Option<String>,
+    /// The running request's input and output tokens (`buildStreamUsageEvent`).
+    stream_in: Option<f64>,
+    stream_out: Option<f64>,
+    context_window: Option<f64>,
+    /// Task tool calls' (sub-agent type, description), for their `sub_agent` cards.
+    subagents: HashMap<String, (Option<String>, Option<String>)>,
 }
 
 impl TurnMapper {
     fn timeline(&self, item: Value) -> Value {
         json!({ "type": "timeline", "provider": self.provider, "item": item })
+    }
+
+    /// The request's tokens so far, once the request has started.
+    fn stream_used(&self) -> Option<f64> {
+        let used = self.stream_in? + self.stream_out?;
+        (used > 0.0).then_some(used)
+    }
+
+    fn usage_updated(&self) -> Vec<Value> {
+        let Some(used) = self.stream_used() else {
+            return Vec::new();
+        };
+        let mut usage = json!({ "contextWindowUsedTokens": used });
+        if let Some(w) = self.context_window {
+            usage["contextWindowMaxTokens"] = json!(w);
+        }
+        vec![json!({ "type": "usage_updated", "provider": self.provider, "usage": usage })]
+    }
+
+    /// `buildSubagentToolCallCard`: a Task (or Agent) call shows as a `sub_agent` card, not an
+    /// `unknown` one.
+    fn subagent_card(&mut self, mut item: Value) -> Value {
+        let name = str_of(&item, "name").unwrap_or("");
+        if str_of(&item, "type") != Some("tool_call") || !matches!(name, "Task" | "Agent") {
+            return item;
+        }
+        let call = str_of(&item, "callId").unwrap_or("").to_string();
+        let input = item
+            .pointer("/detail/input")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let text = |k: &str| {
+            input
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let fresh = (
+            text("name").or_else(|| text("subagent_type")),
+            text("description"),
+        );
+        let entry = self.subagents.entry(call).or_insert((None, None));
+        if fresh.0.is_some() {
+            entry.0 = fresh.0;
+        }
+        if fresh.1.is_some() {
+            entry.1 = fresh.1;
+        }
+        let mut detail = json!({ "type": "sub_agent", "log": "", "actions": [] });
+        if let Some(t) = &entry.0 {
+            detail["subAgentType"] = json!(t);
+        }
+        if let Some(d) = &entry.1 {
+            detail["description"] = json!(d);
+        }
+        item["detail"] = detail;
+        item
     }
 
     fn map(&mut self, frame: &Value) -> Vec<Value> {
@@ -782,7 +908,30 @@ impl TurnMapper {
                             .pointer("/message/id")
                             .and_then(Value::as_str)
                             .map(str::to_owned);
-                        Vec::new()
+                        // `readStreamRequestInputTokens`.
+                        let usage = event.pointer("/message/usage");
+                        match usage.and_then(|u| num(u.get("input_tokens"))) {
+                            Some(input) if input >= 0.0 => {
+                                let u = usage.unwrap();
+                                self.stream_in = Some(
+                                    input
+                                        + num(u.get("cache_creation_input_tokens")).unwrap_or(0.0)
+                                        + num(u.get("cache_read_input_tokens")).unwrap_or(0.0),
+                                );
+                                self.stream_out = Some(0.0);
+                                self.usage_updated()
+                            }
+                            _ => Vec::new(),
+                        }
+                    }
+                    "message_delta" => {
+                        match num(event.pointer("/usage/output_tokens")).filter(|n| *n >= 0.0) {
+                            Some(out) => {
+                                self.stream_out = Some(out);
+                                self.usage_updated()
+                            }
+                            None => Vec::new(),
+                        }
                     }
                     "content_block_delta" => {
                         let delta = event.get("delta").cloned().unwrap_or(Value::Null);
@@ -811,8 +960,11 @@ impl TurnMapper {
                     .and_then(Value::as_str)
                     .is_some_and(|id| self.streamed.contains(id));
                 // Live user frames are tool results, never the prompt (no replay).
-                self.converter
-                    .convert(frame)
+                let items = self.converter.convert(frame);
+                items
+                    .into_iter()
+                    .map(|item| self.subagent_card(item))
+                    .collect::<Vec<_>>()
                     .into_iter()
                     .filter(|item| {
                         let kind = str_of(item, "type").unwrap_or("");
@@ -846,7 +998,12 @@ impl TurnMapper {
                     Value::Null,
                 )
             })
-            .map(|item| self.timeline(item))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|item| {
+                let item = self.subagent_card(item);
+                self.timeline(item)
+            })
             .collect()
     }
 }
@@ -1171,8 +1328,14 @@ impl Provider for ClaudeNativeProvider {
                 converter: LiveConverter::default(),
                 streamed: Default::default(),
                 current: None,
+                stream_in: None,
+                stream_out: None,
+                context_window: *session.context_window.lock().unwrap(),
+                subagents: HashMap::new(),
             };
             let mut announced = known;
+            // The mode Frogg holds; the CLI's own changes are reported against it.
+            let mut announced_mode = session.mode.lock().unwrap().clone();
             let mut interrupted = false;
             let mut prompts: HashMap<String, oneshot::Sender<()>> = HashMap::new();
             let terminal = loop {
@@ -1270,6 +1433,14 @@ impl Provider for ClaudeNativeProvider {
                                     "provider": provider, "sessionId": id })))
                                 .await;
                         }
+                        let mode = session.mode.lock().unwrap().clone();
+                        if let Some(mode) = mode.filter(|m| announced_mode.as_ref() != Some(m)) {
+                            announced_mode = Some(mode.clone());
+                            let _ = out
+                                .send(ProviderEvent::Stream(json!({ "type": "mode_changed",
+                                    "provider": provider, "currentModeId": mode })))
+                                .await;
+                        }
                         if str_of(&frame, "type") == Some("result") {
                             let ok = str_of(&frame, "subtype") == Some("success")
                                 && frame.get("is_error") != Some(&json!(true));
@@ -1278,7 +1449,7 @@ impl Provider for ClaudeNativeProvider {
                             } else if ok {
                                 let mut e =
                                     json!({ "type": "turn_completed", "provider": provider });
-                                if let Some(u) = usage(&frame) {
+                                if let Some(u) = usage(&frame, &session, mapper.stream_used()) {
                                     e["usage"] = u;
                                 }
                                 e
@@ -1432,6 +1603,87 @@ mod tests {
         assert_eq!(p.process_id("a1"), pid);
         p.close("a1").await.unwrap();
         assert!(p.process_id("a1").is_none());
+    }
+
+    #[tokio::test]
+    async fn reports_the_context_window_like_the_sdk_path() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
+        // Partials drive the live meter: message_start input (2 + 100 + 1000), then output.
+        let live: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "usage_updated")
+            .map(|e| e["usage"]["contextWindowUsedTokens"].as_f64().unwrap())
+            .collect();
+        assert_eq!(live, [1102.0, 1107.0]);
+        // The result carries the window from `modelUsage` and the last request's size.
+        let usage = &events.last().unwrap()["usage"];
+        assert_eq!(usage["contextWindowMaxTokens"], 200000.0);
+        assert_eq!(usage["contextWindowUsedTokens"], 1107.0);
+        // The next turn's live events already know the window.
+        let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
+        let first = events
+            .iter()
+            .find(|e| e["type"] == "usage_updated")
+            .unwrap();
+        assert_eq!(first["usage"]["contextWindowMaxTokens"], 200000.0);
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn approving_a_plan_reports_the_mode_it_leaves_for() {
+        let Some(p) = fake("") else { return };
+        let mut turn = input("a1", "plan");
+        turn.mode_id = Some("plan".into());
+        let events = run(&p, turn, None, json!({ "behavior": "allow" })).await;
+        let prompt = events.iter().find(|e| e["type"] == "permission").unwrap();
+        assert_eq!(prompt["request"]["kind"], "plan");
+        assert_eq!(
+            prompt["request"]["metadata"]["planText"],
+            "1. Write NOTES.md"
+        );
+        // Approval switches to acceptEdits before the CLI resumes, and the agent hears of it.
+        assert_eq!(texts(&events), "approved mode=acceptEdits");
+        let changes: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "mode_changed")
+            .map(|e| e["currentModeId"].clone())
+            .collect();
+        assert_eq!(changes, [json!("acceptEdits")]);
+        // A turn in the new mode leaves the CLI there.
+        let mut turn = input("a1", "echo state");
+        turn.mode_id = Some("acceptEdits".into());
+        let events = run(&p, turn, None, Value::Null).await;
+        assert!(
+            texts(&events).contains("mode=acceptEdits"),
+            "{}",
+            texts(&events)
+        );
+        assert!(!events.iter().any(|e| e["type"] == "mode_changed"));
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_task_call_shows_as_a_sub_agent_card() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a1", "run task"), None, Value::Null).await;
+        let cards: Vec<_> = events
+            .iter()
+            .filter(|e| e.pointer("/item/callId") == Some(&json!("tu-a")))
+            .collect();
+        assert_eq!(cards.len(), 2, "{cards:?}");
+        for card in &cards {
+            assert_eq!(card["item"]["detail"]["type"], "sub_agent");
+            assert_eq!(card["item"]["detail"]["subAgentType"], "general-purpose");
+            assert_eq!(card["item"]["detail"]["description"], "Compute 6*7");
+        }
+        assert_eq!(cards[1]["item"]["status"], "completed");
+        // The sub-agent's own frames stay out of the parent timeline.
+        assert_eq!(texts(&events), "42");
+        assert!(!events
+            .iter()
+            .any(|e| e.pointer("/item/type") == Some(&json!("user_message"))));
+        p.close("a1").await.unwrap();
     }
 
     #[tokio::test]

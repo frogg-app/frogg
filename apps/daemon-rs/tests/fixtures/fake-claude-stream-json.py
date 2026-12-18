@@ -3,8 +3,11 @@
 
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
-Prompts pick the scenario: "say hi", "run tool", "hang", "crash", "echo state",
-"echo args", "echo content". Uses no credentials and makes no network calls.
+Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash",
+"echo state", "echo args", "echo content". Frames follow what the real CLI (2.1.x) sends:
+`message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
+frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
+frames around a sub-agent. Uses no credentials and makes no network calls.
 """
 import json
 import sys
@@ -22,6 +25,7 @@ for i, a in enumerate(argv):
 session = state["resume"] or "sess-1"
 lock = threading.Lock()
 pending = {}
+hooks = []
 counter = [0]
 initialized = [False]
 
@@ -37,23 +41,44 @@ def ok(rid, response=None):
           "response": {"subtype": "success", "request_id": rid, "response": response or {}}})
 
 
+def status():
+    send({"type": "system", "subtype": "status", "status": None, "session_id": session,
+          "permissionMode": state["mode"] or "default"})
+
+
 def text_turn(text, msg="msg-1"):
     send({"type": "stream_event", "session_id": session, "parent_tool_use_id": None,
-          "event": {"type": "message_start", "message": {"id": msg}}})
+          "event": {"type": "message_start", "message": {"id": msg, "usage": {
+              "input_tokens": 2, "cache_creation_input_tokens": 100,
+              "cache_read_input_tokens": 1000, "output_tokens": 1}}}})
     half = len(text) // 2 or len(text)
     for part in (text[:half], text[half:]):
         if part:
             send({"type": "stream_event", "session_id": session, "parent_tool_use_id": None,
                   "event": {"type": "content_block_delta", "index": 0,
                             "delta": {"type": "text_delta", "text": part}}})
+    send({"type": "stream_event", "session_id": session, "parent_tool_use_id": None,
+          "event": {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                    "usage": {"input_tokens": 2, "output_tokens": 5}}})
     send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
           "message": {"id": msg, "role": "assistant", "content": [{"type": "text", "text": text}]}})
+    # Totals add up every request of the turn; `iterations` holds each request.
     send({"type": "result", "subtype": "success", "is_error": False, "session_id": session,
           "result": text, "total_cost_usd": 0.01,
-          "usage": {"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": 0}})
+          "usage": {"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": 0,
+                    "iterations": [{"input_tokens": 3, "output_tokens": 5,
+                                    "cache_read_input_tokens": 0}]},
+          "modelUsage": {"claude-haiku": {"inputTokens": 3, "outputTokens": 5,
+                                          "contextWindow": 200000}}})
 
 
 def ask(tool, tool_input, tool_use_id, done):
+    # The CLI runs the PreToolUse hooks registered at initialize first.
+    for hook in hooks:
+        counter[0] += 1
+        send({"type": "control_request", "request_id": "hook-%d" % counter[0], "flush": True,
+              "request": {"subtype": "hook_callback", "callback_id": hook,
+                          "input": {"hook_event_name": "PreToolUse", "tool_name": tool}}})
     counter[0] += 1
     rid = "cli-%d" % counter[0]
     pending[rid] = done
@@ -81,6 +106,45 @@ def handle_user(msg):
             else:
                 text_turn("deny:" + result.get("message", ""), "msg-2")
         ask("Bash", {"command": "ls"}, "tu-1", done)
+    elif "plan" in prompt:
+        plan = "1. Write NOTES.md"
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+              "message": {"id": "msg-p", "role": "assistant", "content": [
+                  {"type": "tool_use", "id": "tu-p", "name": "ExitPlanMode", "input": {}}]}})
+
+        def approved(result):
+            if result.get("behavior") == "allow":
+                # Approval leaves plan mode; the CLI reports the mode it is in now.
+                if state["mode"] == "plan":
+                    state["mode"] = "default"
+                status()
+                send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+                      "message": {"role": "user", "content": [
+                          {"type": "tool_result", "tool_use_id": "tu-p",
+                           "content": "User has approved your plan."}]}})
+                text_turn("approved mode=%s" % state["mode"], "msg-2")
+            else:
+                text_turn("rejected", "msg-2")
+        ask("ExitPlanMode", {"plan": plan}, "tu-p", approved)
+    elif "run task" in prompt:
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+              "message": {"id": "msg-t", "role": "assistant", "content": [
+                  {"type": "tool_use", "id": "tu-a", "name": "Agent", "input": {
+                      "description": "Compute 6*7", "prompt": "6*7?",
+                      "subagent_type": "general-purpose"}}]}})
+        send({"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "tu-a",
+              "description": "Compute 6*7", "subagent_type": "general-purpose",
+              "task_type": "local_agent", "session_id": session})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": "tu-a",
+              "agent_id": "a1", "message": {"role": "user", "content": [
+                  {"type": "text", "text": "6*7?"}]}})
+        send({"type": "system", "subtype": "task_notification", "task_id": "a1",
+              "tool_use_id": "tu-a", "status": "completed", "session_id": session})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+              "message": {"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": "tu-a",
+                   "content": [{"type": "text", "text": "42"}]}]}})
+        text_turn("42", "msg-2")
     elif "hang" in prompt:
         state["hanging"] = True
     elif "crash" in prompt:
@@ -106,12 +170,16 @@ for line in sys.stdin:
         sub = req["subtype"]
         if sub == "initialize":
             initialized[0] = True
+            for matchers in (req.get("hooks") or {}).values():
+                for m in matchers:
+                    hooks.extend(m.get("hookCallbackIds", []))
             ok(rid, {"commands": [{"name": "review", "description": "Review", "argumentHint": ""}],
                      "models": [{"value": "default", "displayName": "Default"},
                                 {"value": "opus", "displayName": "Opus"}]})
         elif sub == "set_permission_mode":
             state["mode"] = req["mode"]
-            ok(rid)
+            ok(rid, {"mode": req["mode"]})
+            status()
         elif sub == "set_model":
             state["model"] = req["model"]
             ok(rid)

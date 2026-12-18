@@ -2379,6 +2379,29 @@ impl Hub {
                         agent.record.insert("lastUsageAt".into(), json!(now()));
                     }
                 }
+                // State, not timeline (`handleStreamEvent`: neither is dispatched; the snapshot
+                // carries them). A provider can change its own mode (approving a plan leaves
+                // plan mode): the agent's mode follows, so the next turn keeps it.
+                if kind == "usage_updated" {
+                    if let Some(usage) = event.get("usage") {
+                        agent.record.insert("lastUsage".into(), usage.clone());
+                        agent.record.insert("lastUsageAt".into(), json!(now()));
+                    }
+                    self.publish(&mut state, id);
+                    return;
+                }
+                if kind == "mode_changed" {
+                    let mode = event.get("currentModeId").and_then(Value::as_str);
+                    if let Some(mode) = mode.filter(|m| agent.config_str("modeId") != Some(*m)) {
+                        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                        if let Some(config) = config.as_object_mut() {
+                            config.insert("modeId".into(), json!(mode));
+                        }
+                        self.persist(agent);
+                        self.publish(&mut state, id);
+                    }
+                    return;
+                }
                 self.emit(
                     id,
                     EventKind::Stream,

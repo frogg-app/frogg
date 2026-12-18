@@ -416,8 +416,20 @@ impl Provider for Probe {
         out: mpsc::Sender<ProviderEvent>,
         _cancel: watch::Receiver<bool>,
     ) -> provider::BoxFut {
+        let switch = input.prompt.contains("switch mode");
         self.inputs.lock().unwrap().push(input);
         Box::pin(async move {
+            if switch {
+                let _ = out
+                    .send(ProviderEvent::Stream(
+                        json!({ "type": "mode_changed", "currentModeId": "acceptEdits" }),
+                    ))
+                    .await;
+                let _ = out
+                    .send(ProviderEvent::Stream(json!({ "type": "usage_updated",
+                        "usage": { "contextWindowUsedTokens": 7.0 } })))
+                    .await;
+            }
             let item = json!({ "type": "assistant_message", "text": "{\"summary\":\"S\"}" });
             let _ = out
                 .send(ProviderEvent::Stream(
@@ -499,6 +511,38 @@ async fn images_and_mcp_servers_reach_the_provider() {
     );
     let rows = &hub.state.lock().unwrap().agents[&id].timeline.rows;
     assert_eq!(rows[0].item["images"][0]["path"], json!(path));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn provider_mode_and_usage_changes_become_agent_state() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let id = probe_agent(
+        &hub,
+        cwd,
+        json!({ "config": { "provider": "probe", "cwd": cwd,
+        "modeId": "plan" } }),
+    )
+    .await;
+    run(&hub, &id, json!({ "text": "switch mode" })).await;
+    run(&hub, &id, json!({ "text": "again" })).await;
+    // The next turn runs in the mode the provider moved to, not the one it left.
+    let inputs = probe.inputs.lock().unwrap();
+    assert_eq!(inputs[0].mode_id.as_deref(), Some("plan"));
+    assert_eq!(inputs[1].mode_id.as_deref(), Some("acceptEdits"));
+    drop(inputs);
+    let snapshot = {
+        let state = hub.state.lock().unwrap();
+        hub.snapshot(&state.agents[&id])
+    };
+    assert_eq!(snapshot["currentModeId"], "acceptEdits");
+    // Both are agent state on the snapshot, never timeline rows.
+    assert_eq!(snapshot["lastUsage"]["contextWindowUsedTokens"], 7.0);
+    let rows = &hub.state.lock().unwrap().agents[&id].timeline.rows;
+    assert!(rows.iter().all(|r| r.item["type"] != "mode_changed"));
     std::fs::remove_dir_all(home).ok();
 }
 
