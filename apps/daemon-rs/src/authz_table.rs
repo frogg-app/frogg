@@ -805,6 +805,11 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     ),
     ("plugins.list.request", Permission::DaemonRead, Role::Viewer),
     (
+        "plugins.policy.set.request",
+        Permission::DaemonManage,
+        Role::Owner,
+    ),
+    (
         "plugins.repos.add.request",
         Permission::DaemonManage,
         Role::Owner,

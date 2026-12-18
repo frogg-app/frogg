@@ -52,6 +52,20 @@ pub struct PluginState {
     pub dev_links: Vec<DevLink>,
     #[serde(default)]
     pub remote_control: Vec<String>,
+    /// Host-owner overrides of the brand plugin policy (`plugins.policy.set`).
+    #[serde(default)]
+    pub owner_policy: OwnerPolicy,
+}
+
+/// `ownerPolicy`: absent keys fall back to brand defaults.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_remote_control: Option<bool>,
+    /// "off" | "brand-repos" | "all"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<String>,
 }
 
 /// `z.literal(1)`.
@@ -82,6 +96,7 @@ impl Default for PluginState {
             user_repos: vec![],
             dev_links: vec![],
             remote_control: vec![],
+            owner_policy: OwnerPolicy::default(),
         }
     }
 }
@@ -144,6 +159,21 @@ mod tests {
 
     fn dir() -> PathBuf {
         std::env::temp_dir().join(format!("frogg-pstate-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn owner_policy_round_trips_node_shape() {
+        let d = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let node = r#"{"version":1,"ownerPolicy":{"allowRemoteControl":false,"autoUpdate":"off"}}"#;
+        std::fs::write(d.join("state.json"), node).unwrap();
+        let st = StateStore::new(&d).load();
+        assert_eq!(st.owner_policy.allow_remote_control, Some(false));
+        assert_eq!(st.owner_policy.auto_update.as_deref(), Some("off"));
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["ownerPolicy"]["autoUpdate"], "off");
+        let empty = serde_json::to_value(PluginState::default()).unwrap();
+        assert_eq!(empty["ownerPolicy"], serde_json::json!({}));
     }
 
     #[test]
