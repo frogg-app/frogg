@@ -593,7 +593,9 @@ function getTerminalOutputCadenceFailures(
   }
   if (summary.lastOutputAfterStopMs >= limits.maxLastOutputAfterStopMs) {
     failures.push(
-      `${label}: lastOutputAfterStopMs ${summary.lastOutputAfterStopMs.toFixed(1)} >= ${limits.maxLastOutputAfterStopMs}`,
+      `${label}: lastOutputAfterStopMs ${summary.lastOutputAfterStopMs.toFixed(
+        1,
+      )} >= ${limits.maxLastOutputAfterStopMs}`,
     );
   }
   return failures;
@@ -810,7 +812,9 @@ test("live terminal restore skips the initial snapshot", async () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 300));
 
-    const slot = await subscribeRawTerminal(ws, terminalId, "subscribe-live", { mode: "live" });
+    const slot = await subscribeRawTerminal(ws, terminalId, "subscribe-live", {
+      mode: "live",
+    });
     const outputFramesPromise = collectRawBinaryFrames(
       ws,
       (frames) => frames.some((frame) => getFrameText(frame).includes("after-live")),
@@ -1049,8 +1053,14 @@ test("default zsh terminal does not eagerly flush full state during repeat burst
 
 test("one client can stream two terminals concurrently", async () => {
   const cwd = tmpCwd();
-  const firstCreated = await createTerminalInWorkspace(ctx.client, { cwd, name: "first" });
-  const secondCreated = await createTerminalInWorkspace(ctx.client, { cwd, name: "second" });
+  const firstCreated = await createTerminalInWorkspace(ctx.client, {
+    cwd,
+    name: "first",
+  });
+  const secondCreated = await createTerminalInWorkspace(ctx.client, {
+    cwd,
+    name: "second",
+  });
   const firstTerminalId = firstCreated.terminal!.id;
   const secondTerminalId = secondCreated.terminal!.id;
 
@@ -1210,7 +1220,13 @@ test("fast output to a slow websocket client falls back to a snapshot", async ()
     data: `node -e 'process.stdout.write("A".repeat(${32 * 1024 * 1024}))'\r`,
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 750));
+  // Stay paused well past the point the burst blocks the daemon's writes. Node snapshots on
+  // bufferedAmount alone; Rust waits for a draining client and snapshots one whose write has
+  // been blocked for CLIENT_STALL (500 ms, apps/daemon-rs/src/terminals.rs). A 750 ms pause
+  // counted from sending the command left the write blocked for less than that once node's
+  // startup and the ~10 MB of socket buffers were taken out, so the client drained every byte
+  // instead (no snapshot, which is correct for a client that resumes).
+  await new Promise((resolve) => setTimeout(resolve, 2500));
   const catchUpFramePromise = waitForRawBinaryFrame(
     ws,
     (frame) => frame.opcode === TerminalStreamOpcode.Snapshot,
@@ -1697,15 +1713,21 @@ describe("capture", () => {
       ctx.client,
       terminalId,
       (text) => text.includes("hello world"),
-      15000,
+      30000,
     );
 
+    // Output can reach a subscriber before the daemon's screen model has parsed it.
+    await expect
+      .poll(async () => (await ctx.client.captureTerminal(terminalId)).lines.join("\n"), {
+        timeout: 15000,
+        interval: 100,
+      })
+      .toContain("hello world");
     const capture = await ctx.client.captureTerminal(terminalId);
-
-    expect(capture.lines.join("\n")).toContain("hello world");
     expect(capture.totalLines).toBeGreaterThan(0);
-    // The first shell in this block pays startup cost; leave room past the 15 s output wait.
-  }, 30000);
+    // The first shell in this block pays startup cost on a loaded host; leave room past the
+    // output wait.
+  }, 60000);
 
   test("captures with start/end line range", async () => {
     const cwd = tmpCwd();
@@ -1777,18 +1799,29 @@ describe("capture", () => {
     const terminalId = created.terminal!.id;
 
     await ctx.client.subscribeTerminal(terminalId);
+    // The reset sits inside the phrase, so the echoed command line never reads "red text":
+    // only printf's rendered output does.
     ctx.client.sendTerminalInput(terminalId, {
       type: "input",
-      data: "printf '\\033[31mred text\\033[0m\\n'\r",
+      data: "printf '\\033[31mred\\033[0m text\\n'\r",
     });
-    await waitForTerminalOutput(ctx.client, terminalId, (text) => text.includes("red text"), 15000);
+    await waitForTerminalOutput(ctx.client, terminalId, (text) => text.includes("red"), 30000);
 
-    const capture = await ctx.client.captureTerminal(terminalId);
-    const capturedText = capture.lines.join("\n");
-
-    expect(capturedText).toContain("red text");
-    expect(capturedText).not.toContain("\u001b[31m");
-  }, 15000);
+    // Output can reach a subscriber before the daemon's screen model has parsed it, and a
+    // loaded shell can be slow to start, so poll the capture rather than reading it once.
+    let capturedText = "";
+    await expect
+      .poll(
+        async () => {
+          const capture = await ctx.client.captureTerminal(terminalId);
+          capturedText = capture.lines.join("\n");
+          return capturedText.includes("red text");
+        },
+        { timeout: 15000, interval: 100 },
+      )
+      .toBe(true);
+    expect(capturedText).not.toContain("\u001b[");
+  }, 60000);
 
   test("returns empty for non-existent terminal", async () => {
     const capture = await ctx.client.captureTerminal("terminal-does-not-exist");
@@ -1839,7 +1872,10 @@ describe("list terminals across directories", () => {
       cwd: cwd1,
       name: "cwd-one-terminal",
     });
-    await createTerminalInWorkspace(ctx.client, { cwd: cwd2, name: "cwd-two-terminal" });
+    await createTerminalInWorkspace(ctx.client, {
+      cwd: cwd2,
+      name: "cwd-two-terminal",
+    });
 
     const list = await ctx.client.listTerminals(cwd1);
 
