@@ -617,7 +617,8 @@ async function isSquashOrRebaseMerged(
   const key = `${base}..${ref}`;
   let pending = batch?.upstreamPatchIds.get(key);
   if (!pending) {
-    pending = patchIds(repoRoot, upstreamArgs);
+    // A scan cut short by the timeout is partial: keep it out of the cache so later heads retry.
+    pending = patchIds(repoRoot, upstreamArgs, () => batch?.upstreamPatchIds.delete(key));
     batch?.upstreamPatchIds.set(key, pending);
   }
   const upstream = await pending;
@@ -625,7 +626,7 @@ async function isSquashOrRebaseMerged(
 }
 
 /** `git <args> | git patch-id --stable`, the ids only. */
-function patchIds(cwd: string, args: string[]): Promise<string[]> {
+function patchIds(cwd: string, args: string[], onTimeout?: () => void): Promise<string[]> {
   return new Promise((resolve) => {
     const producer = spawn("git", ["--no-pager", ...args], {
       cwd,
@@ -636,6 +637,7 @@ function patchIds(cwd: string, args: string[]): Promise<string[]> {
       stdio: ["pipe", "pipe", "ignore"],
     });
     const timer = setTimeout(() => {
+      onTimeout?.();
       producer.kill();
       consumer.kill();
     }, GIT_TIMEOUT_MS);

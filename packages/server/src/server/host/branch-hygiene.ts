@@ -225,7 +225,9 @@ export class BranchHygieneService {
     };
     progress({ phase: "fetching", item: remote, completed: 0, total: null }, true);
     // The open-PR lookup (network) runs alongside the fetch.
-    const prsPending = (this.options.openPrBranches ?? ghOpenPrBranches)(repoRoot);
+    const prsPending = (this.options.openPrBranches ?? ghOpenPrBranches)(repoRoot).catch(
+      () => null,
+    );
     if (remote && options.refresh !== false && this.options.fetch !== false) {
       await git(repoRoot, ["fetch", "--prune", "--quiet", remote]).catch((error) =>
         this.options.logger.debug({ err: error, repoRoot }, "branch hygiene fetch failed"),
