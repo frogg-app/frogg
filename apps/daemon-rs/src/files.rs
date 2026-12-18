@@ -70,6 +70,10 @@ impl FilesCtx {
         }
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     #[cfg(test)]
     pub fn for_test(home: &Path) -> Self {
         Self::load(home)
@@ -78,6 +82,9 @@ impl FilesCtx {
 
 /// The request shapes this module answers. Anything else, or malformed, goes to Node.
 pub fn claims(message: &Value) -> bool {
+    if edit::claims(message) {
+        return true;
+    }
     let is_str = |k: &str| message.get(k).is_some_and(Value::is_string);
     let opt = |k: &str, check: fn(&Value) -> bool| message.get(k).map_or(true, check);
     message.get("type").and_then(Value::as_str) == Some("file_explorer_request")
@@ -866,6 +873,14 @@ pub async fn handle_streaming(
     ctx: &FilesCtx,
     out: tokio::sync::mpsc::Sender<Emit>,
 ) {
+    if edit::claims(message) {
+        let (message, ctx) = (message.clone(), ctx.clone());
+        let reply = tokio::task::spawn_blocking(move || edit::handle(&message, role, &ctx)).await;
+        if let Ok(reply) = reply {
+            let _ = out.send(Emit::Text(reply)).await;
+        }
+        return;
+    }
     let accept_binary = message.get("acceptBinary").and_then(Value::as_bool) == Some(true);
     let is_file = message.get("mode").and_then(Value::as_str) == Some("file");
     let cwd = message
@@ -1001,6 +1016,10 @@ pub async fn handle(message: &Value, role: Role, ctx: &FilesCtx) -> Value {
         }
     }
 }
+
+pub(crate) mod edit;
+pub(crate) mod upload;
+pub(crate) mod watch;
 
 #[cfg(test)]
 mod tests;

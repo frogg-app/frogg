@@ -176,15 +176,12 @@ pub const NOT_SERVED: &[&str] = &[
     "providerAgentDefinitions",
     "projectImport",
     "archivedChats",
-    "workspaceFileEditing",
     "agentTimelinePromptIndex",
     "agentDetach",
     "agentForkContext",
     "agentForkContextCursor",
     "projectCreateDirectory",
     "projectCustomIcon",
-    "fsEntryOps",
-    "fsEntryDuplicate",
     "agentConfigApply",
 ];
 

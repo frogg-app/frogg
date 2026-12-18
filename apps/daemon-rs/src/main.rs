@@ -2068,6 +2068,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .map(|d| d.native)
         .unwrap_or_default();
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
+    // Uploads land natively when nothing upstream would receive them (`files::upload`).
+    let mut uploads = state
+        .files
+        .as_ref()
+        .filter(|_| !state.expects_upstream)
+        .map(|ctx| files::upload::Uploads::new(ctx.home()));
     let live_native = native_tx
         .as_ref()
         .zip(state.live.as_ref())
@@ -2330,6 +2336,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
+                        if let (Some(store), Link::Absent) = (uploads.as_mut(), &link) {
+                            if text.contains("file.upload.request") {
+                                if let Some(reply) = claim_upload(store, &text, &session).await {
+                                    if let Some(reply) = reply {
+                                        if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                         let native_hello = role_known
                             && matches!(link, Link::Absent)
                             && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
@@ -2393,7 +2411,19 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         keep
                     }
                     Message::Binary(bytes) => {
-                        handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
+                        if let Some((op, id, body)) = uploads
+                            .as_ref()
+                            .and_then(|_| files::upload::decode(&bytes))
+                            .filter(|(_, id, _)| uploads.as_ref().is_some_and(|u| u.owns(id)))
+                        {
+                            let store = uploads.as_mut().expect("checked above");
+                            match store.frame(op, &id, body).await {
+                                Some(reply) => socket.send(Message::Text(reply.to_string())).await.is_ok(),
+                                None => true,
+                            }
+                        } else {
+                            handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
+                        }
                     }
                     Message::Close(_) => false,
                     _ => true,
@@ -3037,6 +3067,17 @@ fn spawn_native_files(
     role: Option<auth::Role>,
 ) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if files::watch::claims(&message) {
+        let role = role.unwrap_or(auth::Role::Viewer);
+        tokio::spawn(files::watch::handle(
+            message,
+            role,
+            ctx.clone(),
+            native.clone(),
+            NativeOut::Client,
+        ));
+        return Some(true);
+    }
     if !files::claims(&message) {
         return None;
     }
@@ -3058,6 +3099,25 @@ fn spawn_native_files(
         tokio::join!(files::handle_streaming(&message, role, &ctx, tx), forward);
     });
     Some(true)
+}
+
+/// A `file.upload.request` on a workerless connection: None when it is not one (or malformed),
+/// Some(reply) when claimed; the reply is a refusal or access error, if any.
+async fn claim_upload(
+    store: &mut files::upload::Uploads,
+    text: &str,
+    session: &session::SessionState,
+) -> Option<Option<serde_json::Value>> {
+    let peeked = envelope::peek(text)?;
+    let raw = peeked.message.filter(|_| peeked.kind == "session")?;
+    let message: serde_json::Value = serde_json::from_str(raw.get()).ok()?;
+    if !files::upload::claims(&message) {
+        return None;
+    }
+    if let session::Admission::Denied(reply) = session.admit(raw.get()) {
+        return Some(reply);
+    }
+    Some(store.begin(&message).await)
 }
 
 /// Claims a `file_download_token_request`: Rust owns the token store when the
