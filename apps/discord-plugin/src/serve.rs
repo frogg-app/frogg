@@ -19,7 +19,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::config::{http_origin, plugin_settings_path, PluginConfig, Settings};
+use crate::config::{
+    http_origin, plugin_settings_path, ChannelRef, PluginConfig, ProjectConfig, ServerConfig,
+    Settings,
+};
 use crate::ctx::Ctx;
 use crate::state::Store;
 
@@ -34,6 +37,8 @@ pub struct Status {
     pub gateway: String,
     /// The session stopped for good (bad token, refused intents) until settings change.
     pub gateway_failed: bool,
+    /// Each lane's gateway state, by channel id.
+    pub lanes: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -144,12 +149,16 @@ pub fn router(app: App) -> Router {
         .route("/api/dispatch", post(kick))
         .route("/api/daemon/test", post(daemon_test))
         .route("/api/pair", post(pair))
+        .route("/api/discord/channels", get(discord_channels))
+        .route("/api/daemon/options", get(daemon_options))
         .with_state(app)
 }
 
 #[derive(Deserialize, Default)]
 struct KeyQuery {
     key: Option<String>,
+    /// `/api/discord/channels?server=<id>`: which registered server's bot to ask.
+    server: Option<String>,
 }
 
 fn authorized(app: &App, peer: &SocketAddr, headers: &HeaderMap, q: &KeyQuery) -> bool {
@@ -220,12 +229,33 @@ pub fn view(app: &App) -> Value {
             "daemonUrl": cfg.daemon.url,
             "deviceName": cfg.daemon.device_name,
             "agent": cfg.agent,
+            "projects": cfg.projects,
+            "servers": cfg.servers.as_ref().map(|l| l.iter().map(|sv| json!({
+                "id": sv.id,
+                "name": sv.name,
+                "botTokenSet": sv.bot_token.as_deref().is_some_and(|t| !t.is_empty()),
+                "allowedUserIds": sv.allowed_user_ids,
+            })).collect::<Vec<_>>()),
         },
         "effective": {
             "botToken": if s.token.is_some() { "set" } else { "missing" },
             "channelId": s.channel_id,
             "allowedUserIds": s.allowed,
             "repo": s.repo,
+            "projects": s.projects,
+            "servers": s.servers.iter().map(|sv| json!({
+                "id": sv.id,
+                "name": sv.name,
+                "botToken": if sv.token.is_some() { "set" } else { "missing" },
+                "allowedUserIds": sv.allowed,
+            })).collect::<Vec<_>>(),
+            "lanes": s.lanes.iter().map(|l| json!({
+                "server": l.server,
+                "channel": l.channel,
+                "project": l.project,
+                "primary": l.primary,
+                "gateway": st.lanes.get(&l.channel),
+            })).collect::<Vec<_>>(),
             "daemonUrl": s.daemon_url,
             "credential": credential_source(&cfg, &s),
             "serverId": s.server_id,
@@ -290,6 +320,8 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
                 }
             }
             "repo" => cfg.repo = opt_str(v).ok_or("repo: string")?,
+            "projects" => cfg.projects = parse_projects(v)?,
+            "servers" => cfg.servers = parse_servers(v, cfg.servers.as_ref())?,
             "daemonUrl" => cfg.daemon.url = opt_str(v).ok_or("daemonUrl: string")?,
             "deviceName" => cfg.daemon.device_name = opt_str(v).ok_or("deviceName: string")?,
             "agent" => {
@@ -313,6 +345,182 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `projects`: `null` (or `[]`) drops them, falling back to the legacy channel; else an array of
+/// `{ name, repo?, rules?, channels: [{ server, id }], channelIds? }` (`channelIds`: channels on
+/// the first server). Names are unique, and a channel belongs to one project only. A project with
+/// no channels yet is kept but listens nowhere.
+fn parse_projects(v: &Value) -> Result<Option<Vec<ProjectConfig>>, String> {
+    let arr = match v {
+        Value::Null => return Ok(None),
+        Value::Array(a) => a,
+        _ => return Err("projects: array".into()),
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for (i, p) in arr.iter().enumerate() {
+        let name = p["name"].as_str().map(str::trim).unwrap_or_default();
+        if name.is_empty() {
+            return Err(format!("projects[{i}]: name required"));
+        }
+        if !names.insert(name.to_lowercase()) {
+            return Err(format!("two projects are named {name}"));
+        }
+        let channel_ids = crate::config::parse_ids(p.get("channelIds"));
+        let mut channels = Vec::new();
+        for c in p["channels"].as_array().into_iter().flatten() {
+            let server = c["server"].as_str().map(str::trim).unwrap_or_default();
+            let id = c["id"].as_str().map(str::trim).unwrap_or_default();
+            if server.is_empty() || id.is_empty() {
+                return Err(format!("project {name}: channels need a server and an id"));
+            }
+            channels.push(ChannelRef {
+                server: server.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+        for c in channel_ids.iter().chain(channels.iter().map(|c| &c.id)) {
+            if !seen.insert(c.clone()) {
+                return Err(format!("channel {c} is in more than one project"));
+            }
+        }
+        let text = |k: &str| match p.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => opt_str(v).ok_or(format!("project {name}: {k}: string")),
+        };
+        out.push(ProjectConfig {
+            name: name.to_owned(),
+            repo: text("repo")?,
+            channel_ids,
+            channels,
+            rules: match p.get("rules") {
+                Some(Value::String(r)) if !r.trim().is_empty() => Some(r.trim_end().to_owned()),
+                None | Some(Value::Null) | Some(Value::String(_)) => None,
+                _ => return Err(format!("project {name}: rules: string")),
+            },
+        });
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// `servers`: `null` drops them (back to the single legacy token); else `[{ id?, name,
+/// botToken?, allowedUserIds? }]`. Tokens are write-only: an absent `botToken` keeps the stored
+/// one for that id, `""` clears it. A server without an id gets a fresh one.
+fn parse_servers(
+    v: &Value,
+    before: Option<&Vec<ServerConfig>>,
+) -> Result<Option<Vec<ServerConfig>>, String> {
+    let arr = match v {
+        Value::Null => return Ok(None),
+        Value::Array(a) => a,
+        _ => return Err("servers: array".into()),
+    };
+    let mut out: Vec<ServerConfig> = Vec::new();
+    for (i, sv) in arr.iter().enumerate() {
+        let name = sv["name"].as_str().map(str::trim).unwrap_or_default();
+        if name.is_empty() {
+            return Err(format!("servers[{i}]: name required"));
+        }
+        let id = sv["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
+        if out.iter().any(|o| o.id == id) {
+            return Err(format!("two servers have id {id}"));
+        }
+        let old = before.and_then(|b| b.iter().find(|o| o.id == id));
+        let bot_token = match sv.get("botToken") {
+            None => old.and_then(|o| o.bot_token.clone()),
+            Some(v) => opt_str(v).ok_or(format!("server {name}: botToken: string"))?,
+        };
+        let allowed_user_ids = match sv.get("allowedUserIds") {
+            None | Some(Value::Null) => None,
+            Some(v @ (Value::String(_) | Value::Array(_))) => {
+                Some(json!(crate::config::parse_ids(Some(v))))
+            }
+            _ => return Err(format!("server {name}: allowedUserIds: string or array")),
+        };
+        out.push(ServerConfig {
+            id,
+            name: name.to_owned(),
+            bot_token,
+            allowed_user_ids,
+        });
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// The guilds the bot is in and their text and forum channels, for the channel pickers.
+pub async fn list_channels(app: &App, server: Option<&str>) -> Result<Value, String> {
+    let mut ctx = app.ctx();
+    if let Some(id) = server {
+        let sv = ctx
+            .settings
+            .server(id)
+            .ok_or(format!("unknown server {id}"))?;
+        let token = sv.token.clone();
+        ctx.discord = crate::discord::Discord::new(
+            crate::discord::client(),
+            ctx.settings.api_base.clone(),
+            token.clone(),
+        );
+        ctx.settings.token = token;
+    }
+    ctx.settings.token()?;
+    let guilds = ctx.discord.get("/users/@me/guilds").await?;
+    let mut out = Vec::new();
+    for g in guilds.as_array().into_iter().flatten() {
+        let id = g["id"].as_str().unwrap_or_default();
+        let chans = ctx
+            .discord
+            .get(&format!("/guilds/{id}/channels"))
+            .await
+            .unwrap_or(Value::Null);
+        let cats: std::collections::HashMap<&str, &str> = chans
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["type"] == 4)
+            .filter_map(|c| Some((c["id"].as_str()?, c["name"].as_str()?)))
+            .collect();
+        let mut list: Vec<&Value> = chans
+            .as_array()
+            .into_iter()
+            .flatten()
+            // Text, announcement and forum channels.
+            .filter(|c| matches!(c["type"].as_u64(), Some(0 | 5 | 15)))
+            .collect();
+        list.sort_by_key(|c| c["position"].as_i64().unwrap_or(0));
+        out.push(json!({
+            "id": id,
+            "name": g["name"],
+            "icon": g["icon"],
+            "channels": list.iter().map(|c| json!({
+                "id": c["id"],
+                "name": c["name"],
+                "type": c["type"],
+                "category": c["parent_id"].as_str().and_then(|p| cats.get(p)),
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    Ok(json!({ "guilds": out }))
+}
+
+async fn discord_channels(
+    AxState(app): AxState<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<KeyQuery>,
+) -> Response {
+    guard!(app, peer, headers, q);
+    match list_channels(&app, q.server.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn set_config(
     AxState(app): AxState<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -327,7 +535,11 @@ async fn set_config(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
     let after = Settings::resolve(&cfg);
-    if before.token != after.token || before.channel_id != after.channel_id {
+    if before.token != after.token
+        || before.channel_id != after.channel_id
+        || before.servers != after.servers
+        || before.lanes != after.lanes
+    {
         app.reconnect.notify_one();
     }
     Json(view(&app)).into_response()
@@ -359,6 +571,65 @@ async fn daemon_test(
         Ok(d) => Json(json!({ "ok": true, "serverId": d.server_id, "serverInfo": d.server_info }))
             .into_response(),
         Err(e) => Json(json!({ "ok": false, "error": e })).into_response(),
+    }
+}
+
+/// What the agent pickers offer: the daemon's providers (models, thinking options, modes,
+/// accounts) and the directories of its workspaces, for repo pickers.
+pub async fn agent_options(app: &App) -> Result<Value, String> {
+    let d = app.ctx().daemon().await?;
+    let (snap, ws) = tokio::join!(d.providers_snapshot(), d.fetch_workspaces());
+    let snap = snap?;
+    let providers: Vec<Value> = snap["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["enabled"] != false)
+        .map(|e| {
+            json!({
+                "id": e["provider"],
+                "label": e["label"].as_str().or(e["provider"].as_str()),
+                "status": e["status"],
+                "defaultModeId": e["defaultModeId"],
+                "models": e["models"].as_array().into_iter().flatten()
+                    .filter(|m| m["isSelectable"] != false)
+                    .map(|m| json!({
+                        "id": m["id"],
+                        "label": m["label"],
+                        "thinking": m["thinkingOptions"].as_array().into_iter().flatten()
+                            .map(|t| json!({ "id": t["id"], "label": t["label"] }))
+                            .collect::<Vec<_>>(),
+                    }))
+                    .collect::<Vec<_>>(),
+                "modes": e["modes"].as_array().into_iter().flatten()
+                    .map(|m| json!({ "id": m["id"], "label": m["label"] }))
+                    .collect::<Vec<_>>(),
+                "accounts": e["accounts"].as_array().into_iter().flatten()
+                    .map(|a| json!({ "id": a["id"], "name": a["name"] }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let mut repos: Vec<String> = ws
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w["workspaceDirectory"].as_str().map(str::to_owned))
+        .collect();
+    repos.sort();
+    repos.dedup();
+    Ok(json!({ "providers": providers, "repos": repos }))
+}
+
+async fn daemon_options(
+    AxState(app): AxState<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<KeyQuery>,
+) -> Response {
+    guard!(app, peer, headers, q);
+    match agent_options(&app).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
 }
 

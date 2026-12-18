@@ -31,7 +31,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   reply posts straight away.
 - `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed), posted as one progress card that edits in place and logs each step, on anything
   taking more than a few steps. The status react moves onto it.
-- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
+- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] [--image <path>]... -`:
   the final answer. Marked done and every status react in the thread cleared (the card is the outcome). It posts as a `done` card by
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
@@ -39,10 +39,28 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage ask [--multi] "A|B|C" -`: posts as a `needs` card (`--multi` gives a dropdown taking several picks). A question with 2-9 options shown as buttons (first is the recommended one, blurple; prefix `!` for a destructive one, red; the rest grey); the click disables the row and marks the pick; marked needs-user. The
   click comes back as an `[answer ...]` message.
 - `triage skip [note]`: chatter or nothing to answer: marked skip, react cleared, no reply.
-- `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.
+- **Never end a turn on a `say`.** If a background job or recording still runs, wait for it in your turn (Monitor/until-loop) and then post the outcome. A turn that ends with work unfinished is woken after 2 minutes, and if it still hasn't replied 5 minutes later the watch posts "stopped" in the thread.
+  The same goes for `done --card progress`: never close on "agent on it" or "not merged yet" unless that
+  work runs on in your turn; finish it, or close with what is left as the outcome.
+- `triage hold [note]`: a to-do or agent holds it (in-progress). It posts **nothing**: the note is ledger-only,
+  so send any update with `say`/`done` first. Text on stdin (`-`) is an error.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
+- `triage done --actions "Merge|Open PR|Review|Clean up"`: on the card that reports a pushed branch, adds
+  action buttons picked from the branch's state. Nothing happens unless one is clicked; the click comes
+  back as `[answer ...] picked <action>`. `--cleanup` is short for `--actions "Clean up"`.
+  - Pushed, not merged: `Merge|Open PR`, plus `Review` if the change is risky, large or untested.
+  - Needs a live check or review before it lands: `Open PR|Review` only; offer Merge once that is done.
+  - Merged (or pushed straight to the line): `Clean up` if a worktree or branch is left over.
+  - **Merge**: merge the branch into its line (`frogg-next`, or `main` for classic work), push, then
+    `triage done --actions "Clean up"`. Never `stable`.
+  - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.
+  - **Review**: run the `code-review` skill (medium) on the branch, fix what it confirms, push, then
+    `triage done` with the findings and `--actions "Merge|Open PR"`.
+  - **Clean up**: run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the
+    branch locally and on origin only if merged into `frogg-next`/`main`, prunes merged local branches),
+    then `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
 
-`frogg-discord` (no arguments for usage) keeps the low-level commands (`pull` as a
+`node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
 
 ## Reply formatting
@@ -74,7 +92,7 @@ Every reply is read on a phone between other things. Optimise for a glance.
   - Use `code` for identifiers, paths and commands.
   - Use `-#` subtext for asides and caveats.
   - No headings in plain messages.
-- **Show, don't describe.** Attach the screenshot or mockup rather than explaining it. Put a code block
+- **Show, don't describe.** Attach screenshots and mockups with `--image <path>` (up to 10, shown inline in the card; local image paths in card text are attached automatically) rather than explaining them or pasting paths. Put a code block
   only for the exact error line, at most 3 lines.
 - **Plain words.** No jargon the reader must decode, no recaps of their message, no hedging, no
   timelines. Link (`[text](<url>)`) instead of pasting URLs.

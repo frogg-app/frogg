@@ -1,0 +1,229 @@
+# Frogg Next changelog
+
+Short notes for each Frogg Next release, newest first.
+
+## 1.7.3-next.6 — 2026-12-16
+
+- Fixes and stability.
+
+## 1.7.3-next.5 — 2026-12-16
+
+- Mention other agents with `@agent`; references render as chips that open the agent.
+- Messages between agents show who sent them and line up by origin.
+- One workspace per folder: a new session in a workspace's folder joins it.
+- Right-click projects and sessions to copy their IDs.
+- Providers install and sign in from one sheet.
+- Material is the default theme for new users.
+
+## 1.7.3-next.4 — 2026-12-15
+
+- Messages from other agents appear as chat bubbles.
+- Hosts can auto-archive idle agents after a set number of days (off by default).
+
+## 1.7.3-next.3 — 2026-12-15
+
+- Fixes and stability.
+
+## 1.7.3-next.2 — 2026-12-15
+
+- Mobile notifications preview the agent's last reply.
+
+## 1.7.3-next.1 — 2026-12-15
+
+- Display-menu toggles now apply to the Clean session list.
+- Daemon updates find the install under a custom brand's folder.
+
+## 1.7.2-next.2 — 2026-12-15
+
+- Claude no longer shows a sent message twice after resuming.
+
+## 1.7.2-next.1 — 2026-12-15
+
+- Open the session working on a to-do straight from the board.
+- Composer chips and usage meters fold to icons when space runs short.
+
+## 1.7.1-next.1 — 2026-12-15
+
+- New tasks board: drag cards between columns, details open in a side drawer.
+- Subagents are back, nested under their session with a progress ring.
+
+## 1.6.14-next.56 — 2026-12-13
+
+- Providers install with their own installer when npm is missing.
+
+## 1.6.14-next.55 — 2026-12-13
+
+- Dictation works on macOS.
+- Archive rows select with Shift or Ctrl-click; clicking a row opens it.
+
+## 1.6.14-next.54 — 2026-12-12
+
+- New sessions show progress while they are created.
+- Archived sessions leave the sidebar, and opening a row no longer reconnects the host.
+- Deploy over SSH now lives inside Add a host.
+
+## 1.6.14-next.53 — 2026-12-12
+
+- Claude connector: let Claude reach your daemon over the relay, with approval and revoke in Settings.
+  - Also from the CLI: `frogg auth connector`.
+
+## 1.6.14-next.52 — 2026-12-12
+
+- Project cards open a project view, with back and forward navigation.
+
+## 1.6.14-next.51 — 2026-12-12
+
+- New sessions start in Auto permission mode.
+
+## 1.6.14-next.50 — 2026-12-12
+
+- Clean is the default theme, and the session list follows the theme.
+
+## 1.6.14-next.49 — 2026-12-11
+
+- Fixes and stability.
+
+## 1.6.14-next.48 — 2026-12-11
+
+- Fixes and stability.
+
+## 1.6.14-next.47 — 2026-12-11
+
+- Fixes and stability.
+
+## 1.6.14-next.46 — 2026-12-11
+
+- Fixes and stability.
+
+## 1.6.14-next.45 — 2026-12-11
+
+- Archiving an agent the daemon has forgotten removes its stale row.
+
+## 1.6.14-next.44 — 2026-12-10
+
+- Fixes and stability.
+
+## 1.6.14-next.43 — 2026-12-10
+
+- Projects are first-class: add one without a session, from a new Projects tab.
+- Deploy Frogg to a host over SSH and authorize it with a pairing code.
+- One-click themed Windows installer.
+
+## 1.6.14-next.42 — 2026-12-10
+
+- A usage meter shows context, session spend and plan limits at a glance.
+- Copy and Retry under replies; Extended thinking and more models in the picker.
+- New layouts and themes, including Material, Graphite and Blue Tech.
+
+## 1.6.14-next.41 — 2026-12-10
+
+- Fixes and stability.
+
+## 1.6.14-next.40 — 2026-12-10
+
+- Local agent notifications, with per-session mute; taps open the session.
+- Plugins can run on this client and add commands and actions.
+- Session, weekly and context meters in the composer.
+
+## 1.6.14-next.39 — 2026-12-06
+
+- Fixes and stability.
+
+## 1.6.14-next.38 — 2026-12-06
+
+- Fixes and stability.
+
+## 1.6.14-next.37 — 2026-12-06
+
+- New Archive and Storage tools: browse archived sessions and reclaim disk space.
+- Switching chats is instant, and opening a session keeps the list order.
+- Redesigned new-session dialog; Enter sends.
+- Messages relayed from Discord show their author.
+
+## 1.6.14-next.36 — 2026-12-05
+
+- Fixes and stability.
+
+## 1.6.14-next.35 — 2026-12-05
+
+- Fixes and stability.
+
+## 1.6.14-next.34 — 2026-12-05
+
+- Message senders show in solo chats too, with a setting to hide them.
+
+## 1.6.14-next.33 — 2026-12-04
+
+- Chats show who sent each message.
+
+## 1.6.14-next.32 — 2026-12-04
+
+- Opening a chat on another host no longer crashes the app.
+
+## 1.6.14-next.31 — 2026-11-29
+
+- Fixes and stability.
+
+## 1.6.14-next.30 — 2026-11-29
+
+- Fixes and stability.
+
+## 1.6.14-next.29 — 2026-11-29
+
+- Frogg Next ships the new Rust client, and the Rust daemon is the default everywhere.
+  - Brings the project-first sidebar, CI job cards, Gemini and image paste from earlier builds.
+
+## 1.6.14-next.28 — 2026-11-28
+
+- Project-first session sidebar, with distinct project colours.
+
+## 1.6.14-next.27 — 2026-11-28
+
+- Fixes and stability.
+
+## 1.6.14-next.26 — 2026-11-28
+
+- The chat keeps following new content while it streams.
+
+## 1.6.14-next.25 — 2026-11-25
+
+- Floating CI job cards with a progress ring.
+- Android in-app updates install reliably.
+
+## 1.6.14-next.24 — 2026-11-25
+
+- Frogg Next appears as its own release stream.
+
+## 1.6.14-next.23 — 2026-11-25
+
+- Add Gemini from Settings; provider sign-in no longer hangs.
+- On phones, swipe from the left edge to go back; attachments open a preview.
+
+## 1.6.14-next.22 — 2026-11-25
+
+- Paste, drop or attach images on Home, new sessions and Android.
+
+## 1.6.14-next.21 — 2026-11-25
+
+- Switch hosts from the title bar; owners can enable provider accounts in the app.
+- Pairing advertises the right LAN address.
+
+## 1.6.14-next.20 — 2026-11-18
+
+- macOS window buttons sit centred in the title bar.
+
+## 1.6.14-next.19 — 2026-11-18
+
+- The desktop title strip is now a working title bar.
+
+## 1.6.14-next.18 — 2026-11-18
+
+- Fixes and stability.
+
+## 1.6.14-next.17 — 2026-11-18
+
+- Fixes and stability.
+
+## 1.6.14-next.16 — 2026-11-18
+
+- Menus stay inside the window, and styles load in the desktop app.

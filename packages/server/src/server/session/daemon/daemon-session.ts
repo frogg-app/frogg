@@ -349,7 +349,14 @@ export class DaemonSession {
     let settings = DEFAULT_BRANCH_HYGIENE_SETTINGS;
     try {
       const service = this.branchHygiene();
-      const report = await service.report(msg.cwd, { refresh: msg.refresh ?? true });
+      const report = await service.report(msg.cwd, {
+        refresh: msg.refresh ?? true,
+        onProgress: (progress) =>
+          this.host.emit({
+            type: "project.branches.report_progress",
+            payload: { requestId: msg.requestId, cwd: msg.cwd, ...progress },
+          }),
+      });
       settings = await service.getSettings(report.repoRoot);
       this.host.emit({
         type: "project.branches.get_report.response",

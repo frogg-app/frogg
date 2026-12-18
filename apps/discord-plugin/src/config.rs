@@ -6,7 +6,10 @@
 //! - bot token: `DISCORD_BOT_TOKEN`, `plugin.json` `botToken`, plugin `botToken`
 //! - channel: `DISCORD_CHANNEL_ID`, `plugin.json` `channelId`, plugin `channelId`
 //! - allowlist: `plugin.json` `allowedUserIds`, plugin `allowedUserIds`
-//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the current directory
+//! - channel falls back to the first project channel before the plugin's
+//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the listened channel's
+//!   project repo, the current directory
+//! - projects: `plugin.json` `projects`, else the channel and repo as one `default` project
 //! - daemon: `plugin.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
 //! - daemon credential: `plugin.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
 //!   daemon's `$FROGG_HOME/local-token`
@@ -99,6 +102,85 @@ pub struct PluginConfig {
     pub max_agents: Option<usize>,
     pub daemon: DaemonConfig,
     pub agent: AgentConfig,
+    /// Projects: each maps one or more channels to a repo and the rules its agents are given.
+    /// Absent: the legacy `channelId`/`repo` pair stands as one default project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<ProjectConfig>>,
+    /// Registered Discord servers, each with its own bot. Absent: the top-level `botToken` (or
+    /// env/plugin token) stands as one `default` server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Vec<ServerConfig>>,
+}
+
+/// One registered Discord server: its own bot token and allowlist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerConfig {
+    /// Stable key projects refer to.
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_token: Option<String>,
+    /// Else the top-level `allowedUserIds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_user_ids: Option<Value>,
+}
+
+/// A channel on a registered server.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChannelRef {
+    pub server: String,
+    pub id: String,
+}
+
+pub const DEFAULT_SERVER: &str = "default";
+/// Set on every triage agent: the channel (lane) it serves, so its CLI calls use that lane's bot,
+/// channel, repo and state.
+pub const LANE_ENV: &str = "FROGG_DISCORD_LANE";
+
+/// One project: its channels, the repo (agents' cwd) and free-text rules prepended to every
+/// prompt an agent gets for a message from those channels.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectConfig {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Legacy: channels on the first (default) server. Folded into `channels` on resolve.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channel_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ChannelRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+}
+
+impl ProjectConfig {
+    /// Every channel, legacy `channelIds` placed on `default_server`.
+    pub fn all_channels(&self, default_server: &str) -> Vec<ChannelRef> {
+        let mut out: Vec<ChannelRef> = self
+            .channel_ids
+            .iter()
+            .map(|id| ChannelRef {
+                server: default_server.to_owned(),
+                id: id.clone(),
+            })
+            .collect();
+        for c in &self.channels {
+            if !out.iter().any(|o| o.id == c.id) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+
+    pub fn rules(&self) -> Option<&str> {
+        self.rules
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -218,6 +300,60 @@ pub struct Settings {
     pub ui_key: Option<String>,
     /// `plugin.json` `maxAgents`: the cap on concurrently running triage agents (at least 1).
     pub max_agents: usize,
+    /// Configured projects, or the legacy channel/repo migrated into one `default` project.
+    pub projects: Vec<ProjectConfig>,
+    /// Resolved servers (at least the default one when a token is known).
+    pub servers: Vec<Server>,
+    /// Every channel listened on: one per project channel, plus the legacy channel.
+    pub lanes: Vec<Lane>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+    pub token: Option<String>,
+    pub allowed: Vec<String>,
+}
+
+/// One listened channel: its server's bot, its project, its own state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    pub server: String,
+    pub channel: String,
+    pub project: Option<String>,
+    /// The legacy/primary channel keeps the root state dir.
+    pub primary: bool,
+}
+
+/// The state dir for a lane: the root for the primary channel, else `lanes/<channel>`.
+pub fn lane_dir(state_dir: &Path, lane: &Lane) -> PathBuf {
+    if lane.primary {
+        state_dir.to_path_buf()
+    } else {
+        state_dir.join("lanes").join(&lane.channel)
+    }
+}
+
+/// The configured projects; with none, a `default` project from the legacy channel and repo.
+pub fn effective_projects(
+    cfg: &PluginConfig,
+    channel: Option<&str>,
+    repo: Option<&str>,
+) -> Vec<ProjectConfig> {
+    if let Some(p) = cfg.projects.as_ref().filter(|p| !p.is_empty()) {
+        return p.clone();
+    }
+    match channel {
+        Some(c) => vec![ProjectConfig {
+            name: "default".into(),
+            repo: repo.map(str::to_owned),
+            channel_ids: vec![c.to_owned()],
+            channels: Vec::new(),
+            rules: None,
+        }],
+        None => Vec::new(),
+    }
 }
 
 pub const DEFAULT_MAX_AGENTS: usize = 3;
@@ -260,25 +396,109 @@ impl Settings {
         let server_id = env("FROGG_SERVER_ID")
             .or_else(|| read_trimmed(&frogg_home.join("server-id")))
             .or_else(|| cfg.daemon.server_id.clone());
+        let first_project_channel = cfg
+            .projects
+            .iter()
+            .flatten()
+            .flat_map(|p| p.channel_ids.iter().chain(p.channels.iter().map(|c| &c.id)))
+            .map(|c| c.trim())
+            .find(|c| !c.is_empty())
+            .map(str::to_owned);
+        let channel_id = env("DISCORD_CHANNEL_ID")
+            .or_else(|| cfg.channel_id.clone().filter(|s| !s.trim().is_empty()))
+            .or(first_project_channel)
+            .or_else(|| pstr("channelId"));
+        let explicit_repo =
+            env("FROGG_DISCORD_REPO").or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()));
+        let projects = effective_projects(cfg, channel_id.as_deref(), explicit_repo.as_deref());
+        let project_repo = channel_id.as_deref().and_then(|c| {
+            projects
+                .iter()
+                .find(|p| p.all_channels("").iter().any(|x| x.id == c))
+                .and_then(|p| p.repo.clone())
+                .filter(|r| !r.trim().is_empty())
+        });
+        let legacy_token = env("DISCORD_BOT_TOKEN")
+            .or_else(|| cfg.bot_token.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| pstr("botToken"));
+        let global_allowed = match &cfg.allowed_user_ids {
+            Some(v) => parse_ids(Some(v)),
+            None => parse_ids(plugin.get("allowedUserIds")),
+        };
+        let servers: Vec<Server> = match cfg.servers.as_ref().filter(|s| !s.is_empty()) {
+            Some(list) => list
+                .iter()
+                .enumerate()
+                .map(|(i, sv)| Server {
+                    id: sv.id.clone(),
+                    name: sv.name.clone(),
+                    // The first server inherits the legacy token when it has none of its own.
+                    token: sv
+                        .bot_token
+                        .clone()
+                        .filter(|t| !t.trim().is_empty())
+                        .or_else(|| (i == 0).then(|| legacy_token.clone()).flatten()),
+                    allowed: match &sv.allowed_user_ids {
+                        Some(v) => parse_ids(Some(v)),
+                        None => global_allowed.clone(),
+                    },
+                })
+                .collect(),
+            None => vec![Server {
+                id: DEFAULT_SERVER.into(),
+                name: "Discord".into(),
+                token: legacy_token.clone(),
+                allowed: global_allowed.clone(),
+            }],
+        };
+        let default_server = servers[0].id.clone();
+        let mut lanes: Vec<Lane> = Vec::new();
+        for p in &projects {
+            for c in p.all_channels(&default_server) {
+                if c.id.trim().is_empty() || lanes.iter().any(|l| l.channel == c.id) {
+                    continue;
+                }
+                lanes.push(Lane {
+                    primary: channel_id.as_deref() == Some(c.id.as_str()),
+                    server: c.server,
+                    channel: c.id,
+                    project: Some(p.name.clone()),
+                });
+            }
+        }
+        if let Some(c) = &channel_id {
+            if !lanes.iter().any(|l| &l.channel == c) {
+                lanes.insert(
+                    0,
+                    Lane {
+                        server: default_server.clone(),
+                        channel: c.clone(),
+                        project: None,
+                        primary: true,
+                    },
+                );
+            }
+        }
+        let primary_server = lanes
+            .iter()
+            .find(|l| l.primary)
+            .and_then(|l| servers.iter().find(|s| s.id == l.server))
+            .unwrap_or(&servers[0]);
+        let token = primary_server.token.clone();
+        let allowed = primary_server.allowed.clone();
         Settings {
-            token: env("DISCORD_BOT_TOKEN")
-                .or_else(|| cfg.bot_token.clone().filter(|s| !s.trim().is_empty()))
-                .or_else(|| pstr("botToken")),
-            channel_id: env("DISCORD_CHANNEL_ID")
-                .or_else(|| cfg.channel_id.clone().filter(|s| !s.trim().is_empty()))
-                .or_else(|| pstr("channelId")),
-            allowed: match &cfg.allowed_user_ids {
-                Some(v) => parse_ids(Some(v)),
-                None => parse_ids(plugin.get("allowedUserIds")),
-            },
+            projects,
+            servers: servers.clone(),
+            lanes,
+            token,
+            channel_id,
+            allowed,
             api_base: env("FROGG_DISCORD_API").unwrap_or_else(|| DISCORD_API.to_owned()),
-            repo: env("FROGG_DISCORD_REPO")
-                .or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| ".".into())
-                }),
+            repo: explicit_repo.or(project_repo).unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".into())
+            }),
             daemon_url,
             daemon_credential,
             device_name: cfg
@@ -322,6 +542,50 @@ impl Settings {
             ui_key: cfg.ui_key.clone(),
             max_agents: cfg.max_agents.unwrap_or(DEFAULT_MAX_AGENTS).max(1),
         }
+    }
+
+    /// The project a channel belongs to.
+    pub fn project_for(&self, channel: &str) -> Option<&ProjectConfig> {
+        self.projects
+            .iter()
+            .find(|p| p.all_channels("").iter().any(|c| c.id == channel))
+    }
+
+    pub fn server(&self, id: &str) -> Option<&Server> {
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    pub fn lane(&self, channel: &str) -> Option<&Lane> {
+        self.lanes.iter().find(|l| l.channel == channel)
+    }
+
+    /// These settings narrowed to one lane: its server's token and allowlist, its channel, and
+    /// its project's repo. Env overrides of the token and repo apply to the primary lane only.
+    pub fn for_lane(&self, lane: &Lane) -> Settings {
+        let mut s = self.clone();
+        if lane.primary {
+            return s;
+        }
+        if let Some(sv) = self.server(&lane.server) {
+            s.token = sv.token.clone();
+            s.allowed = sv.allowed.clone();
+        } else {
+            s.token = None;
+        }
+        s.channel_id = Some(lane.channel.clone());
+        if let Some(r) = self
+            .project_for(&lane.channel)
+            .and_then(|p| p.repo.clone())
+            .filter(|r| !r.trim().is_empty())
+        {
+            s.repo = r;
+        }
+        s
+    }
+
+    /// The rules for messages from `channel`, if its project has any.
+    pub fn rules_for(&self, channel: &str) -> Option<&str> {
+        self.project_for(channel).and_then(ProjectConfig::rules)
     }
 
     pub fn token(&self) -> Result<&str, String> {
@@ -457,6 +721,90 @@ mod tests {
         std::fs::write(dir.path().join("sidecar.json"), "{}").unwrap();
         assert_eq!(config_path(dir.path()), dir.path().join("plugin.json"));
         assert!(dir.path().join("sidecar.json").exists());
+    }
+
+    #[test]
+    fn legacy_channel_migrates_to_a_default_project() {
+        let cfg: PluginConfig =
+            serde_json::from_value(json!({ "channelId": "c1", "repo": "/r" })).unwrap();
+        let p = effective_projects(&cfg, Some("c1"), Some("/r"));
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].name, "default");
+        assert_eq!(p[0].channel_ids, vec!["c1"]);
+        assert_eq!(p[0].repo.as_deref(), Some("/r"));
+        assert!(effective_projects(&PluginConfig::default(), None, None).is_empty());
+        // Saved back unchanged: no projects key appears until the UI writes one.
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("projects"));
+    }
+
+    #[test]
+    fn projects_round_trip_and_rules_trim() {
+        let cfg: PluginConfig = serde_json::from_value(json!({
+            "projects": [
+                { "name": "frogg", "repo": "/f", "channelIds": ["1", "2"], "rules": "  file issues  " },
+                { "name": "other", "channelIds": ["3"], "rules": "   " }
+            ]
+        }))
+        .unwrap();
+        let p = effective_projects(&cfg, Some("legacy"), None);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].rules(), Some("file issues"));
+        assert_eq!(p[1].rules(), None);
+        let back: PluginConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn servers_and_lanes() {
+        let cfg: PluginConfig = serde_json::from_value(json!({
+            "botToken": "legacy",
+            "allowedUserIds": ["9"],
+            "servers": [
+                { "id": "a", "name": "A" },
+                { "id": "b", "name": "B", "botToken": "tok-b", "allowedUserIds": "7" }
+            ],
+            "projects": [
+                { "name": "frogg", "repo": "/f", "channelIds": ["1"], "rules": "R1",
+                  "channels": [{ "server": "b", "id": "2" }] },
+                { "name": "web", "repo": "/w", "channels": [{ "server": "b", "id": "3" }] }
+            ]
+        }))
+        .unwrap();
+        let s = Settings::resolve(&cfg);
+        assert_eq!(s.servers[0].token.as_deref(), Some("legacy"));
+        assert_eq!(s.servers[1].allowed, vec!["7"]);
+        let lanes: Vec<(&str, &str, bool)> = s
+            .lanes
+            .iter()
+            .map(|l| (l.server.as_str(), l.channel.as_str(), l.primary))
+            .collect();
+        assert_eq!(
+            lanes,
+            vec![("a", "1", true), ("b", "2", false), ("b", "3", false)]
+        );
+        let web = s.for_lane(&s.lanes[2]);
+        assert_eq!(web.token.as_deref(), Some("tok-b"));
+        assert_eq!(web.channel_id.as_deref(), Some("3"));
+        assert_eq!(web.repo, "/w");
+        assert_eq!(web.allowed, vec!["7"]);
+        assert_eq!(s.for_lane(&s.lanes[1]).rules_for("2"), Some("R1"));
+        let dir = Path::new("/st");
+        assert_eq!(lane_dir(dir, &s.lanes[0]), dir);
+        assert_eq!(lane_dir(dir, &s.lanes[2]), dir.join("lanes/3"));
+    }
+
+    #[test]
+    fn legacy_token_becomes_the_default_server() {
+        let cfg: PluginConfig =
+            serde_json::from_value(json!({ "botToken": "t", "channelId": "5" })).unwrap();
+        let s = Settings::resolve(&cfg);
+        assert_eq!(s.servers.len(), 1);
+        assert_eq!(s.servers[0].id, DEFAULT_SERVER);
+        assert_eq!(s.servers[0].token.as_deref(), Some("t"));
+        assert_eq!(s.lanes.len(), 1);
+        assert!(s.lanes[0].primary);
+        assert_eq!(s.lanes[0].project.as_deref(), Some("default"));
     }
 
     #[test]

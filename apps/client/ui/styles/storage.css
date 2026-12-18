@@ -847,3 +847,32 @@
   padding: 0;
   color: var(--text);
 }
+
+/* Crowded head (phone, or a "Freeing" chip showing): the actions wrap to a second row and the
+   title keeps a readable width, truncating instead of stacking one letter per line. */
+.sto > .panel-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.sto > .panel-head > .panel-title {
+  flex: 1 1 10em;
+  min-width: min(10em, 100%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Phone: the title gets its own row so the scan status and buttons below can change width
+   without moving it. */
+@media (max-width: 760px) {
+  .sto > .panel-head > .panel-title {
+    flex-basis: 100%;
+  }
+}
+
+/* Branch report: the branch or worktree being checked right now. */
+.sto-an-empty .br-progress {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

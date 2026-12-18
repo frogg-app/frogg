@@ -375,11 +375,19 @@ pub fn Shell() -> impl IntoView {
             // The tab's list stays mounted (hidden) under a pushed detail, so opening and
             // closing a session keeps its scroll and doesn't rebuild every row.
             let pushed = Memo::new(move |_| has_phone_detail(app));
+            // A back swipe uncovers the list underneath, like iOS.
+            let peek = RwSignal::new(false);
             view! {
                 <div class="root phone">
-                    <div class="fill" class:phone-hidden=move || pushed.get()>{side}</div>
+                    <div
+                        class="fill"
+                        class:phone-hidden=move || pushed.get() && !peek.get()
+                        class:phone-peek=move || pushed.get() && peek.get()
+                    >
+                        {side}
+                    </div>
                     <Show when=move || pushed.get()>
-                        <super::back::SwipeBack>{detail}</super::back::SwipeBack>
+                        <super::back::SwipeBack peek>{detail}</super::back::SwipeBack>
                     </Show>
                     // Tabs step aside while the keyboard is up (ui-next useKeyboardVisible).
                     <Show when=move || !pushed.get() && !super::keyboard::keyboard_up()>
@@ -390,6 +398,11 @@ pub fn Shell() -> impl IntoView {
             .into_any()
         } else {
             let tablet = ff.get() == FormFactor::Tablet;
+            let hoisted = Memo::new(move |_| {
+                let f = frame.get();
+                ui.tool.get() == Tool::Settings && f.column && !full.get()
+            });
+            provide_context(views::settings::TabsHoisted(hoisted));
             // The layout decides which parts mount around the shared panels (theme::layouts).
             let parts = move |f: Frame, inner: AnyView| {
                 view! {
@@ -424,12 +437,18 @@ pub fn Shell() -> impl IntoView {
                                 }
                                 .into_any()
                             } else if f.column {
+                                // Settings: its scope tabs span the side column and the page.
                                 view! {
-                                    <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
-                                        {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
+                                    <div class="fill set-frame" class:tabbed=move || hoisted.get()>
+                                        {move || hoisted.get().then(|| view! { <views::settings::SettingsTabs /> })}
+                                        <div class="row fill set-frame-row">
+                                            <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
+                                                {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
+                                            </div>
+                                            <div class="fill main">{detail}</div>
+                                            {f.aside.then(|| view! { <Aside /> })}
+                                        </div>
                                     </div>
-                                    <div class="fill main">{detail}</div>
-                                    {f.aside.then(|| view! { <Aside /> })}
                                 }
                                 .into_any()
                             } else {

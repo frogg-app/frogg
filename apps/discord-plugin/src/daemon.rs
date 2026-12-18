@@ -297,6 +297,16 @@ impl Daemon {
         Ok(p["entries"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The daemon's providers with their models, thinking options, modes and accounts.
+    pub async fn providers_snapshot(&self) -> Result<Value, String> {
+        self.rpc(
+            "get_providers_snapshot_request",
+            json!({}),
+            "get_providers_snapshot_response",
+        )
+        .await
+    }
+
     pub async fn archive_agent(&self, agent_id: &str) -> Result<(), String> {
         self.rpc(
             "archive_agent_request",

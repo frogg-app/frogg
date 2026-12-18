@@ -204,8 +204,53 @@ fn observe_overlays(app: AppState) {
     }
 }
 
-/// Touches must start this close to the left edge, so horizontal scrollers inside keep working.
+/// A touch this close to the left edge always may swipe back, even over a horizontal scroller.
 const EDGE: f64 = 28.0;
+/// Movement under this (px) decides nothing yet.
+const DEAD: f64 = 10.0;
+
+/// Whether a touch at `px` may become a swipe back: always in the edge strip; elsewhere only
+/// off horizontal scrollers and with no text selected.
+pub fn may_start(px: f64, scrollable: bool, selecting: bool) -> bool {
+    px <= EDGE || (!scrollable && !selecting)
+}
+
+/// Once past the dead zone: Some(true) for a mostly-horizontal right swipe, Some(false) for
+/// anything else (vertical scroll, a left swipe), None while still undecided.
+pub fn classify(dx: f64, dy: f64) -> Option<bool> {
+    if dx.hypot(dy) < DEAD {
+        return None;
+    }
+    Some(dx > 0.0 && dx > dy.abs() * 2.0)
+}
+
+/// Whether `target` or an ancestor scrolls sideways (code blocks, diffs, tables).
+fn in_h_scroller(target: Option<web_sys::EventTarget>) -> bool {
+    use wasm_bindgen::JsCast;
+    let mut el = target.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    while let Some(e) = el {
+        if e.scroll_width() > e.client_width() + 1 {
+            let ox = web_sys::window()
+                .and_then(|w| w.get_computed_style(&e).ok().flatten())
+                .and_then(|s| s.get_property_value("overflow-x").ok())
+                .unwrap_or_default();
+            if ox != "hidden" && ox != "clip" && ox != "visible" {
+                return true;
+            }
+        }
+        if e.class_list().contains("swipe-back") {
+            break;
+        }
+        el = e.parent_element();
+    }
+    false
+}
+
+fn selecting() -> bool {
+    web_sys::window()
+        .and_then(|w| w.get_selection().ok().flatten())
+        .is_some_and(|s| !s.is_collapsed())
+}
 /// Past this share of the width, or a fast flick (px/ms), lets go into back.
 const COMMIT: f64 = 0.33;
 const FLICK: f64 = 0.5;
@@ -215,10 +260,21 @@ pub fn swipe_commits(dx: f64, ms: f64, width: f64) -> bool {
     dx > width * COMMIT || (ms > 0.0 && dx / ms > FLICK)
 }
 
-/// Phone: a pushed view follows a swipe from the left edge and pops on release, like iOS back.
+/// Phone: a pushed view follows a right swipe (from the edge, or anywhere off horizontal
+/// scrollers and selections) and pops on release, like iOS back.
 /// Release runs the same step as Android back.
 #[component]
-pub fn SwipeBack(children: Children) -> impl IntoView {
+pub fn SwipeBack(
+    children: Children,
+    /// Set while a swipe is under way, so the screen underneath can show through.
+    #[prop(optional)]
+    peek: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let set_peek = move |v: bool| {
+        if let Some(p) = peek {
+            let _ = p.try_set(v);
+        }
+    };
     let app = crate::state::get();
     // (start x, start y, start time) of an edge touch; `x` the live offset; `on` once it is a
     // horizontal swipe; `settling` while it animates out or back.
@@ -246,9 +302,9 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
         let Some(t) = ev.touches().get(0) else { return };
         let px = t.client_x() as f64;
         on.set_value(false);
-        start.set_value(
-            (px <= EDGE && !settling.get_untracked()).then(|| (px, t.client_y() as f64, now())),
-        );
+        let ok = !settling.get_untracked()
+            && (px <= EDGE || may_start(px, in_h_scroller(ev.target()), selecting()));
+        start.set_value(ok.then(|| (px, t.client_y() as f64, now())));
     };
     let touch_move = move |ev: web_sys::TouchEvent| {
         let Some((sx, sy, _)) = start.get_value() else {
@@ -257,13 +313,16 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
         let Some(t) = ev.touches().get(0) else { return };
         let (dx, dy) = (t.client_x() as f64 - sx, t.client_y() as f64 - sy);
         if !on.get_value() {
-            if dx > 8.0 && dx.abs() > dy.abs() * 2.0 {
-                on.set_value(true);
-            } else if dy.abs() > 10.0 {
-                start.set_value(None);
-                return;
-            } else {
-                return;
+            match classify(dx, dy) {
+                Some(true) => {
+                    on.set_value(true);
+                    set_peek(true);
+                }
+                Some(false) => {
+                    start.set_value(None);
+                    return;
+                }
+                None => return,
             }
         }
         ev.prevent_default();
@@ -290,6 +349,7 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
                     go_back(app);
                     let _ = x.try_set(0.0);
                     let _ = settling.try_set(false);
+                    set_peek(false);
                 },
                 std::time::Duration::from_millis(ms),
             );
@@ -298,6 +358,7 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
             set_timeout(
                 move || {
                     let _ = settling.try_set(false);
+                    set_peek(false);
                 },
                 std::time::Duration::from_millis(ms),
             );
@@ -325,7 +386,13 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
     };
     view! {
         <div
-            class="fill swipe-back"
+            class=move || {
+                if x.get() > 0.0 || settling.get() {
+                    "fill swipe-back dragging"
+                } else {
+                    "fill swipe-back"
+                }
+            }
             on:touchstart=touch_start
             on:touchmove=touch_move
             on:touchend=touch_end
@@ -346,5 +413,22 @@ mod swipe_tests {
         assert!(swipe_commits(140.0, 1000.0, 400.0));
         assert!(!swipe_commits(100.0, 1000.0, 400.0));
         assert!(swipe_commits(100.0, 100.0, 400.0));
+    }
+
+    #[test]
+    fn starts_anywhere_but_scrollers_and_selections() {
+        assert!(may_start(10.0, true, true));
+        assert!(may_start(200.0, false, false));
+        assert!(!may_start(200.0, true, false));
+        assert!(!may_start(200.0, false, true));
+    }
+
+    #[test]
+    fn only_mostly_horizontal_right_swipes() {
+        assert_eq!(classify(5.0, 2.0), None);
+        assert_eq!(classify(20.0, 4.0), Some(true));
+        assert_eq!(classify(20.0, 15.0), Some(false));
+        assert_eq!(classify(2.0, 20.0), Some(false));
+        assert_eq!(classify(-20.0, 0.0), Some(false));
     }
 }

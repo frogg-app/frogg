@@ -2014,15 +2014,13 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* Heads a left-hand bubble with no daemon sender stamp: the user's own old rows and other agents'. */
-.tl-legacy {
-  display: block;
-  margin-bottom: 4px;
-  line-height: 16px;
-  font-size: calc(var(--label-size) * var(--text-scale));
-  letter-spacing: var(--label-tracking);
-  text-transform: var(--label-transform);
-  color: var(--muted);
+/* No recorded sender (old rows, a subagent's prompt from its parent): a plain left-aligned
+   message in the theme's text, no bubble and no label. */
+.tl-user.left.plain {
+  background: transparent;
+  border: none;
+  padding-left: 0;
+  padding-right: 0;
 }
 
 /* ---- Discord bubble: a message the frogg-discord plugin relayed (views/chat/discord.rs) ---- */
@@ -2076,4 +2074,31 @@
 }
 .tl-dc .tl-msg-meta a:hover {
   color: var(--text);
+}
+
+/* A shell call's `cd` directory: a line above the call, repeated only when it changes. */
+.cwd-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  margin-bottom: -2px;
+}
+.cwd-line::after {
+  content: "";
+  flex: 1;
+  height: var(--bw, 1px);
+  background: var(--line);
+}
+.cwd-path {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.cwd-root {
+  color: var(--violet);
 }

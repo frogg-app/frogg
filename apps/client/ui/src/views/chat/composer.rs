@@ -67,6 +67,54 @@ pub struct Stash {
     pub atts: Vec<Att>,
 }
 
+thread_local! {
+    /// The last mounted composer: where a timeline selection's Reply lands.
+    static QUOTE_TARGET: std::cell::Cell<Option<(RwSignal<String>, NodeRef<leptos::html::Textarea>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `text` as markdown quote lines (`> `), followed by a blank line for the reply.
+pub fn quote_markdown(text: &str) -> String {
+    let body = text
+        .trim()
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{body}\n\n")
+}
+
+/// Appends `text` as a quote to the live composer and focuses it; false with no composer.
+pub fn insert_quote(text: &str) -> bool {
+    let Some((draft, input)) = QUOTE_TARGET.with(std::cell::Cell::get) else {
+        return false;
+    };
+    let q = quote_markdown(text);
+    if draft
+        .try_update(|d| {
+            if !d.is_empty() && !d.ends_with("\n\n") {
+                d.push_str(if d.ends_with('\n') { "\n" } else { "\n\n" });
+            }
+            d.push_str(&q);
+        })
+        .is_none()
+    {
+        return false;
+    }
+    if let Some(el) = input.get_untracked() {
+        let _ = el.focus();
+        let n = el.value().encode_utf16().count() as u32;
+        let _ = el.set_selection_range(n, n);
+    }
+    true
+}
+
 /// Uploads stream into the live composer only: a saved draft keeps what has landed.
 fn settled(atts: &[Att]) -> Vec<Att> {
     atts.iter()
@@ -336,10 +384,14 @@ pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(),
             })
             .collect(),
     );
+    let text = match mentions::ref_note(text) {
+        Some(note) => format!("{text}{note}"),
+        None => text.to_owned(),
+    };
     client
         .send_message(
             agent_id,
-            text,
+            &text,
             SendMessageOptions {
                 message_id: Some(message_id),
                 images: (!images.is_empty()).then_some(Value::Array(images)),
@@ -446,6 +498,8 @@ pub fn Composer(
     let atts = RwSignal::new(draft.atts);
     let stash = RwSignal::new(draft.stash);
     let sending = RwSignal::new(false);
+    // A send pressed while files upload (`Some(cut)`), fired once they finish.
+    let send_after_upload = RwSignal::new(None::<bool>);
     // dragenter/dragleave fire for every child crossed: a depth count keeps the highlight steady.
     let drag_depth = RwSignal::new(0i32);
     let drop_over = Memo::new(move |_| drag_depth.get() > 0);
@@ -460,6 +514,14 @@ pub fn Composer(
     let hl = NodeRef::<leptos::html::Div>::new();
     let input = NodeRef::<leptos::html::Textarea>::new();
     let id = StoredValue::new(agent_id.clone());
+    QUOTE_TARGET.with(|c| c.set(Some((text, input))));
+    on_cleanup(move || {
+        QUOTE_TARGET.with(|c| {
+            if c.get().is_some_and(|(t, _)| t == text) {
+                c.set(None);
+            }
+        })
+    });
 
     // Keep the draft across remounts and session switches.
     Effect::new(move |_| {
@@ -736,13 +798,12 @@ pub fn Composer(
         if cut && cut_blocked.get_untracked().is_some() {
             return;
         }
+        // Sent mid-upload: hold the send and fire it once the files land.
         if uploading() {
-            crate::state::get().toasts.push(
-                crate::shell::toast::Toast::new(ToastKind::Info, "Still uploading")
-                    .detail("Send once the files finish uploading."),
-            );
+            send_after_upload.set(Some(cut));
             return;
         }
+        send_after_upload.set(None);
         if let Some(f) = on_send {
             restore();
             f.run(t);
@@ -766,14 +827,28 @@ pub fn Composer(
         sending.set(true);
         spawn_local(async move {
             match send(&agent, &t, &list).await {
-                Ok(()) => {
-                    restore();
-                }
+                // The composer can be gone by now (session switched mid-send): its signals
+                // are disposed, so settle the saved draft instead of touching them.
+                Ok(()) if sending.is_disposed() => DRAFTS.with(|m| {
+                    if let Some(d) = m.borrow_mut().get_mut(&agent) {
+                        let s = d.stash.take();
+                        d.text = s.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+                        d.atts = s.map(|s| s.atts).unwrap_or_default();
+                    }
+                }),
+                Ok(()) => restore(),
                 Err(e) => toast_err("Message not sent", e),
             }
-            sending.set(false);
+            sending.try_set(false);
         });
     };
+    Effect::new(move |_| {
+        if send_after_upload.get().is_some() && !uploading() {
+            if let Some(cut) = send_after_upload.get_untracked() {
+                submit(cut);
+            }
+        }
+    });
     let stop = move || {
         let Some(c) = client_or_toast() else {
             return;
@@ -1498,6 +1573,11 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quotes_each_line() {
+        assert_eq!(super::quote_markdown(" a\n\nb \n"), "> a\n>\n> b\n\n");
+    }
+
     use super::*;
     use serde_json::json;
 

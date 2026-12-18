@@ -522,9 +522,6 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await page.locator(".tl-out").last().scrollIntoViewIfNeeded();
     await shot(page, "10-message-origins");
     await page.setViewportSize({ width: 1440, height: 900 });
-    // The legacy-prefixed message carries no daemon sender stamp.
-    await page.locator(".tl-legacy").last().scrollIntoViewIfNeeded();
-    await shot(page, "11-legacy-label");
   });
   await step(page, "prompt image", async () => {
     // Pasted image: the daemon saves it in its home, and the sent message loads it from there.
@@ -560,7 +557,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     });
     await page.reload();
     await (await sessionRow(page, "Calendar agent")).click();
-    const own = page.locator(".tl-user.left:has(> .tl-legacy)").last();
+    const own = page.locator(".tl-user.left.plain").last();
     await own.waitFor({ timeout: STEP_TIMEOUT });
     await page.locator(".tl-user-img-wrap .fr-md-pic.loaded").last().waitFor();
     await page.waitForTimeout(800);

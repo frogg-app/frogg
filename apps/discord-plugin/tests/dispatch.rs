@@ -449,3 +449,87 @@ async fn replies_to_a_live_owner_are_not_capped() {
     assert_eq!(e.d().my_reacts(&root, &reply), vec!["👀"]);
     assert!(e.state().get("queued").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_rules_lead_a_new_agents_prompt() {
+    let mut e = env().await;
+    e.settings.projects = vec![
+        frogg_discord::config::ProjectConfig {
+            name: "frogg".into(),
+            repo: Some("/repo/frogg".into()),
+            channel_ids: vec![CHANNEL.into()],
+            rules: Some("Every report gets a GitHub issue; dedupe first.".into()),
+            channels: Vec::new(),
+        },
+        frogg_discord::config::ProjectConfig {
+            name: "other".into(),
+            repo: None,
+            channel_ids: vec!["999".into()],
+            rules: Some("not these".into()),
+            channels: Vec::new(),
+        },
+    ];
+    e.d().say(CHANNEL, PAZ, "crash on launch");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let c = &e.dm().of_type("create_agent_request")[0];
+    let prompt = c["initialPrompt"].as_str().unwrap();
+    assert!(prompt.starts_with("Project rules"));
+    assert!(prompt.contains("Every report gets a GitHub issue; dedupe first."));
+    assert!(!prompt.contains("not these"));
+    assert!(prompt.contains("Act as the discord-triage agent"));
+    // The agent is told which lane it serves.
+    assert_eq!(c["env"]["FROGG_DISCORD_LANE"], CHANNEL);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_lane_dispatches_with_its_own_channel_repo_rules_and_state() {
+    use frogg_discord::config::{ChannelRef, Lane, PluginConfig, ProjectConfig, Settings};
+    let e = env().await;
+    let cfg: PluginConfig = serde_json::from_value(json!({
+        "channelId": CHANNEL,
+        "servers": [{ "id": "s1", "name": "One" }, { "id": "s2", "name": "Two", "botToken": "tok2" }],
+    }))
+    .unwrap();
+    let mut s = e.settings.clone();
+    let mut resolved = Settings::resolve(&cfg);
+    resolved.servers[1].allowed = vec![PAZ.into()];
+    s.servers = resolved.servers;
+    s.projects = vec![ProjectConfig {
+        name: "web".into(),
+        repo: Some("/repo/web".into()),
+        channels: vec![ChannelRef {
+            server: "s2".into(),
+            id: "555".into(),
+        }],
+        rules: Some("Web rules".into()),
+        ..Default::default()
+    }];
+    let lane = Lane {
+        server: "s2".into(),
+        channel: "555".into(),
+        project: Some("web".into()),
+        primary: false,
+    };
+    s.lanes = vec![lane.clone()];
+    let ls = s.for_lane(&lane);
+    assert_eq!(ls.token.as_deref(), Some("tok2"));
+    e.d().say("555", PAZ, "site is down");
+    e.d().say(CHANNEL, PAZ, "not this lane");
+    let dir = frogg_discord::config::lane_dir(&e.state_dir(), &lane);
+    let mut ctx = frogg_discord::ctx::Ctx::new(ls, frogg_discord::state::Store::new(&dir), None);
+    ctx.typing = frogg_discord::ctx::Typing::Record;
+    ctx.out = frogg_discord::ctx::Out::Capture(Default::default());
+    ctx.dispatch(false).await.unwrap();
+    let creates = e.dm().of_type("create_agent_request");
+    assert_eq!(creates.len(), 1);
+    let c = &creates[0];
+    assert_eq!(c["config"]["cwd"], "/repo/web");
+    assert_eq!(c["env"]["FROGG_DISCORD_LANE"], "555");
+    let prompt = c["initialPrompt"].as_str().unwrap();
+    assert!(prompt.starts_with("Project rules"));
+    assert!(prompt.contains("Web rules"));
+    assert!(prompt.contains("site is down"));
+    assert!(!prompt.contains("not this lane"));
+    assert!(dir.join("state.json").is_file());
+    assert!(!e.state_dir().join("state.json").exists());
+}

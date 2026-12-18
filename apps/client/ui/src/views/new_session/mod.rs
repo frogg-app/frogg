@@ -1040,7 +1040,7 @@ pub fn NewSession() -> impl IntoView {
         if !open.get() {
             return;
         }
-        let (_, online) = host_key.get();
+        let (want, online) = host_key.get();
         f.projects.set(None);
         f.providers.set(None);
         f.browsing.set(false);
@@ -1048,8 +1048,15 @@ pub fn NewSession() -> impl IntoView {
             return;
         };
         let c2 = c.clone();
+        let want2 = want.clone();
+        // A switch while a list is in flight: drop the old host's answer.
+        let stale = move |w: &Option<String>| f.host_id.get_untracked() != *w;
         spawn_local(async move {
-            match projects::list_projects_on(&c).await {
+            let res = projects::list_projects_on(&c).await;
+            if stale(&want) {
+                return;
+            }
+            match res {
                 Ok(all) => {
                     let ps: Vec<Project> = all
                         .iter()
@@ -1076,7 +1083,11 @@ pub fn NewSession() -> impl IntoView {
             }
         });
         spawn_local(async move {
-            match ready_providers(&c2).await {
+            let res = ready_providers(&c2).await;
+            if stale(&want2) {
+                return;
+            }
+            match res {
                 Ok(ps) => f.providers.set(Some(ps)),
                 Err(e) => {
                     f.providers.set(Some(Vec::new()));

@@ -5098,6 +5098,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(branchHygiene): added in v1.7.3, remove after 2027-12-16.
         // project.branches.* RPCs and the project.branches.prompt push.
         branchHygiene: z.boolean().optional(),
+        // COMPAT(branchReportProgress): added in v1.7.4, remove gate after 2027-12-17.
+        // project.branches.report_progress streams during get_report.
+        branchReportProgress: z.boolean().optional(),
         // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
         // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
         // .run_cleanup are available.
@@ -6663,6 +6666,27 @@ export const ProjectBranchesPromptSchema = z.object({
   }),
 });
 export type ProjectBranchesPrompt = z.infer<typeof ProjectBranchesPromptSchema>;
+
+/**
+ * Server push to the client that asked for a branch report; precedes its response.
+ * Gated on `features.branchReportProgress`.
+ */
+export const ProjectBranchesReportProgressSchema = z.object({
+  type: z.literal("project.branches.report_progress"),
+  payload: z.object({
+    /** The get_report request's requestId. */
+    requestId: z.string(),
+    cwd: z.string(),
+    /** fetching | branches | worktrees. */
+    phase: z.string(),
+    /** Branch or worktree just checked; null between items. */
+    item: z.string().nullable(),
+    completed: z.number(),
+    /** Items expected once known; null while fetching. */
+    total: z.number().nullable(),
+  }),
+});
+export type ProjectBranchesReportProgress = z.infer<typeof ProjectBranchesReportProgressSchema>;
 
 export const DaemonStoragePreviewCleanupResponseSchema = z.object({
   type: z.literal("daemon.storage.preview_cleanup.response"),
@@ -9333,6 +9357,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectBranchesDeleteResponseSchema,
   ProjectBranchesUpdateSettingsResponseSchema,
   ProjectBranchesPromptSchema,
+  ProjectBranchesReportProgressSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
   DaemonSkillsGetContentResponseSchema,

@@ -20,6 +20,44 @@ use super::AppState;
 use crate::shell::toast::{Toast, ToastKind};
 
 pub const FEATURE: &str = "branchHygiene";
+/// The server_info feature for the live `project.branches.report_progress` ticker.
+pub const PROGRESS_FEATURE: &str = "branchReportProgress";
+const PROGRESS: &str = "project.branches.report_progress";
+
+/// One live step of a report: the branch or worktree just checked and the running count.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub cwd: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub item: Option<String>,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub total: Option<u64>,
+}
+
+impl Progress {
+    /// "12 of 40" once the total is known.
+    pub fn count(&self) -> Option<String> {
+        self.total
+            .filter(|t| *t > 0)
+            .map(|t| format!("{} of {t}", self.completed.min(t)))
+    }
+
+    /// What is being checked right now.
+    pub fn label(&self) -> String {
+        match (self.phase.as_str(), &self.item) {
+            ("fetching", Some(r)) => format!("Fetching {r}"),
+            ("fetching", None) => "Reading the repository".into(),
+            ("worktrees", Some(i)) => format!("Worktree {i}"),
+            (_, Some(i)) => i.clone(),
+            _ => "Listing branches and worktrees".into(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,6 +269,8 @@ pub struct Branches {
     pub picked: RwSignal<Vec<String>>,
     pub outcome: RwSignal<Option<Outcome>>,
     pub error: RwSignal<Option<String>>,
+    /// Live step of the running report (hosts with `branchReportProgress`).
+    pub progress: RwSignal<Option<Progress>>,
 }
 
 thread_local! {
@@ -276,6 +316,7 @@ pub fn store() -> Branches {
             picked: RwSignal::new(vec![]),
             outcome: RwSignal::new(None),
             error: RwSignal::new(None),
+            progress: RwSignal::new(None),
         },
         reset,
     );
@@ -341,6 +382,7 @@ impl Branches {
         let seq = bump();
         self.loading.set(true);
         self.error.set(None);
+        self.progress.set(None);
         if refresh.unwrap_or(false)
             && self
                 .report
@@ -388,6 +430,7 @@ impl Branches {
                 }
                 Err(e) => {
                     self.loading.try_set(false);
+                    self.progress.try_set(None);
                     self.error.try_set(Some(e));
                 }
             }
@@ -406,6 +449,7 @@ impl Branches {
         }
         self.error.try_set(e);
         self.loading.try_set(false);
+        self.progress.try_set(None);
     }
 
     pub fn toggle(self, id: &str) {
@@ -615,6 +659,20 @@ pub fn install(app: AppState) {
         let Some(c) = app.conn.client() else { return };
         let id = c.subscribe(move |e| {
             let Event::Session(f) = e else { return };
+            if f.kind == PROGRESS {
+                let b = store();
+                if !b.loading.get_untracked()
+                    || super::config::feature_untracked(PROGRESS_FEATURE) != Some(true)
+                {
+                    return;
+                }
+                if let Ok(p) = f.payload::<Progress>() {
+                    if untrack(cwd).as_deref() == Some(p.cwd.as_str()) {
+                        b.progress.try_set(Some(p));
+                    }
+                }
+                return;
+            }
             if f.kind != "project.branches.prompt" {
                 return;
             }
@@ -631,6 +689,22 @@ pub fn install(app: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_decodes_and_counts() {
+        let p: Progress = serde_json::from_value(json!({
+            "requestId": "r", "cwd": "/p", "phase": "branches", "item": "feat/x",
+            "completed": 12, "total": 40,
+        }))
+        .unwrap();
+        assert_eq!(p.count().as_deref(), Some("12 of 40"));
+        assert_eq!(p.label(), "feat/x");
+        let f: Progress =
+            serde_json::from_value(json!({ "cwd": "/p", "phase": "fetching", "item": "origin", "completed": 0, "total": null }))
+                .unwrap();
+        assert_eq!(f.count(), None);
+        assert_eq!(f.label(), "Fetching origin");
+    }
 
     #[test]
     fn parses_and_groups_the_report() {

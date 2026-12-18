@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
-import { BranchHygieneService, crossedThreshold } from "./branch-hygiene.js";
+import {
+  BranchHygieneService,
+  crossedThreshold,
+  type BranchReportProgress,
+} from "./branch-hygiene.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -90,6 +94,17 @@ describe("BranchHygieneService", () => {
     expect(cat("remote:origin/old-work")).toBe("stale");
     expect(cat("remote:origin/gone-one")).toBeUndefined();
     expect(report.ghAvailable).toBe(true);
+  });
+
+  test("reports progress from fetch through the last item", async () => {
+    const { root, repo } = setup();
+    const steps: BranchReportProgress[] = [];
+    const report = await service(root).report(repo, { onProgress: (p) => steps.push(p) });
+    expect(steps[0]).toMatchObject({ phase: "fetching", completed: 0 });
+    const last = steps[steps.length - 1];
+    expect(last.total).not.toBeNull();
+    expect(last.completed).toBe(last.total);
+    expect(report.items.length).toBeGreaterThan(0);
   });
 
   test("open PR keeps a branch active; no gh data disables stale", async () => {

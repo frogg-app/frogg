@@ -931,7 +931,7 @@ describe("DaemonSession branch hygiene RPCs", () => {
       settings: { autoCleanLocal: true },
     });
     expect(calls).toEqual([
-      ["report", "/repo/sub", { refresh: false }],
+      ["report", "/repo/sub", { refresh: false, onProgress: expect.any(Function) }],
       ["delete", "/repo", ["remote:origin/x"], { confirmRemote: true }],
     ]);
     expect(emitted.map((m) => m.type)).toEqual([

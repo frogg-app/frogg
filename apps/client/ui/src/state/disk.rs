@@ -816,6 +816,26 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
 }
 
 /// The last path segment.
+/// Directories in a listing big enough to expand one level further: each at least a fifth of
+/// the listing's total, the largest few only.
+pub fn big_dirs(entries: &[DirEntry]) -> Vec<String> {
+    const SHARE: f64 = 0.2;
+    const MAX: usize = 3;
+    let total: f64 = entries.iter().map(|e| e.bytes).sum();
+    if total <= 0.0 {
+        return vec![];
+    }
+    let mut big: Vec<&DirEntry> = entries
+        .iter()
+        .filter(|e| e.is_dir && e.bytes / total >= SHARE)
+        .collect();
+    big.sort_by(|a, b| b.bytes.total_cmp(&a.bytes));
+    big.into_iter()
+        .take(MAX)
+        .map(|e| format!("dir:{}", e.path))
+        .collect()
+}
+
 pub fn tail(path: &str) -> &str {
     path.trim_end_matches('/')
         .rsplit(['/', '\\'])
@@ -1284,24 +1304,11 @@ impl Storage {
             self.drilling.try_set(None);
             match res {
                 Ok(l) if l.error.is_none() => {
-                    self.nodes.try_update(|ns| {
-                        ns.retain(|x| {
-                            x.parent_id.as_deref() != Some(node_id.as_str())
-                                || !matches!(x.kind.as_str(), "dir" | "file")
-                        });
-                        for e in l.entries {
-                            ns.push(Node {
-                                id: format!("dir:{}", e.path),
-                                parent_id: Some(node_id.clone()),
-                                kind: if e.is_dir { "dir" } else { "file" }.into(),
-                                label: e.name,
-                                path: Some(e.path),
-                                bytes: e.bytes,
-                                modified_at: Some(e.modified_at),
-                                ignored: e.ignored,
-                            });
-                        }
-                    });
+                    let big = big_dirs(&l.entries);
+                    self.fold_listing(&node_id, l.entries);
+                    for child in big {
+                        self.expand_quiet(child);
+                    }
                     then.run(node_id);
                 }
                 Ok(l) => {
@@ -1309,6 +1316,63 @@ impl Storage {
                 }
                 Err(e) => {
                     self.error.try_set(Some(e));
+                }
+            }
+        });
+    }
+
+    /// Replaces a node's `dir`/`file` children with a fresh listing.
+    fn fold_listing(self, node_id: &str, entries: Vec<DirEntry>) {
+        self.nodes.try_update(|ns| {
+            ns.retain(|x| {
+                x.parent_id.as_deref() != Some(node_id)
+                    || !matches!(x.kind.as_str(), "dir" | "file")
+            });
+            for e in entries {
+                ns.push(Node {
+                    id: format!("dir:{}", e.path),
+                    parent_id: Some(node_id.to_string()),
+                    kind: if e.is_dir { "dir" } else { "file" }.into(),
+                    label: e.name,
+                    path: Some(e.path),
+                    bytes: e.bytes,
+                    modified_at: Some(e.modified_at),
+                    ignored: e.ignored,
+                });
+            }
+        });
+    }
+
+    /// Lists one big child a level deeper in the background (no zoom, no spinner), so a large
+    /// block shows its own structure instead of an opaque tile. Errors are dropped.
+    fn expand_quiet(self, node_id: String) {
+        let Some(path) = self.nodes.with_untracked(|n| {
+            n.iter()
+                .find(|x| x.id == node_id)
+                .and_then(|x| x.path.clone())
+        }) else {
+            return;
+        };
+        let c = if mock_mode() {
+            None
+        } else {
+            super::config::need().ok()
+        };
+        if c.is_none() && !mock_mode() {
+            return;
+        }
+        spawn_local(async move {
+            let res = match c {
+                Some(c) => c
+                    .storage_list_dir(&path, Some(CLEAN_TIMEOUT_MS))
+                    .await
+                    .map_err(err_text)
+                    .and_then(decode::<DirListing>),
+                None => Ok(super::disk_mock::list_dir(&path)),
+            };
+            if let Ok(l) = res {
+                if l.error.is_none() {
+                    self.fold_listing(&node_id, l.entries);
                 }
             }
         });
@@ -1439,6 +1503,27 @@ mod tests {
         fold(&mut v, node("b", None, "project", 3.0));
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].bytes, 2.0);
+    }
+
+    #[test]
+    fn big_dirs_picks_large_dirs_only() {
+        let e = |p: &str, d: bool, b: f64| DirEntry {
+            path: p.into(),
+            is_dir: d,
+            bytes: b,
+            ..Default::default()
+        };
+        let l = [
+            e("/a", true, 60.0),
+            e("/b", false, 30.0),
+            e("/c", true, 5.0),
+            e("/d", true, 25.0),
+        ];
+        assert_eq!(
+            big_dirs(&l),
+            vec!["dir:/a".to_string(), "dir:/d".to_string()]
+        );
+        assert!(big_dirs(&[]).is_empty());
     }
 
     #[test]

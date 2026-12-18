@@ -360,10 +360,21 @@ pub mod model {
             _ => None,
         };
         it.detail = it.kind_label.clone();
-        it.activity = a.subtitle.clone().filter(|s| !s.is_empty());
+        it.activity = a.subtitle.as_deref().and_then(tidy_dots);
         it.nested_under = a.parent_subagent_id.as_ref().map(|p| format!("sub:{p}"));
         it.tool_call_id = a.tool_call_id.clone();
         it
+    }
+
+    /// Drops the empty parts of a dotted subtitle: a loading subagent reads
+    /// "general-purpose · " until its model is known, which would show a dangling dot.
+    pub fn tidy_dots(s: &str) -> Option<String> {
+        let parts: Vec<&str> = s
+            .split('·')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     pub fn from_script(parent: &str, workspace: &str, sc: &ScriptSrc) -> Item {
@@ -1647,6 +1658,20 @@ mod tests {
     use super::model::*;
     use crate::state::Bucket;
     use serde_json::json;
+
+    #[test]
+    fn subtitle_drops_dangling_dots() {
+        assert_eq!(
+            tidy_dots("general-purpose · "),
+            Some("general-purpose".into())
+        );
+        assert_eq!(tidy_dots("a ·  · b"), Some("a · b".into()));
+        assert_eq!(tidy_dots(" · "), None);
+        assert_eq!(
+            tidy_dots("Grep · evictOldest"),
+            Some("Grep · evictOldest".into())
+        );
+    }
 
     fn sub(id: &str, status: &str) -> SubagentSrc {
         SubagentSrc {

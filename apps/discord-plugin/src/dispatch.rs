@@ -360,7 +360,7 @@ impl Ctx {
                 };
                 let agent = self
                     .spawn(
-                        &first_prompt(j),
+                        &first_prompt(j, self.settings.rules_for(channel_id)),
                         topic.as_deref(),
                         &j.images,
                         crate::prompt::on_behalf_of(&j.items),

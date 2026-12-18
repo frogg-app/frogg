@@ -12,6 +12,10 @@ const KEY: &str = "frogg.next.prefs";
 const METER_DEFAULTS_V: u64 = 2;
 /// Bumped when reasoning started open by default (#145): drops the old saved `false`.
 const REASONING_DEFAULTS_V: u64 = 1;
+/// Bumped when worktree-only Unattended went off by default: drops the old saved `true`.
+const UNATTENDED_DEFAULTS_V: u64 = 1;
+/// Bumped when new sessions started in Auto by default: drops the old saved `edits`.
+const MODE_DEFAULTS_V: u64 = 1;
 /// Providers with a per-provider reasoning override in Settings.
 pub const REASONING_PROVIDERS: &[&str] = &[
     "claude", "codex", "gemini", "opencode", "copilot", "cursor", "amp",
@@ -132,6 +136,23 @@ fn load() -> Map<String, Value> {
     {
         saved.remove("expandReasoning");
     }
+    if saved
+        .get("unattendedDefaultsV")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        < UNATTENDED_DEFAULTS_V
+    {
+        saved.remove("unattendedWorktreesOnly");
+    }
+    if saved
+        .get("modeDefaultsV")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        < MODE_DEFAULTS_V
+        && saved.get("defaultMode").and_then(Value::as_str) == Some("edits")
+    {
+        saved.remove("defaultMode");
+    }
     if let (Some(Value::Object(d)), Some(Value::Object(s))) =
         (prefs.get("deliver").cloned(), saved.remove("deliver"))
     {
@@ -155,6 +176,8 @@ impl Prefs {
             let mut out = all.get();
             out.insert("meterDefaultsV".into(), json!(METER_DEFAULTS_V));
             out.insert("reasoningDefaultsV".into(), json!(REASONING_DEFAULTS_V));
+            out.insert("unattendedDefaultsV".into(), json!(UNATTENDED_DEFAULTS_V));
+            out.insert("modeDefaultsV".into(), json!(MODE_DEFAULTS_V));
             storage::set_json(KEY, &out);
         });
         Self { all }

@@ -1242,7 +1242,24 @@ body.has-title-bar .root {
 
 /* Phone: the tab list stays mounted under a pushed detail. */
 .root.phone > .phone-hidden {
-  display: none;
+  visibility: hidden;
+}
+/* A swipe back drags the detail off the list, so the list shows underneath. */
+.root.phone:has(> .swipe-back.dragging) > .phone-hidden {
+  visibility: visible;
+}
+.root.phone > .swipe-back {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+/* Mid back-swipe the list shows under the sliding detail (.root is fixed, so it anchors). */
+.root.phone > .phone-peek {
+  position: absolute;
+  inset: 0;
+}
+.root.phone > .swipe-back {
+  z-index: 1;
 }
 
 /* ---- Pair confirm (ui-next hosts/PairConfirm) ---- */

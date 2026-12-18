@@ -126,12 +126,216 @@
           monospace;
         letter-spacing: 0.1em;
       }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .head h2 {
+        margin: 0;
+      }
+      .head button {
+        margin: 0;
+      }
+      .projects {
+        display: grid;
+        gap: 12px;
+        margin-top: 12px;
+      }
+      .project {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px;
+        background: var(--bg);
+        transition:
+          border-color 0.15s ease,
+          box-shadow 0.15s ease;
+      }
+      .project:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+      }
+      .project .top {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .project .dot {
+        width: 28px;
+        height: 28px;
+        flex: none;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        font-weight: 600;
+        color: #fff;
+        background: var(--accent);
+      }
+      .project .name {
+        font-weight: 600;
+        font-size: 15px;
+        border-color: transparent;
+        padding: 6px 8px;
+      }
+      .project .name:hover,
+      .project .name:focus {
+        border-color: var(--line);
+      }
+      .icon-btn {
+        margin: 0;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        flex: none;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid transparent;
+        font-size: 16px;
+        line-height: 1;
+      }
+      .icon-btn:hover {
+        color: var(--err);
+        border-color: var(--line);
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 4px 3px 10px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--accent) 16%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+        font-size: 13px;
+      }
+      .chip small {
+        color: var(--muted);
+      }
+      .chip button {
+        margin: 0;
+        padding: 0 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.2;
+      }
+      .chip button:hover {
+        color: var(--err);
+      }
+      .empty {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 96px;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+        font:
+          13px/1.45 ui-monospace,
+          monospace;
+        resize: vertical;
+      }
+      .add-card {
+        width: 100%;
+        margin: 0;
+        padding: 14px;
+        border-radius: 10px;
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--line);
+      }
+      .add-card:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        border-bottom: 1px solid var(--line);
+        margin: 4px -16px 0;
+        padding: 0 16px;
+      }
+      .tab {
+        margin: 0 0 -1px;
+        padding: 8px 14px;
+        border-radius: 8px 8px 0 0;
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid transparent;
+        border-bottom: 0;
+      }
+      .tab:hover {
+        color: var(--fg);
+      }
+      .tab.on {
+        color: var(--fg);
+        background: var(--card);
+        border-color: var(--line);
+        box-shadow: inset 0 2px 0 var(--accent);
+      }
+      .tab .state {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-right: 7px;
+        background: var(--muted);
+        vertical-align: 1px;
+      }
+      .tab .state.ok {
+        background: var(--accent);
+      }
+      .tab .state.bad {
+        background: var(--err);
+      }
+      .tab.add {
+        color: var(--accent);
+      }
+      .pane {
+        padding-top: 14px;
+      }
+      .toggle {
+        margin: 10px 0 0;
+        padding: 0;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .toggle:hover {
+        color: var(--fg);
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .danger {
+        background: transparent;
+        color: var(--err);
+        border: 1px solid var(--line);
+      }
+      select:disabled {
+        opacity: 0.6;
+      }
     </style>
   </head>
   <body>
     <main>
       <h1>Frogg frogg-discord plugin</h1>
-      <div class="muted" id="sub">Routes #frogg-app posts to triage agents.</div>
+      <div class="muted" id="sub">Routes Discord posts to triage agents, per project.</div>
 
       <section>
         <h2>Status</h2>
@@ -147,41 +351,19 @@
       </section>
 
       <section>
-        <h2>Discord</h2>
-        <label>Bot token <span class="muted" id="tokenState"></span></label>
-        <input
-          id="botToken"
-          type="password"
-          placeholder="Leave empty to keep the current token"
-          autocomplete="off"
-        />
-        <label>Channel id</label>
-        <input id="channelId" placeholder="Falls back to the frogg.discord plugin" />
-        <label>Allowed user ids (comma separated; empty means nobody)</label>
-        <input id="allowedUserIds" placeholder="Falls back to the frogg.discord plugin" />
-        <div class="row">
-          <div><label>Repo agents run in</label><input id="repo" /></div>
+        <h2>Discord servers</h2>
+        <div class="tabs" id="tabs"></div>
+        <div class="pane" id="pane"></div>
+        <div class="actions">
+          <button onclick="saveDiscord()">Save servers and projects</button>
+          <span id="savedDiscord" class="muted"></span>
         </div>
-        <button onclick="saveDiscord()">Save</button>
-        <span id="savedDiscord" class="muted"></span>
       </section>
 
       <section>
         <h2>Agents</h2>
-        <div class="row">
-          <div><label>Provider</label><input id="a_provider" placeholder="claude" /></div>
-          <div><label>Model</label><input id="a_model" placeholder="opus" /></div>
-          <div><label>Thinking</label><input id="a_thinkingOptionId" placeholder="low" /></div>
-          <div><label>Mode</label><input id="a_modeId" placeholder="bypassPermissions" /></div>
-          <div>
-            <label>Provider account name</label
-            ><input id="a_providerAccountName" placeholder="paz" />
-          </div>
-          <div>
-            <label>Provider account id (overrides the name)</label
-            ><input id="a_providerAccountId" />
-          </div>
-        </div>
+        <div class="muted" id="agentsState"></div>
+        <div class="row" id="agentFields"></div>
         <button onclick="saveAgents()">Save</button>
         <span id="savedAgents" class="muted"></span>
       </section>
@@ -226,17 +408,19 @@
         <div id="pairing"></div>
       </section>
     </main>
+    <datalist id="repoList"></datalist>
     <script>
       const key = new URLSearchParams(location.search).get("key");
       const q = key ? `?key=${encodeURIComponent(key)}` : "";
+      const qs = (extra) => (q ? q + "&" + extra : "?" + extra);
       const v = (id) => document.getElementById(id).value;
       const set = (id, val) => {
         document.getElementById(id).value = val ?? "";
       };
       const esc = (s) =>
         String(s ?? "").replace(
-          /[&<>"]/g,
-          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+          /[&<>"']/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
         );
       const dl = (rows) => rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
       async function post(path, body) {
@@ -254,20 +438,35 @@
         e.textContent = text;
         e.className = bad ? "err" : "muted";
       }
+      const newId = () => Math.random().toString(16).slice(2, 10);
+
+      // Servers, projects and the open tab. Projects are shared; each server tab assigns that
+      // server's channels to them.
+      let servers = [];
+      let projects = [];
+      let tab = 0;
+      let guilds = {};
+      let lanes = [];
+      let expanded = {};
+
       let loaded = false;
       async function load() {
         const s = await (await fetch("/api/state" + q)).json();
         const e = s.effective,
           st = s.status,
           c = s.config;
+        lanes = e.lanes || [];
         document.getElementById("status").innerHTML = dl([
           ["Gateway", st.gateway || "off"],
           ["Last run", st.lastRun || "not yet"],
           ["Runs", st.runs],
           ["Error", st.lastError || "none"],
-          ["Channel", e.channelId || "missing"],
-          ["Bot token", e.botToken],
-          ["Allowed", (e.allowedUserIds || []).join(", ") || "nobody"],
+          [
+            "Listening",
+            lanes.length
+              ? `${lanes.length} channel(s) on ${(e.servers || []).length} server(s)`
+              : "nothing yet",
+          ],
           ["State dir", e.stateDir],
           ["Plugin settings", e.pluginSettings || "none"],
         ]);
@@ -278,11 +477,6 @@
           ["Server id", e.serverId || "unknown"],
           ["Provider account", e.providerAccountId || "daemon default"],
         ]);
-        document.getElementById("tokenState").textContent = c.botTokenSet
-          ? "(set here)"
-          : e.botToken === "set"
-            ? "(from env or the plugin)"
-            : "(missing)";
         const p = st.pairing || {};
         document.getElementById("pairing").innerHTML =
           p.state === "pending"
@@ -292,54 +486,331 @@
               : "";
         if (!loaded) {
           loaded = true;
-          set("channelId", c.channelId);
-          set(
-            "allowedUserIds",
-            Array.isArray(c.allowedUserIds) ? c.allowedUserIds.join(", ") : c.allowedUserIds,
-          );
-          set("repo", c.repo);
+          const eff = Object.fromEntries((e.servers || []).map((x) => [x.id, x]));
+          servers = (c.servers || e.servers || []).map((x) => ({
+            id: x.id,
+            name: x.name || "",
+            token: "",
+            tokenState:
+              eff[x.id]?.botToken === "set"
+                ? x.botTokenSet === false
+                  ? "set elsewhere"
+                  : "set"
+                : "missing",
+            allowed:
+              (x.allowedUserIds ?? (x.id === "default" ? c.allowedUserIds : null) ?? []).join?.(
+                ", ",
+              ) ?? "",
+            saved: true,
+          }));
+          const first = servers[0]?.id || "default";
+          projects = (c.projects || e.projects || []).map((p) => ({
+            name: p.name || "",
+            repo: p.repo || "",
+            rules: p.rules || "",
+            channels: [
+              ...(p.channelIds || []).map((id) => ({ server: first, id })),
+              ...(p.channels || []),
+            ],
+          }));
+          if (projects[0]) expanded[0] = true;
           set("daemonUrl", c.daemonUrl);
           set("deviceName", c.deviceName);
-          for (const k of [
-            "provider",
-            "model",
-            "thinkingOptionId",
-            "modeId",
-            "providerAccountName",
-            "providerAccountId",
-          ])
-            set("a_" + k, (c.agent || {})[k]);
+          agentConfig = c.agent || {};
+          render();
+          servers.forEach((x) => loadChannels(x.id));
+          loadAgentOptions();
+        } else {
+          renderTabs();
         }
+      }
+
+      const laneState = (serverId) => {
+        const ls = lanes.filter((l) => l.server === serverId);
+        if (!ls.length) return "";
+        if (ls.some((l) => (l.gateway || "").startsWith("stopped"))) return "bad";
+        return ls.every((l) => (l.gateway || "").startsWith("connected")) ? "ok" : "";
+      };
+      function renderTabs() {
+        document.getElementById("tabs").innerHTML =
+          servers
+            .map(
+              (x, i) =>
+                `<button class="tab ${i === tab ? "on" : ""}" onclick="tab=${i}; render()"><span class="state ${laneState(x.id)}"></span>${esc(x.name || "Unnamed server")}</button>`,
+            )
+            .join("") +
+          `<button class="tab add ${tab === servers.length ? "on" : ""}" onclick="tab=servers.length; render()">+ Add server</button>`;
+      }
+      function render() {
+        renderTabs();
+        const pane = document.getElementById("pane");
+        if (tab >= servers.length) {
+          pane.innerHTML = `
+            <div class="muted">Register a Discord server with its own bot. Create a bot in the Discord developer portal, invite it to the server, and paste its token here.</div>
+            <label>Server name</label><input id="newName" placeholder="e.g. Frogg community" />
+            <label>Bot token</label><input id="newToken" type="password" autocomplete="off" />
+            <label>Allowed user ids (comma separated; empty uses the global list)</label><input id="newAllowed" />
+            <button onclick="addServer()">Add server</button>`;
+          return;
+        }
+        const sv = servers[tab];
+        const g = guilds[sv.id];
+        const chState = !sv.saved
+          ? "Save to load this server's channels."
+          : g === undefined
+            ? "Loading channels from Discord…"
+            : g.error
+              ? `Couldn't list channels (${g.error}); enter channel ids by hand.`
+              : `${g.guilds.length} guild(s), ${g.guilds.reduce((a, x) => a + x.channels.length, 0)} channel(s) the bot can see.`;
+        pane.innerHTML = `
+          <div class="row">
+            <div><label>Server name</label><input value="${esc(sv.name)}" oninput="servers[${tab}].name=this.value; renderTabs()" /></div>
+            <div><label>Bot token <span class="muted">(${esc(sv.tokenState)})</span></label><input type="password" autocomplete="off" placeholder="Leave empty to keep the current token" value="${esc(sv.token)}" oninput="servers[${tab}].token=this.value" /></div>
+          </div>
+          <label>Allowed user ids (comma separated)</label>
+          <input value="${esc(sv.allowed)}" oninput="servers[${tab}].allowed=this.value" />
+          <div class="head" style="margin-top: 16px">
+            <h2>Projects on this server</h2>
+            <button class="secondary" onclick="loadChannels('${esc(sv.id)}')">Refresh channels</button>
+          </div>
+          <div class="${g?.error ? "err" : "muted"}" style="margin-top: 6px">${esc(chState)}</div>
+          <div class="projects">${projects.length ? projects.map((p, i) => card(p, i, sv)).join("") : `<div class="empty">No projects yet.</div>`}</div>
+          <button class="add-card" style="margin-top: 12px" onclick="addProject()">+ Add project</button>
+          ${servers.length > 1 ? `<button class="danger" onclick="removeServer(${tab})">Remove this server</button>` : ""}`;
+      }
+      const channelInfo = (serverId, id) => {
+        for (const g of guilds[serverId]?.guilds || [])
+          for (const ch of g.channels) if (ch.id === id) return { ...ch, guild: g.name };
+        return null;
+      };
+      const ownerOf = (id) => projects.findIndex((p) => p.channels.some((c) => c.id === id));
+      function card(p, i, sv) {
+        const mine = p.channels.filter((c) => c.server === sv.id);
+        const elsewhere = p.channels.length - mine.length;
+        const chips = mine.length
+          ? mine
+              .map((c) => {
+                const info = channelInfo(sv.id, c.id);
+                const label = info ? `${info.type === 15 ? "" : "#"}${info.name}` : c.id;
+                return `<span class="chip">${esc(label)}${info ? ` <small>${esc(info.guild)}</small>` : ""}<button title="Remove" onclick="dropChannel(${i}, '${esc(c.id)}')">×</button></span>`;
+              })
+              .join("")
+          : `<span class="empty">No channels on this server</span>`;
+        const g = guilds[sv.id];
+        const picker = g?.guilds
+          ? `<select onchange="addChannel(${i}, '${esc(sv.id)}', this.value)"><option value="">Add a channel…</option>${g.guilds
+              .map(
+                (gg) =>
+                  `<optgroup label="${esc(gg.name)}">${gg.channels
+                    .filter((ch) => ownerOf(ch.id) < 0)
+                    .map(
+                      (ch) =>
+                        `<option value="${esc(ch.id)}">${ch.type === 15 ? "" : "#"}${esc(ch.name)}${ch.category ? ` (${esc(ch.category)})` : ""}</option>`,
+                    )
+                    .join("")}</optgroup>`,
+              )
+              .join("")}</select>`
+          : `<input placeholder="Channel id, then Enter" onkeydown="if(event.key==='Enter'){addChannel(${i}, '${esc(sv.id)}', this.value.trim())}" />`;
+        const details = expanded[i]
+          ? `<label>Repo or workspace agents run in</label>
+             <input list="repoList" value="${esc(p.repo)}" placeholder="/path/to/repo" oninput="projects[${i}].repo=this.value" />
+             <label>Rules (given to every agent handling this project's channels)</label>
+             <textarea placeholder="e.g. Every report gets a GitHub issue. Search existing issues first and reuse one if it matches." oninput="projects[${i}].rules=this.value">${esc(p.rules)}</textarea>`
+          : "";
+        const summary = [
+          p.repo,
+          p.rules ? "rules set" : "",
+          elsewhere ? `${elsewhere} channel(s) on other servers` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `<div class="project">
+          <div class="top">
+            <div class="dot">${esc((p.name || "?").slice(0, 1).toUpperCase())}</div>
+            <input class="name" value="${esc(p.name)}" placeholder="Project name" oninput="projects[${i}].name=this.value; this.previousElementSibling.textContent=(this.value||'?').slice(0,1).toUpperCase()" />
+            <button class="icon-btn" title="Remove project" onclick="removeProject(${i})">×</button>
+          </div>
+          <label>Channels</label>
+          <div class="chips">${chips}</div>
+          ${picker}
+          ${details}
+          <button class="toggle" onclick="expanded[${i}]=!expanded[${i}]; render()">${expanded[i] ? "Hide repo and rules" : "Repo and rules"}${!expanded[i] && summary ? ` · ${esc(summary)}` : ""}</button>
+        </div>`;
+      }
+      function addServer() {
+        const name = v("newName").trim();
+        if (!name) return flash("savedDiscord", "Name the server first", true);
+        servers.push({
+          id: newId(),
+          name,
+          token: v("newToken").trim(),
+          tokenState: "not saved",
+          allowed: v("newAllowed"),
+          saved: false,
+        });
+        tab = servers.length - 1;
+        render();
+        saveDiscord();
+      }
+      function removeServer(i) {
+        const sv = servers[i];
+        if (!confirm(`Remove ${sv.name}? Its channels are unassigned.`)) return;
+        projects.forEach((p) => (p.channels = p.channels.filter((c) => c.server !== sv.id)));
+        servers.splice(i, 1);
+        tab = 0;
+        render();
+      }
+      function addProject() {
+        projects.push({ name: "", repo: "", rules: "", channels: [] });
+        expanded[projects.length - 1] = true;
+        render();
+        const names = document.querySelectorAll(".project .name");
+        names[names.length - 1]?.focus();
+      }
+      function removeProject(i) {
+        if (!confirm(`Remove project ${projects[i].name || "(unnamed)"} from every server?`))
+          return;
+        projects.splice(i, 1);
+        render();
+      }
+      function addChannel(i, server, id) {
+        if (!id) return;
+        const o = ownerOf(id);
+        if (o >= 0) {
+          flash(
+            "savedDiscord",
+            `That channel is already in ${projects[o].name || "another project"}`,
+            true,
+          );
+          return render();
+        }
+        projects[i].channels.push({ server, id });
+        render();
+      }
+      function dropChannel(i, id) {
+        projects[i].channels = projects[i].channels.filter((c) => c.id !== id);
+        render();
+      }
+      async function loadChannels(serverId) {
+        delete guilds[serverId];
+        render();
+        try {
+          const r = await fetch(
+            "/api/discord/channels" + qs("server=" + encodeURIComponent(serverId)),
+          );
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          guilds[serverId] = j;
+        } catch (e) {
+          guilds[serverId] = { error: e.message };
+        }
+        render();
       }
       async function saveDiscord() {
         const body = {
-          channelId: v("channelId"),
-          allowedUserIds: v("allowedUserIds"),
-          repo: v("repo"),
+          servers: servers.map((x) => {
+            const o = { id: x.id, name: x.name.trim(), allowedUserIds: x.allowed };
+            if (x.token.trim()) o.botToken = x.token.trim();
+            return o;
+          }),
+          projects: projects.map((p) => ({
+            name: p.name.trim(),
+            repo: p.repo.trim(),
+            channels: p.channels,
+            rules: p.rules,
+          })),
+          // Projects carry the channels and repos now; the legacy keys would win otherwise.
+          channelId: null,
+          repo: null,
         };
-        if (v("botToken")) body.botToken = v("botToken");
         try {
-          await post("/api/config", body);
-          set("botToken", "");
+          const s = await post("/api/config", body);
+          const eff = Object.fromEntries((s.effective.servers || []).map((x) => [x.id, x]));
+          for (const x of servers) {
+            const fresh = !x.saved || x.token;
+            x.token = "";
+            x.saved = true;
+            x.tokenState = eff[x.id]?.botToken === "set" ? "set" : "missing";
+            if (fresh) loadChannels(x.id);
+          }
           flash("savedDiscord", "Saved");
+          render();
           load();
         } catch (e) {
           flash("savedDiscord", e.message, true);
         }
       }
+
+      // Agents: dropdowns from the daemon's providers; free text when it can't be reached.
+      let agentConfig = {};
+      let options = null;
+      const FIELDS = [
+        ["provider", "Provider", "claude"],
+        ["model", "Model", "opus"],
+        ["thinkingOptionId", "Thinking", "low"],
+        ["modeId", "Mode", "bypassPermissions"],
+        ["providerAccountId", "Provider account", ""],
+      ];
+      async function loadAgentOptions() {
+        try {
+          const r = await fetch("/api/daemon/options" + q);
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          options = j;
+          document.getElementById("repoList").innerHTML = (j.repos || [])
+            .map((x) => `<option value="${esc(x)}"></option>`)
+            .join("");
+          flash("agentsState", "");
+        } catch (e) {
+          options = null;
+          flash("agentsState", `Daemon unreachable (${e.message}); type values by hand.`, true);
+        }
+        renderAgents();
+      }
+      const selectHtml = (id, items, cur, fallback, onchange) => {
+        const list = [...items];
+        if (cur && !list.some((x) => x.id === cur))
+          list.unshift({ id: cur, label: `${cur} (not offered by the daemon)` });
+        return `<select id="${id}" onchange="${onchange}">${list
+          .map(
+            (x) =>
+              `<option value="${esc(x.id)}" ${x.id === (cur || fallback) ? "selected" : ""}>${esc(x.label || x.id)}</option>`,
+          )
+          .join("")}</select>`;
+      };
+      function renderAgents() {
+        const a = agentConfig;
+        const box = document.getElementById("agentFields");
+        if (!options) {
+          box.innerHTML = FIELDS.map(
+            ([k, label, ph]) =>
+              `<div><label>${label}</label><input id="a_${k}" placeholder="${ph}" value="${esc(a[k])}" /></div>`,
+          ).join("");
+          return;
+        }
+        const provs = options.providers.map((p) => ({
+          id: p.id,
+          label: p.label + (p.status === "ready" ? "" : ` (${p.status})`),
+        }));
+        const prov = options.providers.find((p) => p.id === (a.provider || "claude")) ||
+          options.providers[0] || { models: [], modes: [], accounts: [] };
+        const model = prov.models.find((m) => m.id === (a.model || "opus")) ||
+          prov.models[0] || { thinking: [] };
+        const re = "agentConfig[this.id.slice(2)]=this.value; renderAgents()";
+        box.innerHTML = [
+          `<div><label>Provider</label>${selectHtml("a_provider", provs, a.provider, "claude", "agentConfig.provider=this.value; agentConfig.model=''; agentConfig.thinkingOptionId=''; agentConfig.modeId=''; renderAgents()")}</div>`,
+          `<div><label>Model</label>${selectHtml("a_model", prov.models, a.model, "opus", "agentConfig.model=this.value; agentConfig.thinkingOptionId=''; renderAgents()")}</div>`,
+          `<div><label>Thinking</label>${selectHtml("a_thinkingOptionId", model.thinking, a.thinkingOptionId, "low", re)}</div>`,
+          `<div><label>Mode</label>${selectHtml("a_modeId", prov.modes, a.modeId, prov.defaultModeId || "bypassPermissions", re)}</div>`,
+          `<div><label>Provider account</label>${selectHtml("a_providerAccountId", [{ id: "", label: `By name (${a.providerAccountName || "paz"})` }, ...prov.accounts.map((x) => ({ id: x.id, label: x.name }))], a.providerAccountId, "", re)}</div>`,
+        ].join("");
+      }
       async function saveAgents() {
         const agent = {};
-        for (const k of [
-          "provider",
-          "model",
-          "thinkingOptionId",
-          "modeId",
-          "providerAccountName",
-          "providerAccountId",
-        ])
-          agent[k] = v("a_" + k);
+        for (const [k] of FIELDS) agent[k] = v("a_" + k);
         try {
           await post("/api/config", { agent });
+          agentConfig = { ...agentConfig, ...agent };
           flash("savedAgents", "Saved");
           load();
         } catch (e) {
@@ -351,6 +822,7 @@
           await post("/api/config", { daemonUrl: v("daemonUrl"), deviceName: v("deviceName") });
           flash("daemonResult", "Saved");
           load();
+          loadAgentOptions();
         } catch (e) {
           flash("daemonResult", e.message, true);
         }
@@ -362,6 +834,7 @@
           error: e.message,
         }));
         flash("daemonResult", r.ok ? `Connected to ${r.serverId || "the daemon"}` : r.error, !r.ok);
+        if (r.ok) loadAgentOptions();
       }
       async function pair(body) {
         try {
@@ -370,6 +843,7 @@
           set("pairingCode", "");
           flash("daemonResult", body.method === "request" ? "Waiting for approval" : "Paired");
           load();
+          loadAgentOptions();
         } catch (e) {
           flash("daemonResult", e.message, true);
         }

@@ -46,17 +46,11 @@ pub fn align(item: &Value, viewer: Option<&Viewer>, local: impl Fn(&str) -> bool
 }
 
 /// The user's side of the chat with no record of who sent it: a row from before daemons stamped
-/// senders (or provider history). It sits left, so it says why ("Legacy message"). Another
-/// agent's message has its own rule, [`legacy_peer`].
+/// senders, provider history, or a subagent's prompt from its parent. It renders as a plain
+/// left-aligned message, no bubble. Another agent's message keeps its own bubble.
 pub fn legacy_user(item: &Value, align: Align) -> bool {
     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
     align == Align::Left && Sender::of(item).is_none() && !from_agent(text)
-}
-
-/// A message from another agent without the daemon's sender stamp (`from="agent:<id>"`): an
-/// older daemon or a provider's own wrapper. The legacy prefix ([`super::relay::Relay`]) always is.
-pub fn legacy_peer(m: &super::relay::PeerMessage) -> bool {
-    m.agent_id.is_none()
 }
 
 /// A message this session's agent sent another agent.
@@ -261,17 +255,6 @@ mod tests {
         assert!(!legacy(&msg("hi", Some(("owner", "phone")), "m1"), NONE));
         let peer = "<cross-session-message from=\"agent:cf989ce1\">\nhi\n</cross-session-message>";
         assert!(!legacy(&msg(peer, None, "m1"), NONE));
-    }
-
-    #[test]
-    fn unstamped_peer_messages_are_legacy() {
-        let stamped = parse_peer_message("<cross-session-message from=\"agent:cf989ce1\" from-session=\"s_A\">\nhi\n</cross-session-message>").unwrap();
-        assert!(!legacy_peer(&stamped));
-        let bare = parse_peer_message(
-            "<cross-session-message from-session=\"s_A\">\nhi\n</cross-session-message>",
-        )
-        .unwrap();
-        assert!(legacy_peer(&bare));
     }
 
     #[test]

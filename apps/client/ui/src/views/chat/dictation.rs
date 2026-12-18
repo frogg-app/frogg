@@ -87,7 +87,21 @@ pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
     };
     let fail = move |msg: String| {
         finish_run(true);
-        toast_err("Dictation", &msg);
+        if msg == crate::native::mic::DENIED && crate::native::mic::can_open_settings() {
+            use crate::shell::toast::{Toast, ToastKind};
+            crate::state::get().toasts.push(
+                Toast::new(ToastKind::Error, "Dictation")
+                    .detail(msg.clone())
+                    .sticky()
+                    .action("Allow microphone", || {
+                        spawn_local(async {
+                            crate::native::mic::open_settings().await;
+                        })
+                    }),
+            );
+        } else {
+            toast_err("Dictation", &msg);
+        }
         fire(Ev::Error(msg));
     };
 

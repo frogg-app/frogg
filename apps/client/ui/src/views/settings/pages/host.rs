@@ -18,7 +18,6 @@ use crate::views::settings::kit::*;
 #[component]
 pub fn HostOverview() -> impl IntoView {
     let app = crate::state::get();
-    let cfg = config::get();
     let host = Memo::new(move |_| app.hosts.active());
     let name = Signal::derive(move || {
         host.get()
@@ -31,13 +30,37 @@ pub fn HostOverview() -> impl IntoView {
             app.hosts.rename(&id, &v);
         }
     });
-    let relay = Memo::new(move |_| cfg.at("/relay"));
     view! {
         <Section title="Identity">
             <Row label="Name" hint="Shown on this device only">
                 <TextField value=name on_change=rename width=200.0 />
             </Row>
         </Section>
+        <Section title="Danger zone">
+            <Row label="Remove host" hint=Signal::derive(move || format!("Forget {} on this device. The daemon keeps running", name.get()))>
+                <Confirm
+                    label="Remove…"
+                    confirm="Remove host"
+                    disabled=Signal::derive(move || app.hosts.active_id.get().is_none())
+                    on_confirm=Callback::new(move |_| {
+                        if let Some(id) = app.hosts.active_id.get_untracked() {
+                            app.hosts.remove(&id);
+                        }
+                    })
+                />
+            </Row>
+        </Section>
+    }
+}
+
+/// Host › Access & network: how devices reach this host (relay, address, web client).
+#[component]
+pub fn HostConnections() -> impl IntoView {
+    let app = crate::state::get();
+    let cfg = config::get();
+    let host = Memo::new(move |_| app.hosts.active());
+    let relay = Memo::new(move |_| cfg.at("/relay"));
+    view! {
         <Section title="Connections">
             <Row
                 label=Signal::derive(move || if host.get().is_some_and(|h| h.is_relay()) { "Relay".to_owned() } else { "Direct".to_owned() })
@@ -82,21 +105,6 @@ pub fn HostOverview() -> impl IntoView {
             })}
         </Section>
         <WebClient />
-        <super::service::BackgroundService />
-        <Section title="Danger zone">
-            <Row label="Remove host" hint=Signal::derive(move || format!("Forget {} on this device. The daemon keeps running", name.get()))>
-                <Confirm
-                    label="Remove…"
-                    confirm="Remove host"
-                    disabled=Signal::derive(move || app.hosts.active_id.get().is_none())
-                    on_confirm=Callback::new(move |_| {
-                        if let Some(id) = app.hosts.active_id.get_untracked() {
-                            app.hosts.remove(&id);
-                        }
-                    })
-                />
-            </Row>
-        </Section>
     }
 }
 
@@ -706,7 +714,6 @@ fn DeviceRow(
 #[component]
 pub fn Automation() -> impl IntoView {
     let cfg = config::get();
-    let app = crate::state::get();
     move || {
         if cfg.config.with(Option::is_none) {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
@@ -716,12 +723,6 @@ pub fn Automation() -> impl IntoView {
         let idle_days = cfg.at("/autoArchiveIdleAgentsAfterDays").is_some();
         view! {
             <Section title="Sessions">
-                <Row label="Offer to remove merged workspaces" hint="When a workspace's PR merges and everything is pushed, a toast offers Remove or Keep. Set on this device.">
-                    <Toggle
-                        value=Signal::derive(move || app.prefs.flag("offerRemoveAfterMerge"))
-                        on_change=Callback::new(move |v: bool| app.prefs.set("offerRemoveAfterMerge", v))
-                    />
-                </Row>
                 <Row label="Clean up when archiving" hint="Saves the chat as a text file, packs the session into the archive and removes the checkout. Work that isn't pushed is never removed; unarchive checks the branch out again.">
                     <Toggle
                         value=Signal::derive(move || cfg.flag("/archiveCleanup").unwrap_or(true))

@@ -51,7 +51,10 @@ pub fn summary(name: &str, d: &Value) -> Summary {
         "shell" => sum(
             Ico::SquareTerminal,
             "Run",
-            s(d, "command").unwrap_or("").to_owned(),
+            {
+                let c = s(d, "command").unwrap_or("");
+                super::cwd::split_cd(c).map_or_else(|| c.to_owned(), |(_, rest)| rest)
+            },
             n(d, "exitCode")
                 .filter(|c| *c != 0)
                 .map(|c| format!("exit {c}")),
@@ -313,7 +316,25 @@ enum Settle {
 }
 
 #[component]
-pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
+pub fn ToolCall(
+    entry: ArcRwSignal<Entry>,
+    /// The row's render id: looks up where its `cd` directory shows.
+    #[prop(default = None)]
+    uid: Option<u64>,
+) -> impl IntoView {
+    let cwd_ctx = use_context::<super::cwd::ToolCwd>();
+    let cwd_show = Memo::new(move |_| {
+        let (c, u) = (cwd_ctx?, uid?);
+        c.map.with(|m| m.get(&u).cloned())
+    });
+    let ws = move || cwd_ctx.and_then(|c| c.workspace.get());
+    let cwd_above = move || {
+        cwd_show.get().map(|super::cwd::CwdShow::Above(d)| {
+            view! {
+                <div class="cwd-line"><super::cwd::CwdPath dir=d workspace=ws() /></div>
+            }
+        })
+    };
     let open = RwSignal::new(false);
     // Settings → Chat: "Summary" keeps each call to its one-line row (no meta, no detail).
     let prefs = crate::state::get().prefs;
@@ -423,6 +444,7 @@ pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
     };
     let ui = crate::state::get().ui;
     view! {
+        {cwd_above}
         <div class=box_class>
             <Show when=running>
                 <span class="tool-beam"></span>
