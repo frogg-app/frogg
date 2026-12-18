@@ -29,7 +29,7 @@ async function waitFor(
   }
 }
 
-function isLiveAssistantTimeline(
+function isAssistantTimeline(
   message: SessionOutboundMessage,
   agentId: string,
   epoch?: string,
@@ -40,11 +40,32 @@ function isLiveAssistantTimeline(
     message.payload.agentId === agentId &&
     message.payload.event.type === "timeline" &&
     message.payload.event.item.type === "assistant_message" &&
-    message.payload.seq === undefined &&
     typeof message.payload.epoch === "string" &&
     (epoch === undefined || message.payload.epoch === epoch) &&
     (text === undefined || message.payload.event.item.text === text)
   );
+}
+
+/**
+ * Commits scripted rows through one fake-provider turn ("emit timeline items:", served by both
+ * the TS fake and the Rust mock). The prompt is itself a user_message row, so a turn commits
+ * `items.length + 1` rows.
+ */
+function emitPrompt(items: Array<{ count?: number; item: Record<string, unknown> }>): string {
+  return `emit timeline items: ${JSON.stringify(items)}`;
+}
+
+async function commitTurn(
+  client: DaemonClient,
+  agentId: string,
+  items: Array<{ count?: number; item: Record<string, unknown> }>,
+): Promise<void> {
+  await client.sendMessage(agentId, emitPrompt(items));
+  expect((await client.waitForFinish(agentId, 20_000)).status).toBe("idle");
+}
+
+function connectClient(): DaemonClient {
+  return new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
 }
 
 let ctx: DaemonTestContext;
@@ -57,7 +78,11 @@ afterEach(async () => {
   await ctx.cleanup();
 }, 60_000);
 
-test("reconnect catches up committed rows without replaying a provisional seed", async () => {
+// Everything here goes over the wire, so the contract holds for either daemon: a client that
+// reconnects is not replayed live stream frames from before it left, and catches up committed
+// rows from its cursor alone.
+
+test("reconnect catches up committed rows without replaying earlier live frames", async () => {
   const cwd = tmpCwd();
   const primaryCollector = createMessageCollector(ctx.client);
 
@@ -69,12 +94,9 @@ test("reconnect catches up committed rows without replaying a provisional seed",
       modeId: "full-access",
     });
 
-    for (let seq = 1; seq <= 120; seq += 1) {
-      await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "assistant_message",
-        text: `committed row ${seq}`,
-      });
-    }
+    await commitTurn(ctx.client, agent.id, [
+      { count: 119, item: { type: "user_message", text: "committed row {i}" } },
+    ]);
     const baseline = await ctx.client.fetchAgentTimeline(agent.id, {
       direction: "tail",
       limit: 0,
@@ -82,29 +104,38 @@ test("reconnect catches up committed rows without replaying a provisional seed",
     });
     const epoch = baseline.epoch;
     expect(epoch).not.toBe("");
-    expect(baseline.endCursor?.epoch).toBe(epoch);
+    expect(baseline.endCursor).toEqual({ epoch, seq: 120 });
 
     primaryCollector.clear();
-    await ctx.daemon.daemon.agentManager.emitLiveTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: "partial before disconnect",
-    });
+    await commitTurn(ctx.client, agent.id, [
+      { item: { type: "assistant_message", text: "live before disconnect" } },
+    ]);
     await waitFor(() =>
       primaryCollector.messages.some((message) =>
-        isLiveAssistantTimeline(message, agent.id, epoch, "partial before disconnect"),
+        isAssistantTimeline(message, agent.id, epoch, "live before disconnect"),
       ),
     );
+    const cursorSeq = 122;
 
     await ctx.client.close();
 
-    await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: "finalized while disconnected",
-    });
+    // Another client commits a turn while the first one is away.
+    const writer = connectClient();
+    await writer.connect();
+    try {
+      await commitTurn(writer, agent.id, [
+        {
+          item: {
+            type: "assistant_message",
+            text: "finalized while disconnected",
+          },
+        },
+      ]);
+    } finally {
+      await writer.close();
+    }
 
-    const reconnectClient = new DaemonClient({
-      url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
-    });
+    const reconnectClient = connectClient();
     await reconnectClient.connect();
     const reconnectCollector = createMessageCollector(reconnectClient);
 
@@ -115,13 +146,13 @@ test("reconnect catches up committed rows without replaying a provisional seed",
 
       expect(
         reconnectCollector.messages.some((message) =>
-          isLiveAssistantTimeline(message, agent.id, epoch),
+          isAssistantTimeline(message, agent.id, epoch),
         ),
       ).toBe(false);
 
       const catchUp = await reconnectClient.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch, seq: 120 },
+        cursor: { epoch, seq: cursorSeq },
         limit: 0,
         projection: "canonical",
       });
@@ -130,12 +161,15 @@ test("reconnect catches up committed rows without replaying a provisional seed",
       expect(catchUp.reset).toBe(false);
       expect(catchUp.staleCursor).toBe(false);
       expect(catchUp.gap).toBe(false);
-      expect(catchUp.entries).toHaveLength(1);
-      expect(catchUp.startCursor).toEqual({ epoch, seq: 121 });
-      expect(catchUp.endCursor).toEqual({ epoch, seq: 121 });
-      expect(catchUp.entries[0]?.seqStart).toBe(121);
-      expect(catchUp.entries[0]?.seqEnd).toBe(121);
-      expect(catchUp.entries[0]?.item).toEqual({
+      expect(catchUp.entries.map((entry) => entry.item.type)).toEqual([
+        "user_message",
+        "assistant_message",
+      ]);
+      expect(catchUp.startCursor).toEqual({ epoch, seq: cursorSeq + 1 });
+      expect(catchUp.endCursor).toEqual({ epoch, seq: cursorSeq + 2 });
+      expect(catchUp.entries[1]?.seqStart).toBe(cursorSeq + 2);
+      expect(catchUp.entries[1]?.seqEnd).toBe(cursorSeq + 2);
+      expect(catchUp.entries[1]?.item).toEqual({
         type: "assistant_message",
         text: "finalized while disconnected",
       });
@@ -149,7 +183,7 @@ test("reconnect catches up committed rows without replaying a provisional seed",
   }
 }, 30_000);
 
-test("reconnect with no new committed rows resumes from future live provisional updates only", async () => {
+test("reconnect with no new committed rows resumes from future live updates only", async () => {
   const cwd = tmpCwd();
   const primaryCollector = createMessageCollector(ctx.client);
 
@@ -161,12 +195,13 @@ test("reconnect with no new committed rows resumes from future live provisional 
       modeId: "full-access",
     });
 
-    for (let seq = 1; seq <= 120; seq += 1) {
-      await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "assistant_message",
-        text: `committed row ${seq}`,
-      });
-    }
+    await commitTurn(ctx.client, agent.id, [
+      { count: 119, item: { type: "user_message", text: "committed row {i}" } },
+    ]);
+    primaryCollector.clear();
+    await commitTurn(ctx.client, agent.id, [
+      { item: { type: "assistant_message", text: "live before disconnect" } },
+    ]);
     const baseline = await ctx.client.fetchAgentTimeline(agent.id, {
       direction: "tail",
       limit: 0,
@@ -174,24 +209,16 @@ test("reconnect with no new committed rows resumes from future live provisional 
     });
     const epoch = baseline.epoch;
     expect(epoch).not.toBe("");
-    expect(baseline.endCursor?.epoch).toBe(epoch);
-
-    primaryCollector.clear();
-    await ctx.daemon.daemon.agentManager.emitLiveTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: "partial before disconnect",
-    });
+    expect(baseline.endCursor).toEqual({ epoch, seq: 122 });
     await waitFor(() =>
       primaryCollector.messages.some((message) =>
-        isLiveAssistantTimeline(message, agent.id, epoch, "partial before disconnect"),
+        isAssistantTimeline(message, agent.id, epoch, "live before disconnect"),
       ),
     );
 
     await ctx.client.close();
 
-    const reconnectClient = new DaemonClient({
-      url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
-    });
+    const reconnectClient = connectClient();
     await reconnectClient.connect();
     const reconnectCollector = createMessageCollector(reconnectClient);
 
@@ -202,13 +229,13 @@ test("reconnect with no new committed rows resumes from future live provisional 
 
       expect(
         reconnectCollector.messages.some((message) =>
-          isLiveAssistantTimeline(message, agent.id, epoch),
+          isAssistantTimeline(message, agent.id, epoch),
         ),
       ).toBe(false);
 
       const catchUp = await reconnectClient.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch, seq: 120 },
+        cursor: { epoch, seq: 122 },
         limit: 0,
         projection: "canonical",
       });
@@ -222,13 +249,17 @@ test("reconnect with no new committed rows resumes from future live provisional 
       expect(catchUp.endCursor).toBeNull();
 
       reconnectCollector.clear();
-      await ctx.daemon.daemon.agentManager.emitLiveTimelineItem(agent.id, {
-        type: "assistant_message",
-        text: "fresh live after reconnect",
-      });
+      await commitTurn(reconnectClient, agent.id, [
+        {
+          item: {
+            type: "assistant_message",
+            text: "fresh live after reconnect",
+          },
+        },
+      ]);
       await waitFor(() =>
         reconnectCollector.messages.some((message) =>
-          isLiveAssistantTimeline(message, agent.id, epoch, "fresh live after reconnect"),
+          isAssistantTimeline(message, agent.id, epoch, "fresh live after reconnect"),
         ),
       );
     } finally {

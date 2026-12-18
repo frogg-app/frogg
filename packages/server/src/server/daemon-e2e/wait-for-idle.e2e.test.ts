@@ -127,10 +127,14 @@ test("two agents: waitForFinish filters by agent", async () => {
 
 test("waitForFinish resolves first idle edge even if a new run starts immediately after", async () => {
   const cwd = tmpCwd();
-  const secondary = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
+  const secondary = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+  });
 
   await secondary.connect();
-  await secondary.fetchAgents({ subscribe: { subscriptionId: "wait-for-idle-secondary" } });
+  await secondary.fetchAgents({
+    subscribe: { subscriptionId: "wait-for-idle-secondary" },
+  });
 
   const agent = await ctx.client.createAgent({
     provider: "codex",
@@ -142,33 +146,39 @@ test("waitForFinish resolves first idle edge even if a new run starts immediatel
   let sawRunning = false;
   let spawnedSecondRun = false;
   let secondRunDrain: Promise<void> | null = null;
-  const unsubscribe = ctx.daemon.daemon.agentManager.subscribe(
-    (event) => {
-      if (event.type !== "agent_state" || event.agent.id !== agent.id) {
-        return;
-      }
-      if (event.agent.lifecycle === "running") {
-        sawRunning = true;
-        return;
-      }
-      if (event.agent.lifecycle !== "idle" || !sawRunning || spawnedSecondRun) {
-        return;
-      }
+  // Watch the agent's state the way a client does: over the second connection's agent_update
+  // subscription, so this runs against either daemon.
+  const unsubscribe = secondary.subscribeRawMessages((message) => {
+    if (
+      message.type !== "agent_update" ||
+      message.payload.kind !== "upsert" ||
+      message.payload.agent.id !== agent.id
+    ) {
+      return;
+    }
+    const status = message.payload.agent.status;
+    if (status === "running") {
+      sawRunning = true;
+      return;
+    }
+    if (status !== "idle" || !sawRunning || spawnedSecondRun) {
+      return;
+    }
 
-      spawnedSecondRun = true;
-      secondRunDrain = (async () => {
-        await secondary.sendMessage(agent.id, "Reply with exactly: done.");
-        await secondary.waitForFinish(agent.id, 5_000);
-      })();
-    },
-    { agentId: agent.id, replayState: false },
-  );
+    spawnedSecondRun = true;
+    secondRunDrain = (async () => {
+      await secondary.sendMessage(agent.id, "Reply with exactly: done.");
+      await secondary.waitForFinish(agent.id, 5_000);
+    })();
+  });
 
   try {
     await ctx.client.sendMessage(agent.id, "Reply with exactly: first");
     const state = await ctx.client.waitForFinish(agent.id, 30000);
 
-    expect(spawnedSecondRun).toBe(true);
+    // The idle edge reaches the second connection independently of the first one's wait, so
+    // the follow-up run may start just after waitForFinish returned; it must still start.
+    await expect.poll(() => spawnedSecondRun, { timeout: 5_000 }).toBe(true);
     expect(state.status).toBe("idle");
     expect(state.final?.status === "idle" || state.final?.status === "running").toBe(true);
     expect(state.error).toBeNull();
@@ -183,7 +193,9 @@ test("waitForFinish resolves first idle edge even if a new run starts immediatel
 
 test("waitForFinish stays blocked when sendMessage transactionally replaces a running turn", async () => {
   const cwd = tmpCwd();
-  const secondary = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
+  const secondary = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+  });
 
   const agent = await ctx.client.createAgent({
     ...getFullAccessConfig("codex"),

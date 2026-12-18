@@ -17,6 +17,7 @@ import type {
   AgentSession,
   AgentSessionConfig,
   AgentStreamEvent,
+  AgentTimelineItem,
   AgentSlashCommand,
   AgentUsage,
   FetchCatalogOptions,
@@ -120,7 +121,11 @@ function buildPersistence(
   metadata?: Record<string, unknown>,
 ): AgentPersistenceHandle {
   if (provider === "codex") {
-    return { provider, sessionId, metadata: { conversationId: sessionId, ...metadata } };
+    return {
+      provider,
+      sessionId,
+      metadata: { conversationId: sessionId, ...metadata },
+    };
   }
   return { provider, sessionId, ...(metadata ? { metadata } : {}) };
 }
@@ -130,35 +135,67 @@ function buildClaudeToolCall(text: string) {
     return { name: "Read", input: { path: "/etc/hosts" }, output: undefined };
   }
   if (text.includes("rm -f permission.txt")) {
-    return { name: "Bash", input: { command: "rm -f permission.txt" }, output: { ok: true } };
+    return {
+      name: "Bash",
+      input: { command: "rm -f permission.txt" },
+      output: { ok: true },
+    };
   }
   if (text.includes("rm -f mcp-smoke.txt")) {
-    return { name: "Bash", input: { command: "rm -f mcp-smoke.txt" }, output: { ok: true } };
+    return {
+      name: "Bash",
+      input: { command: "rm -f mcp-smoke.txt" },
+      output: { ok: true },
+    };
   }
   if (text.includes("echo hello")) {
-    return { name: "Bash", input: { command: "echo hello" }, output: { stdout: "hello\n" } };
+    return {
+      name: "Bash",
+      input: { command: "echo hello" },
+      output: { stdout: "hello\n" },
+    };
   }
   if (text.includes("edit") && text.includes(".txt")) {
-    return { name: "Edit", input: { file: "test.txt" }, output: { applied: true } };
+    return {
+      name: "Edit",
+      input: { file: "test.txt" },
+      output: { applied: true },
+    };
   }
   return null;
 }
 
 function buildCodexToolCall(text: string) {
   if (text.includes("echo hello")) {
-    return { name: "shell", input: { command: "echo hello" }, output: { stdout: "hello\n" } };
+    return {
+      name: "shell",
+      input: { command: "echo hello" },
+      output: { stdout: "hello\n" },
+    };
   }
   if (text.includes("read") && text.includes("/etc/hosts")) {
-    return { name: "read_file", input: { path: "/etc/hosts" }, output: undefined };
+    return {
+      name: "read_file",
+      input: { path: "/etc/hosts" },
+      output: undefined,
+    };
   }
   if (text.includes("read") && text.includes("tool-create.txt")) {
-    return { name: "read_file", input: { path: "tool-create.txt" }, output: undefined };
+    return {
+      name: "read_file",
+      input: { path: "tool-create.txt" },
+      output: undefined,
+    };
   }
   if (text.includes("edit") && text.includes(".txt")) {
     const output = text.includes("tool-create.txt")
       ? { applied: true, file: "tool-create.txt" }
       : { applied: true };
-    return { name: "apply_patch", input: { patch: "*** Begin Patch\n*** End Patch\n" }, output };
+    return {
+      name: "apply_patch",
+      input: { patch: "*** Begin Patch\n*** End Patch\n" },
+      output,
+    };
   }
   const printfMatch =
     /printf\s+"ok"\s*>\s*([^\s`]+)/i.exec(text) ?? /printf\s+ok\s*>\s*([^\s`]+)/i.exec(text);
@@ -236,6 +273,33 @@ function parseAgentStreamStressPrompt(prompt: string): {
     count: Math.min(count, 5000),
     coalesced: Boolean(match[2]),
   };
+}
+
+/**
+ * "emit timeline items: <json>" scripts a turn that emits exact timeline rows. The JSON is an
+ * array of `{ count?, item }`; each spec emits `item` `count` times (default 1), with "{i}" in
+ * any string replaced by the 1-based index within that spec. The Rust mock provider
+ * (apps/daemon-rs/src/agents/mock.rs) reads the same script.
+ */
+export const EMIT_TIMELINE_ITEMS_PREFIX = "emit timeline items:";
+
+export function parseEmitTimelineItemsPrompt(prompt: string): AgentTimelineItem[] | null {
+  const at = prompt.indexOf(EMIT_TIMELINE_ITEMS_PREFIX);
+  if (at < 0) {
+    return null;
+  }
+  const specs = JSON.parse(prompt.slice(at + EMIT_TIMELINE_ITEMS_PREFIX.length)) as Array<{
+    count?: number;
+    item: AgentTimelineItem;
+  }>;
+  const items: AgentTimelineItem[] = [];
+  for (const spec of specs) {
+    const template = JSON.stringify(spec.item);
+    for (let index = 1; index <= (spec.count ?? 1); index += 1) {
+      items.push(JSON.parse(template.split("{i}").join(String(index))) as AgentTimelineItem);
+    }
+  }
+  return items;
 }
 
 function parseLargeAgentStreamPayloadPrompt(prompt: string): {
@@ -748,6 +812,27 @@ class FakeAgentSession implements AgentSession {
         return;
       }
 
+      const scripted = parseEmitTimelineItemsPrompt(textPrompt);
+      if (scripted !== null) {
+        for (const item of scripted) {
+          const event: AgentStreamEvent = {
+            type: "timeline",
+            provider: this.providerName,
+            item,
+          };
+          await this.appendHistoryEvent(event);
+          this.notifySubscribers(event);
+        }
+        const completed: AgentStreamEvent = {
+          type: "turn_completed",
+          provider: this.providerName,
+          usage: { inputTokens: 1, outputTokens: scripted.length },
+        };
+        await this.appendHistoryEvent(completed);
+        this.notifySubscribers(completed);
+        return;
+      }
+
       const stress = parseAgentStreamStressPrompt(textPrompt);
       if (stress !== null) {
         await this.emitStressTurn(stress);
@@ -1242,8 +1327,18 @@ class FakeAgentClient implements AgentClient {
     if (this.provider === "claude") {
       return {
         models: [
-          { provider: this.provider, id: "haiku", label: "Haiku", isDefault: true },
-          { provider: this.provider, id: "sonnet", label: "Sonnet", isDefault: false },
+          {
+            provider: this.provider,
+            id: "haiku",
+            label: "Haiku",
+            isDefault: true,
+          },
+          {
+            provider: this.provider,
+            id: "sonnet",
+            label: "Sonnet",
+            isDefault: false,
+          },
         ],
         modes: TEST_MODES,
       };
@@ -1262,7 +1357,14 @@ class FakeAgentClient implements AgentClient {
       };
     }
     return {
-      models: [{ provider: this.provider, id: "test-model", label: "Test Model", isDefault: true }],
+      models: [
+        {
+          provider: this.provider,
+          id: "test-model",
+          label: "Test Model",
+          isDefault: true,
+        },
+      ],
       modes: TEST_MODES,
     };
   }

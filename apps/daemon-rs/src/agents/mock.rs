@@ -12,6 +12,8 @@
 //! - "emit a usage limit": the turn fails on a usage limit (auto-resume).
 //! - "request permission": asks a tool permission and reports the answer.
 //! - "wait for interrupt": streams nothing until canceled (30 s cap).
+//! - "emit timeline items: <json>": emits exactly the scripted timeline rows
+//!   (`[{ "count"?: n, "item": {...} }]`, "{i}" = 1-based index), as the TS fake.
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
 //!
 //! Under the fake ids, tool calls, permission prompts per mode and file side
@@ -99,6 +101,22 @@ fn remembered_marker(prompt: &str) -> Option<String> {
 }
 
 /// Splits at a char boundary at or before `at` bytes.
+/// The rows a "emit timeline items: <json>" prompt scripts (see the module docs).
+fn scripted_timeline_items(prompt: &str) -> Option<Vec<Value>> {
+    const PREFIX: &str = "emit timeline items:";
+    let at = prompt.find(PREFIX)?;
+    let specs: Vec<Value> = serde_json::from_str(&prompt[at + PREFIX.len()..]).ok()?;
+    let mut items = Vec::new();
+    for spec in specs {
+        let template = spec.get("item")?.to_string();
+        let count = spec.get("count").and_then(Value::as_u64).unwrap_or(1);
+        for index in 1..=count {
+            items.push(serde_json::from_str(&template.replace("{i}", &index.to_string())).ok()?);
+        }
+    }
+    Some(items)
+}
+
 fn split_chars(text: &str, at: usize) -> (&str, &str) {
     let mut cut = at.min(text.len());
     while !text.is_char_boundary(cut) {
@@ -559,6 +577,17 @@ impl Provider for MockProvider {
             }
             if lower.contains("emit a turn failure") {
                 send(json!({ "type": "turn_failed", "provider": provider, "error": "Requested fake provider failure" })).await;
+                return;
+            }
+
+            if let Some(items) = scripted_timeline_items(&prompt) {
+                let count = items.len();
+                for item in items {
+                    send(json!({ "type": "timeline", "provider": provider, "item": item })).await;
+                }
+                send(json!({ "type": "turn_completed", "provider": provider,
+                             "usage": { "inputTokens": 1, "outputTokens": count } }))
+                .await;
                 return;
             }
 

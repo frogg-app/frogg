@@ -9,40 +9,70 @@ function tmpCwd(): string {
   return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
 }
 
+interface TimelineSpec {
+  count?: number;
+  item: Record<string, unknown>;
+}
+
+/**
+ * Commits scripted timeline rows through one fake-provider turn ("emit timeline items:", served
+ * by both the TS fake and the Rust mock), so the suite runs over the wire against either daemon.
+ * The turn's prompt is itself a user_message row; returns its seq, so the first scripted row is
+ * `promptSeq + 1`. Node coalesces streamed text and tool updates that arrive within one window
+ * (AgentStreamCoalescer) and Rust commits each, so assertions on assistant or tool rows derive
+ * seqs from the timeline rather than counting scripted items; user_message rows are exact.
+ */
+async function seedTimeline(
+  ctx: DaemonTestContext,
+  agentId: string,
+  specs: TimelineSpec[],
+): Promise<number> {
+  const before = await ctx.client.fetchAgentTimeline(agentId, {
+    direction: "tail",
+    limit: 1,
+    projection: "canonical",
+  });
+  await ctx.client.sendMessage(agentId, `emit timeline items: ${JSON.stringify(specs)}`);
+  expect((await ctx.client.waitForFinish(agentId, 20_000)).status).toBe("idle");
+  return (before.endCursor?.seq ?? 0) + 1;
+}
+
+/** The agent's last committed seq. */
+async function lastSeq(ctx: DaemonTestContext, agentId: string): Promise<number> {
+  const tail = await ctx.client.fetchAgentTimeline(agentId, {
+    direction: "tail",
+    limit: 1,
+    projection: "canonical",
+  });
+  return tail.endCursor?.seq ?? 0;
+}
+
+const userRows = (count: number): TimelineSpec => ({
+  count,
+  item: { type: "user_message", text: "row {i}" },
+});
+
+/**
+ * A tool call that starts at `promptSeq + 1`, then streamed text, then the call's completion as
+ * the last row. Returns the prompt's seq.
+ */
 async function appendToolLifecycleAcrossCursor(
   ctx: DaemonTestContext,
   agentId: string,
-): Promise<void> {
-  await ctx.daemon.daemon.agentManager.appendTimelineItem(agentId, {
+): Promise<number> {
+  const tool = (status: string, output: unknown) => ({
     type: "tool_call",
     callId: "call_1",
     name: "shell",
-    status: "running",
+    status,
     error: null,
-    detail: {
-      type: "unknown",
-      input: { cmd: "sleep 10" },
-      output: null,
-    },
+    detail: { type: "unknown", input: { cmd: "sleep 10" }, output },
   });
-  for (let seq = 2; seq <= 249; seq += 1) {
-    await ctx.daemon.daemon.agentManager.appendTimelineItem(agentId, {
-      type: "assistant_message",
-      text: `background ${seq}`,
-    });
-  }
-  await ctx.daemon.daemon.agentManager.appendTimelineItem(agentId, {
-    type: "tool_call",
-    callId: "call_1",
-    name: "shell",
-    status: "completed",
-    error: null,
-    detail: {
-      type: "unknown",
-      input: { cmd: "sleep 10" },
-      output: { stdout: "done" },
-    },
-  });
+  return seedTimeline(ctx, agentId, [
+    { item: tool("running", null) },
+    { count: 248, item: { type: "assistant_message", text: "background {i}" } },
+    { item: tool("completed", { stdout: "done" }) },
+  ]);
 }
 
 describe("daemon E2E - timeline window", () => {
@@ -103,10 +133,6 @@ describe("daemon E2E - timeline window", () => {
       expect((await ctx.client.waitForFinish(agent.id, 5_000)).status).toBe("idle");
 
       const expected = "SECOND";
-      await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "user_message",
-        text: "next",
-      });
       await ctx.client.sendMessage(agent.id, `Respond with exactly: ${expected}`);
       expect((await ctx.client.waitForFinish(agent.id, 5_000)).status).toBe("idle");
 
@@ -138,24 +164,25 @@ describe("daemon E2E - timeline window", () => {
         modeId: "full-access",
       });
 
-      await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "user_message",
-        text: "run the tool",
-      });
-      for (let index = 0; index < 120; index += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "tool_call",
-          callId: "call_1",
-          name: "shell",
-          status: "running",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { cmd: "sleep 10" },
-            output: { progress: index },
+      // The seeding prompt is the user_message row (seq 1); the 120 lifecycle rows follow it.
+      const promptSeq = await seedTimeline(ctx, agent.id, [
+        {
+          count: 120,
+          item: {
+            type: "tool_call",
+            callId: "call_1",
+            name: "shell",
+            status: "running",
+            error: null,
+            detail: {
+              type: "unknown",
+              input: { cmd: "sleep 10" },
+              output: { progress: "{i}" },
+            },
           },
-        });
-      }
+        },
+      ]);
+      expect(promptSeq).toBe(1);
 
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
@@ -171,8 +198,10 @@ describe("daemon E2E - timeline window", () => {
       ]);
       expect(toolEntries).toHaveLength(1);
       expect(toolEntries[0]?.collapsed).toContain("tool_lifecycle");
-      expect(toolEntries[0]?.sourceSeqRanges).toEqual([{ startSeq: 2, endSeq: 121 }]);
-      expect(timeline.endCursor?.seq).toBe(121);
+      const end = await lastSeq(ctx, agent.id);
+      expect(end).toBeGreaterThan(2);
+      expect(toolEntries[0]?.sourceSeqRanges).toEqual([{ startSeq: 2, endSeq: end }]);
+      expect(timeline.endCursor?.seq).toBe(end);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -189,6 +218,7 @@ describe("daemon E2E - timeline window", () => {
       });
 
       await appendToolLifecycleAcrossCursor(ctx, agent.id);
+      const last = await lastSeq(ctx, agent.id);
 
       const baseline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
@@ -196,18 +226,18 @@ describe("daemon E2E - timeline window", () => {
       });
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch: baseline.epoch, seq: 249 },
+        cursor: { epoch: baseline.epoch, seq: last - 1 },
         limit: 100,
         projection: "canonical",
       });
 
       expect(timeline.projection).toBe("canonical");
       expect(timeline.entries).toHaveLength(1);
-      expect(timeline.startCursor?.seq).toBe(250);
-      expect(timeline.endCursor?.seq).toBe(250);
-      expect(timeline.entries[0]?.seqStart).toBe(250);
-      expect(timeline.entries[0]?.seqEnd).toBe(250);
-      expect(timeline.entries[0]?.sourceSeqRanges).toEqual([{ startSeq: 250, endSeq: 250 }]);
+      expect(timeline.startCursor?.seq).toBe(last);
+      expect(timeline.endCursor?.seq).toBe(last);
+      expect(timeline.entries[0]?.seqStart).toBe(last);
+      expect(timeline.entries[0]?.seqEnd).toBe(last);
+      expect(timeline.entries[0]?.sourceSeqRanges).toEqual([{ startSeq: last, endSeq: last }]);
       expect(timeline.entries[0]?.item.type).toBe("tool_call");
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -224,7 +254,8 @@ describe("daemon E2E - timeline window", () => {
         modeId: "full-access",
       });
 
-      await appendToolLifecycleAcrossCursor(ctx, agent.id);
+      const base = await appendToolLifecycleAcrossCursor(ctx, agent.id);
+      const last = await lastSeq(ctx, agent.id);
 
       const baseline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
@@ -232,20 +263,20 @@ describe("daemon E2E - timeline window", () => {
       });
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch: baseline.epoch, seq: 249 },
+        cursor: { epoch: baseline.epoch, seq: last - 1 },
         limit: 100,
         projection: "projected",
       });
 
       expect(timeline.projection).toBe("projected");
       expect(timeline.entries).toHaveLength(1);
-      expect(timeline.startCursor?.seq).toBe(250);
-      expect(timeline.endCursor?.seq).toBe(250);
-      expect(timeline.entries[0]?.seqStart).toBe(1);
-      expect(timeline.entries[0]?.seqEnd).toBe(250);
+      expect(timeline.startCursor?.seq).toBe(last);
+      expect(timeline.endCursor?.seq).toBe(last);
+      expect(timeline.entries[0]?.seqStart).toBe(base + 1);
+      expect(timeline.entries[0]?.seqEnd).toBe(last);
       expect(timeline.entries[0]?.sourceSeqRanges).toEqual([
-        { startSeq: 1, endSeq: 1 },
-        { startSeq: 250, endSeq: 250 },
+        { startSeq: base + 1, endSeq: base + 1 },
+        { startSeq: last, endSeq: last },
       ]);
       expect(timeline.entries[0]?.item.type).toBe("tool_call");
     } finally {
@@ -263,16 +294,11 @@ describe("daemon E2E - timeline window", () => {
         modeId: "full-access",
       });
 
-      for (let seq = 1; seq <= 600; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `row ${seq}`,
-        });
-      }
+      const base = await seedTimeline(ctx, agent.id, [userRows(600)]);
 
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
-        cursor: { epoch: "stale-epoch", seq: 600 },
+        cursor: { epoch: "stale-epoch", seq: base + 600 },
         limit: 200,
       });
 
@@ -294,28 +320,17 @@ describe("daemon E2E - timeline window", () => {
         title: "Timeline Tail Bounded Fetch Test",
         modeId: "full-access",
       });
-      for (let seq = 1; seq <= 600; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `row ${seq}`,
-        });
-      }
+      const base = await seedTimeline(ctx, agent.id, [userRows(600)]);
 
-      const fetchSpy = vi.spyOn(ctx.daemon.daemon.agentManager, "fetchTimeline");
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
         limit: 100,
       });
 
       expect(timeline.entries).toHaveLength(100);
-      expect(timeline.startCursor?.seq).toBe(501);
-      expect(timeline.endCursor?.seq).toBe(600);
+      expect(timeline.startCursor?.seq).toBe(base + 501);
+      expect(timeline.endCursor?.seq).toBe(base + 600);
       expect(timeline.hasOlder).toBe(true);
-      expect(
-        fetchSpy.mock.calls.some(
-          ([, options]) => options?.direction === "tail" && options.limit === 0,
-        ),
-      ).toBe(false);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -330,33 +345,22 @@ describe("daemon E2E - timeline window", () => {
         title: "Timeline After Bounded Fetch Test",
         modeId: "full-access",
       });
-      for (let seq = 1; seq <= 600; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `row ${seq}`,
-        });
-      }
-      const epoch = ctx.daemon.daemon.agentManager.fetchTimeline(agent.id, {
+      const base = await seedTimeline(ctx, agent.id, [userRows(600)]);
+      const { epoch } = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
         limit: 1,
-      }).epoch;
+      });
 
-      const fetchSpy = vi.spyOn(ctx.daemon.daemon.agentManager, "fetchTimeline");
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch, seq: 300 },
+        cursor: { epoch, seq: base + 300 },
         limit: 100,
       });
 
       expect(timeline.entries).toHaveLength(100);
-      expect(timeline.startCursor?.seq).toBe(301);
-      expect(timeline.endCursor?.seq).toBe(400);
+      expect(timeline.startCursor?.seq).toBe(base + 301);
+      expect(timeline.endCursor?.seq).toBe(base + 400);
       expect(timeline.hasNewer).toBe(true);
-      expect(
-        fetchSpy.mock.calls.some(
-          ([, options]) => options?.direction === "tail" && options.limit === 0,
-        ),
-      ).toBe(false);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -371,26 +375,20 @@ describe("daemon E2E - timeline window", () => {
         title: "Timeline Projected Page Limit Test",
         modeId: "full-access",
       });
-      for (let seq = 1; seq <= 200; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "assistant_message",
-          text: "x",
-        });
-      }
-      for (let seq = 201; seq <= 350; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `message ${seq - 200}`,
-        });
-      }
-      const epoch = ctx.daemon.daemon.agentManager.fetchTimeline(agent.id, {
+      const base = await seedTimeline(ctx, agent.id, [
+        { count: 200, item: { type: "assistant_message", text: "x" } },
+        { count: 150, item: { type: "user_message", text: "message {i}" } },
+      ]);
+      // The 200 chunks are one row each on Rust and fewer, coalesced rows on Node.
+      const xEnd = (await lastSeq(ctx, agent.id)) - 150;
+      const { epoch } = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
         limit: 1,
-      }).epoch;
+      });
 
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch, seq: 0 },
+        cursor: { epoch, seq: base },
         limit: 100,
         projection: "projected",
       });
@@ -408,22 +406,24 @@ describe("daemon E2E - timeline window", () => {
           provider: "codex",
           item: { type: "assistant_message", text: "x".repeat(200) },
           timestamp: expect.any(String),
-          seqStart: 1,
-          seqEnd: 200,
-          sourceSeqRanges: [{ startSeq: 1, endSeq: 200 }],
+          seqStart: base + 1,
+          seqEnd: xEnd,
+          sourceSeqRanges: [{ startSeq: base + 1, endSeq: xEnd }],
           collapsed: ["assistant_merge"],
+          turnId: expect.any(String),
         },
         lastEntry: {
           provider: "codex",
           item: { type: "user_message", text: "message 99" },
           timestamp: expect.any(String),
-          seqStart: 299,
-          seqEnd: 299,
-          sourceSeqRanges: [{ startSeq: 299, endSeq: 299 }],
+          seqStart: xEnd + 99,
+          seqEnd: xEnd + 99,
+          sourceSeqRanges: [{ startSeq: xEnd + 99, endSeq: xEnd + 99 }],
           collapsed: [],
+          turnId: expect.any(String),
         },
-        startCursor: { epoch, seq: 1 },
-        endCursor: { epoch, seq: 299 },
+        startCursor: { epoch, seq: base + 1 },
+        endCursor: { epoch, seq: xEnd + 99 },
         hasNewer: true,
       });
     } finally {
@@ -440,12 +440,7 @@ describe("daemon E2E - timeline window", () => {
         title: "Timeline Empty After HasOlder Test",
         modeId: "full-access",
       });
-      for (let seq = 1; seq <= 160; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `row ${seq}`,
-        });
-      }
+      const base = await seedTimeline(ctx, agent.id, [userRows(160)]);
 
       const tail = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
@@ -453,12 +448,12 @@ describe("daemon E2E - timeline window", () => {
         projection: "projected",
       });
       expect(tail.hasOlder).toBe(true);
-      expect(tail.startCursor?.seq).toBe(61);
-      expect(tail.endCursor?.seq).toBe(160);
+      expect(tail.startCursor?.seq).toBe(base + 61);
+      expect(tail.endCursor?.seq).toBe(base + 160);
 
       const after = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "after",
-        cursor: { epoch: tail.epoch, seq: tail.endCursor?.seq ?? 160 },
+        cursor: { epoch: tail.epoch, seq: tail.endCursor?.seq ?? base + 160 },
         limit: 100,
         projection: "projected",
       });
@@ -479,33 +474,22 @@ describe("daemon E2E - timeline window", () => {
         title: "Timeline Before Bounded Fetch Test",
         modeId: "full-access",
       });
-      for (let seq = 1; seq <= 600; seq += 1) {
-        await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-          type: "user_message",
-          text: `row ${seq}`,
-        });
-      }
-      const epoch = ctx.daemon.daemon.agentManager.fetchTimeline(agent.id, {
+      const base = await seedTimeline(ctx, agent.id, [userRows(600)]);
+      const { epoch } = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "tail",
         limit: 1,
-      }).epoch;
+      });
 
-      const fetchSpy = vi.spyOn(ctx.daemon.daemon.agentManager, "fetchTimeline");
       const timeline = await ctx.client.fetchAgentTimeline(agent.id, {
         direction: "before",
-        cursor: { epoch, seq: 501 },
+        cursor: { epoch, seq: base + 501 },
         limit: 100,
       });
 
       expect(timeline.entries).toHaveLength(100);
-      expect(timeline.startCursor?.seq).toBe(401);
-      expect(timeline.endCursor?.seq).toBe(500);
+      expect(timeline.startCursor?.seq).toBe(base + 401);
+      expect(timeline.endCursor?.seq).toBe(base + 500);
       expect(timeline.hasOlder).toBe(true);
-      expect(
-        fetchSpy.mock.calls.some(
-          ([, options]) => options?.direction === "tail" && options.limit === 0,
-        ),
-      ).toBe(false);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

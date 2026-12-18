@@ -1973,22 +1973,61 @@ impl Hub {
             limit: message.get("limit").and_then(Value::as_f64),
         };
         let result = agent.timeline.fetch(&options);
-        let entries = if projection == "canonical" {
-            projection::canonical(&result.rows)
-        } else {
-            projection::projected(&result.rows)
-        };
         let provider = agent.str("provider").unwrap_or("");
         let cursor = |seq: i64| json!({ "epoch": result.epoch, "seq": seq });
+        // Node's `selectTimelineProjection`: canonical rows as fetched; the projected
+        // view is paged by projected entries, from the whole timeline when the
+        // fetched rows would cut a tool lifecycle or a merged text run.
+        let page = if projection == "canonical" {
+            let entries = projection::canonical(&result.rows);
+            projection::Page {
+                start_seq: entries.first().map(|e| e.seq_start),
+                end_seq: entries.last().map(|e| e.seq_end),
+                has_older: result.has_older,
+                has_newer: result.has_newer,
+                entries,
+            }
+        } else {
+            let page_limit = match options.limit {
+                Some(l) => l.max(0.0).floor() as usize,
+                None if direction == "after" => 0,
+                None => 200,
+            };
+            let full;
+            let rows = if projection::needs_full_timeline(
+                &result.rows,
+                result.has_older,
+                result.has_newer,
+                page_limit,
+            ) {
+                full = agent.timeline.fetch(&timeline::FetchOptions {
+                    direction: Some(timeline::Direction::Tail),
+                    cursor: None,
+                    limit: Some(0.0),
+                });
+                &full.rows
+            } else {
+                &result.rows
+            };
+            let mut page = projection::select_page(
+                rows,
+                (result.window.min_seq, result.window.max_seq),
+                if result.reset { "tail" } else { direction },
+                options.cursor.as_ref().map(|c| c.seq),
+                page_limit,
+            );
+            page.has_older |= page.start_seq.is_some_and(|s| s > result.window.min_seq);
+            page
+        };
         let mut payload = json!({
             "requestId": request_id, "agentId": id, "agent": self.snapshot(agent),
             "direction": direction, "projection": projection, "epoch": result.epoch,
             "reset": result.reset, "staleCursor": result.stale_cursor, "gap": result.gap,
             "window": result.window,
-            "startCursor": result.rows.first().map(|r| cursor(r.seq)),
-            "endCursor": result.rows.last().map(|r| cursor(r.seq)),
-            "hasOlder": result.has_older, "hasNewer": result.has_newer,
-            "entries": entries.iter().map(|e| e.to_payload(provider)).collect::<Vec<_>>(),
+            "startCursor": page.start_seq.map(cursor),
+            "endCursor": page.end_seq.map(cursor),
+            "hasOlder": page.has_older, "hasNewer": page.has_newer,
+            "entries": page.entries.iter().map(|e| e.to_payload(provider)).collect::<Vec<_>>(),
             "error": null,
         });
         if let Some(merge) = message.get("mergeWindow") {

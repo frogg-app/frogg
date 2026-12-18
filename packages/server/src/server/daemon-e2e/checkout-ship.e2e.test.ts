@@ -105,6 +105,16 @@ function deleteRepoBestEffort(fullName: string | null): void {
   }
 }
 
+/** The agent's last committed timeline seq, read over the wire (0 when empty). */
+async function timelineEndSeq(ctx: DaemonTestContext, agentId: string): Promise<number> {
+  const timeline = await ctx.client.fetchAgentTimeline(agentId, {
+    direction: "tail",
+    limit: 1,
+    projection: "canonical",
+  });
+  return timeline.endCursor?.seq ?? 0;
+}
+
 describe("daemon checkout ship loop", () => {
   let ctx: DaemonTestContext;
 
@@ -189,13 +199,13 @@ describe("daemon checkout ship loop", () => {
         expect(diffUncommitted.error).toBeNull();
         expect(diffUncommitted.files.length).toBeGreaterThan(0);
 
-        const timelineBeforeCommit = ctx.daemon.daemon.agentManager.getTimeline(agent.id).length;
+        const timelineBeforeCommit = await timelineEndSeq(ctx, agent.id);
         const commitResult = await ctx.client.checkoutCommit(worktree.worktreePath, {
           addAll: true,
         });
         expect(commitResult.error).toBeNull();
         expect(commitResult.success).toBe(true);
-        const timelineAfterCommit = ctx.daemon.daemon.agentManager.getTimeline(agent.id).length;
+        const timelineAfterCommit = await timelineEndSeq(ctx, agent.id);
         expect(timelineAfterCommit).toBe(timelineBeforeCommit);
 
         const diffAfterCommit = await ctx.client.getCheckoutDiff(worktree.worktreePath, {
@@ -209,13 +219,13 @@ describe("daemon checkout ship loop", () => {
         });
         expect(baseDiff.files.length).toBeGreaterThan(0);
 
-        const timelineBeforePr = ctx.daemon.daemon.agentManager.getTimeline(agent.id).length;
+        const timelineBeforePr = await timelineEndSeq(ctx, agent.id);
         const prCreate = await ctx.client.checkoutPrCreate(worktree.worktreePath, {
           baseRef: "main",
         });
         expect(prCreate.error).toBeNull();
         expect(prCreate.url).toContain(repoName);
-        const timelineAfterPr = ctx.daemon.daemon.agentManager.getTimeline(agent.id).length;
+        const timelineAfterPr = await timelineEndSeq(ctx, agent.id);
         expect(timelineAfterPr).toBe(timelineBeforePr);
 
         const prStatus = await ctx.client.checkoutPrStatus(worktree.worktreePath);
@@ -293,7 +303,10 @@ describe("daemon checkout ship loop", () => {
 
       const remoteDir = path.join(repoDir, "remote.git");
       execSync(`git init --bare -b main ${remoteDir}`, { stdio: "pipe" });
-      execSync(`git remote add origin ${remoteDir}`, { cwd: repoDir, stdio: "pipe" });
+      execSync(`git remote add origin ${remoteDir}`, {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execSync("git push -u origin main", { cwd: repoDir, stdio: "pipe" });
 
       const worktree = await createLegacyWorktreeForTest({
@@ -328,7 +341,10 @@ describe("daemon checkout ship loop", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      const baseCommit = execSync("git rev-parse HEAD", { cwd: repoDir, stdio: "pipe" })
+      const baseCommit = execSync("git rev-parse HEAD", {
+        cwd: repoDir,
+        stdio: "pipe",
+      })
         .toString()
         .trim();
 
