@@ -685,6 +685,9 @@ const MAX_OUTPUT_SINCE_SNAPSHOT: usize = 256 * 1024;
 const SNAPSHOT_GAP: Duration = Duration::from_millis(5);
 /// Free outbound slots at or under which the client counts as backed up.
 const BACKED_UP_FREE_SLOTS: usize = 32;
+/// How long a backed-up client may go without draining a frame before its
+/// stream is caught up with a snapshot rather than waited for.
+const CLIENT_STALL: Duration = Duration::from_millis(500);
 
 impl Restore {
     fn parse(value: Option<&Value>) -> Option<Self> {
@@ -712,7 +715,7 @@ static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 pub struct SendStall(Arc<std::sync::atomic::AtomicU64>);
 
 /// A write blocked this long means the client is not draining.
-const STALLED_AFTER_MS: u64 = 50;
+const STALLED_AFTER_MS: u64 = CLIENT_STALL.as_millis() as u64;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -763,18 +766,20 @@ fn session_message(kind: &str, payload: Value) -> Value {
 }
 
 /// The frame a (re)subscriber is caught up with, if any (`trySendSnapshot`).
+/// Built from the typed snapshot and serialized straight to bytes: a full
+/// scrollback as a `serde_json::Value` tree cost ~100 MB per snapshot.
 fn catch_up_frame(
     screen: &mut crate::pty::Screen,
     slot: u8,
     restore: Option<&Restore>,
     title: Option<&str>,
 ) -> Option<Vec<u8>> {
-    fn state(
+    fn snapshot(
         screen: &mut crate::pty::Screen,
         title: Option<&str>,
         scrollback_lines: Option<usize>,
-    ) -> Value {
-        crate::term_state::state(
+    ) -> crate::term_state::Snapshot {
+        crate::term_state::snapshot(
             &mut screen.parser,
             title,
             StateOptions {
@@ -785,32 +790,36 @@ fn catch_up_frame(
     }
     match restore {
         None => {
-            let state = state(screen, title, None);
+            let state = snapshot(screen, title, None);
             Some(frames::encode_terminal(
                 TerminalOpcode::Snapshot,
                 slot,
-                state.to_string().as_bytes(),
+                state.to_json().as_bytes(),
             ))
         }
         Some(Restore::Live) => None,
         Some(Restore::Visible(n)) => {
-            let state = state(screen, title, Some(*n));
-            Some(restore_frame(screen, slot, state))
+            let state = snapshot(screen, title, Some(*n));
+            Some(restore_frame(screen, slot, &state))
         }
         Some(Restore::Full) => {
-            let state = state(screen, title, None);
-            Some(restore_frame(screen, slot, state))
+            let state = snapshot(screen, title, None);
+            Some(restore_frame(screen, slot, &state))
         }
     }
 }
 
-fn restore_frame(screen: &crate::pty::Screen, slot: u8, state: Value) -> Vec<u8> {
+fn restore_frame(
+    screen: &crate::pty::Screen,
+    slot: u8,
+    state: &crate::term_state::Snapshot,
+) -> Vec<u8> {
     let mut ansi = String::new();
     // A full-screen program goes back on the client's alternate buffer.
     if screen.parser.screen().alternate_screen() {
         ansi.push_str("\x1b[?1049h\x1b[H");
     }
-    ansi.push_str(&crate::term_state::render_ansi(&state));
+    ansi.push_str(&crate::term_state::render_ansi(state));
     frames::encode_terminal(TerminalOpcode::Restore, slot, ansi.as_bytes())
 }
 
@@ -892,27 +901,30 @@ async fn pump(
                 Ok((seq, _)) if seq <= parsed => {}
                 Ok((_, chunk)) => {
                     since_snapshot += chunk.len();
-                    if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT
-                        && (out.capacity() <= BACKED_UP_FREE_SLOTS || stall.stalled())
-                    {
+                    let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
+                    drop(chunk);
+                    let frame = match out.try_send(Out::Frame(frame)) {
+                        Ok(()) => continue,
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
+                        Err(mpsc::error::TrySendError::Full(frame)) => frame,
+                    };
+                    // Backpressure: a draining client is waited for, and the
+                    // pty reader waits on this stream in turn. Only a client
+                    // that stops draining while far behind is caught up with
+                    // a snapshot instead of the backlog.
+                    if since_snapshot <= MAX_OUTPUT_SINCE_SNAPSHOT {
+                        if out.send(frame).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    if stall.stalled() {
                         break true;
                     }
-                    let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
-                    match out.try_send(Out::Frame(frame)) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => return,
-                        // The client stopped draining: past the output threshold
-                        // it is caught up with a snapshot rather than the backlog.
-                        Err(mpsc::error::TrySendError::Full(_))
-                            if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT =>
-                        {
-                            break true;
-                        }
-                        Err(mpsc::error::TrySendError::Full(frame)) => {
-                            if out.send(frame).await.is_err() {
-                                return;
-                            }
-                        }
+                    match tokio::time::timeout(CLIENT_STALL, out.send(frame)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => return,
+                        Err(_) => break true,
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -1579,6 +1591,109 @@ mod tests {
             })
             .is_err());
         r.kill_all();
+    }
+
+    /// Reads output frames until `needle`, sleeping `pause` every 16 frames.
+    /// Returns (output bytes, snapshots after the first, found).
+    async fn drain_until(
+        rx: &mut mpsc::Receiver<Out>,
+        needle: &[u8],
+        pause: Duration,
+    ) -> (usize, usize, bool) {
+        let (mut output, mut snapshots, mut frames) = (0usize, 0usize, 0usize);
+        let mut tail: Vec<u8> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(frame)) =
+                tokio::time::timeout(Duration::from_secs(5), next_frame(rx)).await
+            else {
+                break;
+            };
+            frames += 1;
+            if frames % 16 == 0 && !pause.is_zero() {
+                tokio::time::sleep(pause).await;
+            }
+            if frame[0] == TerminalOpcode::Snapshot as u8 {
+                snapshots += 1;
+                let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
+                tail = crate::term_state::plain_lines(&state)
+                    .join("\n")
+                    .into_bytes();
+            } else if frame[0] == TerminalOpcode::Output as u8 {
+                output += frame.len() - 2;
+                tail.extend_from_slice(&frame[2..]);
+            }
+            if tail.windows(needle.len()).any(|w| w == needle) {
+                return (output, snapshots.saturating_sub(1), true);
+            }
+            let keep = tail.len().saturating_sub(needle.len() + 64);
+            tail.drain(..keep);
+        }
+        (output, snapshots.saturating_sub(1), false)
+    }
+
+    /// The R-05/L-06 stall: a burst far past the broadcast backlog used to lag
+    /// the stream out, buffer the rest in the daemon and end in a snapshot,
+    /// so the client never saw the tail of the output stream.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_client_gets_every_byte_of_a_burst_without_a_resnapshot() {
+        let r = registry();
+        let info = create(&r, "/tmp");
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut a = Attachments::new(r.clone(), tx);
+        let sub =
+            json!({"type":"subscribe_terminal_request","terminalId": info.id,"requestId":"s"});
+        let slot = reply(a.request(&sub, true))["slot"].as_u64().unwrap() as u8;
+        // 24 MB: three times the broadcast ring and ~100x the snapshot threshold.
+        assert!(a.frame(
+            TerminalOpcode::Input,
+            slot,
+            b"head -c 24000000 /dev/zero | tr '\\0' x; echo; echo BURST_$((6*7))_END\n"
+        ));
+        let (output, resnapshots, found) =
+            drain_until(&mut rx, b"BURST_42_END", Duration::from_millis(3)).await;
+        r.kill_all();
+        assert!(found, "end marker never arrived ({output} bytes)");
+        assert_eq!(
+            resnapshots, 0,
+            "a draining client must not be resnapshotted"
+        );
+        assert!(output >= 24_000_000, "only {output} bytes streamed");
+    }
+
+    /// A client that stops reading must not hold the terminal: the program
+    /// runs to completion, and the client is caught up with a snapshot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_client_does_not_block_the_terminal_and_is_caught_up() {
+        let r = registry();
+        let info = create(&r, "/tmp");
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut a = Attachments::new(r.clone(), tx);
+        let sub =
+            json!({"type":"subscribe_terminal_request","terminalId": info.id,"requestId":"s"});
+        let slot = reply(a.request(&sub, true))["slot"].as_u64().unwrap() as u8;
+        assert!(a.frame(
+            TerminalOpcode::Input,
+            slot,
+            b"head -c 24000000 /dev/zero | tr '\\0' y; echo; echo STALL_$((6*7))_END\n"
+        ));
+        // Nobody reads `rx`; the shell still gets through all of it.
+        let session = r.session(&info.id).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !session.visible_text().contains("STALL_42_END") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "terminal blocked on a stalled client"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (_, resnapshots, found) = drain_until(&mut rx, b"STALL_42_END", Duration::ZERO).await;
+        r.kill_all();
+        assert!(found, "the stalled client was never caught up");
+        assert!(
+            resnapshots >= 1,
+            "catch-up should be a snapshot, not the backlog"
+        );
     }
 
     #[tokio::test]

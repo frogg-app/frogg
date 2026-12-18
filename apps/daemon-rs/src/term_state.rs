@@ -4,7 +4,9 @@
 //! input-mode replay preamble (`terminal-input-mode.ts`) and the process title
 //! a command terminal starts with (`humanizeProcessTitle`).
 
-use serde_json::{json, Map, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 /// vt100 callbacks: the last OSC 0/2 window title the program set.
 #[derive(Default)]
@@ -60,51 +62,116 @@ fn color(c: vt100::Color) -> Option<(u32, u32)> {
     }
 }
 
-fn cell_json(cell: Option<&vt100::Cell>) -> Value {
-    let Some(cell) = cell else {
-        return json!({ "char": " " });
-    };
-    let mut out = Map::new();
-    let text = cell.contents();
-    out.insert(
-        "char".into(),
-        json!(if text.is_empty() { " " } else { text }),
-    );
-    let fg = color(cell.fgcolor());
-    let bg = color(cell.bgcolor());
-    if let Some((_, v)) = fg {
-        out.insert("fg".into(), json!(v));
-    }
-    if let Some((_, v)) = bg {
-        out.insert("bg".into(), json!(v));
-    }
-    if let Some((m, _)) = fg {
-        out.insert("fgMode".into(), json!(m));
-    }
-    if let Some((m, _)) = bg {
-        out.insert("bgMode".into(), json!(m));
-    }
-    out.insert("bold".into(), json!(cell.bold()));
-    out.insert("italic".into(), json!(cell.italic()));
-    out.insert("underline".into(), json!(cell.underline()));
-    out.insert("dim".into(), json!(cell.dim()));
-    out.insert("inverse".into(), json!(cell.inverse()));
-    out.insert("strikethrough".into(), json!(false));
-    Value::Object(out)
+/// One `TerminalState` cell. Serializes exactly as the JSON object the TS
+/// stack builds (same keys, same order), at a fraction of the memory of a
+/// `serde_json::Value` map: a full-scrollback snapshot is ~170k cells.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Cell {
+    #[serde(rename = "char")]
+    pub ch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<u32>,
+    #[serde(rename = "fgMode", skip_serializing_if = "Option::is_none")]
+    pub fg_mode: Option<u32>,
+    #[serde(rename = "bgMode", skip_serializing_if = "Option::is_none")]
+    pub bg_mode: Option<u32>,
+    /// None only for a cell past the row's end (`{"char":" "}`).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<Flags>,
 }
 
-fn visible_row(screen: &vt100::Screen, row: u16, cols: u16) -> Value {
-    Value::Array(
-        (0..cols)
-            .map(|col| cell_json(screen.cell(row, col)))
-            .collect(),
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
+pub struct Flags {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub dim: bool,
+    pub inverse: bool,
+    pub strikethrough: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Cursor {
+    pub row: u16,
+    pub col: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// `TerminalState`, typed. [`state`] is this as JSON.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Snapshot {
+    pub rows: u16,
+    pub cols: u16,
+    pub grid: Vec<Vec<Cell>>,
+    pub scrollback: Vec<Vec<Cell>>,
+    pub cursor: Cursor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(rename = "gridWrapped", skip_serializing_if = "Option::is_none")]
+    pub grid_wrapped: Option<Vec<bool>>,
+    #[serde(rename = "scrollbackWrapped", skip_serializing_if = "Option::is_none")]
+    pub scrollback_wrapped: Option<Vec<bool>>,
+}
+
+impl Snapshot {
+    /// The JSON text of [`state`], written without building a `Value` tree.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+fn blank_cell() -> Cell {
+    Cell {
+        ch: " ".into(),
+        fg: None,
+        bg: None,
+        fg_mode: None,
+        bg_mode: None,
+        flags: None,
+    }
+}
+
+fn cell_of(cell: Option<&vt100::Cell>) -> Cell {
+    let Some(cell) = cell else {
+        return blank_cell();
+    };
+    let text = cell.contents();
+    let fg = color(cell.fgcolor());
+    let bg = color(cell.bgcolor());
+    Cell {
+        ch: if text.is_empty() {
+            " ".into()
+        } else {
+            text.into()
+        },
+        fg: fg.map(|(_, v)| v),
+        bg: bg.map(|(_, v)| v),
+        fg_mode: fg.map(|(m, _)| m),
+        bg_mode: bg.map(|(m, _)| m),
+        flags: Some(Flags {
+            bold: cell.bold(),
+            italic: cell.italic(),
+            underline: cell.underline(),
+            dim: cell.dim(),
+            inverse: cell.inverse(),
+            strikethrough: false,
+        }),
+    }
+}
+
+fn visible_row(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<Cell> {
+    (0..cols)
+        .map(|col| cell_of(screen.cell(row, col)))
+        .collect()
 }
 
 /// `getState`: rows, cols, visible grid, scrollback (oldest first), cursor and
 /// title. Takes the parser mutably to page through the scrollback; the view
 /// is back at the bottom on return.
-pub fn state(parser: &mut Parser, title: Option<&str>, options: StateOptions) -> Value {
+pub fn snapshot(parser: &mut Parser, title: Option<&str>, options: StateOptions) -> Snapshot {
     let (rows, cols) = parser.screen().size();
     // How much scrollback there is: vt100 clamps the offset to it.
     parser.screen_mut().set_scrollback(usize::MAX);
@@ -124,37 +191,34 @@ pub fn state(parser: &mut Parser, title: Option<&str>, options: StateOptions) ->
         let shown = offset.min(usize::from(rows)).min(total - line);
         for r in 0..shown as u16 {
             scrollback.push(visible_row(screen, r, cols));
-            scrollback_wrapped.push(Value::Bool(screen.row_wrapped(r)));
+            scrollback_wrapped.push(screen.row_wrapped(r));
         }
         line += shown.max(1);
     }
     parser.screen_mut().set_scrollback(0);
     let screen = parser.screen();
-    let grid: Vec<Value> = (0..rows).map(|r| visible_row(screen, r, cols)).collect();
+    let grid: Vec<Vec<Cell>> = (0..rows).map(|r| visible_row(screen, r, cols)).collect();
     let (cursor_row, cursor_col) = screen.cursor_position();
-    let mut cursor = Map::new();
-    cursor.insert("row".into(), json!(cursor_row));
-    cursor.insert("col".into(), json!(cursor_col));
-    if screen.hide_cursor() {
-        cursor.insert("hidden".into(), json!(true));
+    let wraps = options.include_wrap_flags;
+    Snapshot {
+        rows,
+        cols,
+        grid,
+        scrollback,
+        cursor: Cursor {
+            row: cursor_row,
+            col: cursor_col,
+            hidden: screen.hide_cursor().then_some(true),
+        },
+        title: title.filter(|t| !t.is_empty()).map(str::to_string),
+        grid_wrapped: wraps.then(|| (0..rows).map(|r| screen.row_wrapped(r)).collect()),
+        scrollback_wrapped: wraps.then_some(scrollback_wrapped),
     }
-    let mut out = Map::new();
-    out.insert("rows".into(), json!(rows));
-    out.insert("cols".into(), json!(cols));
-    out.insert("grid".into(), Value::Array(grid));
-    out.insert("scrollback".into(), Value::Array(scrollback));
-    out.insert("cursor".into(), Value::Object(cursor));
-    if let Some(title) = title.filter(|t| !t.is_empty()) {
-        out.insert("title".into(), json!(title));
-    }
-    if options.include_wrap_flags {
-        let grid_wrapped: Vec<Value> = (0..rows)
-            .map(|r| Value::Bool(screen.row_wrapped(r)))
-            .collect();
-        out.insert("gridWrapped".into(), Value::Array(grid_wrapped));
-        out.insert("scrollbackWrapped".into(), Value::Array(scrollback_wrapped));
-    }
-    Value::Object(out)
+}
+
+/// [`snapshot`] as `TerminalState` JSON.
+pub fn state(parser: &mut Parser, title: Option<&str>, options: StateOptions) -> Value {
+    serde_json::to_value(snapshot(parser, title, options)).unwrap_or(Value::Null)
 }
 
 /// Scrollback then grid rows as plain text, trailing blanks trimmed
@@ -200,18 +264,23 @@ struct Style {
     strikethrough: bool,
 }
 
-fn style_of(cell: &Value) -> Style {
-    let num = |k: &str| cell.get(k).and_then(Value::as_u64);
-    let flag = |k: &str| cell.get(k).and_then(Value::as_bool).unwrap_or(false);
+fn style_of(cell: &Cell) -> Style {
+    let flags = cell.flags.unwrap_or_default();
     Style {
-        fg: num("fgMode").zip(num("fg")),
-        bg: num("bgMode").zip(num("bg")),
-        bold: flag("bold"),
-        italic: flag("italic"),
-        underline: flag("underline"),
-        dim: flag("dim"),
-        inverse: flag("inverse"),
-        strikethrough: flag("strikethrough"),
+        fg: cell
+            .fg_mode
+            .zip(cell.fg)
+            .map(|(m, v)| (u64::from(m), u64::from(v))),
+        bg: cell
+            .bg_mode
+            .zip(cell.bg)
+            .map(|(m, v)| (u64::from(m), u64::from(v))),
+        bold: flags.bold,
+        italic: flags.italic,
+        underline: flags.underline,
+        dim: flags.dim,
+        inverse: flags.inverse,
+        strikethrough: flags.strikethrough,
     }
 }
 
@@ -258,22 +327,19 @@ fn style_ansi(s: &Style) -> String {
     format!("\x1b[{}m", codes.join(";"))
 }
 
-fn row_length(row: &[Value]) -> usize {
+fn row_length(row: &[Cell]) -> usize {
     for (i, cell) in row.iter().enumerate().rev() {
-        if cell.get("char").and_then(Value::as_str) != Some(" ")
-            || style_of(cell) != Style::default()
-        {
+        if cell.ch != " " || style_of(cell) != Style::default() {
             return i + 1;
         }
     }
     0
 }
 
-fn render_row(row: &[Value], pad_to: Option<usize>) -> String {
-    let mut out = String::new();
+fn render_row(out: &mut String, row: &[Cell], pad_to: Option<usize>) {
     let len = pad_to.map_or(row_length(row), |p| p.max(row_length(row)));
     let mut previous = Style::default();
-    let blank = json!({ "char": " " });
+    let blank = blank_cell();
     for i in 0..len {
         let cell = row.get(i).unwrap_or(&blank);
         let style = style_of(cell);
@@ -281,52 +347,41 @@ fn render_row(row: &[Value], pad_to: Option<usize>) -> String {
             out.push_str(&style_ansi(&style));
             previous = style;
         }
-        let ch = cell.get("char").and_then(Value::as_str).unwrap_or(" ");
-        out.push_str(if ch.is_empty() { " " } else { ch });
+        out.push_str(if cell.ch.is_empty() { " " } else { &cell.ch });
     }
     if previous != Style::default() {
         out.push_str("\x1b[0m");
     }
-    out
 }
 
-pub fn render_ansi(state: &Value) -> String {
-    let arr = |k: &str| {
-        state
-            .get(k)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+/// `renderTerminalSnapshotToAnsi`.
+pub fn render_ansi(state: &Snapshot) -> String {
+    let rows: Vec<&Vec<Cell>> = state.scrollback.iter().chain(&state.grid).collect();
+    let wraps: Vec<bool> = match (&state.scrollback_wrapped, &state.grid_wrapped) {
+        (Some(s), Some(g)) => s.iter().chain(g).copied().collect(),
+        _ => Vec::new(),
     };
-    let rows: Vec<Value> = arr("scrollback").into_iter().chain(arr("grid")).collect();
-    let wraps: Vec<bool> = arr("scrollbackWrapped")
-        .into_iter()
-        .chain(arr("gridWrapped"))
-        .map(|v| v.as_bool().unwrap_or(false))
-        .collect();
-    let has_wrap = wraps.len() == rows.len() && state.get("gridWrapped").is_some();
-    let cols = state.get("cols").and_then(Value::as_u64).unwrap_or(80) as usize;
+    let has_wrap = wraps.len() == rows.len() && state.grid_wrapped.is_some();
+    let cols = usize::from(state.cols);
     let mut out = String::new();
     if !has_wrap {
         out.push_str("\x1b[?7l");
     }
     for (i, row) in rows.iter().enumerate() {
-        let cells = row.as_array().cloned().unwrap_or_default();
         let continues = has_wrap && wraps[i];
-        out.push_str(&render_row(&cells, continues.then_some(cols)));
+        render_row(&mut out, row, continues.then_some(cols));
         if i + 1 < rows.len() && !continues {
             out.push_str("\r\n");
         }
     }
     out.push_str("\x1b[0m");
-    let cursor = state.get("cursor").cloned().unwrap_or(json!({}));
-    let pos = |k: &str| cursor.get(k).and_then(Value::as_u64).unwrap_or(0);
-    out.push_str(&format!("\x1b[{};{}H", pos("row") + 1, pos("col") + 1));
-    let hidden = cursor
-        .get("hidden")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    out.push_str(if hidden { "\x1b[?25l" } else { "\x1b[?25h" });
+    let cursor = &state.cursor;
+    out.push_str(&format!("\x1b[{};{}H", cursor.row + 1, cursor.col + 1));
+    out.push_str(if cursor.hidden == Some(true) {
+        "\x1b[?25l"
+    } else {
+        "\x1b[?25h"
+    });
     if !has_wrap {
         out.push_str("\x1b[?7h");
     }
@@ -626,6 +681,42 @@ mod tests {
     }
 
     #[test]
+    fn typed_snapshot_serializes_exactly_like_the_value_state() {
+        let mut p = parser(4, 12);
+        p.process(b"\x1b]0;title\x07\x1b[1;4;31;42mA\x1b[0m\x1b[2;7;48;5;99mB\x1b[0m\r\n");
+        for i in 0..20 {
+            p.process(format!("row {i} \x1b[38;2;9;8;7mrgb\x1b[0m\r\n").as_bytes());
+        }
+        p.process(b"\x1b[?25l");
+        for options in [
+            StateOptions::default(),
+            StateOptions {
+                scrollback_lines: Some(3),
+                include_wrap_flags: true,
+            },
+        ] {
+            let typed = snapshot(&mut p, Some("t"), options);
+            let value = state(&mut p, Some("t"), options);
+            assert_eq!(typed.to_json(), value.to_string());
+            assert_eq!(
+                serde_json::from_str::<Value>(&typed.to_json()).unwrap(),
+                value
+            );
+        }
+        let s = state(&mut p, None, StateOptions::default());
+        assert_eq!(s["cursor"], json!({"row": 3, "col": 0, "hidden": true}));
+        // A row past its written cells still serializes full flag sets.
+        assert_eq!(
+            s["grid"][3][11],
+            json!({"char":" ","bold":false,"italic":false,"underline":false,"dim":false,"inverse":false,"strikethrough":false})
+        );
+        assert_eq!(
+            serde_json::to_value(blank_cell()).unwrap(),
+            json!({"char": " "})
+        );
+    }
+
+    #[test]
     fn scrollback_pages_past_the_screen_height_and_can_be_bounded() {
         let mut p = parser(4, 20);
         for i in 1..=50 {
@@ -680,7 +771,7 @@ mod tests {
     fn restore_ansi_matches_the_ts_renderer() {
         let mut p = parser(2, 5);
         p.process(b"ab\x1b[1mc");
-        let s = state(&mut p, None, StateOptions::default());
+        let s = snapshot(&mut p, None, StateOptions::default());
         assert_eq!(
             render_ansi(&s),
             "\x1b[?7lab\x1b[0;1mc\x1b[0m\r\n\x1b[0m\x1b[1;4H\x1b[?25h\x1b[?7h"

@@ -51,7 +51,53 @@ pub struct PtySession {
 const SCROLLBACK_LINES: usize = 1000;
 
 /// Broadcast depth in chunks (up to 8 KiB each) before a slow subscriber lags.
-const OUTPUT_BACKLOG: usize = 4096;
+/// The ring keeps its newest chunks alive, so this is per-terminal memory.
+const OUTPUT_BACKLOG: usize = 512;
+
+/// Chunks the slowest subscriber may trail by before the reader stops reading
+/// the pty, leaving output in the kernel buffer (flow control, as Node pauses
+/// the pty socket). A subscriber that makes no progress for
+/// [`SUBSCRIBER_STALL`] stops holding the terminal back: it lags out of the
+/// broadcast and is caught up with a snapshot instead.
+const SUBSCRIBER_HIGH_WATER: usize = 192;
+const SUBSCRIBER_LOW_WATER: usize = 48;
+const SUBSCRIBER_STALL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Chunks read but not yet parsed into the headless screen before the reader
+/// blocks (`TerminalOutputFlow`'s 1 MiB high-water mark).
+const PARSE_QUEUE: usize = 128;
+
+/// Reader-side flow control against the slowest subscriber.
+struct Throttle {
+    /// Set once a subscriber stalled; cleared when the backlog drains.
+    bypass: bool,
+}
+
+impl Throttle {
+    /// Blocks while the slowest subscriber is too far behind and still
+    /// making progress.
+    fn wait(&mut self, output: &broadcast::Sender<Chunk>) {
+        let mut queued = output.len();
+        if self.bypass {
+            if queued > SUBSCRIBER_LOW_WATER {
+                return;
+            }
+            self.bypass = false;
+        }
+        let mut progress = std::time::Instant::now();
+        while queued >= SUBSCRIBER_HIGH_WATER {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let now = output.len();
+            if now < queued {
+                progress = std::time::Instant::now();
+            } else if progress.elapsed() >= SUBSCRIBER_STALL {
+                self.bypass = true;
+                return;
+            }
+            queued = now;
+        }
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -120,7 +166,7 @@ impl PtySession {
         // Parsing runs behind the stream on its own thread, as xterm does in
         // Node: raw output reaches clients at pty speed, and a client that
         // cannot keep up is what backs up, not the parser.
-        let (parse_tx, parse_rx) = std::sync::mpsc::channel::<Chunk>();
+        let (parse_tx, parse_rx) = std::sync::mpsc::sync_channel::<Chunk>(PARSE_QUEUE);
         std::thread::spawn(move || {
             while let Ok((seq, chunk)) = parse_rx.recv() {
                 let mut screen = lock(&screen);
@@ -147,7 +193,9 @@ impl PtySession {
         // unrelated connections.
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
+            let mut throttle = Throttle { bypass: false };
             loop {
+                throttle.wait(&output);
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
@@ -159,6 +207,7 @@ impl PtySession {
                             let _ = output.send((*sent, chunk.clone()));
                             *sent
                         };
+                        // Blocks while the parser is behind: backpressure on the pty.
                         if parse_tx.send((seq, chunk)).is_err() {
                             break;
                         }
@@ -307,6 +356,77 @@ mod tests {
             env: &[],
         })
         .unwrap()
+    }
+
+    #[test]
+    fn the_reader_waits_for_a_reading_subscriber_but_not_a_stalled_one() {
+        let (tx, mut rx) = broadcast::channel::<Chunk>(OUTPUT_BACKLOG);
+        let chunk = Arc::new(vec![0u8; 16]);
+        for seq in 0..SUBSCRIBER_HIGH_WATER as u64 {
+            tx.send((seq, chunk.clone())).unwrap();
+        }
+        // Stalled: waits out the stall budget once, then stops waiting.
+        let mut throttle = Throttle { bypass: false };
+        let started = Instant::now();
+        throttle.wait(&tx);
+        assert!(started.elapsed() >= SUBSCRIBER_STALL);
+        assert!(throttle.bypass);
+        let started = Instant::now();
+        throttle.wait(&tx);
+        assert!(started.elapsed() < Duration::from_millis(50));
+
+        // Draining below the low-water mark restores flow control, and a
+        // subscriber that keeps reading is waited for, however long it takes.
+        while tx.len() > SUBSCRIBER_LOW_WATER {
+            rx.try_recv().unwrap();
+        }
+        throttle.wait(&tx);
+        assert!(!throttle.bypass, "bypass ends once the backlog drains");
+        // 20 chunks over the high-water mark: the reader waits ~20 reads.
+        for seq in 0..(SUBSCRIBER_HIGH_WATER - SUBSCRIBER_LOW_WATER + 20) as u64 {
+            tx.send((seq, chunk.clone())).unwrap();
+        }
+        let reader = std::thread::spawn(move || {
+            // Slower than the stall budget overall, but always progressing.
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(5));
+                let _ = rx.try_recv();
+            }
+        });
+        let started = Instant::now();
+        throttle.wait(&tx);
+        assert!(
+            !throttle.bypass,
+            "a progressing subscriber was treated as stalled"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        assert!(tx.len() < SUBSCRIBER_HIGH_WATER);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_burst_far_past_the_backlog_reaches_a_reading_subscriber_intact() {
+        let session =
+            sh("head -c 30000000 /dev/zero | tr '\\0' z; echo; echo DONE_$((6*7)); sleep 5");
+        let mut rx = session.subscribe();
+        let mut bytes = 0usize;
+        let mut tail = Vec::new();
+        loop {
+            match rx.blocking_recv() {
+                Ok((_, chunk)) => {
+                    bytes += chunk.len();
+                    tail.extend_from_slice(&chunk);
+                    if String::from_utf8_lossy(&tail).contains("DONE_42") {
+                        break;
+                    }
+                    let keep = tail.len().saturating_sub(16);
+                    tail.drain(..keep);
+                }
+                Err(e) => panic!("subscriber fell behind after {bytes} bytes: {e:?}"),
+            }
+        }
+        assert!(bytes >= 30_000_000);
+        session.kill();
     }
 
     #[test]
