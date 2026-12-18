@@ -1,5 +1,5 @@
 import { isDev } from "@/constants/platform";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Trans, useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ import { DesktopUpdatesSection } from "@/desktop/updates/desktop-updates-section
 import { MobileUpdatesSection } from "@/mobile/updates/mobile-updates-section";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { settingsStyles } from "@/styles/settings";
+import { VersionHistorySection } from "@/screens/settings/version-history-section";
 import { openExternalUrl } from "@/utils/open-external-url";
 
 // Attribution targets: the project each build is based on, not this build's own source.
@@ -32,6 +33,12 @@ export interface AboutSectionProps {
 
 export function AboutSection({ appVersion, appVersionText, isDesktopApp }: AboutSectionProps) {
   const { t } = useTranslation();
+  const [showHistory, setShowHistory] = useState(false);
+  const openHistory = useCallback(() => setShowHistory(true), []);
+  const closeHistory = useCallback(() => setShowHistory(false), []);
+  if (showHistory) {
+    return <VersionHistorySection appVersion={appVersion} onBack={closeHistory} />;
+  }
   return (
     <>
       <SettingsSection title={t("settings.about.title")}>
@@ -42,6 +49,22 @@ export function AboutSection({ appVersion, appVersionText, isDesktopApp }: About
               <Text style={settingsStyles.rowHint}>{t("settings.about.thisDevice")}</Text>
             </View>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
+          </View>
+          <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle}>
+                {t("settings.about.versionHistory.title")}
+              </Text>
+              <Text style={settingsStyles.rowHint}>{t("settings.about.versionHistory.hint")}</Text>
+            </View>
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={openHistory}
+              testID="settings-about-version-history"
+            >
+              {t("settings.about.versionHistory.open")}
+            </Button>
           </View>
           {SOURCE_URL ? <SourceRow url={SOURCE_URL} /> : null}
         </View>
