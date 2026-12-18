@@ -89,6 +89,10 @@ export const PluginPolicySchema = z.object({
   apiVersions: z.array(z.number()),
   /** Brand `plugins.remoteControl`: "allowed" | "forbidden". Absent before plugin API v2. */
   remoteControl: z.string().optional(),
+  /** Host-owner master switch for plugin remote control. Absent before plugin policy (defaults true). */
+  allowRemoteControl: z.boolean().optional(),
+  /** Effective auto-update mode: "off" | "brand-repos" | "all" (owner override, else brand default). */
+  autoUpdate: z.string().optional(),
 });
 export type PluginPolicy = z.infer<typeof PluginPolicySchema>;
 
@@ -194,6 +198,12 @@ export const PluginsSetRemoteControlRequestSchema = req("plugins.set_remote_cont
   id: z.string(),
   enabled: z.boolean(),
 });
+/** Changes the host-owner plugin policy overrides. Owner only. */
+export const PluginsPolicySetRequestSchema = req("plugins.policy.set.request", {
+  allowRemoteControl: z.boolean().optional(),
+  /** "off" | "brand-repos" | "all" */
+  autoUpdate: z.string().optional(),
+});
 export const PluginsUpdateRequestSchema = req("plugins.update.request", {
   id: z.string(),
   version: z.string().optional(),
@@ -251,6 +261,9 @@ export const PluginsSetEnabledResponseSchema = res("plugins.set_enabled.response
 });
 export const PluginsSetRemoteControlResponseSchema = res("plugins.set_remote_control.response", {
   plugin: PluginInstalledSchema.nullable(),
+});
+export const PluginsPolicySetResponseSchema = res("plugins.policy.set.response", {
+  policy: PluginPolicySchema,
 });
 export const PluginsUpdateResponseSchema = res("plugins.update.response", {
   plugin: PluginInstalledSchema.nullable(),
@@ -321,6 +334,7 @@ export type PluginsInstallRequest = z.infer<typeof PluginsInstallRequestSchema>;
 export type PluginsUninstallRequest = z.infer<typeof PluginsUninstallRequestSchema>;
 export type PluginsSetEnabledRequest = z.infer<typeof PluginsSetEnabledRequestSchema>;
 export type PluginsSetRemoteControlRequest = z.infer<typeof PluginsSetRemoteControlRequestSchema>;
+export type PluginsPolicySetRequest = z.infer<typeof PluginsPolicySetRequestSchema>;
 export type PluginsUpdateRequest = z.infer<typeof PluginsUpdateRequestSchema>;
 export type PluginsDevLinkRequest = z.infer<typeof PluginsDevLinkRequestSchema>;
 export type PluginsDevUnlinkRequest = z.infer<typeof PluginsDevUnlinkRequestSchema>;
@@ -339,6 +353,7 @@ export type PluginsInstallResponse = z.infer<typeof PluginsInstallResponseSchema
 export type PluginsUninstallResponse = z.infer<typeof PluginsUninstallResponseSchema>;
 export type PluginsSetEnabledResponse = z.infer<typeof PluginsSetEnabledResponseSchema>;
 export type PluginsSetRemoteControlResponse = z.infer<typeof PluginsSetRemoteControlResponseSchema>;
+export type PluginsPolicySetResponse = z.infer<typeof PluginsPolicySetResponseSchema>;
 export type PluginsUpdateResponse = z.infer<typeof PluginsUpdateResponseSchema>;
 export type PluginsDevLinkResponse = z.infer<typeof PluginsDevLinkResponseSchema>;
 export type PluginsDevUnlinkResponse = z.infer<typeof PluginsDevUnlinkResponseSchema>;
@@ -361,6 +376,7 @@ export const PLUGINS_INBOUND_SCHEMAS = [
   PluginsUninstallRequestSchema,
   PluginsSetEnabledRequestSchema,
   PluginsSetRemoteControlRequestSchema,
+  PluginsPolicySetRequestSchema,
   PluginsUpdateRequestSchema,
   PluginsDevLinkRequestSchema,
   PluginsDevUnlinkRequestSchema,

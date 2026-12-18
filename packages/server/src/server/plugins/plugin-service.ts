@@ -80,6 +80,12 @@ export interface PluginBrandPolicy {
   remoteControl?: "allowed" | "forbidden";
 }
 
+export const AUTO_UPDATE_MODES = ["off", "brand-repos", "all"] as const;
+export type AutoUpdateMode = (typeof AUTO_UPDATE_MODES)[number];
+function isAutoUpdateMode(v: string): v is AutoUpdateMode {
+  return (AUTO_UPDATE_MODES as readonly string[]).includes(v);
+}
+
 export const DEFAULT_PLUGIN_POLICY: PluginBrandPolicy = {
   enabled: true,
   officialRepo: true,
@@ -218,7 +224,8 @@ export class PluginService {
       this.logger.warn({ err }, "preinstalling plugins failed"),
     );
     const interval = this.opts.autoUpdateIntervalMs ?? DEFAULT_AUTO_UPDATE_MS;
-    if (interval > 0 && this.opts.policy.autoUpdate !== "off") {
+    // Always armed: the owner can switch auto-update on later; runAutoUpdate reads the live mode.
+    if (interval > 0) {
       this.autoUpdateTimer = setInterval(() => {
         void this.runAutoUpdate().catch((err) =>
           this.logger.warn({ err }, "plugin auto-update failed"),
@@ -286,7 +293,49 @@ export class PluginService {
       developerModeEnabled: this.devModeActive(),
       apiVersions: [...SUPPORTED_PLUGIN_API_VERSIONS],
       remoteControl: this.remoteControlPolicy(),
+      allowRemoteControl: this.ownerAllowsRemoteControl(),
+      autoUpdate: this.autoUpdateMode(),
     };
+  }
+
+  private ownerAllowsRemoteControl(): boolean {
+    return this.state.get().ownerPolicy?.allowRemoteControl ?? true;
+  }
+
+  /** Effective auto-update mode: owner override, else the brand default. */
+  autoUpdateMode(): AutoUpdateMode {
+    return this.state.get().ownerPolicy?.autoUpdate ?? this.opts.policy.autoUpdate;
+  }
+
+  /** Applies host-owner policy overrides and notifies runtimes whose remote control flipped. */
+  async setOwnerPolicy(input: {
+    allowRemoteControl?: boolean;
+    autoUpdate?: string;
+  }): Promise<PluginPolicy> {
+    this.requireEnabled();
+    const { autoUpdate, allowRemoteControl } = input;
+    if (autoUpdate !== undefined && !isAutoUpdateMode(autoUpdate))
+      throw new PluginServiceError(
+        "invalid_request",
+        `autoUpdate must be one of ${AUTO_UPDATE_MODES.join(", ")}`,
+      );
+    return this.exclusive(async () => {
+      const ids = [...this.plugins.keys()];
+      const before = new Map(ids.map((id) => [id, this.isRemoteControlEnabled(id)]));
+      await this.state.update((draft) => {
+        const next = { ...draft.ownerPolicy };
+        if (allowRemoteControl !== undefined) next.allowRemoteControl = allowRemoteControl;
+        if (autoUpdate !== undefined) next.autoUpdate = autoUpdate;
+        draft.ownerPolicy = next;
+      });
+      this.logger.info({ allowRemoteControl, autoUpdate }, "plugin owner policy changed");
+      for (const [id, was] of before) {
+        const now = this.isRemoteControlEnabled(id);
+        if (now !== was) this.plugins.get(id)?.runtime?.remoteControlChanged(now);
+      }
+      this.changed(null, "policy");
+      return this.getPolicy();
+    });
   }
 
   private remoteControlPolicy(): "allowed" | "forbidden" {
@@ -295,7 +344,11 @@ export class PluginService {
 
   /** Remote control is effective only while the brand allows it and the owner switched it on. */
   isRemoteControlEnabled(id: string): boolean {
-    return this.remoteControlPolicy() === "allowed" && this.state.get().remoteControl.includes(id);
+    return (
+      this.remoteControlPolicy() === "allowed" &&
+      this.ownerAllowsRemoteControl() &&
+      this.state.get().remoteControl.includes(id)
+    );
   }
 
   async setRemoteControl(id: string, enabled: boolean): Promise<PluginInstalled> {
@@ -968,9 +1021,9 @@ export class PluginService {
     }
   }
 
-  /** Updates plugins the brand's autoUpdate mode covers, skipping any that add capabilities. */
+  /** Updates plugins the effective autoUpdate mode covers, skipping any that add capabilities. */
   async runAutoUpdate(): Promise<string[]> {
-    const mode = this.opts.policy.autoUpdate;
+    const mode = this.autoUpdateMode();
     if (!this.enabled || mode === "off") return [];
     const updated: string[] = [];
     for (const p of Array.from(this.plugins.values())) {

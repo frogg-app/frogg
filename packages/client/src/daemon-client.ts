@@ -4776,6 +4776,24 @@ export class DaemonClient {
     );
   }
 
+  async pluginsSetPolicy(input: {
+    allowRemoteControl?: boolean;
+    autoUpdate?: "off" | "brand-repos" | "all";
+  }): Promise<{ policy: PluginPolicy }> {
+    return unwrapPluginPayload(
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.policy.set.response">({
+        message: {
+          type: "plugins.policy.set.request",
+          ...(input.allowRemoteControl !== undefined
+            ? { allowRemoteControl: input.allowRemoteControl }
+            : {}),
+          ...(input.autoUpdate !== undefined ? { autoUpdate: input.autoUpdate } : {}),
+        },
+        timeout: 60_000,
+      }),
+    );
+  }
+
   async pluginsUpdate(input: {
     id: string;
     version?: string;

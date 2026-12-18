@@ -358,6 +358,28 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "plugins.policy.set.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "allowRemoteControl": {
+                  "type": "boolean"
+                },
+                "autoUpdate": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "plugins.update.request"
                 },
                 "requestId": {

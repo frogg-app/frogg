@@ -40,6 +40,8 @@ pub enum SessionMessage {
     PluginsSetEnabledResponse(PluginsSetEnabledResponse),
     #[serde(rename = "plugins.set_remote_control.response")]
     PluginsSetRemoteControlResponse(PluginsSetRemoteControlResponse),
+    #[serde(rename = "plugins.policy.set.response")]
+    PluginsPolicySetResponse(PluginsPolicySetResponse),
     #[serde(rename = "plugins.update.response")]
     PluginsUpdateResponse(PluginsUpdateResponse),
     #[serde(rename = "plugins.dev.link.response")]
@@ -712,6 +714,10 @@ pub struct PluginsListResponsePayloadPolicy {
     pub api_versions: Vec<f64>,
     #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<String>,
+    #[serde(rename = "allowRemoteControl", skip_serializing_if = "Option::is_none")]
+    pub allow_remote_control: Option<bool>,
+    #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -885,6 +891,38 @@ pub struct PluginsSetRemoteControlResponsePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsPolicySetResponse {
+    pub payload: PluginsPolicySetResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsPolicySetResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: serde_json::Value,
+    pub policy: PluginsPolicySetResponsePayloadPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsPolicySetResponsePayloadPolicy {
+    pub enabled: bool,
+    #[serde(rename = "allowUserRepos")]
+    pub allow_user_repos: bool,
+    #[serde(rename = "developerMode")]
+    pub developer_mode: String,
+    #[serde(rename = "developerModeEnabled")]
+    pub developer_mode_enabled: bool,
+    #[serde(rename = "apiVersions")]
+    pub api_versions: Vec<f64>,
+    #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<String>,
+    #[serde(rename = "allowRemoteControl", skip_serializing_if = "Option::is_none")]
+    pub allow_remote_control: Option<bool>,
+    #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginsUpdateResponse {
     pub payload: PluginsUpdateResponsePayload,
 }
@@ -949,6 +987,10 @@ pub struct PluginsDevSetEnabledResponsePayloadPolicy {
     pub api_versions: Vec<f64>,
     #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<String>,
+    #[serde(rename = "allowRemoteControl", skip_serializing_if = "Option::is_none")]
+    pub allow_remote_control: Option<bool>,
+    #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
