@@ -485,7 +485,7 @@ fn spawn_session(
         busy: AtomicBool::new(false),
     });
     let tail = Arc::new(Mutex::new(String::new()));
-    {
+    let stderr_done = {
         let tail = tail.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -501,8 +501,8 @@ fn spawn_session(
                     tail.drain(..cut);
                 }
             }
-        });
-    }
+        })
+    };
     let weak = Arc::downgrade(&session);
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
@@ -530,6 +530,8 @@ fn spawn_session(
             Ok(Ok(status)) => status.to_string(),
             _ => "closed".into(),
         };
+        // The last stderr lines say why it exited; let the reader drain them first.
+        let _ = tokio::time::timeout(Duration::from_secs(1), stderr_done).await;
         let stderr = tail.lock().unwrap().trim().to_string();
         let message = if stderr.is_empty() {
             format!("Claude exited ({status})")
