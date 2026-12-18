@@ -171,11 +171,7 @@ pub fn server_info(facts: &Facts) -> Value {
 
 /// Features whose requests no native module answers yet: a client gated on one of these would
 /// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
-pub const NOT_SERVED: &[&str] = &[
-    "archivedChats",
-    "projectCreateDirectory",
-    "projectCustomIcon",
-];
+pub const NOT_SERVED: &[&str] = &["archivedChats"];
 
 fn features(n: &Native) -> Map<String, Value> {
     let mut f = Map::new();

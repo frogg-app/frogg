@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "fs";
 import { tmpdir } from "os";
@@ -125,5 +125,56 @@ describe("github clone", () => {
       project: null,
       error: `Checkout path already exists: ${path.join(target, "app")}`,
     });
+  });
+});
+
+// An 8x8 PNG header: signature plus an IHDR chunk carrying the dimensions.
+function squarePng(size: number): Buffer {
+  const ihdr = Buffer.alloc(8);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]),
+    Buffer.from("IHDR"),
+    ihdr,
+  ]);
+}
+
+describe("project directories and icons", () => {
+  test("creates and registers a project directory", async () => {
+    const parent = realpathSync(mkdtempSync(path.join(tmpdir(), "daemon-e2e-mkdir-")));
+    const created = await ctx.client.createProjectDirectory({ parentPath: parent, name: "app" });
+    expect(created).toMatchObject({
+      directoryPath: path.join(parent, "app"),
+      error: null,
+      errorCode: null,
+      project: { projectRootPath: path.join(parent, "app"), projectDisplayName: "app" },
+    });
+    const again = await ctx.client.createProjectDirectory({ parentPath: parent, name: "app" });
+    expect(again).toMatchObject({ errorCode: "directory_exists", project: null });
+    const bad = await ctx.client.createProjectDirectory({ parentPath: parent, name: "a/b" });
+    expect(bad.errorCode).toBe("invalid_name");
+  });
+
+  test("sets, reads and resets a custom icon", async () => {
+    const added = await ctx.client.addProject(gitRepo());
+    const projectId = added.project!.projectId;
+    // Node refreshes its per-session icon cache with the project update after the reply.
+    const data = squarePng(8).toString("base64");
+    await ctx.client.setProjectIcon(projectId, { type: "upload", data });
+    await vi.waitFor(async () => {
+      const icon = await ctx.client.getProjectIcon(projectId);
+      expect(icon).toMatchObject({ error: null, icon: { data, mimeType: "image/png" } });
+    });
+
+    await expect(
+      ctx.client.setProjectIcon(projectId, {
+        type: "upload",
+        data: squarePng(0).subarray(0, 4).toString("base64"),
+      }),
+    ).rejects.toThrow("Unsupported or invalid icon file");
+    await ctx.client.setProjectIcon(projectId, { type: "automatic" });
+    const missing = await ctx.client.getProjectIcon("nope");
+    expect(missing.error).toBe("Project not found");
   });
 });

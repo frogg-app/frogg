@@ -33,6 +33,21 @@ pub fn claims(message: &Value) -> bool {
         }
         Some("project.remove.request") => has_str(message, "projectId"),
         Some("project.list.request") => true,
+        Some("project.create_directory.request") => {
+            has_str(message, "parentPath") && has_str(message, "name")
+        }
+        Some("project.icon.get.request") => has_str(message, "projectId"),
+        Some("project_icon_request") => has_str(message, "cwd"),
+        Some("project.icon.set.request") => {
+            has_str(message, "projectId")
+                && match message.pointer("/source/type").and_then(Value::as_str) {
+                    Some("automatic") => true,
+                    Some("upload") => message
+                        .pointer("/source/data")
+                        .is_some_and(Value::is_string),
+                    _ => false,
+                }
+        }
         Some("project.github.clone.request") => {
             has_str(message, "repo")
                 && has_str(message, "targetDirectory")
@@ -406,6 +421,56 @@ pub async fn handle(message: &Value, deps: Deps) -> Option<Outcome> {
             Some(remove(&deps, message.get("projectId")?.as_str()?, &request_id).await)
         }
         "project.github.clone.request" => Some(github_clone(&deps, message, &request_id).await),
+        "project.create_directory.request" => {
+            Some(create_directory(&deps, message, &request_id).await)
+        }
+        "project.icon.set.request" => Some(icon_set(&deps, message, &request_id).await),
+        "project.icon.get.request" => {
+            let project_id = message.get("projectId")?.as_str()?.to_string();
+            let home = deps.registry.home().to_path_buf();
+            let project = deps
+                .registry
+                .projects()
+                .into_iter()
+                .find(|p| p.project_id == project_id);
+            let (icon, error) = match project {
+                None => (Value::Null, json!("Project not found")),
+                Some(p) => {
+                    let icon = tokio::task::spawn_blocking(move || {
+                        super::icons::effective(
+                            &home,
+                            &p.project_id,
+                            &p.root_path,
+                            p.custom_icon_revision.as_deref(),
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    (icon_json(icon), Value::Null)
+                }
+            };
+            Some(Outcome::reply(
+                "project.icon.get.response",
+                json!({ "projectId": project_id, "icon": icon, "error": error,
+                    "requestId": request_id }),
+            ))
+        }
+        "project_icon_request" => {
+            let cwd = message.get("cwd")?.as_str()?.to_string();
+            let root = cwd.clone();
+            let icon = tokio::task::spawn_blocking(move || {
+                super::icons::automatic(std::path::Path::new(&root))
+            })
+            .await
+            .ok()
+            .flatten();
+            Some(Outcome::reply(
+                "project_icon_response",
+                json!({ "cwd": cwd, "icon": icon_json(icon), "error": null,
+                    "requestId": request_id }),
+            ))
+        }
         "project.list.request" => {
             let sync = message.get("sync").filter(|s| !s.is_null());
             Some(list(&deps, &request_id, sync).await)
@@ -624,6 +689,182 @@ async fn github_clone(deps: &Deps, message: &Value, request_id: &str) -> Outcome
         "project.github.clone.response",
         json!({ "requestId": request_id, "repo": display, "checkoutPath": checkout,
             "project": project, "error": error }),
+    )
+}
+
+fn icon_json(icon: Option<super::icons::Icon>) -> Value {
+    icon.map_or(
+        Value::Null,
+        |i| json!({ "data": i.data, "mimeType": i.mime }),
+    )
+}
+
+/// `setProjectCustomIcon`: store validated bytes (or clear them) and bump the revision.
+async fn icon_set(deps: &Deps, message: &Value, request_id: &str) -> Outcome {
+    static SAVES: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(Default::default);
+    let project_id = message["projectId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let home = deps.registry.home().to_path_buf();
+    let path = super::icons::custom_path(&home, &project_id);
+    let result: Result<(), String> = async {
+        let _serial = SAVES.lock().await;
+        if !deps
+            .registry
+            .projects()
+            .iter()
+            .any(|p| p.project_id == project_id)
+        {
+            return Err("Project not found".to_string());
+        }
+        let revision = match message.pointer("/source/data").and_then(Value::as_str) {
+            Some(data) if message.pointer("/source/type") == Some(&json!("upload")) => {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .unwrap_or_default();
+                super::icons::validate_custom(&bytes)?;
+                let dir = path.parent().unwrap_or(&home).to_path_buf();
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let tmp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+                std::fs::write(&tmp, &bytes)
+                    .and_then(|_| std::fs::rename(&tmp, &path))
+                    .map_err(|e| e.to_string())?;
+                Some(uuid::Uuid::new_v4().to_string())
+            }
+            _ => {
+                let _ = std::fs::remove_file(&path);
+                None
+            }
+        };
+        let now = crate::now_iso8601();
+        let id = project_id.clone();
+        let updated = deps
+            .registry
+            .mutate_projects(|projects| {
+                let p = projects.iter_mut().find(|p| p.project_id == id)?;
+                p.custom_icon_revision = revision;
+                p.updated_at = now;
+                Some(())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        if updated.is_none() {
+            let _ = std::fs::remove_file(&path);
+            return Err("Project not found".to_string());
+        }
+        Ok(())
+    }
+    .await;
+    let accepted = result.is_ok();
+    // The reload publishes the project and its workspaces with the new icon revision.
+    Outcome::reply(
+        "project.icon.set.response",
+        json!({ "requestId": request_id, "projectId": project_id, "accepted": accepted,
+            "error": result.err() }),
+    )
+    .publishing(accepted)
+}
+
+/// `createProjectDirectory`: mkdir a new folder under an existing parent and register it.
+async fn create_directory(deps: &Deps, message: &Value, request_id: &str) -> Outcome {
+    let name = message["name"].as_str().unwrap_or_default();
+    let parent_raw = message["parentPath"].as_str().unwrap_or_default().trim();
+    let fail = |code: &str, error: String, path: Option<String>| {
+        Outcome::reply(
+            "project.create_directory.response",
+            json!({ "requestId": request_id, "directoryPath": path, "project": null,
+                "error": error, "errorCode": code }),
+        )
+    };
+    let invalid = |m: &str| fail("invalid_name", m.to_string(), None);
+    if name.trim().is_empty() {
+        return invalid("Directory name cannot be empty");
+    }
+    if name != name.trim() {
+        return invalid("Directory name cannot start or end with whitespace");
+    }
+    if name == "." || name == ".." {
+        return invalid("Directory name cannot be . or ..");
+    }
+    if name.contains(['/', '\\', '\0']) {
+        return invalid("Directory name must be a single name without path separators");
+    }
+    let b = name.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return invalid("Directory name cannot be an absolute path");
+    }
+    if parent_raw.is_empty() {
+        return fail(
+            "parent_directory_not_found",
+            "Parent directory is required".into(),
+            None,
+        );
+    }
+    let parent = resolve(&expand_tilde(parent_raw));
+    let path = std::path::Path::new(&parent)
+        .join(name)
+        .to_string_lossy()
+        .into_owned();
+    match std::fs::metadata(&parent) {
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return fail(
+                "permission_denied",
+                format!("Permission denied reading parent directory: {parent}"),
+                None,
+            )
+        }
+        Ok(_) | Err(_) => {
+            return fail(
+                "parent_directory_not_found",
+                format!("Parent directory not found: {parent}"),
+                None,
+            )
+        }
+    }
+    if let Err(e) = std::fs::create_dir(&path) {
+        let (code, error) = match e.kind() {
+            std::io::ErrorKind::AlreadyExists => (
+                "directory_exists",
+                format!("Directory already exists: {path}"),
+            ),
+            std::io::ErrorKind::NotFound => (
+                "parent_directory_not_found",
+                format!("Parent directory not found: {parent}"),
+            ),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => (
+                "permission_denied",
+                format!("Permission denied creating directory: {path}"),
+            ),
+            _ => (
+                "filesystem_error",
+                format!("Failed to create directory: {e}"),
+            ),
+        };
+        return fail(code, error, Some(path));
+    }
+    let project = match find_or_create_project(&deps.registry, &path, &deps.ctx).await {
+        Ok(p) => p,
+        Err(e) => {
+            let error = match std::fs::remove_dir(&path) {
+                Ok(()) => format!("Failed to register project: {e}"),
+                Err(r) => format!("Failed to register project and roll back directory: {r}"),
+            };
+            return fail("registration_failed", error, Some(path));
+        }
+    };
+    deps.registry.notify_node().await;
+    let descriptor = project_descriptors(deps, vec![project])
+        .await
+        .pop()
+        .unwrap_or(Value::Null);
+    Outcome::reply(
+        "project.create_directory.response",
+        json!({ "requestId": request_id, "directoryPath": path, "project": descriptor,
+            "error": null, "errorCode": null }),
     )
 }
 

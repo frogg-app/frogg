@@ -296,6 +296,36 @@ pub fn automatic(root: &Path) -> Option<Icon> {
     })
 }
 
+/// `validateIcon`, with Node's error texts.
+pub fn validate_custom(bytes: &[u8]) -> Result<Icon, String> {
+    if bytes.is_empty() || bytes.len() > MAX_CUSTOM_BYTES {
+        return Err("Icon must be 512 KB or smaller".into());
+    }
+    let mime = detect(bytes).ok_or("Unsupported or invalid icon file")?;
+    match dimensions(bytes, mime) {
+        Some((w, h)) if w > 0 && w == h && w <= 1024 => Ok(Icon {
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            mime,
+        }),
+        _ => Err("Icon must be a square image up to 1024×1024".into()),
+    }
+}
+
+/// The icon a project renders with (`readProjectIconSnapshot(...).icon`).
+pub fn effective(
+    home: &Path,
+    project_id: &str,
+    root: &str,
+    custom_revision: Option<&str>,
+) -> Option<Icon> {
+    if custom_revision.is_some() {
+        return std::fs::read(custom_path(home, project_id))
+            .ok()
+            .and_then(|b| custom(&b));
+    }
+    automatic(Path::new(root))
+}
+
 /// `validateIcon` for a stored custom icon.
 fn custom(bytes: &[u8]) -> Option<Icon> {
     if bytes.is_empty() || bytes.len() > MAX_CUSTOM_BYTES {
