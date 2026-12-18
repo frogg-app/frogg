@@ -174,7 +174,6 @@ pub fn server_info(facts: &Facts) -> Value {
 pub const NOT_SERVED: &[&str] = &[
     "directoryZip",
     "providerAgentDefinitions",
-    "projectImport",
     "archivedChats",
     "agentTimelinePromptIndex",
     "agentDetach",

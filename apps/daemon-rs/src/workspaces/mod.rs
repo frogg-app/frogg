@@ -29,6 +29,7 @@ pub mod merge_archive;
 pub mod metadata;
 pub mod placement;
 pub mod project_config;
+pub mod project_import;
 pub mod project_sync;
 pub mod projects;
 pub mod provision;
@@ -225,6 +226,7 @@ pub fn claims(message: &Value) -> bool {
         || archive::claims(message)
         || archive_view::claims(message)
         || projects::claims(message)
+        || project_import::claims(message)
 }
 
 /// Registry-writing handlers' dependencies; None when this front does not own the registry.
@@ -256,6 +258,9 @@ pub async fn handle(
     }
     if projects::claims(message) {
         return projects::handle(message, archive_deps(generator, conn)?).await;
+    }
+    if project_import::claims(message) {
+        return project_import::handle(message, archive_deps(generator, conn)?).await;
     }
     if archive_view::claims(message) {
         return archive_view::handle(message, archive_deps(generator, conn)?).await;

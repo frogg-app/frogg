@@ -93,6 +93,7 @@ export const CONFORMANCE_SUITES = [
   "src/server/daemon-e2e/agent-fork-config.e2e.test.ts",
   "src/server/daemon-e2e/project-labels-config.e2e.test.ts",
   "src/server/daemon-e2e/project-todos.e2e.test.ts",
+  "src/server/daemon-e2e/project-import.e2e.test.ts",
   "src/server/daemon-e2e/file-download.e2e.test.ts",
   "src/server/daemon-e2e/terminal.e2e.test.ts",
   "src/server/daemon-e2e/timeline-window.e2e.test.ts",
