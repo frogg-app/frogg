@@ -9,8 +9,8 @@
 //! - the direct claim offer (`claim-offer.ts`) and the relay pairing offer
 //!   (`pairing-offer.ts`, `daemon.get_pairing_offer`)
 //!
-//! Pairing codes are issued only by the `auth.create_pairing_code` RPC, which a
-//! front without a worker does not serve, so no code is ever live here.
+//! - pairing codes (`pairing-code-store.ts`): issued by `auth.pairing_code.create`
+//!   (`device_rpc.rs`), redeemed by the claim route, in memory
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -149,6 +149,35 @@ struct Requests {
 }
 
 impl Requests {
+    /// `decide`: records the outcome for the poller; false when not pending.
+    fn decide(
+        &mut self,
+        id: &str,
+        approve: bool,
+        role: Option<&str>,
+        name: Option<&str>,
+        now: i64,
+    ) -> bool {
+        self.prune(now);
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.outcome.is_none() && e.id == id)
+        else {
+            return false;
+        };
+        entry.outcome = Some(if approve {
+            json!({
+                "status": "approved",
+                "role": role.unwrap_or("operator"),
+                "name": name.unwrap_or(&entry.device_name),
+            })
+        } else {
+            json!({ "status": "denied" })
+        });
+        true
+    }
+
     fn prune(&mut self, now: i64) {
         self.entries.retain(|e| e.expires_ms > now);
     }
@@ -199,7 +228,6 @@ impl Requests {
         self.entries.remove(index).outcome
     }
 
-    #[allow(dead_code)]
     fn list(&mut self, now: i64) -> Vec<Value> {
         self.prune(now);
         self.entries
@@ -216,6 +244,102 @@ impl Requests {
                 })
             })
             .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pairing codes.
+
+/// `PAIRING_CODE_DEFAULT_TTL_SECONDS` / `_MIN_` / `_MAX_`.
+const CODE_TTL_DEFAULT_S: i64 = 600;
+const CODE_TTL_MIN_S: i64 = 30;
+const CODE_TTL_MAX_S: i64 = 3600;
+/// `DEFAULT_MAX_LIVE_CODES`.
+const MAX_LIVE_CODES: usize = 8;
+/// `PAIRING_CODE_LENGTH`.
+const CODE_LENGTH: usize = 8;
+
+/// `normalizePairingCode`.
+pub fn normalize_pairing_code(input: &str) -> Option<String> {
+    let cleaned: String = input
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c {
+            'I' | 'L' => '1',
+            'O' => '0',
+            other => other,
+        })
+        .collect();
+    (cleaned.chars().count() == CODE_LENGTH && cleaned.bytes().all(|b| CODE_ALPHABET.contains(&b)))
+        .then_some(cleaned)
+}
+
+/// `formatPairingCode`.
+pub fn format_pairing_code(code: &str) -> String {
+    let normalized = normalize_pairing_code(code).unwrap_or_else(|| code.to_string());
+    let split = normalized.len().min(4);
+    format!("{}-{}", &normalized[..split], &normalized[split..])
+}
+
+/// `clampPairingCodeTtlSeconds`.
+fn clamp_code_ttl(ttl: Option<f64>) -> i64 {
+    match ttl.filter(|t| t.is_finite()) {
+        None => CODE_TTL_DEFAULT_S,
+        Some(t) => (t.floor() as i64).clamp(CODE_TTL_MIN_S, CODE_TTL_MAX_S),
+    }
+}
+
+/// `createPairingCodeStore`: insertion-ordered (code, role, expires).
+#[derive(Default)]
+struct Codes {
+    live: Vec<(String, String, i64)>,
+}
+
+impl Codes {
+    fn prune(&mut self, now: i64) {
+        self.live.retain(|(_, _, e)| *e > now);
+        while self.live.len() > MAX_LIVE_CODES {
+            self.live.remove(0);
+        }
+    }
+
+    fn generate() -> String {
+        // 32 symbols: a byte mod 32 is uniform.
+        random_bytes::<CODE_LENGTH>()
+            .iter()
+            .map(|b| CODE_ALPHABET[(*b as usize) % CODE_ALPHABET.len()] as char)
+            .collect()
+    }
+
+    fn issue(&mut self, role: &str, ttl: Option<f64>, now: i64) -> (String, i64) {
+        self.prune(now);
+        let expires = now + clamp_code_ttl(ttl) * 1000;
+        let mut code = Self::generate();
+        while self.live.iter().any(|(c, ..)| *c == code) {
+            code = Self::generate();
+        }
+        self.live.push((code.clone(), role.to_string(), expires));
+        self.prune(now);
+        (code, expires)
+    }
+
+    /// Consumes the code; the role it carries, or None.
+    fn redeem(&mut self, input: &str, now: i64) -> Option<String> {
+        self.prune(now);
+        let normalized = normalize_pairing_code(input)?;
+        let mut found = None;
+        for (index, (code, ..)) in self.live.iter().enumerate() {
+            if bool::from(subtle::ConstantTimeEq::ct_eq(
+                code.as_bytes(),
+                normalized.as_bytes(),
+            )) {
+                found = Some(index);
+            }
+        }
+        let (_, role, expires) = self.live.remove(found?);
+        (expires > now).then_some(role)
     }
 }
 
@@ -372,6 +496,7 @@ pub struct Devices {
     listen: String,
     offers: Mutex<Offers>,
     requests: Mutex<Requests>,
+    codes: Mutex<Codes>,
     /// One writer of principals.json at a time within this process.
     write: Mutex<()>,
 }
@@ -385,6 +510,7 @@ impl Devices {
             listen: listen.into(),
             offers: Mutex::default(),
             requests: Mutex::default(),
+            codes: Mutex::default(),
             write: Mutex::default(),
         }
     }
@@ -677,7 +803,16 @@ impl Devices {
                 }
                 ok(self.mint(name, "owner", "claim")?)
             }
-            "code" => outcome("invalid"),
+            "code" => {
+                let code = body
+                    .get("pairingCode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.codes.lock().unwrap().redeem(code, now_ms()) {
+                    Some(role) => ok(self.mint(name, &role, "code")?),
+                    None => outcome("invalid"),
+                }
+            }
             "open" => {
                 if !auth.claim_mode {
                     return outcome("not_claim_mode");
@@ -731,6 +866,197 @@ impl Devices {
             }
             _ => None,
         }
+    }
+}
+
+/// The `auth.*` management steps (`claim-store.ts`, `device-access-service.ts`), for
+/// `device_rpc.rs`. Credentials are reported as `DeviceCredential` JSON minus the
+/// per-connection `current`/`connected` flags.
+impl Devices {
+    pub fn server_id(&self) -> &str {
+        &self.server_id
+    }
+
+    /// `daemonKeyFingerprint` of the daemon key, or empty when it is unavailable.
+    pub fn fingerprint(&self) -> String {
+        self.public_key()
+            .map(|k| key_fingerprint(&k))
+            .unwrap_or_default()
+    }
+
+    /// `claimStore.isClaimed()`.
+    pub fn is_claimed(&self) -> bool {
+        Principals::is_claimed(&Principals::new(&self.home).read().0)
+    }
+
+    /// `claimStore.listDevices()`, in file order.
+    pub fn list_credentials(&self) -> Vec<Value> {
+        let (file, _) = Principals::new(&self.home).read();
+        let mut out = Vec::new();
+        for principal in Principals::principals(&file) {
+            for credential in principal
+                .get("credentials")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let mut device = json!({
+                    "id": credential["id"],
+                    "name": credential.get("name").cloned().unwrap_or(json!("")),
+                    "role": credential.get("role").and_then(Value::as_str).unwrap_or("owner"),
+                    "principalId": principal["id"],
+                    "createdAt": credential.get("createdAt").cloned().unwrap_or(json!("")),
+                    "lastSeenAt": credential.get("lastSeenAt").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+                });
+                if let Some(via) = credential.get("pairedVia").filter(|v| v.is_string()) {
+                    device["pairedVia"] = via.clone();
+                }
+                out.push(device);
+            }
+        }
+        out
+    }
+
+    pub fn credential(&self, id: &str) -> Option<Value> {
+        self.list_credentials().into_iter().find(|d| d["id"] == id)
+    }
+
+    /// `isLastOwner`.
+    pub fn is_last_owner(&self, id: &str) -> bool {
+        let owners: Vec<Value> = self
+            .list_credentials()
+            .into_iter()
+            .filter(|d| d["role"] == "owner")
+            .collect();
+        owners.len() == 1 && owners[0]["id"] == id
+    }
+
+    /// `mutateCredential`: applies `f` to the credential and writes the file.
+    fn mutate_credential(&self, id: &str, f: impl FnOnce(&mut Map<String, Value>)) -> bool {
+        let _guard = self.write.lock().unwrap();
+        let store = Principals::new(&self.home);
+        let (mut file, upgraded) = store.read();
+        let mut f = Some(f);
+        let mut changed = false;
+        if let Some(principals) = file.get_mut("principals").and_then(Value::as_array_mut) {
+            for principal in principals {
+                for credential in principal
+                    .get_mut("credentials")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if credential["id"] == id {
+                        if let (Some(f), Some(map)) = (f.take(), credential.as_object_mut()) {
+                            f(map);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        if let Err(error) = store.write(&file, upgraded) {
+            tracing::warn!(%error, "could not write principals.json");
+            return false;
+        }
+        true
+    }
+
+    /// `renameDevice`.
+    pub fn rename(&self, id: &str, name: &str) -> Option<Value> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.mutate_credential(id, |c| {
+            c.insert("name".into(), json!(trimmed));
+        })
+        .then(|| self.credential(id))
+        .flatten()
+    }
+
+    /// `setCredentialRole`.
+    pub fn set_role(&self, id: &str, role: &str) -> bool {
+        self.mutate_credential(id, |c| {
+            c.insert("role".into(), json!(role));
+        })
+    }
+
+    /// `revokeDevice`: drops the credential, and its principal when it was the last.
+    pub fn revoke(&self, id: &str) -> bool {
+        let _guard = self.write.lock().unwrap();
+        let store = Principals::new(&self.home);
+        let (mut file, upgraded) = store.read();
+        let mut removed = false;
+        let principals: Vec<Value> = Principals::principals(&file)
+            .into_iter()
+            .filter_map(|mut principal| {
+                if let Some(credentials) = principal
+                    .get_mut("credentials")
+                    .and_then(Value::as_array_mut)
+                {
+                    let before = credentials.len();
+                    credentials.retain(|c| c["id"] != id);
+                    removed |= credentials.len() != before;
+                    if credentials.is_empty() {
+                        return None;
+                    }
+                }
+                Some(principal)
+            })
+            .collect();
+        if !removed {
+            return false;
+        }
+        file["principals"] = json!(principals);
+        if let Err(error) = store.write(&file, upgraded) {
+            tracing::warn!(%error, "could not write principals.json");
+            return false;
+        }
+        true
+    }
+
+    /// `pairingCodes.issue`: the raw code and its expiry.
+    pub fn issue_code(&self, role: &str, ttl_seconds: Option<f64>) -> (String, String) {
+        let (code, expires) = self
+            .codes
+            .lock()
+            .unwrap()
+            .issue(role, ttl_seconds, now_ms());
+        (code, iso(expires))
+    }
+
+    /// `pairingRequests.list()`.
+    pub fn pending_requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().list(now_ms())
+    }
+
+    /// `pairingRequests.decide()`.
+    pub fn decide_request(
+        &self,
+        id: &str,
+        approve: bool,
+        role: Option<&str>,
+        name: Option<&str>,
+    ) -> bool {
+        self.requests
+            .lock()
+            .unwrap()
+            .decide(id, approve, role, name, now_ms())
+    }
+
+    /// The `host:port` pairs a pairing code is offered on (`buildOfferEndpoints`).
+    pub fn code_endpoints(&self) -> Vec<(String, u16)> {
+        offer_endpoints(&self.listen)
+            .into_iter()
+            .filter_map(|e| {
+                let (host, port) = e.rsplit_once(':')?;
+                Some((host.to_string(), port.parse().ok()?))
+            })
+            .collect()
     }
 }
 

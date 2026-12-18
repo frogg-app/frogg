@@ -239,11 +239,14 @@ fn build_auth(
         devices,
         claimed_at: principals.claimed_at.is_some(),
         local_token,
-        trust_lan: section
-            .and_then(|a| a.trust_lan)
+        // `<BRAND>_TRUST_LAN` / `<BRAND>_CLAIM_MODE` win over config.json (config.ts).
+        trust_lan: parse_boolean_env(crate::branding::env_value("TRUST_LAN"))
+            .or(section.and_then(|a| a.trust_lan))
             .or(legacy_trust_lan)
             .unwrap_or(crate::branding::DEFAULT_TRUST_LAN),
-        claim_mode: section.and_then(|a| a.claim_mode).unwrap_or(false),
+        claim_mode: parse_boolean_env(crate::branding::env_value("CLAIM_MODE"))
+            .or(section.and_then(|a| a.claim_mode))
+            .unwrap_or(false),
     }
 }
 
@@ -319,9 +322,20 @@ impl AuthStore {
 /// Reuses the Node daemon's server-id so both report the same identity for the
 /// same home. Falls back to an ephemeral id when there is no writable home.
 fn read_or_create_server_id(home: Option<&Path>) -> String {
+    // `<BRAND>_SERVER_ID` wins, and is persisted when no id is on disk yet (server-id.ts).
+    let env_override = crate::branding::env_value("SERVER_ID");
     let Some(path) = home.map(|h| h.join("server-id")) else {
-        return ephemeral_server_id();
+        return env_override.unwrap_or_else(ephemeral_server_id);
     };
+    if let Some(id) = env_override {
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = crate::store::atomic::write_file_atomic(&path, format!("{id}\n").as_bytes());
+        }
+        return id;
+    }
     if let Ok(existing) = std::fs::read_to_string(&path) {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {

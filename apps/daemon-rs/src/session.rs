@@ -31,6 +31,8 @@ pub struct SessionState {
     /// everything and the front enforces nothing.
     authorization: Option<SessionAuthorization>,
     client: Option<ClientInfo>,
+    /// The paired-device credential this connection is bound to (no-worker mode).
+    pub device_id: Option<String>,
 }
 
 /// What to do with an inbound session message.
@@ -54,6 +56,14 @@ impl SessionState {
         Self {
             authorization: role.map(SessionAuthorization::owner_permissions),
             client: None,
+            device_id: None,
+        }
+    }
+
+    /// `session.setRole`: a re-roled credential's live session takes the new role.
+    pub fn set_role(&mut self, role: Role) {
+        if self.authorization.is_some() {
+            self.authorization = Some(SessionAuthorization::owner_permissions(role));
         }
     }
 

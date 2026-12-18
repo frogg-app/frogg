@@ -26,6 +26,7 @@ mod frames;
 mod standalone;
 use frogg_protocol as generated;
 mod device_access;
+mod device_rpc;
 mod device_store;
 mod downloads;
 mod generated_tests;
@@ -1924,6 +1925,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .unwrap_or_default();
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
+    // The paired device this connection is bound to: marked connected while it lives,
+    // closed on revocation and re-roled live (`device_rpc.rs`).
+    let mut device_guard: Option<device_rpc::Connected> = None;
+    let mut device_events = device_rpc::events().subscribe();
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
     let native_tx = ((state.native_workspaces
@@ -2145,6 +2150,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
 
     loop {
         tokio::select! {
+            Ok(event) = device_events.recv(), if device_guard.is_some() => {
+                let bound = device_guard.as_ref().map(|g| g.id().to_string()).unwrap_or_default();
+                match event {
+                    device_rpc::DeviceEvent::Revoked(id) if id == bound => {
+                        tracing::info!(credential_id = %id, "closing a revoked device's connection");
+                        break;
+                    }
+                    device_rpc::DeviceEvent::Role(id, role) if id == bound => session.set_role(role),
+                    _ => {}
+                }
+            }
             connected = &mut connected_rx, if matches!(link, Link::Pending(_)) => {
                 match connected {
                     Ok(Ok(upstream)) => {
@@ -2356,6 +2372,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 Ok(client_id) => {
                                     let role = client.role.unwrap_or(auth::Role::Viewer);
                                     let device = bind_device(&state, &client, &client_id, &text);
+                                    session.device_id = device.as_ref().map(|d| d.id.clone());
+                                    device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
                                     let security = (role == auth::Role::Owner).then(|| {
                                         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
                                     });
@@ -2706,6 +2724,29 @@ async fn handle_text(
                             .unwrap_or_default();
                         if let Some(reply) = standalone::lifecycle_rpc(&message, &client_id) {
                             return socket.send(Message::Text(reply.to_string())).await.is_ok();
+                        }
+                    }
+                }
+            }
+            // No worker: device management and pairing (`device_rpc.rs`).
+            if let (Link::Absent, Some(raw), Some(home)) =
+                (&*upstream, peeked.message, app.home.as_deref())
+            {
+                if raw.get().contains("\"auth.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let auth = app.auth.current();
+                        let ctx = device_rpc::Ctx {
+                            devices: app.devices.as_deref(),
+                            home,
+                            auth: &auth,
+                            caller: session.device_id.as_deref(),
+                        };
+                        // A password hash costs a KDF run; keep it off the other tasks.
+                        if let Some(reply) =
+                            tokio::task::block_in_place(|| device_rpc::handle(&ctx, &message))
+                        {
+                            let frame = json!({ "type": "session", "message": reply });
+                            return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }
                     }
                 }
