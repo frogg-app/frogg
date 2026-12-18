@@ -12,6 +12,7 @@ pub mod archive_disk;
 pub mod archive_policy;
 pub mod archive_view;
 pub mod auto_name;
+pub mod branch_hygiene;
 pub mod branches;
 pub mod checkout;
 pub mod commits;
@@ -212,6 +213,7 @@ pub fn claims(message: &Value) -> bool {
         || checkout::claims(message)
         || diff::claims(message)
         || branches::claims(message)
+        || branch_hygiene::claims(message)
         || commits::claims(message)
         || streams::claims(message)
         || worktrees::claims(message)
@@ -295,6 +297,9 @@ pub async fn handle(
     }
     if branches::claims(message) {
         return branches::handle(message).await;
+    }
+    if branch_hygiene::claims(message) {
+        return branch_hygiene::handle(message).await;
     }
     if worktrees::claims(message) {
         return worktrees::handle(message, &git::Ctx::load()).await;
