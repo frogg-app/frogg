@@ -315,6 +315,7 @@ pub const SECTIONS: &[Section] = &[
     sec("usage", "Usage meter", D, &["usage"]),
     sec("desktop", "Desktop app", D, &["desktop"]),
     sec("updates", "Updates & privacy", D, &["updates", "privacy"]),
+    sec("backup", "Backup & move to phone", D, &["backup"]),
     // Host
     sec("host", "Overview", H, &["overview", "resources", "daemon"]),
     sec("models", "Agents", H, &["providers", "accounts", "plan"]),
