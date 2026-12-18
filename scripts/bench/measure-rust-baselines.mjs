@@ -321,7 +321,8 @@ for (let run = 0; run < Number(values.runs); run++) {
     child = spawn(
       path.resolve(values.front),
       ["--supervise", "--node", process.execPath, "--worker", workerEntry],
-      { cwd: root, env, stdio: "ignore" },
+      // Phase 2 is the front in front of the worker; a bare `--supervise` now starts none.
+      { cwd: root, env: { ...env, FROGG_RS_LEGACY_WORKER: "1" }, stdio: "ignore" },
     );
   } else {
     child = spawn(process.execPath, [entry], { cwd: root, env, stdio: "ignore" });

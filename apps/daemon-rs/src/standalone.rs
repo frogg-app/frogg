@@ -13,8 +13,9 @@ use tokio::sync::mpsc;
 
 use crate::{pidlock, supervisor};
 
-/// `--supervise` without `--no-worker` or the env: on this line the worker still starts.
-pub const NO_WORKER_DEFAULT: bool = false;
+/// `--supervise` without `--no-worker` or the env: the pure-Rust daemon is the default, and
+/// `<PREFIX>_RS_LEGACY_WORKER=1` (or `<PREFIX>_RS_NO_WORKER=0`) starts the worker again.
+pub const NO_WORKER_DEFAULT: bool = true;
 
 /// Every native area. A standalone daemon has nothing to forward to, so each defaults on;
 /// an explicit `FROGG_RS_NATIVE_<AREA>=0` still turns one off (that area then answers nothing).

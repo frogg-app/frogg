@@ -6,6 +6,10 @@ import path from "node:path";
  * answers what it serves natively, supervises the Node worker on a private loopback port and
  * forwards everything else to it.
  *
+ * The binary decides whether the worker runs: on the Frogg Next line it starts none (pure Rust;
+ * `<PREFIX>_RS_LEGACY_WORKER=1` or config.json `daemon.legacyWorker: true` brings it back), but
+ * the built worker tree is still required, for the speech and plugin sidecars it holds (and the worker itself as rollback).
+ *
  * Default on the Frogg Next daemon line (`brand.daemonLine === "next"`) on Linux, macOS and
  * Windows; `<PREFIX>_RS_FRONT=0` falls back to the Node supervisor. Opt-in with
  * `<PREFIX>_RS_FRONT=1` on the stable line. See docs/plans/rust-rebuild.md.
