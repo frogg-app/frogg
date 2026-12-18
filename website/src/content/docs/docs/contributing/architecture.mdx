@@ -89,7 +89,10 @@ connection front, and the default daemon on the Frogg Next line: `daemon start` 
 public listener, answers transport pings itself, supervises the Node worker (`daemon-worker.js`)
 on a private loopback port, over Node IPC on Unix and a named pipe on Windows
 (`FROGG_SUPERVISOR_CHANNEL`), and forwards every other request and session message to it. The
-Node worker stays the source of truth for the protocol. Only Frogg Next (`X.Y.Z-next.N`)
+Node worker stays the source of truth for the protocol. `FROGG_RS_NO_WORKER=1` (or
+`frogg-daemond --supervise --no-worker`) runs it without the worker: every native area is on,
+unserved requests get an `unsupported` error, and the bundled Node runtime only hosts the
+Claude, local speech and plugin sidecars. `FROGG_RS_LEGACY_WORKER=1` forces the worker back. Only Frogg Next (`X.Y.Z-next.N`)
 daemon bundles carry the binary (`bin/frogg-daemond`, `.exe` on Windows) next to the bundled
 Node runtime; stable and beta releases do not. The front renders the pairing landing page
 (`/code/<code>`) itself, and `frogg-daemond --pair-page` runs the standalone pairing-page

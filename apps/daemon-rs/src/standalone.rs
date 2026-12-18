@@ -1,0 +1,298 @@
+//! The daemon with no Node worker: `frogg-daemond --supervise --no-worker` (or
+//! `<PREFIX>_RS_NO_WORKER=1`). It is the same daemon a supervised run is (PID lock, local
+//! token, `daemon.log`, sidecars found next to the bundled worker) except that it never
+//! spawns the worker: every `FROGG_RS_NATIVE_*` area defaults on, requests no native handler
+//! answers get an `rpc_error`, and `restart_server`/`shutdown_server` act on this process.
+//!
+//! Rollback to the worker is the supervised run (`--supervise` without `--no-worker`).
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::{pidlock, supervisor};
+
+/// `--supervise` without `--no-worker` or the env: on this line the worker still starts.
+pub const NO_WORKER_DEFAULT: bool = false;
+
+/// Every native area. A standalone daemon has nothing to forward to, so each defaults on;
+/// an explicit `FROGG_RS_NATIVE_<AREA>=0` still turns one off (that area then answers nothing).
+pub const NATIVE_AREAS: &[&str] = &[
+    "STORE",
+    "SERVER_INFO",
+    "HOST",
+    "WORKSPACES",
+    "TERMINALS",
+    "AGENTS",
+    "MCP",
+    "PUSH",
+    "RELAY",
+    "VOICE",
+    "PLUGINS",
+];
+
+/// Sets each unset `FROGG_RS_NATIVE_<AREA>` to `1`. Call before anything reads them.
+pub fn apply_native_defaults() {
+    for area in NATIVE_AREAS {
+        let key = format!("FROGG_RS_NATIVE_{area}");
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, "1");
+        }
+    }
+}
+
+fn truthy(value: Option<String>) -> Option<bool> {
+    let value = value?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a `--supervise` run starts without the worker. `--no-worker` forces it;
+/// otherwise `<PREFIX>_RS_NO_WORKER` decides, and `<PREFIX>_RS_LEGACY_WORKER=1` (or
+/// `daemon.legacyWorker: true` in config.json) always keeps the worker, for rollback.
+/// `default_on` is the line's default with neither set.
+pub fn resolve_no_worker(
+    flag: bool,
+    no_worker_env: Option<String>,
+    legacy_env: Option<String>,
+    legacy_config: bool,
+    default_on: bool,
+) -> bool {
+    if truthy(legacy_env) == Some(true) || legacy_config {
+        return false;
+    }
+    if flag {
+        return true;
+    }
+    truthy(no_worker_env).unwrap_or(default_on)
+}
+
+/// `daemon.legacyWorker` in config.json.
+pub fn legacy_worker_configured(home: Option<&std::path::Path>) -> bool {
+    home.and_then(|h| std::fs::read_to_string(h.join("config.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.pointer("/daemon/legacyWorker").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// The tracing writer for a standalone run: the front's own log lines go to `daemon.log`
+/// (rotated like the worker's output is), since nothing else writes there.
+#[derive(Clone)]
+pub struct LogWriter(pub supervisor::LogFile);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogWriter {
+    type Writer = LogWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifecycle {
+    Shutdown,
+    Restart,
+}
+
+static ACTIVE: OnceLock<()> = OnceLock::new();
+static REQUESTS: OnceLock<mpsc::UnboundedSender<Lifecycle>> = OnceLock::new();
+static RESTART: Mutex<bool> = Mutex::new(false);
+static LOCK: OnceLock<Arc<pidlock::PidLock>> = OnceLock::new();
+
+/// Marks this process standalone and returns the lifecycle request stream `main` waits on.
+pub fn activate(
+    lock: pidlock::PidLock,
+) -> (Arc<pidlock::PidLock>, mpsc::UnboundedReceiver<Lifecycle>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let lock = Arc::new(lock);
+    let _ = ACTIVE.set(());
+    let _ = REQUESTS.set(tx);
+    let _ = LOCK.set(lock.clone());
+    (lock, rx)
+}
+
+pub fn active() -> bool {
+    ACTIVE.get().is_some()
+}
+
+pub fn request(kind: Lifecycle) {
+    if kind == Lifecycle::Restart {
+        *RESTART.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+    if let Some(tx) = REQUESTS.get() {
+        let _ = tx.send(kind);
+    }
+}
+
+/// `restart_server_request` / `shutdown_server_request` on a standalone daemon: the
+/// `status` reply Node sends (`session.ts`), then the lifecycle request. None otherwise.
+pub fn lifecycle_rpc(message: &Value, client_id: &str) -> Option<Value> {
+    if !active() {
+        return None;
+    }
+    let kind = message.get("type")?.as_str()?;
+    let request_id = message.get("requestId")?.as_str()?;
+    let (status, lifecycle) = match kind {
+        "restart_server_request" => ("restart_requested", Lifecycle::Restart),
+        "shutdown_server_request" => ("shutdown_requested", Lifecycle::Shutdown),
+        _ => return None,
+    };
+    let mut payload = json!({ "status": status, "clientId": client_id, "requestId": request_id });
+    if lifecycle == Lifecycle::Restart {
+        if let Some(reason) = message
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|r| !r.trim().is_empty())
+        {
+            payload["reason"] = json!(reason);
+        }
+    }
+    tracing::warn!(?lifecycle, "lifecycle requested via websocket");
+    // Let the reply reach the client before the listener starts draining.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        request(lifecycle);
+    });
+    Some(json!({ "type": "session", "message": { "type": "status", "payload": payload } }))
+}
+
+/// A request no native handler answered, on a daemon with no worker: an `rpc_error`
+/// instead of silence, so the client fails fast rather than waiting out its timeout.
+pub fn unsupported(raw_message: &str) -> Option<Value> {
+    let message: Value = serde_json::from_str(raw_message).ok()?;
+    let kind = message.get("type")?.as_str()?;
+    let request_id = message.get("requestId")?.as_str()?;
+    Some(json!({
+        "type": "session",
+        "message": {
+            "type": "rpc_error",
+            "payload": {
+                "requestId": request_id,
+                "requestType": kind,
+                "error": format!("{kind} is not supported by this daemon"),
+                "code": "unsupported",
+            }
+        }
+    }))
+}
+
+/// Leaves the process: releases the PID lock, and on a requested restart replaces this
+/// process with a fresh copy of itself (same PID on Unix, so a service manager and the
+/// CLI that started it keep tracking it).
+pub fn finish(code: i32) -> ! {
+    if let Some(lock) = LOCK.get() {
+        lock.release();
+    }
+    if *RESTART.lock().unwrap_or_else(|e| e.into_inner()) {
+        reexec();
+    }
+    std::process::exit(code);
+}
+
+fn reexec() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(&args).exec();
+        eprintln!("restart: exec {} failed: {err}", exe.display());
+    }
+    #[cfg(not(unix))]
+    {
+        match std::process::Command::new(&exe).args(&args).spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(err) => eprintln!("restart: spawn {} failed: {err}", exe.display()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_worker_always_wins() {
+        assert!(!resolve_no_worker(
+            true,
+            Some("1".into()),
+            Some("1".into()),
+            false,
+            true
+        ));
+        assert!(!resolve_no_worker(true, None, None, true, true));
+        assert!(resolve_no_worker(
+            true,
+            None,
+            Some("0".into()),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn env_then_line_default() {
+        assert!(resolve_no_worker(
+            false,
+            Some("1".into()),
+            None,
+            false,
+            false
+        ));
+        assert!(!resolve_no_worker(
+            false,
+            Some("0".into()),
+            None,
+            false,
+            true
+        ));
+        assert!(resolve_no_worker(false, None, None, false, true));
+        assert!(!resolve_no_worker(false, None, None, false, false));
+        assert!(!resolve_no_worker(
+            false,
+            Some("maybe".into()),
+            None,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn reads_legacy_worker_from_config() {
+        let dir = std::env::temp_dir().join(format!("frogg-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!legacy_worker_configured(Some(&dir)));
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"daemon":{"legacyWorker":true}}"#,
+        )
+        .unwrap();
+        assert!(legacy_worker_configured(Some(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsupported_answers_requests_only() {
+        let v = unsupported(r#"{"type":"frobnicate_request","requestId":"r9"}"#).unwrap();
+        assert_eq!(v["message"]["type"], "rpc_error");
+        assert_eq!(v["message"]["payload"]["requestId"], "r9");
+        assert_eq!(v["message"]["payload"]["requestType"], "frobnicate_request");
+        assert_eq!(v["message"]["payload"]["code"], "unsupported");
+        assert!(unsupported(r#"{"type":"client_heartbeat"}"#).is_none());
+    }
+}

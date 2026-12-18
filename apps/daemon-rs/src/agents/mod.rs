@@ -2695,6 +2695,25 @@ impl Hub {
         out
     }
 
+    /// `daemon.get_status` providers (`daemon-session.ts`): each configured provider and
+    /// whether it can launch here, without fetching models.
+    pub fn provider_availability(&self) -> Vec<Value> {
+        providers::listing(&self.home)
+            .into_iter()
+            .map(|l| {
+                let available = l.enabled && self.provider(&l.id).is_some_and(|p| p.available());
+                let error = (!available).then(|| {
+                    if l.enabled {
+                        format!("{} is not installed", l.label)
+                    } else {
+                        format!("{} is disabled", l.label)
+                    }
+                });
+                json!({ "provider": l.id, "available": available, "error": error })
+            })
+            .collect()
+    }
+
     /// `providerSnapshotManager.listProviders({ cwd, wait: true })`: one entry per
     /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
     /// `ready` with models and modes, `unavailable` when disabled, not built or not

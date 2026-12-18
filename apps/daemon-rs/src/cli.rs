@@ -25,6 +25,9 @@ pub struct SuperviseArgs {
     pub node_args: Vec<String>,
     pub worker: PathBuf,
     pub worker_args: Vec<String>,
+    /// `--no-worker`: the daemon without the Node worker (`standalone.rs`). The Node runtime
+    /// and worker build are still resolved, for the Claude, speech and plugin sidecars.
+    pub no_worker: bool,
 }
 
 impl Cli {
@@ -36,6 +39,7 @@ impl Cli {
         let mut node_args = Vec::new();
         let mut worker = None;
         let mut worker_args = Vec::new();
+        let mut no_worker = false;
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
                 args.next()
@@ -44,6 +48,7 @@ impl Cli {
             match arg.as_str() {
                 "--supervise" => supervise = true,
                 "--pair-page" => pair_page = true,
+                "--no-worker" => no_worker = true,
                 "--node" => node = Some(PathBuf::from(value("--node")?)),
                 "--node-arg" => node_args.push(value("--node-arg")?),
                 "--worker" => worker = Some(PathBuf::from(value("--worker")?)),
@@ -62,8 +67,10 @@ impl Cli {
             anyhow::bail!("--pair-page and --supervise are separate modes");
         }
         if !supervise {
-            if node.is_some() || worker.is_some() || !worker_args.is_empty() {
-                anyhow::bail!("--node, --worker and worker arguments need --supervise");
+            if node.is_some() || worker.is_some() || !worker_args.is_empty() || no_worker {
+                anyhow::bail!(
+                    "--node, --worker, --no-worker and worker arguments need --supervise"
+                );
             }
             return Ok(Self {
                 supervise: None,
@@ -94,6 +101,7 @@ impl Cli {
                     anyhow::anyhow!("--supervise needs --worker outside a daemon bundle")
                 })?,
                 worker_args,
+                no_worker,
             }),
             pair_page: false,
         })
@@ -196,6 +204,17 @@ mod tests {
         assert!(parse(&["--supervise", "--node", "/n"]).is_err());
         assert!(parse(&["--worker", "/w.js"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--no-worker"]).is_err());
+        let cli = parse(&[
+            "--supervise",
+            "--no-worker",
+            "--node",
+            "/n",
+            "--worker",
+            "/w.js",
+        ])
+        .unwrap();
+        assert!(cli.supervise.unwrap().no_worker);
         assert!(parse(&["--node"]).is_err());
     }
 }

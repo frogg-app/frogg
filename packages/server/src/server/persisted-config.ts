@@ -317,6 +317,9 @@ export const PersistedConfigSchema = z
         // being listed in `hostnames`. Useful when that name is reverse-proxied
         // here; an owner who does not proxy it can turn it off.
         allowPairingHostname: z.boolean().optional(),
+        // Read by the Rust daemon only (`frogg-daemond`, standalone.rs): `true` always starts
+        // the Node worker behind it. The rollback switch from a daemon with no worker.
+        legacyWorker: z.boolean().optional(),
         // Where workspace dev servers bind. Defaults to loopback (from
         // brand.json `daemon.workspaceServicesBind`); reach them from another
         // device through the daemon's authenticated service proxy.

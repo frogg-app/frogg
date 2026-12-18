@@ -23,6 +23,7 @@ mod envelope;
 mod fanout;
 mod files;
 mod frames;
+mod standalone;
 use frogg_protocol as generated;
 mod device_access;
 mod device_store;
@@ -144,21 +145,47 @@ impl AppState {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let boot = Instant::now();
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
-
     // Before any thread or child can see NOTIFY_SOCKET.
     let notifier = sdnotify::Notifier::from_env();
-    let cli = cli::Cli::parse(std::env::args().skip(1))?;
+    let mut cli = cli::Cli::parse(std::env::args().skip(1))?;
+    let home = if cli.pair_page {
+        None
+    } else {
+        daemon_config::resolve_home()
+    };
+    // A supervised run without the worker (`standalone.rs`): `--no-worker`, or the env.
+    if let Some(spec) = cli.supervise.as_mut() {
+        spec.no_worker = standalone::resolve_no_worker(
+            spec.no_worker,
+            branding::env_value("RS_NO_WORKER"),
+            branding::env_value("RS_LEGACY_WORKER"),
+            standalone::legacy_worker_configured(home.as_deref()),
+            standalone::NO_WORKER_DEFAULT,
+        );
+    }
+    let no_worker = cli.supervise.as_ref().is_some_and(|s| s.no_worker);
+    if no_worker {
+        // Before anything reads them: with nothing to forward to, every area is native.
+        standalone::apply_native_defaults();
+    }
+    let filter =
+        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    match home.as_deref().filter(|_| no_worker) {
+        // Nothing else writes daemon.log without a worker: the front's own lines go there.
+        Some(home) => tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(standalone::LogWriter(open_log(home)))
+            .with_env_filter(filter())
+            .init(),
+        None => tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(filter())
+            .init(),
+    }
     if cli.pair_page {
         // The stateless pairing-page service: no home, no config, no worker.
         return pair_page::run_standalone().await;
     }
-    let home = daemon_config::resolve_home();
     let persisted = daemon_config::load(home.as_deref());
     let config = config::Config::from_env(persisted.listen.as_deref())?;
     if let Some(home) = home.as_deref() {
@@ -170,7 +197,15 @@ async fn main() -> anyhow::Result<()> {
         voice::sidecar::set_supervised(args.node.clone(), &args.worker);
         plugins::host::set_supervised(args.node.clone(), &args.worker);
     }
+    let mut lifecycle_rx = None;
     let supervised = match cli.supervise {
+        Some(spec) if spec.no_worker => {
+            let lock = prepare_standalone(&spec, home.as_deref(), &config)?;
+            let (lock, rx) = standalone::activate(lock);
+            spawn_lock_heartbeat(lock);
+            lifecycle_rx = Some(rx);
+            None
+        }
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
         None => None,
     };
@@ -537,9 +572,20 @@ async fn main() -> anyhow::Result<()> {
                 _ = ctrl_shutdown.recv() => {}
             }
         };
+        let lifecycle = async {
+            match lifecycle_rx.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         let reason = tokio::select! {
             _ = tokio::signal::ctrl_c() => "supervisor_received_SIGINT",
             _ = terminate => "supervisor_received_SIGTERM",
+            // No worker: `restart_server`/`shutdown_server` stop this process (`standalone.rs`).
+            Some(kind) = lifecycle => match kind {
+                standalone::Lifecycle::Restart => "client_restart_rpc",
+                standalone::Lifecycle::Shutdown => "client_shutdown_rpc",
+            },
             // Only a supervised run sends; standalone drops the sender and this disables.
             Ok(code) = done_rx => {
                 if let Some(hub) = &interrupt_hub {
@@ -581,12 +627,74 @@ async fn main() -> anyhow::Result<()> {
         // so they get a moment to see the close and then the process leaves.
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            std::process::exit(code);
+            exit(code);
         });
     })
     .await?;
     drop(fixed_upstream);
-    std::process::exit(code_rx.await.unwrap_or(0));
+    exit(code_rx.await.unwrap_or(0));
+}
+
+/// Leaves the daemon; a standalone run releases its PID lock (and re-executes on restart).
+fn exit(code: i32) -> ! {
+    if standalone::active() {
+        standalone::finish(code);
+    }
+    std::process::exit(code);
+}
+
+fn open_log(home: &std::path::Path) -> supervisor::LogFile {
+    supervisor::LogFile::open(
+        log_path(home),
+        std::env::var("FROGG_LOG_ROTATE_SIZE")
+            .ok()
+            .and_then(|v| supervisor::parse_size(&v))
+            .unwrap_or(10 << 20),
+        std::env::var("FROGG_LOG_ROTATE_COUNT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(3),
+    )
+}
+
+/// The supervised run's duties without the worker: the PID lock and the local token before
+/// the listener opens. Worker arguments have no worker to reach; they are reported, not lost.
+fn prepare_standalone(
+    spec: &cli::SuperviseArgs,
+    home: Option<&std::path::Path>,
+    config: &config::Config,
+) -> anyhow::Result<pidlock::PidLock> {
+    let home = home.ok_or_else(|| anyhow::anyhow!("cannot resolve the daemon home"))?;
+    std::fs::create_dir_all(home)?;
+    let lock = match pidlock::PidLock::acquire(home, &config.listen.to_string()) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    local_token::ensure(home)?;
+    if !spec.worker_args.is_empty() {
+        tracing::warn!(args = ?spec.worker_args, "no worker: these daemon arguments are ignored");
+    }
+    tracing::info!("starting without the Node worker; every native area is on");
+    Ok(lock)
+}
+
+fn spawn_lock_heartbeat(lock: std::sync::Arc<pidlock::PidLock>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(pidlock::HEARTBEAT_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if let Err(err) = lock.heartbeat() {
+                tracing::error!("PID lock heartbeat failed: {err}");
+                standalone::request(standalone::Lifecycle::Shutdown);
+                return;
+            }
+        }
+    });
 }
 
 struct Supervision {
@@ -617,18 +725,7 @@ fn prepare_supervision(
         }
     };
     local_token::ensure(home)?;
-    let log = supervisor::LogFile::open(
-        log_path(home),
-        std::env::var("FROGG_LOG_ROTATE_SIZE")
-            .ok()
-            .and_then(|v| supervisor::parse_size(&v))
-            .unwrap_or(10 << 20),
-        std::env::var("FROGG_LOG_ROTATE_COUNT")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(3),
-    );
+    let log = open_log(home);
     let channel_secret = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
@@ -2439,8 +2536,7 @@ fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
                 "startedAt": null,
                 "listen": app.listen,
                 "relay": relay,
-                // Provider availability is the provider catalog's (phase 4).
-                "providers": [],
+                "providers": app.agents.as_ref().map(|hub| hub.provider_availability()).unwrap_or_default(),
             } })
         }
         "daemon.get_pairing_offer.request" => {
@@ -2566,6 +2662,20 @@ async fn handle_text(
                             payload.insert("serverSentAt".into(), json!(now));
                             let pong = json!({ "type": "session", "message": { "type": "pong", "payload": payload } });
                             return socket.send(Message::Text(pong.to_string())).await.is_ok();
+                        }
+                    }
+                }
+            }
+            // No worker: restart/shutdown act on this process (`standalone.rs`).
+            if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
+                if raw.get().contains("_server_request") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let client_id = session
+                            .client()
+                            .map(|c| c.client_id.clone())
+                            .unwrap_or_default();
+                        if let Some(reply) = standalone::lifecycle_rpc(&message, &client_id) {
+                            return socket.send(Message::Text(reply.to_string())).await.is_ok();
                         }
                     }
                 }
@@ -2816,6 +2926,15 @@ async fn handle_text(
                             terminals::Action::Forward => {}
                         }
                     }
+                }
+            }
+            // A standalone daemon (no worker): a request nothing above answered fails fast.
+            if let (Link::Absent, Some(raw), true) =
+                (&*upstream, peeked.message, standalone::active())
+            {
+                if let Some(reply) = standalone::unsupported(raw.get()) {
+                    tracing::debug!(target: "frogg::workerless", "unsupported request");
+                    return socket.send(Message::Text(reply.to_string())).await.is_ok();
                 }
             }
             forward(text, upstream).await
