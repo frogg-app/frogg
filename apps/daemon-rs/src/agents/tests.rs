@@ -1447,3 +1447,51 @@ async fn config_apply_sets_the_bundle_in_order() {
     assert_eq!(unknown["payload"]["agentId"], "nope");
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn detach_and_prompt_index() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let parent = probe_agent(&hub, cwd, json!({})).await;
+    let labels =
+        json!({ "frogg.parent-agent-id": parent, "frogg.open-agent-tab.c1": "1", "keep": "x" });
+    let child = probe_agent(&hub, cwd, json!({ "labels": labels })).await;
+    let r = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.detach.request", "requestId": "d1", "agentId": child }),
+    )
+    .await;
+    assert_eq!(r["type"], "agent.detach.response");
+    assert_eq!(r["payload"]["accepted"], true, "{r}");
+    let fetched = call(
+        &hub,
+        &conn(),
+        json!({ "type": "fetch_agent_request", "requestId": "f", "agentId": child }),
+    )
+    .await;
+    assert_eq!(
+        fetched["payload"]["agent"]["labels"],
+        json!({ "keep": "x" }),
+        "{fetched}"
+    );
+
+    let long = format!("  hello\n\n{}", "x".repeat(200));
+    run(&hub, &child, json!({ "text": long })).await;
+    let r = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.timeline.list_prompts.request", "requestId": "p1", "agentId": child }),
+    )
+    .await;
+    let p = &r["payload"];
+    assert_eq!(p["error"], Value::Null, "{r}");
+    let preview = p["prompts"][0]["preview"].as_str().unwrap();
+    assert!(preview.starts_with("hello x"), "{preview}");
+    assert_eq!(preview.encode_utf16().count(), 120);
+    assert!(preview.ends_with('…'));
+    assert!(!p["epoch"].as_str().unwrap().is_empty());
+    std::fs::remove_dir_all(home).ok();
+}

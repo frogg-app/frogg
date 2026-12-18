@@ -30,6 +30,7 @@ pub mod pi;
 pub mod procs;
 pub mod projection;
 pub mod provider;
+pub mod provider_definitions;
 pub mod provider_rpc;
 pub mod providers;
 pub mod rpc;
@@ -96,6 +97,9 @@ pub const CLAIMED: &[&str] = &[
     "agent.processes.unload_idle.request",
     "agent.fork_context.request",
     "agent.config.apply.request",
+    "agent.detach.request",
+    "agent.timeline.list_prompts.request",
+    "agent.provider_definitions.list.request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -1191,6 +1195,40 @@ impl Hub {
             }
             "fetch_agent_timeline_request" => reply(self.fetch_timeline(message, &request_id)),
             "agent.fork_context.request" => reply(self.fork_context(message, &request_id)),
+            "agent.provider_definitions.list.request" => {
+                reply(provider_definitions::handle(message))
+            }
+            "agent.timeline.list_prompts.request" => {
+                reply(self.list_prompts(&request_id, &agent_key))
+            }
+            "agent.detach.request" => {
+                // `detachedAgentLabelPatch`: drop the parent link and any open-tab labels.
+                let result = self.mutate_with(&agent_key, false, |agent| {
+                    let has_parent = agent
+                        .record
+                        .get("labels")
+                        .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| !p.trim().is_empty());
+                    if let Some(labels) = agent
+                        .record
+                        .get_mut("labels")
+                        .and_then(Value::as_object_mut)
+                        .filter(|_| has_parent)
+                    {
+                        labels.retain(|k, _| {
+                            k != PARENT_AGENT_ID_LABEL && !k.starts_with("frogg.open-agent-tab.")
+                        });
+                    }
+                    Ok(())
+                });
+                reply(action_response(
+                    "agent.detach.response",
+                    &request_id,
+                    &agent_key,
+                    result,
+                ))
+            }
             "agent.provider_subagents.list.request"
             | "agent.provider_subagents.timeline.get.request" => {
                 reply(self.provider_subagents(message))
@@ -1717,6 +1755,33 @@ impl Hub {
     /// `handleAgentConfigApplyRequest`: model, then mode, then thinking, then each feature; an
     /// omitted field is left alone. Not a transaction: a rejected feature stops the rest and the
     /// steps before it stay applied (and are published), as in Node.
+    /// `buildTimelinePromptIndex`: each user message's seq, time and a 120-char preview.
+    fn list_prompts(&self, request_id: &str, key: &str) -> Value {
+        let mut state = self.state.lock().unwrap();
+        let payload = match Self::resolve(&state, key) {
+            Ok(id) => {
+                let agent = state.agents.get_mut(&id).unwrap();
+                self.hydrate(agent);
+                let prompts: Vec<Value> = agent
+                    .timeline
+                    .rows
+                    .iter()
+                    .filter(|r| r.item.get("type").and_then(Value::as_str) == Some("user_message"))
+                    .map(|r| {
+                        let text = r.item.get("text").and_then(Value::as_str).unwrap_or("");
+                        json!({ "seq": r.seq, "timestamp": r.timestamp,
+                            "preview": prompt_preview(text) })
+                    })
+                    .collect();
+                json!({ "requestId": request_id, "agentId": id,
+                    "epoch": agent.timeline.epoch, "prompts": prompts, "error": null })
+            }
+            Err(e) => json!({ "requestId": request_id, "agentId": key, "epoch": "",
+                "prompts": [], "error": err_text(e) }),
+        };
+        json!({ "type": "agent.timeline.list_prompts.response", "payload": payload })
+    }
+
     fn config_apply(&self, message: &Value, request_id: &str, key: &str) -> Value {
         let config = message.get("config").cloned().unwrap_or_else(|| json!({}));
         let mut failure: Option<String> = None;
@@ -4575,6 +4640,16 @@ fn mcp_injection(info: &Value) -> Option<(String, String)> {
 }
 
 const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
+
+/// `promptPreview`: whitespace collapsed, at most 120 UTF-16 units with an ellipsis.
+fn prompt_preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let units: Vec<u16> = collapsed.encode_utf16().collect();
+    if units.len() <= 120 {
+        return collapsed;
+    }
+    format!("{}…", String::from_utf16_lossy(&units[..119]))
+}
 const NOTHING_TO_SUMMARISE: &str = "There is no conversation to summarise yet.";
 
 /// `DEFAULT_STRUCTURED_GENERATION_PROVIDERS`: cheap models by name, with the

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync } from "fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
@@ -63,5 +63,55 @@ describe("agent config apply", () => {
     const fetched = await ctx.client.fetchAgent({ agentId });
     expect(fetched?.agent.model).toBe(CODEX_TEST_MODEL);
     await expect(ctx.client.applyAgentConfig("no-such-agent", {})).rejects.toThrow();
+  });
+});
+
+describe("agent timeline prompts, detach and provider definitions", () => {
+  test("indexes user prompts", async () => {
+    const agentId = await agentWithOneTurn();
+    const index = await ctx.client.listAgentTimelinePrompts(agentId);
+    expect(index.error).toBeNull();
+    expect(index.epoch).not.toBe("");
+    expect(index.prompts).toEqual([
+      expect.objectContaining({ preview: "Say 'hello world' and nothing else" }),
+    ]);
+  });
+
+  test("detaches a child from its parent", async () => {
+    const parentId = await agentWithOneTurn();
+    const child = await ctx.client.createAgent({
+      provider: "codex",
+      model: CODEX_TEST_MODEL,
+      thinkingOptionId: "low",
+      cwd: mkdtempSync(path.join(tmpdir(), "daemon-e2e-detach-")),
+      title: "Child",
+      labels: { "frogg.parent-agent-id": parentId, keep: "x" },
+    });
+    await ctx.client.detachAgent(child.id);
+    const fetched = await ctx.client.fetchAgent(child.id);
+    expect(fetched?.agent.labels).toEqual({ keep: "x" });
+  });
+
+  test("lists project agent definitions", async () => {
+    const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "daemon-e2e-defs-")));
+    mkdirSync(path.join(cwd, ".claude", "agents"), { recursive: true });
+    writeFileSync(
+      path.join(cwd, ".claude", "agents", "rev.md"),
+      "---\nname: Reviewer\ndescription: Reviews code\n---\nbody",
+    );
+    const listed = await ctx.client.listProviderAgentDefinitions({ cwd });
+    expect(listed).toMatchObject({
+      cwd,
+      error: null,
+      definitions: [
+        {
+          provider: "claude",
+          scope: "project",
+          name: "Reviewer",
+          description: "Reviews code",
+          path: path.join(cwd, ".claude", "agents", "rev.md"),
+        },
+      ],
+    });
   });
 });

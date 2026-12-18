@@ -172,10 +172,7 @@ pub fn server_info(facts: &Facts) -> Value {
 /// Features whose requests no native module answers yet: a client gated on one of these would
 /// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
 pub const NOT_SERVED: &[&str] = &[
-    "providerAgentDefinitions",
     "archivedChats",
-    "agentTimelinePromptIndex",
-    "agentDetach",
     "projectCreateDirectory",
     "projectCustomIcon",
 ];
@@ -203,6 +200,7 @@ fn features(n: &Native) -> Map<String, Value> {
     on("messageOnBehalfOf", n.agents);
     on("claudeConnector", n.connector);
     on("directorySync", n.files);
+    on("directoryZip", n.files);
     on("terminalStartCommand", n.terminals);
     on("archivedChats", n.agents);
     on("providerAgentDefinitions", n.agents);
@@ -324,6 +322,13 @@ mod tests {
         assert!(p.get("security").is_none());
         assert_eq!(p["permissions"], json!(["daemon.read", "workspace.read"]));
         assert_eq!(p["features"]["rewind"], true);
+        for key in [
+            "agentDetach",
+            "agentTimelinePromptIndex",
+            "providerAgentDefinitions",
+        ] {
+            assert_eq!(p["features"][key], true, "{key}");
+        }
         assert!(p["features"].get("projectList").is_none());
         for key in NOT_SERVED {
             assert!(
