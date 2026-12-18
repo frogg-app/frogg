@@ -123,6 +123,8 @@ pub enum SessionMessage {
     PluginsSetEnabledRequest(PluginsSetEnabledRequest),
     #[serde(rename = "plugins.set_remote_control.request")]
     PluginsSetRemoteControlRequest(PluginsSetRemoteControlRequest),
+    #[serde(rename = "plugins.policy.set.request")]
+    PluginsPolicySetRequest(PluginsPolicySetRequest),
     #[serde(rename = "plugins.update.request")]
     PluginsUpdateRequest(PluginsUpdateRequest),
     #[serde(rename = "plugins.dev.link.request")]
@@ -743,6 +745,16 @@ pub struct PluginsSetRemoteControlRequest {
     pub request_id: String,
     pub id: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsPolicySetRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "allowRemoteControl", skip_serializing_if = "Option::is_none")]
+    pub allow_remote_control: Option<bool>,
+    #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

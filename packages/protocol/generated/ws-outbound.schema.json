@@ -215,6 +215,12 @@
                         },
                         "remoteControl": {
                           "type": "string"
+                        },
+                        "allowRemoteControl": {
+                          "type": "boolean"
+                        },
+                        "autoUpdate": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -1426,6 +1432,103 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "plugins.policy.set.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "capabilities": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "policy": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "allowUserRepos": {
+                          "type": "boolean"
+                        },
+                        "developerMode": {
+                          "type": "string"
+                        },
+                        "developerModeEnabled": {
+                          "type": "boolean"
+                        },
+                        "apiVersions": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          }
+                        },
+                        "remoteControl": {
+                          "type": "string"
+                        },
+                        "allowRemoteControl": {
+                          "type": "boolean"
+                        },
+                        "autoUpdate": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "allowUserRepos",
+                        "developerMode",
+                        "developerModeEnabled",
+                        "apiVersions"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "error",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "plugins.update.response"
                 },
                 "payload": {
@@ -1919,6 +2022,12 @@
                           }
                         },
                         "remoteControl": {
+                          "type": "string"
+                        },
+                        "allowRemoteControl": {
+                          "type": "boolean"
+                        },
+                        "autoUpdate": {
                           "type": "string"
                         }
                       },

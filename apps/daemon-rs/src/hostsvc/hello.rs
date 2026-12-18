@@ -204,6 +204,7 @@ fn features(n: &Native) -> Map<String, Value> {
     on("agentShellEscape", n.agents);
     on("agentMessageSender", n.agents);
     on("plugins", n.plugins);
+    on("pluginPolicy", n.plugins);
     on("workspaceCreatedAt", n.workspaces);
     on("providersSnapshot", n.agents);
     on("providersSnapshotCwd", n.agents);

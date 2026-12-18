@@ -419,6 +419,65 @@ describe("PluginService brand policy", () => {
   });
 });
 
+describe("PluginService owner policy", () => {
+  async function installHello(official: FixtureRepo, service: PluginService) {
+    await official.publish([{ id: "fx.hello", version: "1.0.0" }]);
+    await service.start();
+    await service.install({
+      id: "fx.hello",
+      repoUrl: official.url,
+      grantedCapabilities: ["rpc", "ui.contribute"],
+    });
+  }
+
+  it("defaults to brand values and persists owner overrides", async () => {
+    const { service, make, events } = await setup();
+    await service.start();
+    expect(service.getPolicy()).toMatchObject({
+      allowRemoteControl: true,
+      autoUpdate: "brand-repos",
+    });
+    const policy = await service.setOwnerPolicy({ allowRemoteControl: false, autoUpdate: "off" });
+    expect(policy).toMatchObject({ allowRemoteControl: false, autoUpdate: "off" });
+    expect(events.at(-1)).toEqual({
+      type: "plugins.changed",
+      payload: { pluginId: null, reason: "policy" },
+    });
+    await service.stop();
+    const again = make();
+    await again.start();
+    expect(again.getPolicy()).toMatchObject({ allowRemoteControl: false, autoUpdate: "off" });
+  });
+
+  it("rejects unknown auto-update modes", async () => {
+    const { service } = await setup();
+    await service.start();
+    await expect(service.setOwnerPolicy({ autoUpdate: "sometimes" })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  });
+
+  it("gates per-plugin remote control behind the owner master switch", async () => {
+    const { official, service } = await setup();
+    await installHello(official, service);
+    await service.setRemoteControl("fx.hello", true);
+    expect(service.isRemoteControlEnabled("fx.hello")).toBe(true);
+    await service.setOwnerPolicy({ allowRemoteControl: false });
+    expect(service.isRemoteControlEnabled("fx.hello")).toBe(false);
+    await service.setOwnerPolicy({ allowRemoteControl: true });
+    expect(service.isRemoteControlEnabled("fx.hello")).toBe(true);
+  });
+
+  it("auto-updates by the owner override mode", async () => {
+    const { official, service } = await setup();
+    await installHello(official, service);
+    await official.publish([{ id: "fx.hello", version: "1.1.0" }]);
+    expect(await service.runAutoUpdate()).toEqual([]);
+    await service.setOwnerPolicy({ autoUpdate: "all" });
+    expect(await service.runAutoUpdate()).toEqual(["fx.hello"]);
+  });
+});
+
 describe("PluginService built-in features", () => {
   const feature = {
     capabilities: [],

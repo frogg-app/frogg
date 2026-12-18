@@ -338,7 +338,9 @@ pub fn failure_reply(message: &Value, error: &str) -> Value {
         | "plugins.set_remote_control.request"
         | "plugins.update.request"
         | "plugins.dev.link.request" => json!({ "plugin": null }),
-        "plugins.dev.set_enabled.request" => json!({ "policy": policy }),
+        "plugins.dev.set_enabled.request" | "plugins.policy.set.request" => {
+            json!({ "policy": policy })
+        }
         "plugins.get_contributions.request" => json!({ "contributions": [] }),
         "plugins.settings.get.request" => json!({ "fields": [], "values": {} }),
         "plugins.rpc.call.request" => json!({}),

@@ -222,6 +222,7 @@ const INBOUND_ROLE = {
   "plugins.get_contributions.request": "viewer",
   "plugins.install.request": "owner",
   "plugins.list.request": "viewer",
+  "plugins.policy.set.request": "owner",
   "plugins.repos.add.request": "owner",
   "plugins.repos.list.request": "viewer",
   "plugins.repos.remove.request": "owner",
