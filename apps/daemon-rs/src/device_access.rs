@@ -347,6 +347,22 @@ pub fn parse_offer_qr(body: &Result<Map<String, Value>, ()>) -> Option<&'static 
     }
 }
 
+/// Issues a direct claim offer (`buildDirectClaimOffer`): the store's outcome and
+/// `{ url, expiresAt, endpoints }`. None: the worker could not be reached.
+pub async fn issue_offer(
+    ctx: Store<'_>,
+    request_host: Option<&str>,
+    use_tls: bool,
+) -> Option<(String, Value)> {
+    let mut body = json!({ "op": "issue_offer", "useTls": use_tls });
+    if let Some(host) = request_host {
+        body["requestHost"] = json!(host);
+    }
+    op(ctx, body)
+        .await
+        .map(|(outcome, result)| (outcome.to_string(), result))
+}
+
 /// `createSetupOfferHandler`, after its credential gate. None: the worker could
 /// not be reached.
 pub async fn offer(
@@ -356,11 +372,7 @@ pub async fn offer(
     claimed: bool,
     qr_mode: Option<&'static str>,
 ) -> Option<Response> {
-    let mut body = json!({ "op": "issue_offer", "useTls": use_tls });
-    if let Some(host) = request_host {
-        body["requestHost"] = json!(host);
-    }
-    let (outcome, result) = op(ctx, body).await?;
+    let (outcome, result) = issue_offer(ctx, request_host, use_tls).await?;
     if outcome != "ok" {
         let message = result
             .get("error")

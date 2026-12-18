@@ -862,6 +862,9 @@ async fn web_ui_handler(
     let Some(dist) = state.web_ui_dist.as_deref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some(page) = claim_gate(&state, peer, &headers).await {
+        return page;
+    }
     let accept_encoding = header(&headers, "accept-encoding");
     let Some(resolved) = web_ui::resolve(dist, uri.path(), accept_encoding) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -884,6 +887,52 @@ async fn web_ui_handler(
     response
         .body(body.into())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// `createClaimGate`: while nobody can authenticate yet (no password, no paired
+/// device) the web UI serves the claim page to every visitor, loopback included,
+/// since the app cannot connect until its device is registered. None: serve the app.
+async fn claim_gate(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
+    let auth_config = state.auth.current();
+    if http_native::daemon_claimed(&auth_config)
+        || (state.live.is_none() && state.devices.is_none())
+    {
+        return None;
+    }
+    let use_tls = auth_config.trusted_proxies.trusts(&peer.ip().to_string())
+        && header(headers, "x-forwarded-proto")
+            .and_then(|v| v.split(',').next())
+            .is_some_and(|p| p.trim() == "https");
+    let store = device_store(state, &auth_config);
+    let (outcome, offer) =
+        device_access::issue_offer(store, header(headers, "host"), use_tls).await?;
+    if outcome != "ok" {
+        return None;
+    }
+    let url = offer.get("url")?.as_str()?;
+    let endpoints: Vec<String> = offer
+        .get("endpoints")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let qr = pairing_qr::svg(url);
+    let html = pair_page::render_claim_gate(&pair_page::ClaimGate {
+        hostname: &state.hostname,
+        server_id: &state.server_id,
+        version: DAEMON_VERSION,
+        pairing_url: url,
+        qr_svg: qr.as_deref(),
+        expires_at: offer
+            .get("expiresAt")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(""),
+        endpoints: &endpoints,
+    });
+    Some(pair_page::html_response(200, html))
 }
 
 /// Mirrors `createRequireBearerMiddleware` + `requiredRoleForHttpRoute` for the

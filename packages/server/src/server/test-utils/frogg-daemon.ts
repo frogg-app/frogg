@@ -146,6 +146,9 @@ export async function createTestFroggDaemon(
             corsAllowedOrigins: options.corsAllowedOrigins,
             downloadTokenTtlMs: options.downloadTokenTtlMs,
             browserToolsEnabled: options.browserToolsEnabled,
+            ...(options.webUi?.enabled && options.webUi.distDir
+              ? { webUiDist: options.webUi.distDir }
+              : {}),
             ...(options.relayEnabled
               ? {
                   relay: {

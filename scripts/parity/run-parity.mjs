@@ -205,23 +205,7 @@ export const FLAG_SUITES = {
  * judged in that mode. Keyed by flag; each entry is `file > test title`.
  */
 export const IN_PROCESS_ONLY = {
-  agents: [
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > canonical tail limit does not widen to full history once boundary is resolved",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > timeline fetch returns one projected in-progress tool call instead of lifecycle deltas",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > canonical after fetch returns only committed rows after the cursor",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected after fetch returns the full projected tool item for a new lifecycle update",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > reset timeline fetch reports older history when the reset slice starts after window min",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > tail fetch does not re-fetch full plain chat history",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > after fetch does not re-fetch full plain chat history",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected after limit returns 100 projected entries with their canonical coverage",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected empty after fetch preserves older history availability",
-    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > before fetch does not re-fetch full plain chat history",
-    "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect catches up committed rows without replaying a provisional seed",
-    "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect with no new committed rows resumes from future live provisional updates only",
-    "src/server/daemon-e2e/wait-for-idle.e2e.test.ts > waitForFinish resolves first idle edge even if a new run starts immediately after",
-    // Reads the agent's timeline length from Node's agent manager around a commit.
-    "src/server/daemon-e2e/checkout-ship.e2e.test.ts > daemon checkout ship loop > runs the full checkout ship loop via checkout RPCs",
-  ],
+  agents: [],
 };
 
 /**
@@ -236,12 +220,6 @@ export const NO_WORKER_SKIP = [
   "src/server/agent/mcp-parity.e2e.test.ts",
   // beforeAll authenticates with Node's MCP capability token (agentManager.getMcpAuthToken).
   "src/server/agent/mcp-native-tools.e2e.test.ts",
-  // The claim page is the in-process daemon's own web-UI port, so its offer token is in that
-  // daemon's claim-offer store, not the front's. The second test covers the same claim through
-  // the front's `/api/setup/offer`.
-  "src/server/bootstrap-claim-gate.test.ts > first-run claim gate > serves the claim page to every visitor until claimed, then the app",
-  // Waits on Node's terminalManager.listDirectories() for the worktree terminal bootstrap.
-  "src/server/daemon-e2e/git-operations.e2e.test.ts > archiving a worktree shuts down its terminals but leaves the worktree on disk",
 ];
 
 /**
@@ -343,7 +321,12 @@ function main() {
     const protocolLog = path.join(scratch, `${mode.replace(":", "-")}.protocol.log`);
     const env = {
       ...process.env,
-      ...modeEnv(mode, { front, protocolLog, record: opts.record, noWorker: opts.noWorker }),
+      ...modeEnv(mode, {
+        front,
+        protocolLog,
+        record: opts.record,
+        noWorker: opts.noWorker,
+      }),
     };
     // Clear inherited native flags so each mode turns on exactly its own.
     for (const key of Object.keys(env)) {
@@ -379,7 +362,9 @@ function main() {
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
     const flagName = mode.split(":")[1];
-    for (const name of skippedTests(flagName, { noWorker: opts.noWorker && mode !== "node" }))
+    for (const name of skippedTests(flagName, {
+      noWorker: opts.noWorker && mode !== "node",
+    }))
       map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
@@ -406,7 +391,9 @@ function main() {
     console.log(
       `${r.ok ? "PASS" : "FAIL"} ${r.mode}  passed=${r.passed}/${
         r.total
-      }  failed=${r.failed} skipped=${r.total - r.passed - r.failed}  regressions=${r.bad.length}  protocol-warnings=${r.warnings.length}`,
+      }  failed=${r.failed} skipped=${
+        r.total - r.passed - r.failed
+      }  regressions=${r.bad.length}  protocol-warnings=${r.warnings.length}`,
     );
   }
   process.exit(results.every((r) => r.ok) ? 0 : 1);

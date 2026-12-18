@@ -123,6 +123,8 @@ export async function startRustFront(input: {
   browserToolsEnabled?: boolean;
   /** Overrides FROGG_RS_UPSTREAM; null runs the front with no Node behind it. */
   upstreamUrl?: string | null;
+  /** The web UI bundle; the front serves it (and the claim gate) on its own port. */
+  webUiDist?: string;
 }): Promise<RustFront> {
   const port = input.port ?? (await freePort());
   // A real front and worker share these through config.json; the test daemon takes
@@ -166,6 +168,7 @@ export async function startRustFront(input: {
         ? { FROGG_RS_DOWNLOAD_TOKEN_TTL_MS: String(input.downloadTokenTtlMs) }
         : {}),
       ...(input.channelSecret ? { FROGG_RS_CHANNEL_SECRET: input.channelSecret } : {}),
+      ...(input.webUiDist ? { FROGG_RS_WEB_UI_DIST: input.webUiDist } : {}),
       ...passthroughEnv(),
       ...(protocolLog && !process.env.RUST_LOG ? { RUST_LOG: "warn" } : {}),
     },

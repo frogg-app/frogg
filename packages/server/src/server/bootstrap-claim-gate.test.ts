@@ -6,7 +6,9 @@ import { WebSocket } from "ws";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { parseAnyConnectionOfferFromUrl } from "@frogg/protocol/connection-offer";
+import { createClaimStore } from "./claim-store.js";
 import { createTestFroggDaemon, type TestFroggDaemon } from "./test-utils/frogg-daemon.js";
+import { RUST_FRONT_ENV } from "./test-utils/rust-front.js";
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -61,9 +63,11 @@ function wsClose(
 describe("first-run claim gate", () => {
   let tempRoot: string | null = null;
   let daemonHandle: TestFroggDaemon | null = null;
-  // The app and the claim page come from the web client's own port; the API from the daemon's.
+  // Node serves the app and the claim page from the web client's own port, the API from the
+  // daemon's; the Rust daemon serves both from its one port.
   let webPort = 0;
-  const webBase = () => `http://127.0.0.1:${webPort}`;
+  const webBase = () =>
+    `http://127.0.0.1:${process.env[RUST_FRONT_ENV] ? daemonHandle?.port : webPort}`;
 
   async function startDaemon(
     options: { password?: string; trustLan?: boolean } = {},
@@ -94,7 +98,10 @@ describe("first-run claim gate", () => {
   });
 
   test("serves the claim page to every visitor until claimed, then the app", async () => {
-    const { port, daemon } = await startDaemon();
+    const { port, froggHome } = await startDaemon();
+    // The principals file under FROGG_HOME, which both daemons keep and re-read per check
+    // (what `frogg daemon claim-status` / `reset-claim` work on).
+    const claimStore = createClaimStore(froggHome);
     const base = `http://127.0.0.1:${port}`;
 
     const identity = await (await fetch(`${base}/api/identity`, { headers: PUBLIC })).json();
@@ -110,7 +117,9 @@ describe("first-run claim gate", () => {
     expect(loopback.status).toBe(200);
     expect(await loopback.text()).toContain("Claim this frogg daemon");
 
-    const gated = await fetch(`${webBase()}/some/deep/link`, { headers: PUBLIC });
+    const gated = await fetch(`${webBase()}/some/deep/link`, {
+      headers: PUBLIC,
+    });
     expect(gated.status).toBe(200);
     expect(gated.headers.get("cache-control")).toContain("no-store");
     const html = await gated.text();
@@ -150,10 +159,13 @@ describe("first-run claim gate", () => {
       body: JSON.stringify({ token: offer.claim.token, label: "Phone" }),
     });
     expect(claimed.status).toBe(201);
-    const minted = (await claimed.json()) as { credential: string; principalId: string };
+    const minted = (await claimed.json()) as {
+      credential: string;
+      principalId: string;
+    };
     expect(minted.credential.length).toBeGreaterThan(20);
-    expect(daemon.claimStore.isClaimed()).toBe(true);
-    expect(daemon.claimStore.read().principals[0]?.label).toBe("Phone");
+    expect(claimStore.isClaimed()).toBe(true);
+    expect(claimStore.read().principals[0]?.label).toBe("Phone");
 
     // The owner's credential also gets the security posture; anonymous callers never do.
     const ownerStatus = await (
@@ -161,7 +173,10 @@ describe("first-run claim gate", () => {
         headers: { ...PUBLIC, authorization: `Bearer ${minted.credential}` },
       })
     ).json();
-    expect(ownerStatus).toMatchObject({ claimed: true, passwordEnabled: false });
+    expect(ownerStatus).toMatchObject({
+      claimed: true,
+      passwordEnabled: false,
+    });
     expect(Array.isArray(ownerStatus.posture.findings)).toBe(true);
     expect(ownerStatus.posture.findings.some((f: { id: string }) => f.id === "unclaimed")).toBe(
       false,
@@ -172,7 +187,10 @@ describe("first-run claim gate", () => {
       headers: { ...PUBLIC, authorization: "Bearer nope" },
     });
     expect(badStatus.status).toBe(200);
-    expect(await badStatus.json()).toEqual({ claimed: true, pairingRequired: false });
+    expect(await badStatus.json()).toEqual({
+      claimed: true,
+      pairingRequired: false,
+    });
 
     // The token was single-use.
     const replay = await fetch(`${base}/api/setup/claim`, {
@@ -210,11 +228,16 @@ describe("first-run claim gate", () => {
     expect(anotherOffer.status).toBe(200);
     expect((await anotherOffer.json()).claimed).toBe(true);
     expect(
-      (await fetch(`${base}/api/setup/offer`, { method: "POST", headers: PUBLIC })).status,
+      (
+        await fetch(`${base}/api/setup/offer`, {
+          method: "POST",
+          headers: PUBLIC,
+        })
+      ).status,
     ).toBe(401);
 
     // Reset (what `frogg daemon reset-claim` does) brings the gate back without a restart.
-    daemon.claimStore.reset();
+    claimStore.reset();
     expect(await (await fetch(`${webBase()}/`, { headers: PUBLIC })).text()).toContain(
       "Claim this frogg daemon",
     );
@@ -266,10 +289,16 @@ describe("first-run claim gate", () => {
     expect((await fetch(`${base}/api/status`)).status).toBe(401);
     // The password is the opt-in lock: a trusted LAN client needs it too.
     expect((await fetch(`${base}/api/status`, { headers: LAN })).status).toBe(401);
-    expect(await wsClose(port, LAN)).toEqual({ code: 4401, reason: "Password required" });
+    expect(await wsClose(port, LAN)).toEqual({
+      code: 4401,
+      reason: "Password required",
+    });
     expect(
-      (await fetch(`${base}/api/status`, { headers: { authorization: "Bearer correct-password" } }))
-        .status,
+      (
+        await fetch(`${base}/api/status`, {
+          headers: { authorization: "Bearer correct-password" },
+        })
+      ).status,
     ).toBe(200);
   });
 });

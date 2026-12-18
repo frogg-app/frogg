@@ -27,7 +27,10 @@ function findTimelineToolCall(
     if (msg.payload.agentId !== agentId) {
       continue;
     }
-    const event = msg.payload.event as { type?: string; item?: AgentTimelineItem };
+    const event = msg.payload.event as {
+      type?: string;
+      item?: AgentTimelineItem;
+    };
     if (event?.type !== "timeline") {
       continue;
     }
@@ -53,16 +56,27 @@ async function waitForTimelineToolCall(
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const recentToolCalls: Array<{ name: string; status?: string; callId?: string }> = [];
+  const recentToolCalls: Array<{
+    name: string;
+    status?: string;
+    callId?: string;
+  }> = [];
   for (let i = messages.length - 1; i >= 0 && recentToolCalls.length < 10; i -= 1) {
     const msg = messages[i];
     if (msg?.type !== "agent_stream") continue;
     if (msg.payload.agentId !== agentId) continue;
-    const event = msg.payload.event as { type?: string; item?: AgentTimelineItem };
+    const event = msg.payload.event as {
+      type?: string;
+      item?: AgentTimelineItem;
+    };
     if (event?.type !== "timeline") continue;
     const item = event.item as AgentTimelineItem;
     if (item?.type !== "tool_call") continue;
-    recentToolCalls.push({ name: item.name, status: item.status, callId: item.callId });
+    recentToolCalls.push({
+      name: item.name,
+      status: item.status,
+      callId: item.callId,
+    });
   }
   throw new Error(
     `Timed out waiting for timeline tool_call (${agentId}). Recent tool_calls: ${JSON.stringify(
@@ -758,17 +772,10 @@ test("archiving a worktree shuts down its terminals but leaves the worktree on d
     timeoutMs: 30000,
     label: `worktree terminal bootstrap for ${agent.cwd}`,
     predicate: async () => {
-      const directories = ctx.daemon.daemon.terminalManager.listDirectories();
-      if (!directories.includes(agent.cwd)) {
-        return false;
-      }
       const terminals = await ctx.client.listTerminals(agent.cwd);
       return terminals.terminals.some((terminal) => terminal.name === "Dev Server");
     },
   });
-
-  const beforeArchiveDirectories = ctx.daemon.daemon.terminalManager.listDirectories();
-  expect(beforeArchiveDirectories).toContain(agent.cwd);
 
   const archive = await ctx.client.archiveFroggWorktree({
     worktreePath: agent.cwd,
@@ -783,8 +790,8 @@ test("archiving a worktree shuts down its terminals but leaves the worktree on d
   expect(existsSync(agent.cwd)).toBe(true);
   expect(readFileSync(teardownMarkerPath, "utf8").trim()).toBe(agent.cwd);
 
-  const afterArchiveDirectories = ctx.daemon.daemon.terminalManager.listDirectories();
-  expect(afterArchiveDirectories).not.toContain(agent.cwd);
+  // Over the wire, so either daemon's terminal registry is what is checked.
+  expect((await ctx.client.listTerminals(agent.cwd)).terminals).toEqual([]);
 
   rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);

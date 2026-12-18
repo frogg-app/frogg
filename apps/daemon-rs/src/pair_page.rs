@@ -170,6 +170,85 @@ pub fn render_code_page(
     )
 }
 
+/// `ClaimGatePageInput`.
+pub struct ClaimGate<'a> {
+    pub hostname: &'a str,
+    pub server_id: &'a str,
+    pub version: &'a str,
+    pub pairing_url: &'a str,
+    pub qr_svg: Option<&'a str>,
+    pub expires_at: &'a str,
+    pub endpoints: &'a [String],
+}
+
+/// `renderClaimGatePage` (`server/claim-gate-page.ts`): what the web UI serves in place
+/// of the app while the daemon is unclaimed. Self-contained; polls `/api/setup/status`
+/// until a device has paired, then reloads into the app.
+pub fn render_claim_gate(input: &ClaimGate<'_>) -> String {
+    let name = escape_html(branding::NAME);
+    let url = escape_html(input.pairing_url);
+    // `buildPairingDeepLink`: the offer payload after `#offer=`.
+    let open_in_app = input
+        .pairing_url
+        .split_once("#offer=")
+        .map(|(_, payload)| payload.trim())
+        .filter(|payload| !payload.is_empty())
+        .map(|payload| {
+            let link = format!("{}://pair#offer={payload}", branding::PAIRING_SCHEME);
+            format!(
+                "<a id=\"open-app\" class=\"button\" href=\"{}\">Open in {name} app</a>",
+                escape_html(&link)
+            )
+        })
+        .unwrap_or_default();
+    let qr = match input.qr_svg {
+        Some(svg) => format!("<div class=\"qr\">{svg}</div>"),
+        None => "<p>QR rendering is unavailable; use the link below.</p>".to_string(),
+    };
+    let endpoints = input
+        .endpoints
+        .iter()
+        .map(|e| escape_html(e))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let paired = serde_json::to_string(&format!("Paired. Loading {}…", branding::NAME))
+        .unwrap_or_default()
+        .replace('<', "\\u003c");
+    let script = format!(
+        r#"
+(function(){{
+  var status=document.getElementById('status');
+  var expiresAt=new Date(document.body.dataset.expiresAt).getTime();
+  var copy=document.getElementById('copy');
+  copy.addEventListener('click',function(){{
+    var link=document.getElementById('link').getAttribute('href');
+    if(navigator.clipboard){{navigator.clipboard.writeText(link).then(function(){{copy.textContent='Copied';}});}}
+  }});
+  document.getElementById('refresh').addEventListener('click',function(){{location.reload();}});
+  function tick(){{
+    if(Date.now()>expiresAt){{status.textContent='This pairing code expired. Refresh for a new one.';return;}}
+    fetch('/api/setup/status',{{cache:'no-store'}}).then(function(r){{return r.json();}}).then(function(s){{
+      if(s&&s.claimed){{status.textContent={paired};setTimeout(function(){{location.reload();}},600);return;}}
+      var left=Math.max(0,Math.round((expiresAt-Date.now())/60000));
+      status.textContent='Waiting for a device to pair… code valid for about '+left+' min.';
+      setTimeout(tick,2000);
+    }}).catch(function(){{status.textContent='Daemon unreachable, retrying…';setTimeout(tick,3000);}});
+  }}
+  tick();
+}})();
+"#
+    );
+    let cli = escape_html(branding::CLI_NAME);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"robots\" content=\"noindex\">\n<title>Claim this {name} daemon</title>\n<style>{styles}</style>\n</head>\n<body data-expires-at=\"{expires}\">\n<main>\n  <div class=\"brand\"><span class=\"dot\"></span><b>{name}</b></div>\n  <h1>Claim this {name} daemon</h1>\n  <p>This {name} daemon on <span class=\"host\">{host}</span> has not been claimed yet. The first device that pairs becomes its owner.</p>\n  {qr}\n  <ol>\n    <li>On a phone, scan this code with the {name} app. On a computer with the {name} desktop app installed, <em>Open in {name} app</em> opens the link directly.</li>\n    <li>Or open the app, choose <em>Paste pairing link</em>, and paste the link below.</li>\n    <li>This page switches to {name} as soon as the device is paired.</li>\n  </ol>\n  <a id=\"link\" class=\"link\" href=\"{url}\">{url}</a>\n  <div class=\"row\">\n    {open_in_app}\n    <button id=\"copy\" type=\"button\" class=\"secondary\">Copy link</button>\n    <button id=\"refresh\" class=\"secondary\" type=\"button\">New code</button>\n    <span id=\"status\" class=\"status\">Waiting for a device to pair…</span>\n  </div>\n  <div class=\"meta\">Reachable at {endpoints} · server {server} · {name} {version}. You are seeing this page because no device has claimed this daemon yet, and every device must register before it connects. On the daemon's own machine: <code>{cli} daemon pair</code>, or <code>{cli} daemon set-password</code> to use a password instead.</div>\n</main>\n<script>{script}</script>\n</body>\n</html>\n",
+        styles = styles(),
+        expires = escape_html(input.expires_at),
+        host = escape_html(input.hostname),
+        server = escape_html(input.server_id),
+        version = escape_html(input.version),
+    )
+}
+
 /// A decoded offer, as far as the page needs it.
 #[derive(Debug, PartialEq)]
 pub enum Offer {
