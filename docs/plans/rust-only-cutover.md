@@ -5,23 +5,42 @@ Swap the Frogg Next daemon from "Rust front + Node worker" to the pure-Rust daem
 This continues [rust-daemon-full-port.md](rust-daemon-full-port.md), cutover steps 3 and 4.
 Frogg Next line only; nothing here touches `main`, `stable` or `frogg-next`.
 
-## State on 2026-12-18
+## Status (updated 2026-12-18, landed for 1.8.0-next.2)
 
-- **On `frogg-next-beta` (off by default):** `bcbd5c481 fix(daemon-rs): a real daemon with no Node
-worker`. A workerless run now takes the PID lock and heartbeat, writes the local token, logs to
-  `daemon.log`, finds the Claude, speech and plugin sidecars next to the bundled worker, answers
-  `restart_server` (re-exec in place, same PID) and `shutdown_server`, reports provider
-  availability in `daemon.get_status`, and answers any request it cannot serve with an
-  `unsupported` `rpc_error` instead of dropping it. Opt in with `FROGG_RS_NO_WORKER=1`.
-- **Merged to `frogg-next` (`27f474fc2`, `[skip ci]`):** `frogg-next-beta` with `origin/frogg-next`
-  (1.7.3-next.13), the terminal fan-out fix `35c70c511`, and the version 1.8.0-next.0 (the next cut
-  is 1.8.0-next.1; `streams-core.mjs` now lets Frogg Next lead main by a minor).
-- **Staged on `feat/rust-only-default` (not merged):** `5d1885ede feat(daemon-rs): pure-Rust daemon
-by default on Frogg Next`. A bare `--supervise` starts no worker. `docs/plans/rust-only-cutover.md`
-  (this file) is on the same branch.
-- **Not pure Rust yet.** The Claude provider (Agent SDK), local speech (sherpa/ONNX) and JS
-  plugins run as Node child processes from `packages/server/dist`. The daemon bundle has to keep
-  the Node runtime and the built server tree. Only the worker process goes away.
+- **Default on `frogg-next-beta` and `frogg-next`:** a bare `frogg-daemond --supervise` (what
+  `daemon start`, the service units and the daemon bundle run) starts no Node worker. Rollback
+  without a reinstall: `FROGG_RS_LEGACY_WORKER=1`, `FROGG_RS_NO_WORKER=0` or `daemon.legacyWorker:
+  true`; `FROGG_RS_FRONT=0` goes back to the Node supervisor. Missed 1.8.0-next.1 (cut by CI before
+  it landed); first ships in 1.8.0-next.2.
+- **Packaging:** every launch path goes through `apps/cli/src/commands/daemon/rust-front.ts`, which
+  passes a bare `--supervise`, so the binary's default applies everywhere: the bundle's `daemon
+  start`, the systemd/launchd/Windows service units (they run `daemon start`) and in-app
+  self-update. The Frogg Next desktop app (Tauri, `apps/client`) bundles no daemon. Installer
+  behaviour on Windows and macOS is verified only by the release CI.
+- **Batches A and B done:** native file edits, watching and uploads; `agent.fork_context`,
+  `agent.config.apply`, detach, prompt index, provider agent definitions; device management and
+  pairing; provider accounts, updates, usage and plugins; in-app daemon update; workspace labels,
+  project config, GitHub clone, to-dos, import, directory creation and icons; `fs.directory.zip`;
+  archived chat search; `server_info` advertises only what no-worker mode serves.
+- **Native Claude:** drives the installed `claude` CLI over stream-json and is the default
+  without the worker (`FROGG_RS_NATIVE_CLAUDE`); dogfooded. Conversation rewind still needs the
+  sidecar.
+- **Parity green (curated):** `run-parity.mjs --no-worker --modes node,rust:<every native flag>`
+  on 2026-12-18: Node 258/271 (3 known host failures), Rust 224/271 with 0 regressions once the
+  slow-client terminal snapshot test is rerun (it failed once under full-run load on a debug
+  build and passes alone). `--all` still shows 19 Rust regressions, the known degraded set:
+  fake-provider slash commands (7), `createAgent` background/failed initial turn (2),
+  unacknowledged cancel (2), `server_info` `desktopManaged` and voice reasons (2), mock rewind,
+  worktree auto-archive, local relay ping, mobile stream delivery without heartbeat focus, and
+  the same terminal flake. Track these for 1.8; none blocks the default.
+- **Allocator deferred to #235:** the soak RSS slope and idle-RSS near misses (glibc arenas;
+  mimalloc/jemalloc or `MALLOC_ARENA_MAX`) are not blocking 1.8.
+- **Not pure Rust yet.** Local speech (sherpa/ONNX) and JS plugins still run as Node child
+  processes from `packages/server/dist`, so the bundle keeps the Node runtime and the built server
+  tree. Only the worker process is gone.
+
+The gap table and parity notes below are the 2026-12-18 morning snapshot that the batches
+closed; kept for history.
 
 ## Gap table
 
