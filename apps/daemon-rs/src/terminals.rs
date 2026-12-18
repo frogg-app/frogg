@@ -743,6 +743,8 @@ pub struct Attachments {
     registry: Arc<Registry>,
     out: mpsc::Sender<Out>,
     stall: SendStall,
+    /// Serializes overflow resnapshots across this connection's streams.
+    catch_up_gate: Arc<tokio::sync::Semaphore>,
     /// Identifies this connection as a terminal size owner.
     connection: u64,
     streams: HashMap<u8, Stream>,
@@ -856,8 +858,11 @@ async fn pump(
     out: mpsc::Sender<Out>,
     first: Subscription,
     stall: SendStall,
+    catch_up_gate: Arc<tokio::sync::Semaphore>,
 ) {
     let mut next = Some(first);
+    // Held from building a resnapshot until it is written (see `catch_up_gate`).
+    let mut gate: Option<tokio::sync::OwnedSemaphorePermit> = None;
     loop {
         // Subscribe first, then snapshot a screen parsed at least that far
         // (Node's revision handshake): chunks the snapshot holds are skipped.
@@ -887,8 +892,10 @@ async fn pump(
             // The coalescer's trailing window (`markFlushed`): what follows a
             // snapshot is not written back-to-back with it.
             let _ = on_written.await;
+            gate = None;
             tokio::time::sleep(SNAPSHOT_GAP).await;
         }
+        drop(gate.take());
         if !preamble.is_empty() {
             let frame = frames::encode_terminal(TerminalOpcode::Output, slot, preamble.as_bytes());
             if out.send(Out::Frame(frame)).await.is_err() {
@@ -942,12 +949,20 @@ async fn pump(
         if restore == Some(Restore::Live) {
             restore = Some(Restore::Visible(DEFAULT_VISIBLE_SCROLLBACK));
         }
+        // One resnapshot at a time per connection: a stall stalls every
+        // stream on it at once, and 16 full-scrollback snapshots built and
+        // queued together held hundreds of MB and buried the client in
+        // snapshot bytes, so it stalled again (the R-05 fan-out spiral).
+        let Ok(permit) = catch_up_gate.clone().acquire_owned().await else {
+            return;
+        };
+        gate = Some(permit);
         // Wait for the client to drain before snapshotting what it missed.
-        while out.capacity() <= BACKED_UP_FREE_SLOTS {
-            if out.is_closed() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        // Reserving queues fairly behind the streams still sending; polling
+        // `capacity()` starved while any other stream kept the queue full.
+        match out.reserve_many(BACKED_UP_FREE_SLOTS).await {
+            Ok(permits) => drop(permits),
+            Err(_) => return,
         }
     }
 }
@@ -958,6 +973,7 @@ impl Attachments {
             registry,
             out,
             stall: SendStall::default(),
+            catch_up_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             streams: HashMap::new(),
             by_id: HashMap::new(),
@@ -1018,6 +1034,7 @@ impl Attachments {
             self.out.clone(),
             first,
             self.stall.clone(),
+            self.catch_up_gate.clone(),
         ));
         self.streams.insert(
             slot,
@@ -1659,6 +1676,116 @@ mod tests {
             "a draining client must not be resnapshotted"
         );
         assert!(output >= 24_000_000, "only {output} bytes streamed");
+    }
+
+    /// R-05 fan-out: many fast terminals on one connection, and the client
+    /// stalls once. The stall overflows every stream at the same moment;
+    /// their full-scrollback resnapshots (MBs each) used to be built and
+    /// queued all at once, holding hundreds of MB and burying the client in
+    /// snapshot bytes. They go one at a time, and every terminal still ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn many_fast_terminals_on_one_connection_resnapshot_one_at_a_time() {
+        const N: usize = 12;
+        let r = registry();
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut a = Attachments::new(r.clone(), tx);
+        let stall = a.send_stall();
+        let mut slots = HashMap::new();
+        for i in 0..N {
+            let info = create(&r, "/tmp");
+            let sub = json!({"type":"subscribe_terminal_request","terminalId": info.id,"requestId":format!("s{i}")});
+            let slot = reply(a.request(&sub, true))["slot"].as_u64().unwrap() as u8;
+            slots.insert(slot, i);
+        }
+        for (&slot, &i) in &slots {
+            let cmd = format!(
+                "head -c 6000000 /dev/zero | tr '\\0' x; echo; echo FAN_$(({i}*1000+7))_END\n"
+            );
+            assert!(a.frame(TerminalOpcode::Input, slot, cmd.as_bytes()));
+        }
+        let mut first_snapshot = HashSet::new();
+        let mut tails: HashMap<u8, Vec<u8>> = HashMap::new();
+        let mut done = HashSet::new();
+        let (mut frames, mut resnapshots, mut overlapping) = (0usize, 0usize, 0usize);
+        // The write of the resnapshot in flight, acknowledged a little late.
+        let mut unacked: Option<(tokio::time::Instant, tokio::sync::oneshot::Sender<()>)> = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while done.len() < N && tokio::time::Instant::now() < deadline {
+            if unacked
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() >= Duration::from_millis(100))
+            {
+                let _ = unacked.take().unwrap().1.send(());
+            }
+            let Ok(Some(out)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await
+            else {
+                continue;
+            };
+            let frame = match out {
+                Out::Frame(frame) => frame,
+                Out::FrameThen(frame, written) => {
+                    if first_snapshot.insert(frame[1]) {
+                        let _ = written.send(());
+                    } else {
+                        resnapshots += 1;
+                        if unacked.is_some() {
+                            overlapping += 1;
+                            let _ = written.send(());
+                        } else {
+                            unacked = Some((tokio::time::Instant::now(), written));
+                        }
+                    }
+                    frame
+                }
+                Out::Text(_) => continue,
+            };
+            frames += 1;
+            // One client stall, once every stream is well underway.
+            if frames == 600 {
+                stall.begin();
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                stall.end();
+            }
+            let slot = frame[1];
+            let Some(&i) = slots.get(&slot) else { continue };
+            let tail = tails.entry(slot).or_default();
+            if frame[0] == TerminalOpcode::Snapshot as u8 {
+                let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
+                *tail = crate::term_state::plain_lines(&state)
+                    .join("\n")
+                    .into_bytes();
+            } else if frame[0] == TerminalOpcode::Output as u8 {
+                tail.extend_from_slice(&frame[2..]);
+            }
+            let needle = format!("FAN_{}_END", i * 1000 + 7);
+            if tail.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+                done.insert(slot);
+            }
+            let keep = tail.len().saturating_sub(needle.len() + 64);
+            tail.drain(..keep);
+        }
+        r.kill_all();
+        assert_eq!(
+            done.len(),
+            N,
+            "only {} of {N} terminals finished",
+            done.len()
+        );
+        assert!(
+            resnapshots >= 2,
+            "the stall should overflow several streams ({resnapshots})"
+        );
+        // One stall, one catch-up per stream: a second round means the
+        // snapshots themselves backed the client up again, and streams
+        // waiting to resnapshot were starved behind the ones still sending.
+        assert!(
+            resnapshots <= N + N / 4,
+            "{resnapshots} resnapshots for {N} streams after a single stall"
+        );
+        assert_eq!(
+            overlapping, 0,
+            "{overlapping} of {resnapshots} resnapshots were queued while another was still being written"
+        );
     }
 
     /// A client that stops reading must not hold the terminal: the program
