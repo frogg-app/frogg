@@ -3,9 +3,9 @@ import { useFetchQuery } from "@/data/query";
 import { parseChangelog, type ChangelogEntry } from "./parse-changelog";
 
 const repository = brand.distribution.repository;
-/** Branch and file holding the short per-release notes. Move to `frogg-next` once merged there. */
-const CHANGELOG_REF = "feat/next-changelog";
-const CHANGELOG_PATH = "CHANGELOG.next.md";
+/** Branch and file holding the per-release notes. */
+const CHANGELOG_REF = "main";
+const CHANGELOG_PATH = "CHANGELOG.md";
 
 /**
  * The changelog is fetched at runtime from the repository, so an update
