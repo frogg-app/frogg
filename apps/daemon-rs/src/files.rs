@@ -82,7 +82,7 @@ impl FilesCtx {
 
 /// The request shapes this module answers. Anything else, or malformed, goes to Node.
 pub fn claims(message: &Value) -> bool {
-    if edit::claims(message) {
+    if edit::claims(message) || zip::claims(message) {
         return true;
     }
     let is_str = |k: &str| message.get(k).is_some_and(Value::is_string);
@@ -881,6 +881,19 @@ pub async fn handle_streaming(
         }
         return;
     }
+    if zip::claims(message) {
+        let (message, ctx, tx) = (message.clone(), ctx.clone(), out.clone());
+        let reply = tokio::task::spawn_blocking(move || {
+            zip::handle(&message, role, &ctx, &|frame| {
+                tx.blocking_send(Emit::Binary(frame)).is_ok()
+            })
+        })
+        .await;
+        if let Ok(reply) = reply {
+            let _ = out.send(Emit::Text(reply)).await;
+        }
+        return;
+    }
     let accept_binary = message.get("acceptBinary").and_then(Value::as_bool) == Some(true);
     let is_file = message.get("mode").and_then(Value::as_str) == Some("file");
     let cwd = message
@@ -1020,6 +1033,7 @@ pub async fn handle(message: &Value, role: Role, ctx: &FilesCtx) -> Value {
 pub(crate) mod edit;
 pub(crate) mod upload;
 pub(crate) mod watch;
+pub(crate) mod zip;
 
 #[cfg(test)]
 mod tests;

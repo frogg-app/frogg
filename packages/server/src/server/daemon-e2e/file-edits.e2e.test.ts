@@ -127,4 +127,20 @@ describe("file explorer edits", () => {
     });
     expect(readFileSync(result.file!.path, "utf8")).toBe("uploaded bytes");
   });
+
+  test("zips a folder and streams the archive", async () => {
+    const cwd = tmpCwd();
+    mkdirSync(path.join(cwd, "src", "node_modules"));
+    writeFileSync(path.join(cwd, "src", "node_modules", "x.js"), "x");
+
+    const zipped = await ctx.client.zipDirectory({ cwd, path: "src" });
+    expect(zipped).toMatchObject({ error: null, fileName: "src.zip", fileCount: 1 });
+    expect(zipped.skipped).toContain("node_modules/");
+    expect(zipped.bytes?.byteLength).toBe(zipped.size);
+    // A zip local file header.
+    expect([...zipped.bytes!.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+
+    const missing = await ctx.client.zipDirectory({ cwd, path: "src/a.txt" });
+    expect(missing.error).toBe("Not a folder");
+  });
 });
