@@ -1,0 +1,539 @@
+use super::*;
+
+struct Dirs {
+    root: PathBuf,
+    home: PathBuf,
+    user: PathBuf,
+}
+
+impl Dirs {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("frogg-prpc-{}", uuid::Uuid::new_v4()));
+        let home = root.join("frogg");
+        let user = root.join("user");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.join(".claude/skills")).unwrap();
+        Dirs { root, home, user }
+    }
+
+    async fn rpc(&self, message: Value) -> (Value, bool) {
+        let (mut replies, changed) = handle(&self.home, &self.user, &message).await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        (replies.remove(0), changed)
+    }
+
+    async fn ok(&self, message: Value) -> Value {
+        let (reply, _) = self.rpc(message).await;
+        assert_eq!(reply["payload"]["error"], Value::Null, "{reply}");
+        reply["payload"].clone()
+    }
+
+    fn config(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.home.join("config.json")).unwrap())
+            .unwrap()
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn account<'a>(payload: &'a Value, name: &str) -> &'a Value {
+    payload["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == name)
+        .unwrap_or_else(|| panic!("no account {name}: {payload}"))
+}
+
+async fn create(d: &Dirs, name: &str) -> String {
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.create.request", "requestId": "c",
+            "provider": "claude", "name": name }),
+        )
+        .await;
+    account(&p, name)["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn account_list_has_capabilities_and_implicit_defaults() {
+    let d = Dirs::new();
+    let (reply, changed) = d
+        .rpc(json!({ "type": "provider.account.list.request", "requestId": "r1" }))
+        .await;
+    assert!(!changed);
+    assert_eq!(reply["type"], "provider.account.list.response");
+    let p = &reply["payload"];
+    assert_eq!(p["requestId"], "r1");
+    assert_eq!(p["capabilities"].as_array().unwrap().len(), 6);
+    assert_eq!(p["accounts"][0]["id"], "default:claude");
+    assert_eq!(p["accounts"][0]["isActive"], true);
+    assert_eq!(p["accounts"][1]["id"], "default:codex");
+    assert_eq!(p["activeAccountIds"], json!({}));
+    assert!(p.get("warnings").is_none());
+}
+
+#[tokio::test]
+async fn account_create_provisions_links_and_activates_first() {
+    let d = Dirs::new();
+    let (reply, changed) = d
+        .rpc(
+            json!({ "type": "provider.account.create.request", "requestId": "r",
+            "provider": "claude", "name": "Work", "linkedFolders": ["skills", "bogus"] }),
+        )
+        .await;
+    assert!(changed);
+    let p = &reply["payload"];
+    let work = account(p, "work");
+    assert_eq!(work["linkedFolders"], json!(["skills"]));
+    assert_eq!(work["isActive"], true);
+    assert_eq!(p["activeAccountIds"]["claude"], work["id"]);
+    assert!(d
+        .user
+        .join(".claude-work/skills")
+        .symlink_metadata()
+        .is_ok());
+    assert_eq!(
+        p["warnings"],
+        json!(["Ignored unknown linkable folder \"bogus\" for provider \"claude\"."])
+    );
+    let (dup, changed) = d
+        .rpc(
+            json!({ "type": "provider.account.create.request", "requestId": "r",
+            "provider": "claude", "name": "work" }),
+        )
+        .await;
+    assert!(!changed);
+    assert_eq!(
+        dup["payload"]["error"],
+        "Account \"work\" already exists for provider \"claude\"."
+    );
+    assert!(dup["payload"]["accounts"].is_array());
+    let (bad, _) = d
+        .rpc(
+            json!({ "type": "provider.account.create.request", "requestId": "r",
+            "provider": "pi", "name": "x" }),
+        )
+        .await;
+    assert!(bad["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("Provider accounts are disabled for \"pi\"."));
+}
+
+#[tokio::test]
+async fn account_delete_stored_and_default() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    let p = d
+        .ok(json!({ "type": "provider.account.delete.request", "requestId": "r", "accountId": id }))
+        .await;
+    assert_eq!(p["activeAccountIds"], json!({}));
+    assert!(p["warnings"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Account removed."));
+    let p = d
+        .ok(json!({ "type": "provider.account.delete.request", "requestId": "r", "accountId": "default:claude" }))
+        .await;
+    assert!(!p["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == "default:claude"));
+    assert_eq!(
+        d.config()["providerAccounts"]["claude"]["defaultRemoved"],
+        true
+    );
+    let (r, _) = d
+        .rpc(json!({ "type": "provider.account.delete.request", "requestId": "r", "accountId": "nope" }))
+        .await;
+    assert_eq!(r["payload"]["error"], "Unknown provider account \"nope\".");
+}
+
+#[tokio::test]
+async fn account_set_active_and_null() {
+    let d = Dirs::new();
+    create(&d, "a").await;
+    let b = create(&d, "b").await;
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_active.request", "requestId": "r",
+            "provider": "claude", "accountId": b }),
+        )
+        .await;
+    assert_eq!(p["activeAccountIds"]["claude"], json!(b));
+    assert_eq!(account(&p, "default")["isActive"], false);
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_active.request", "requestId": "r",
+            "provider": "claude", "accountId": null }),
+        )
+        .await;
+    assert_eq!(p["activeAccountIds"], json!({}));
+    assert_eq!(account(&p, "default")["isActive"], true);
+    let (r, _) = d
+        .rpc(
+            json!({ "type": "provider.account.set_active.request", "requestId": "r",
+            "provider": "claude", "accountId": "zz" }),
+        )
+        .await;
+    assert_eq!(
+        r["payload"]["error"],
+        "Unknown provider account \"zz\" for provider \"claude\"."
+    );
+}
+
+#[tokio::test]
+async fn account_set_enabled_toggles_capability() {
+    let d = Dirs::new();
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_enabled.request", "requestId": "r",
+            "provider": "pi", "enabled": true }),
+        )
+        .await;
+    let pi = p["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["provider"] == "pi")
+        .unwrap();
+    assert_eq!(pi["enabled"], true);
+    assert!(p["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == "default:pi"));
+    let (r, _) = d
+        .rpc(
+            json!({ "type": "provider.account.set_enabled.request", "requestId": "r",
+            "provider": "mock", "enabled": true }),
+        )
+        .await;
+    assert_eq!(
+        r["payload"]["error"],
+        "Provider \"mock\" does not support accounts."
+    );
+}
+
+#[tokio::test]
+async fn account_rename_materialises_default() {
+    let d = Dirs::new();
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.rename.request", "requestId": "r",
+            "accountId": "default:claude", "name": "Personal" }),
+        )
+        .await;
+    let a = account(&p, "Personal");
+    assert_eq!(a["id"], "default:claude");
+    assert_eq!(a["configDir"], json!(d.user.join(".claude")));
+    let (r, _) = d
+        .rpc(
+            json!({ "type": "provider.account.rename.request", "requestId": "r",
+            "accountId": "default:claude", "name": "two words" }),
+        )
+        .await;
+    assert!(r["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("is not usable"));
+}
+
+#[tokio::test]
+async fn account_sign_out_removes_credentials() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    std::fs::write(d.user.join(".claude-work/.credentials.json"), "{}").unwrap();
+    let p = d
+        .ok(json!({ "type": "provider.account.sign_out.request", "requestId": "r", "accountId": id }))
+        .await;
+    assert_eq!(account(&p, "work")["authenticated"], false);
+    assert!(!d.user.join(".claude-work/.credentials.json").exists());
+    let (r, _) = d
+        .rpc(json!({ "type": "provider.account.sign_out.request", "requestId": "r", "accountId": id }))
+        .await;
+    assert_eq!(
+        r["payload"]["error"],
+        "Account \"work\" is not signed in to provider \"claude\"."
+    );
+}
+
+#[tokio::test]
+async fn account_set_allowed_models_dedupes_and_clears() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_allowed_models.request", "requestId": "r",
+            "accountId": id, "allowedModels": [" opus ", "opus", "", "sonnet"] }),
+        )
+        .await;
+    assert_eq!(
+        account(&p, "work")["allowedModels"],
+        json!(["opus", "sonnet"])
+    );
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_allowed_models.request", "requestId": "r",
+            "accountId": id, "allowedModels": null }),
+        )
+        .await;
+    assert!(account(&p, "work").get("allowedModels").is_none());
+}
+
+#[tokio::test]
+async fn account_set_preferences_normalises_and_limits() {
+    let d = Dirs::new();
+    let p = d
+        .ok(json!({ "type": "provider.account.set_preferences.request", "requestId": "r",
+            "accountId": "default:claude",
+            "preferences": { "color": " red ", "systemPrompt": "  ", "launchArgs": [" --x ", " "] } }))
+        .await;
+    assert_eq!(
+        account(&p, "default")["preferences"],
+        json!({ "color": "red", "launchArgs": ["--x"] })
+    );
+    let (r, _) = d
+        .rpc(
+            json!({ "type": "provider.account.set_preferences.request", "requestId": "r",
+            "accountId": "default:claude", "preferences": { "systemPrompt": "x".repeat(20_001) } }),
+        )
+        .await;
+    assert_eq!(
+        r["payload"]["error"],
+        "System prompt is longer than 20000 characters."
+    );
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.set_preferences.request", "requestId": "r",
+            "accountId": "default:claude", "preferences": null }),
+        )
+        .await;
+    assert!(account(&p, "default").get("preferences").is_none());
+}
+
+#[tokio::test]
+async fn account_export_then_import_round_trips_credentials() {
+    let src = Dirs::new();
+    let id = create(&src, "work").await;
+    std::fs::write(src.user.join(".claude-work/.credentials.json"), "secret").unwrap();
+    let (reply, changed) = src
+        .rpc(
+            json!({ "type": "provider.account.export.request", "requestId": "e",
+            "provider": "claude", "accountIds": [id] }),
+        )
+        .await;
+    assert!(!changed);
+    assert_eq!(reply["type"], "provider.account.export.response");
+    let bundle = reply["payload"]["bundle"].clone();
+    assert_eq!(bundle["version"], 1);
+    assert_eq!(
+        bundle["accounts"][0]["credentials"][0]["file"],
+        ".credentials.json"
+    );
+    let (none, _) = src
+        .rpc(json!({ "type": "provider.account.export.request", "requestId": "e", "provider": "codex" }))
+        .await;
+    assert_eq!(
+        none["payload"],
+        json!({ "requestId": "e", "bundle": null,
+        "error": "Provider \"codex\" has no accounts to export." })
+    );
+
+    let dst = Dirs::new();
+    let (reply, changed) = dst
+        .rpc(json!({ "type": "provider.account.import.request", "requestId": "i", "bundle": bundle }))
+        .await;
+    assert!(changed);
+    assert_eq!(reply["payload"]["error"], Value::Null);
+    let work = account(&reply["payload"], "work");
+    assert_eq!(work["authenticated"], true);
+    assert_eq!(work["configDir"], json!(dst.user.join(".claude-work")));
+    assert_eq!(
+        std::fs::read_to_string(dst.user.join(".claude-work/.credentials.json")).unwrap(),
+        "secret"
+    );
+    let (again, _) = dst
+        .rpc(json!({ "type": "provider.account.import.request", "requestId": "i", "bundle": bundle }))
+        .await;
+    assert!(again["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("already exists"));
+}
+
+#[tokio::test]
+async fn claude_plugins_list_reads_marketplaces() {
+    let d = Dirs::new();
+    let plugins = d.user.join(".claude/plugins");
+    let market = d.root.join("market");
+    std::fs::create_dir_all(market.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        market.join(".claude-plugin/marketplace.json"),
+        json!({ "plugins": [{ "name": "lint", "version": "1.2.0", "description": "Lints" }] })
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("known_marketplaces.json"),
+        json!({ "claude-plugins-official": { "installLocation": market, "lastUpdated": "t" } })
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("installed_plugins.json"),
+        json!({ "plugins": { "lint@claude-plugins-official": [{ "version": "1.1.0", "scope": "user" }] } })
+            .to_string(),
+    )
+    .unwrap();
+    let p = d
+        .ok(json!({ "type": "provider.claude_plugins.list.request", "requestId": "r" }))
+        .await;
+    let source = &p["sources"][0];
+    assert_eq!(source["accountIds"], json!(["default:claude"]));
+    let plugin = &source["plugins"][0];
+    assert_eq!(plugin["name"], "lint");
+    assert_eq!(plugin["latestVersion"], "1.2.0");
+    assert_eq!(plugin["updateDue"], true);
+    assert_eq!(plugin["description"], "Lints");
+    assert_eq!(source["marketplaces"][0]["name"], "claude-plugins-official");
+    assert!(compare_plugin_versions("1.10.0", "1.9.0").is_gt());
+}
+
+#[tokio::test]
+async fn usage_list_reports_every_provider_with_error_state() {
+    let d = Dirs::new();
+    let (reply, _) = d
+        .rpc(json!({ "type": "provider.usage.list.request", "requestId": "u" }))
+        .await;
+    assert_eq!(reply["type"], "provider.usage.list.response");
+    let providers = reply["payload"]["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 8);
+    assert_eq!(providers[0]["providerId"], "claude");
+    assert_eq!(providers[0]["status"], "error");
+    assert!(reply["payload"]["fetchedAt"].is_string());
+}
+
+#[cfg(unix)]
+fn fake_cli(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn test_env(d: &Dirs, bin: &Path) -> updates::Env {
+    updates::Env {
+        path: Some(bin.as_os_str().to_owned()),
+        user_home: d.user.clone(),
+        // Nothing listens on port 1: the registry read fails without the network.
+        registry: "http://127.0.0.1:1".into(),
+        cache: false,
+        home: d.home.clone(),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn update_check_probes_installed_versions() {
+    let d = Dirs::new();
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    fake_cli(&bin, "claude", "echo '2.1.3 (Claude Code)'");
+    fake_cli(&bin, "pi", "echo 'pi v0.4.0'");
+    let reply = updates::snapshot_response(
+        "provider.update.check.response",
+        &json!("c"),
+        &test_env(&d, &bin),
+        true,
+    )
+    .await;
+    let p = &reply["payload"];
+    assert_eq!(p["error"], Value::Null);
+    assert_eq!(p["preferences"]["checkIntervalMinutes"], 720);
+    let entry = |id: &str| {
+        p["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["provider"] == id)
+            .unwrap()
+            .clone()
+    };
+    let claude = entry("claude");
+    assert_eq!(claude["installedVersion"], "2.1.3");
+    assert_eq!(claude["status"], "up-to-date");
+    assert!(
+        claude["error"].is_string(),
+        "registry error surfaces: {claude}"
+    );
+    assert_eq!(
+        claude["installCommand"],
+        "npm install -g @anthropic-ai/claude-code@latest"
+    );
+    assert_eq!(entry("pi")["status"], "unmanaged");
+    assert_eq!(entry("codex")["status"], "not-installed");
+    assert_eq!(
+        updates::extract_version("version 1.2.3-beta.1 build"),
+        Some("1.2.3-beta.1".into())
+    );
+    // `\b` as in JS: no boundary between `v` and the digits.
+    assert_eq!(updates::extract_version("v1.2.3"), None);
+}
+
+#[tokio::test]
+async fn update_set_preferences_persists_patch() {
+    let d = Dirs::new();
+    updates::write_preferences(
+        &d.home,
+        &json!({ "type": "provider.update.set_preferences.request", "autoUpdate": true,
+            "ignoredProviders": ["codex"] }),
+    )
+    .unwrap();
+    let prefs = updates::preferences(&d.home);
+    assert_eq!(
+        prefs,
+        json!({ "checkEnabled": true, "autoUpdate": true, "checkIntervalMinutes": 720,
+            "ignoredProviders": ["codex"] })
+    );
+    assert_eq!(d.config()["providerUpdates"]["autoUpdate"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn update_install_self_updates_and_reports_errors() {
+    let d = Dirs::new();
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = d.root.join("updated");
+    fake_cli(
+        &bin,
+        "codex",
+        &format!(
+            "if [ \"$1\" = update ]; then touch '{m}'; echo done; exit 0; fi\nif [ -e '{m}' ]; then echo 0.2.0; else echo 0.1.0; fi",
+            m = marker.display()
+        ),
+    );
+    let env = test_env(&d, &bin);
+    let r = updates::install(&env, "codex").await;
+    assert_eq!(
+        r,
+        json!({ "provider": "codex", "updated": true, "previousVersion": "0.1.0",
+            "installedVersion": "0.2.0", "error": null, "output": "done" })
+    );
+    let r = updates::install(&env, "pi").await;
+    assert_eq!(r["updated"], false);
+    assert!(r["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("pi is not installed through a channel"));
+    let r = updates::install(&env, "nope").await;
+    assert_eq!(r["error"], "Unknown provider: nope");
+}

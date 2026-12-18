@@ -30,6 +30,7 @@ pub mod pi;
 pub mod procs;
 pub mod projection;
 pub mod provider;
+pub mod provider_rpc;
 pub mod providers;
 pub mod rpc;
 pub mod sidecar;
@@ -101,7 +102,7 @@ pub fn claims(message: &Value) -> bool {
     message
         .get("type")
         .and_then(Value::as_str)
-        .is_some_and(|t| CLAIMED.contains(&t))
+        .is_some_and(|t| CLAIMED.contains(&t) || provider_rpc::claims(t))
 }
 
 /// A frame for every connection, filtered per connection by [`Conn::accepts`].
@@ -1028,6 +1029,32 @@ impl Hub {
             let front = conn.lock().unwrap().front.clone();
             return Dispatch::Later(Box::pin(async move {
                 vec![session_frame(hub.create_in_workspace(message, front).await)]
+            }));
+        }
+        if provider_rpc::claims(kind) {
+            let hub = self.clone();
+            let message = message.clone();
+            let (compact, icons) = {
+                let c = conn.lock().unwrap();
+                (c.compact_snapshots, c.custom_mode_icons)
+            };
+            return Dispatch::Later(Box::pin(async move {
+                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let (mut replies, changed) =
+                    provider_rpc::handle(&hub.home, &user_home, &message).await;
+                if changed {
+                    // `refreshProviderAccounts`: the accounts ride on the snapshot.
+                    let request = json!({ "type": "get_providers_snapshot_request" });
+                    let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
+                    if let Some(p) = snapshot["payload"].as_object_mut() {
+                        p.remove("requestId");
+                    }
+                    replies.push(json!({
+                        "type": "providers_snapshot_update",
+                        "payload": snapshot["payload"],
+                    }));
+                }
+                replies.into_iter().map(session_frame).collect()
             }));
         }
         if matches!(

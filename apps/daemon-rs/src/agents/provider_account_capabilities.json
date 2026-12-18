@@ -1,0 +1,86 @@
+[
+  {
+    "provider": "claude",
+    "configDirEnv": "CLAUDE_CONFIG_DIR",
+    "primaryDirName": ".claude",
+    "linkableFolders": ["commands", "skills", "agents", "projects", "sessions", "shell-snapshots"],
+    "loginCommand": {
+      "command": "claude",
+      "args": []
+    },
+    "credentialFiles": [".credentials.json"],
+    "enabled": true,
+    "verified": true
+  },
+  {
+    "provider": "codex",
+    "configDirEnv": "CODEX_HOME",
+    "primaryDirName": ".codex",
+    "linkableFolders": ["prompts"],
+    "loginCommand": {
+      "command": "codex",
+      "args": ["login"]
+    },
+    "credentialFiles": ["auth.json"],
+    "enabled": true,
+    "verified": true
+  },
+  {
+    "provider": "gemini",
+    "configDirMode": "home",
+    "configDirEnv": "HOME",
+    "primaryDirName": ".gemini",
+    "linkableFolders": ["commands", "extensions"],
+    "homeLinks": [".npm", ".npmrc", ".cache", ".gitconfig", ".ssh", ".config/gcloud"],
+    "loginCommand": {
+      "command": "npx",
+      "args": ["-y", "@google/gemini-cli@0.52.0"]
+    },
+    "credentialFiles": [".gemini/oauth_creds.json", ".gemini/google_accounts.json"],
+    "enabled": false,
+    "verified": true,
+    "verificationNote": "Verified by unpacking @google/gemini-cli@0.52.0: no config-dir env var exists (GEMINI_DIR is an internal constant), ~/.gemini is derived from os.homedir(), and oauth_creds.json plus google_accounts.json are the credential files. NOT confirmed: no real Google sign-in was performed, so it is unproven that a second account under a synthetic HOME completes OAuth and writes those files there, and unproven that gemini reads nothing else from the home directory beyond the linked entries. Because the CLI has no config-dir variable, enabling this trades an isolated config dir for a synthetic HOME."
+  },
+  {
+    "provider": "opencode",
+    "configDirEnv": "OPENCODE_CONFIG_DIR",
+    "primaryDirName": ".config/opencode",
+    "linkableFolders": [],
+    "loginCommand": {
+      "command": "opencode",
+      "args": ["auth", "login"]
+    },
+    "credentialFiles": ["auth.json"],
+    "enabled": false,
+    "verified": false,
+    "verificationNote": "OPENCODE_CONFIG_DIR, ~/.config/opencode and auth.json have not been confirmed against an opencode install, and no shareable sub-directory layout is known."
+  },
+  {
+    "provider": "pi",
+    "configDirEnv": "PI_CONFIG_DIR",
+    "primaryDirName": ".pi",
+    "linkableFolders": [],
+    "loginCommand": {
+      "command": "pi",
+      "args": ["login"]
+    },
+    "credentialFiles": ["auth.json"],
+    "enabled": false,
+    "verified": false,
+    "verificationNote": "PI_CONFIG_DIR, ~/.pi and auth.json have not been confirmed against a pi install, and no shared-state folders are known."
+  },
+  {
+    "provider": "copilot",
+    "configDirEnv": "COPILOT_CONFIG_DIR",
+    "primaryDirName": ".copilot",
+    "linkableFolders": [],
+    "loginCommand": {
+      "command": "copilot",
+      "args": []
+    },
+    "credentialFiles": ["apps.json", "hosts.json"],
+    "enabled": false,
+    "verified": false,
+    "verificationNote": "GitHub Copilot CLI stores credentials through the GitHub CLI host config; COPILOT_CONFIG_DIR, ~/.copilot and the per-account layout have not been confirmed."
+  }
+]
