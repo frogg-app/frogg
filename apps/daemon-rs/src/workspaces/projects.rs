@@ -33,6 +33,13 @@ pub fn claims(message: &Value) -> bool {
         }
         Some("project.remove.request") => has_str(message, "projectId"),
         Some("project.list.request") => true,
+        Some("project.github.clone.request") => {
+            has_str(message, "repo")
+                && has_str(message, "targetDirectory")
+                && message
+                    .get("cloneProtocol")
+                    .is_none_or(|v| v == "https" || v == "ssh")
+        }
         _ => false,
     }
 }
@@ -398,6 +405,7 @@ pub async fn handle(message: &Value, deps: Deps) -> Option<Outcome> {
         "project.remove.request" => {
             Some(remove(&deps, message.get("projectId")?.as_str()?, &request_id).await)
         }
+        "project.github.clone.request" => Some(github_clone(&deps, message, &request_id).await),
         "project.list.request" => {
             let sync = message.get("sync").filter(|s| !s.is_null());
             Some(list(&deps, &request_id, sync).await)
@@ -499,6 +507,124 @@ async fn add_project(deps: &Deps, requested: &str, request_id: &str) -> Outcome 
         Some(descriptor) => reply(descriptor, None, None),
         None => reply(Value::Null, Some("Failed to add project".into()), None),
     }
+}
+
+/// `normalizeCloneRepository`: (checkout name, display name, clone URL).
+fn clone_repository(
+    repo: &str,
+    protocol: Option<&str>,
+) -> Result<(String, String, String), String> {
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    let trimmed = repo.trim();
+    if trimmed.is_empty() {
+        return Err("Repository is required".into());
+    }
+    if let Some((_, _, path)) = super::placement::parse_remote(trimmed) {
+        let name = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .last()
+            .unwrap_or("");
+        if !valid(name) {
+            return Err("Repository name contains invalid characters".into());
+        }
+        return Ok((name.to_string(), path.clone(), trimmed.to_string()));
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    let [owner, raw] = parts[..] else {
+        return Err("Repository must use owner/repo format or a git remote URL".into());
+    };
+    if owner.is_empty() || raw.is_empty() {
+        return Err("Repository must use owner/repo format or a git remote URL".into());
+    }
+    let name = raw.strip_suffix(".git").unwrap_or(raw);
+    if !valid(owner) || !valid(name) {
+        return Err("Repository contains invalid characters".into());
+    }
+    let url = match protocol {
+        Some("ssh") => format!("git@github.com:{owner}/{name}.git"),
+        Some(_) => format!("https://github.com/{owner}/{name}.git"),
+        None => return Err("Clone protocol is required for owner/repo repository names".into()),
+    };
+    Ok((name.to_string(), format!("{owner}/{name}"), url))
+}
+
+/// `handleProjectGithubCloneRequest`: clones into a staging folder beside the target, renames it
+/// into place, then registers the project.
+async fn github_clone(deps: &Deps, message: &Value, request_id: &str) -> Outcome {
+    let repo = message["repo"].as_str().unwrap_or_default();
+    let protocol = message.get("cloneProtocol").and_then(Value::as_str);
+    let target = message["targetDirectory"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let mut display = repo.to_string();
+    let mut checkout: Option<String> = None;
+    let result: Result<Value, String> = async {
+        let (name, shown, url) = clone_repository(repo, protocol)?;
+        display = shown;
+        let parent = std::path::PathBuf::from(resolve(&expand_tilde(target)));
+        let path = parent.join(&name);
+        if !path.starts_with(&parent) || path == parent {
+            return Err("Resolved checkout path must stay inside the target directory".into());
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        checkout = Some(path_str.clone());
+        tokio::fs::create_dir_all(&parent)
+            .await
+            .map_err(|e| e.to_string())?;
+        if tokio::fs::symlink_metadata(&path).await.is_ok() {
+            return Err(format!("Checkout path already exists: {path_str}"));
+        }
+        let staging = parent.join(format!(".frogg-clone-{}", uuid::Uuid::new_v4().simple()));
+        let cloned = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            tokio::process::Command::new("git")
+                .arg("clone")
+                .arg(&url)
+                .arg(&staging)
+                .current_dir(&parent)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        let outcome = match cloned {
+            Ok(Ok(out)) if out.status.success() => tokio::fs::rename(&staging, &path)
+                .await
+                .map_err(|e| e.to_string()),
+            Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("git clone timed out".into()),
+        };
+        if let Err(e) = outcome {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(e);
+        }
+        let project = find_or_create_project(&deps.registry, &path_str, &deps.ctx)
+            .await
+            .map_err(|e| e.to_string())?;
+        deps.registry.notify_node().await;
+        project_descriptors(deps, vec![project])
+            .await
+            .pop()
+            .ok_or_else(|| "Failed to clone GitHub repo".to_string())
+    }
+    .await;
+    let (project, error) = match result {
+        Ok(p) => (p, None),
+        Err(e) => (Value::Null, Some(e)),
+    };
+    let checkout = json!(checkout);
+    Outcome::reply(
+        "project.github.clone.response",
+        json!({ "requestId": request_id, "repo": display, "checkoutPath": checkout,
+            "project": project, "error": error }),
+    )
 }
 
 async fn rename(deps: &Deps, project_id: &str, name: Option<&str>, request_id: &str) -> Outcome {
@@ -634,6 +760,40 @@ async fn list(deps: &Deps, request_id: &str, sync: Option<&Value>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_repository_matches_node() {
+        assert_eq!(
+            clone_repository("acme/app.git", Some("ssh")).unwrap(),
+            (
+                "app".into(),
+                "acme/app".into(),
+                "git@github.com:acme/app.git".into()
+            )
+        );
+        assert_eq!(
+            clone_repository("acme/app", Some("https")).unwrap().2,
+            "https://github.com/acme/app.git"
+        );
+        assert_eq!(
+            clone_repository("acme/app", None).unwrap_err(),
+            "Clone protocol is required for owner/repo repository names"
+        );
+        assert_eq!(
+            clone_repository("a/b/c", Some("https")).unwrap_err(),
+            "Repository must use owner/repo format or a git remote URL"
+        );
+        assert_eq!(
+            clone_repository("acme/a b", Some("https")).unwrap_err(),
+            "Repository contains invalid characters"
+        );
+        let (name, shown, url) = clone_repository("https://github.com/acme/app.git", None).unwrap();
+        assert_eq!(
+            (name.as_str(), url.as_str()),
+            ("app", "https://github.com/acme/app.git")
+        );
+        assert!(shown.starts_with("acme/app"), "{shown}");
+    }
     use crate::workspaces::testutil::{payload, temp_dir, temp_repo};
     use std::sync::Arc;
 

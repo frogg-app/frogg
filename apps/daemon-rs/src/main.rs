@@ -3101,6 +3101,30 @@ fn spawn_native_workspace(
     ws: &workspaces::Session,
 ) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if workspaces::labels::claims(&message) {
+        tokio::spawn(workspaces::labels::handle(
+            message,
+            native.clone(),
+            NativeOut::Client,
+        ));
+        return Some(true);
+    }
+    if workspaces::project_config::claims(&message) {
+        let native = native.clone();
+        tokio::spawn(async move {
+            let Some(registry) = workspaces::registry::global() else {
+                return;
+            };
+            let reply = tokio::task::spawn_blocking(move || {
+                workspaces::project_config::handle(&message, &registry)
+            })
+            .await;
+            if let Ok(reply) = reply {
+                let _ = native.send(NativeOut::Client(reply.to_string())).await;
+            }
+        });
+        return Some(true);
+    }
     ws.observe(&message);
     if !ws.claims(&message) {
         return None;
