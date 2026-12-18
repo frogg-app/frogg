@@ -169,10 +169,29 @@ pub fn server_info(facts: &Facts) -> Value {
     json!({ "type": "session", "message": { "type": "status", "payload": payload } })
 }
 
+/// Features whose requests no native module answers yet: a client gated on one of these would
+/// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
+pub const NOT_SERVED: &[&str] = &[
+    "directoryZip",
+    "providerAgentDefinitions",
+    "projectImport",
+    "archivedChats",
+    "workspaceFileEditing",
+    "agentTimelinePromptIndex",
+    "agentDetach",
+    "agentForkContext",
+    "agentForkContextCursor",
+    "projectCreateDirectory",
+    "projectCustomIcon",
+    "fsEntryOps",
+    "fsEntryDuplicate",
+    "agentConfigApply",
+];
+
 fn features(n: &Native) -> Map<String, Value> {
     let mut f = Map::new();
     let mut on = |key: &str, cond: bool| {
-        if cond {
+        if cond && !NOT_SERVED.contains(&key) {
             f.insert(key.into(), json!(true));
         }
     };
@@ -312,6 +331,12 @@ mod tests {
         assert_eq!(p["permissions"], json!(["daemon.read", "workspace.read"]));
         assert_eq!(p["features"]["rewind"], true);
         assert!(p["features"].get("projectList").is_none());
+        for key in NOT_SERVED {
+            assert!(
+                p["features"].get(*key).is_none(),
+                "{key} advertised but not served"
+            );
+        }
         let keys: Vec<_> = p.as_object().unwrap().keys().cloned().collect();
         assert_eq!(
             keys[..5],
