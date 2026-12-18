@@ -30,6 +30,8 @@ pub const NATIVE_AREAS: &[&str] = &[
     "RELAY",
     "VOICE",
     "PLUGINS",
+    // Claude over stream-json, without the Node provider sidecar (claude_native.rs).
+    "CLAUDE",
 ];
 
 /// Sets each unset `FROGG_RS_NATIVE_<AREA>` to `1`. Call before anything reads them.

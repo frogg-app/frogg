@@ -40,8 +40,10 @@ Official Frogg continues to use `FROGG_*`.
 | `FROGG_PRIMARY_LAN_IP`    | detected                  | LAN address advertised in pairing offers |
 | `FROGG_RS_FRONT`          | Next: on                  | Whether `daemon start` runs the Rust daemon (`bin/frogg-daemond`) in front of the Node worker; on by default for Frogg Next, off for stable. `0` starts the Node supervisor instead; `1` opts in on stable. Starts the Node daemon when the binary is missing (with a warning only when set to `1`) |
 | `FROGG_RS_FRONT_BIN`      | `bin/frogg-daemond`       | Path to another Rust front binary, with `FROGG_RS_FRONT=1` |
-| `FROGG_RS_NO_WORKER`      | off                       | Run the Rust daemon without the Node worker (`frogg-daemond --supervise --no-worker`): every `FROGG_RS_NATIVE_*` area defaults on, requests the Rust daemon does not serve fail with an `unsupported` error, and `restart_server`/`shutdown_server` act on the Rust process. The bundled Node runtime still runs the Claude, local speech and plugin sidecars |
+| `FROGG_RS_NO_WORKER`      | off                       | Run the Rust daemon without the Node worker (`frogg-daemond --supervise --no-worker`): every `FROGG_RS_NATIVE_*` area defaults on, requests the Rust daemon does not serve fail with an `unsupported` error, and `restart_server`/`shutdown_server` act on the Rust process. Claude runs natively (see `FROGG_RS_NATIVE_CLAUDE`); the bundled Node runtime still runs the local speech and plugin sidecars |
 | `FROGG_RS_LEGACY_WORKER`  | off                       | `1` always starts the Node worker behind the Rust daemon, overriding `FROGG_RS_NO_WORKER` and `--no-worker`. The rollback switch; `daemon.legacyWorker: true` in `config.json` does the same |
+| `FROGG_RS_NATIVE_CLAUDE`  | on without the worker, else off | `1` drives the installed `claude` CLI directly over its stream-json protocol instead of the Node provider sidecar: permissions, interrupts, mode and model changes, slash commands, MCP servers, images and resume by session id. `0` keeps the sidecar. Conversation rewind needs the sidecar for now; files rewind works natively |
+| `FROGG_RS_CLAUDE_BIN`     | `claude`                  | The Claude Code executable the native Claude provider starts. A custom provider's `command` takes precedence |
 
 ## Daemon: relay and service proxy
 
