@@ -1619,6 +1619,9 @@ fn Row(
             <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) />
             <div class="sl-mid">
                 <span class="sl-t">
+                    {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
+                        <span class="proc-unloaded" title="Unloaded. Its next prompt resumes it." aria-label="Unloaded"></span>
+                    })}
                     {move || {
                         let x = it();
                         match x.s.branch() {
@@ -1669,6 +1672,9 @@ fn Row(
                     }}
                 </span>
                 <span class="srow2-title">
+                    {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
+                        <span class="proc-unloaded" title="Unloaded. Its next prompt resumes it." aria-label="Unloaded"></span>
+                    })}
                     {move || {
                         let x = it();
                         let branch = x.s.branch();

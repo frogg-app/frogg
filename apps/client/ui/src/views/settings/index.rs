@@ -144,6 +144,7 @@ pub const ENTRIES: &[Entry] = &[
     e("automation", "Resume after a usage limit resets", "Sends the interrupted turn again", "auto resume"),
     e("automation", "Model", "Writes titles, branch names and commit messages", "generated names metadata"),
     // Host · Resources & storage
+    e("resources", "Running processes", "Live agent processes; unload idle ones", "agents processes memory unload idle"),
     e("resources", "Alerts", "Notify when Frogg-owned storage grows past a threshold", "storage disk"),
     e("resources", "Notify only at critical", "", "storage alerts"),
     // Host · Daemon & updates

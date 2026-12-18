@@ -464,3 +464,20 @@
   content: "· ";
   color: var(--faint);
 }
+
+/* Agent whose provider process the host unloaded (processState "unloaded"): a quiet dot
+   before the title; the next prompt resumes it. */
+.proc-unloaded {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--faint);
+  opacity: 0.7;
+  transition: opacity 160ms ease;
+}
+.srow2:hover .proc-unloaded {
+  opacity: 1;
+}

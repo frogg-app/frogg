@@ -30,8 +30,11 @@ pub fn ResourcesStorage() -> impl IntoView {
         Some(5000),
     );
     if supported == Some(false) {
-        return view! { <span class="set-muted">"This daemon is too old to report resources. Update it first."</span> }
-            .into_any();
+        return view! {
+            <div class="set-muted" style="margin-bottom:20px">"This daemon is too old to report resources. Update it first."</div>
+            <RunningProcesses />
+        }
+        .into_any();
     }
     view! {
         <Section title="Now">
@@ -67,7 +70,117 @@ pub fn ResourcesStorage() -> impl IntoView {
                 />
             </Row>
         </Section>
+        <RunningProcesses />
         <StorageAlerts />
+    }
+    .into_any()
+}
+
+/// Live agent provider processes with per-row and bulk idle unload (daemon-rs
+/// `agentProcessLifecycle`).
+#[component]
+fn RunningProcesses() -> impl IntoView {
+    use crate::state::processes::{self, Process};
+    let app = crate::state::get();
+    if config::feature_untracked(processes::FEATURE) != Some(true) {
+        return ().into_any();
+    }
+    let rev = processes::rev();
+    let rpc = config::use_rpc(
+        |c: DaemonClient| async move { processes::list(&c).await },
+        Signal::derive(move || {
+            rev.track();
+            true
+        }),
+        Some(10_000),
+    );
+    // Reload when an unload finishes anywhere (toast or this page).
+    Effect::new(move |prev: Option<u64>| {
+        let r = rev.get();
+        if prev.is_some_and(|p| p != r) {
+            rpc.reload();
+        }
+        r
+    });
+    let busy = RwSignal::new(None::<String>);
+    let list = Memo::new(move |_| rpc.data.get().map(|d| processes::parse_list(&d)));
+    let hint = move || match list.get() {
+        Some(Ok(l)) => {
+            let idle = if l.idle_unload_minutes > 0.0 {
+                format!("Idle agents unload after {} min", l.idle_unload_minutes)
+            } else {
+                "Idle unload off".into()
+            };
+            let warn = if l.threshold > 0.0 {
+                format!(" · warns at {}", l.threshold)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} live · {idle}{warn}. Unloaded agents resume on their next prompt.",
+                l.live_count
+            )
+        }
+        _ => "Provider sessions the host keeps open".into(),
+    };
+    let unload = move |id: Option<String>| {
+        busy.set(Some(id.clone().unwrap_or_else(|| "*".into())));
+        processes::unload(app, id.map(|i| vec![i]), move || {
+            busy.try_set(None);
+        });
+    };
+    let row = move |p: Process| {
+        let id = p.agent_id.clone();
+        let title = p
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled session".into());
+        let mut sub = vec![p.provider.clone()];
+        match &p.idle_since {
+            Some(t) if p.status != "running" => sub.push(format!("idle since {}", config::ago(t))),
+            _ => sub.push(p.status.clone()),
+        }
+        if let Some(m) = p.memory_bytes {
+            sub.push(fmt_bytes(m));
+        }
+        if let Some(pid) = p.pid {
+            sub.push(format!("pid {pid}"));
+        }
+        let unloadable = p.unloadable;
+        let mine = id.clone();
+        view! {
+            <Item title=title sub=sub.join(" · ")>
+                {unloadable.then(|| view! {
+                    <Button
+                        label="Unload"
+                        busy=Signal::derive(move || busy.get().as_deref() == Some(mine.as_str()))
+                        disabled=Signal::derive(move || busy.get().is_some())
+                        on_press=Callback::new(move |_| unload(Some(id.clone())))
+                    />
+                })}
+            </Item>
+        }
+    };
+    view! {
+        <Section title="Running processes">
+            <Row label="Agent processes" hint=Signal::derive(hint)>
+                <Button
+                    label="Unload all idle"
+                    busy=Signal::derive(move || busy.get().as_deref() == Some("*"))
+                    disabled=Signal::derive(move || busy.get().is_some() || !matches!(list.get(), Some(Ok(l)) if l.processes.iter().any(|p| p.unloadable)))
+                    on_press=Callback::new(move |_| unload(None))
+                />
+            </Row>
+            <RpcStatus rpc=rpc what="agent processes">
+                {move || match list.get() {
+                    Some(Ok(l)) if l.processes.is_empty() => view! { <Note>"No agent processes are live."</Note> }.into_any(),
+                    Some(Ok(l)) => l.processes.into_iter().map(row).collect_view().into_any(),
+                    Some(Err(e)) => view! { <ErrorLine text=Some(e) /> }.into_any(),
+                    None => ().into_any(),
+                }}
+            </RpcStatus>
+        </Section>
     }
     .into_any()
 }
