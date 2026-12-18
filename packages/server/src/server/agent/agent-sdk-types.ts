@@ -444,6 +444,8 @@ export type AgentTimelineItem =
       sender?: MessageSender;
       /** Images attached to the prompt, saved on the daemon host (absolute paths). */
       images?: Array<{ path: string; mimeType: string }>;
+      /** Names of uploaded files sent with the prompt. Daemon-stamped. */
+      files?: Array<{ name: string }>;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

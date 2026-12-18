@@ -1790,6 +1790,10 @@ impl Hub {
         if !saved.is_empty() {
             item["images"] = Value::Array(saved);
         }
+        let files = uploaded_file_names(message);
+        if !files.is_empty() {
+            item["files"] = Value::Array(files);
+        }
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows);
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
@@ -4407,4 +4411,32 @@ fn thinking_for(model: &Value, preferred: Option<&str>) -> Option<String> {
         .filter(|p| offered(p))
         .or_else(|| model.get("defaultThinkingOptionId").and_then(Value::as_str))
         .map(str::to_owned)
+}
+
+/// Names of the uploaded files that rode along with a prompt (`files: [{name}]` on the
+/// user_message row), so every device shows them as chips.
+fn uploaded_file_names(message: &Value) -> Vec<Value> {
+    message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|a| a.get("type").and_then(Value::as_str) == Some("uploaded_file"))
+        .filter_map(|a| a.get("fileName").and_then(Value::as_str))
+        .map(|n| json!({ "name": n }))
+        .collect()
+}
+
+#[cfg(test)]
+mod uploaded_file_names_tests {
+    use super::*;
+
+    #[test]
+    fn reads_uploaded_file_names_only() {
+        let m = json!({"text":"x","attachments":[
+            {"type":"uploaded_file","id":"u","fileName":"deck.pdf","mimeType":"application/pdf","size":3,"path":"/p"},
+            {"type":"github_pr","number":1}]});
+        assert_eq!(uploaded_file_names(&m), vec![json!({"name":"deck.pdf"})]);
+        assert!(uploaded_file_names(&json!({"text":"x"})).is_empty());
+    }
 }
