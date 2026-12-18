@@ -55,6 +55,18 @@ pub struct TodoCaller {
 pub struct TodoChange {
     pub project_id: String,
     pub item: Value,
+    /// Set for a deletion (`kind: "remove"`); `item` is then null.
+    pub removed_id: Option<String>,
+}
+
+impl TodoChange {
+    /// The `project.todo.changed` payload.
+    pub fn payload(&self) -> Value {
+        match &self.removed_id {
+            Some(id) => json!({ "kind": "remove", "projectId": self.project_id, "todoId": id }),
+            None => json!({ "kind": "upsert", "projectId": self.project_id, "item": self.item }),
+        }
+    }
 }
 
 type IsRunning = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -691,8 +703,12 @@ enum Op<'a> {
         category: Option<Option<&'a str>>,
         priority: Option<&'a str>,
         allow_parallel: Option<bool>,
+        /// `order` (session RPC only): None absent, Some(Null) clears.
+        order: Option<Value>,
     },
     UpdatePlan(&'a str, &'a str),
+    /// A user's release (session RPC): one agent's claim, or every claim with None.
+    ReleaseAny(&'a str, Option<&'a str>),
     Claim(&'a str, bool),
     Release(&'a str),
     Progress(&'a str, &'a str),
@@ -737,6 +753,7 @@ fn parse<'a>(name: &str, args: &'a Map<String, Value>) -> Option<Op<'a>> {
             },
             priority: opt_enum(args, "priority", &PRIORITIES)?,
             allow_parallel: opt_bool(args, "allowParallel")?,
+            order: None,
         },
         "todo_update_plan" => Op::UpdatePlan(req_str(args, "todoId")?, req_str(args, "plan")?),
         "todo_claim" => Op::Claim(
@@ -914,8 +931,12 @@ fn run(
             category,
             priority,
             allow_parallel,
+            order,
         } => {
             let item = find_item(&mut index, id)?;
+            if let Some(o) = order {
+                item.order = (!o.is_null()).then_some(o);
+            }
             if let Some(t) = title {
                 item.title = normalize_title(t)?;
             }
@@ -961,6 +982,24 @@ fn run(
             }
             (position(&index, id), true)
         }
+        Op::ReleaseAny(id, agent) => {
+            let item = find_item(&mut index, id)?;
+            let before = item.claims.len();
+            match agent {
+                Some(agent) => item.claims.retain(|c| c.agent_id != agent),
+                None => item.claims.clear(),
+            }
+            let changed = item.claims.len() != before;
+            if changed {
+                if item.claims.is_empty()
+                    && (item.status == "claimed" || item.status == "in_progress")
+                {
+                    item.status = "ready".into();
+                }
+                item.updated_at = now.clone();
+            }
+            (position(&index, id), changed)
+        }
         Op::Progress(id, note) => {
             let item = find_item(&mut index, id)?;
             append_progress(item, note, &caller.agent_id, &now)?;
@@ -986,6 +1025,7 @@ fn run(
             notify(TodoChange {
                 project_id: project_id.to_string(),
                 item: Value::Object(to_summary(&index.items[pos], &ctx)),
+                removed_id: None,
             });
         }
     }
@@ -1412,4 +1452,262 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn session_rpcs_create_reorder_release_and_delete() {
+        let env = env();
+        let changes: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let seen = changes.clone();
+        let store = store(&env).with_on_change(move |c| seen.lock().unwrap().push(c.payload()));
+        let rpc = |extra: Value| {
+            let mut m = json!({ "requestId": "r", "projectId": "p1" });
+            for (k, v) in extra.as_object().unwrap() {
+                m[k] = v.clone();
+            }
+            session(&store, &m)
+        };
+        let (kind, created) = rpc(json!({ "type": "project.todo.create.request",
+            "title": " Ship it ", "category": null, "status": "ready", "plan": "# plan" }));
+        assert_eq!(kind, "project.todo.create.response");
+        assert_eq!(created["error"], Value::Null, "{created}");
+        let item = &created["item"];
+        assert_eq!(item["title"], "Ship it");
+        assert_eq!(item["plan"], "# plan");
+        let id = item["id"].as_str().unwrap().to_string();
+        let updated_at = item["updatedAt"].clone();
+
+        // An order-only update keeps updatedAt.
+        let (_, ordered) =
+            rpc(json!({ "type": "project.todo.update.request", "todoId": id, "order": 2.5 }));
+        assert_eq!(ordered["item"]["order"], 2.5);
+        assert_eq!(ordered["item"]["updatedAt"], updated_at);
+
+        let (_, listed) =
+            rpc(json!({ "type": "project.todo.list.request", "statuses": ["ready"] }));
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        let (_, none) = rpc(json!({ "type": "project.todo.list.request", "statuses": ["done"] }));
+        assert_eq!(none["items"], json!([]));
+
+        let (_, status) = rpc(
+            json!({ "type": "project.todo.set_status.request", "todoId": id, "status": "done" }),
+        );
+        assert_eq!(status["item"]["status"], "done");
+        let (_, released) = rpc(json!({ "type": "project.todo.release.request", "todoId": id }));
+        assert_eq!(released["error"], Value::Null);
+
+        let (_, missing) = rpc(json!({ "type": "project.todo.get.request", "todoId": "nope" }));
+        assert_eq!(missing["item"], Value::Null);
+        assert!(missing["error"]["code"].is_string());
+
+        let (kind, deleted) = rpc(json!({ "type": "project.todo.delete.request", "todoId": id }));
+        assert_eq!(kind, "project.todo.delete.response");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(
+            rpc(json!({ "type": "project.todo.delete.request", "todoId": id })).1["deleted"],
+            false
+        );
+
+        let (_, unknown) = rpc(json!({ "type": "project.todo.list.request", "projectId": "zz" }));
+        assert_eq!(unknown["items"], json!([]));
+
+        let kinds: Vec<String> = changes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap().to_string())
+            .collect();
+        // create, order, status (release unchanged: no write), delete
+        assert_eq!(kinds, ["upsert", "upsert", "upsert", "remove"]);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Session RPCs (`project-todos-session.ts`): the user's board, over the same store.
+
+const SESSION_TYPES: &[&str] = &[
+    "project.todo.list.request",
+    "project.todo.get.request",
+    "project.todo.create.request",
+    "project.todo.update.request",
+    "project.todo.update_plan.request",
+    "project.todo.set_status.request",
+    "project.todo.release.request",
+    "project.todo.delete.request",
+    "project.todo.unsubscribe.request",
+];
+
+pub fn session_claims(message: &Value) -> bool {
+    let is_str = |k: &str| message.get(k).is_some_and(Value::is_string);
+    message
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| SESSION_TYPES.contains(&t))
+        && is_str("requestId")
+        && is_str("projectId")
+}
+
+fn wire_error(fail: Fail) -> Value {
+    match fail {
+        Fail::Todo {
+            code,
+            message,
+            claimants,
+        } => {
+            let mut e = json!({ "code": code, "message": message });
+            if let Some(c) = claimants {
+                e["claimants"] = Value::Array(c);
+            }
+            e
+        }
+        Fail::Thrown(message) => json!({ "code": "todo_failed", "message": message }),
+    }
+}
+
+fn invalid(message: &str) -> Fail {
+    todo_err("invalid_request", message)
+}
+
+/// One session request (not list subscription bookkeeping): the response type and payload.
+pub fn session(store: &TodoStore, message: &Value) -> (String, Value) {
+    let kind = message["type"].as_str().unwrap_or_default();
+    let response = kind.replace(".request", ".response");
+    let request_id = message["requestId"].as_str().unwrap_or_default();
+    let project_id = message["projectId"].as_str().unwrap_or_default();
+    let base = json!({ "requestId": request_id, "projectId": project_id });
+    let str_opt = |k: &str| message.get(k).and_then(Value::as_str);
+    let todo_id = str_opt("todoId").unwrap_or_default();
+    let mut payload = base.clone();
+    if kind == "project.todo.unsubscribe.request" {
+        payload["error"] = Value::Null;
+        return (response, payload);
+    }
+    if kind == "project.todo.delete.request" {
+        payload["todoId"] = json!(todo_id);
+        match delete(store, project_id, todo_id) {
+            Ok(deleted) => {
+                payload["deleted"] = json!(deleted);
+                payload["error"] = Value::Null;
+            }
+            Err(e) => {
+                payload["deleted"] = json!(false);
+                payload["error"] = wire_error(e);
+            }
+        }
+        return (response, payload);
+    }
+    let caller = TodoCaller {
+        project_id: project_id.to_string(),
+        agent_id: String::new(),
+        session_id: None,
+        workspace_id: String::new(),
+        branch: None,
+    };
+    let enumerated = |k: &str, allowed: &[&str]| -> Result<Option<&str>, Fail> {
+        match message.get(k) {
+            None => Ok(None),
+            Some(Value::String(v)) if allowed.contains(&v.as_str()) => Ok(Some(v.as_str())),
+            Some(_) => Err(invalid(&format!("{k} is invalid"))),
+        }
+    };
+    let op: Result<Op, Fail> = (|| {
+        Ok(match kind {
+            "project.todo.list.request" => Op::List {
+                statuses: match message.get("statuses").and_then(Value::as_array) {
+                    Some(list) => list
+                        .iter()
+                        .map(|v| v.as_str().filter(|s| STATUSES.contains(s)))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| invalid("statuses is invalid"))?,
+                    None => Vec::new(),
+                },
+                category: str_opt("category"),
+            },
+            "project.todo.get.request" => Op::Get(todo_id),
+            "project.todo.create.request" => Op::Create {
+                title: str_opt("title").ok_or_else(|| invalid("title is required"))?,
+                description: str_opt("description"),
+                category: str_opt("category"),
+                priority: enumerated("priority", &PRIORITIES)?,
+                status: enumerated("status", &STATUSES)?,
+                allow_parallel: message.get("allowParallel").and_then(Value::as_bool),
+                plan: str_opt("plan"),
+            },
+            "project.todo.update.request" => Op::Update {
+                id: todo_id,
+                title: str_opt("title"),
+                description: str_opt("description"),
+                category: match message.get("category") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(c)) => Some(Some(c.as_str())),
+                    Some(_) => return Err(invalid("category is invalid")),
+                },
+                priority: enumerated("priority", &PRIORITIES)?,
+                allow_parallel: message.get("allowParallel").and_then(Value::as_bool),
+                order: message.get("order").cloned(),
+            },
+            "project.todo.update_plan.request" => Op::UpdatePlan(
+                todo_id,
+                str_opt("plan").ok_or_else(|| invalid("plan is required"))?,
+            ),
+            "project.todo.set_status.request" => Op::SetStatus(
+                todo_id,
+                enumerated("status", &STATUSES)?.ok_or_else(|| invalid("status is required"))?,
+                None,
+            ),
+            _ => Op::ReleaseAny(todo_id, str_opt("agentId")),
+        })
+    })();
+    let never = |_: &str| false;
+    let is_running: Arc<dyn Fn(&str) -> bool + Send + Sync> =
+        store.is_running.clone().unwrap_or_else(|| Arc::new(never));
+    let result = op.and_then(|op| run(store, &*is_running, op, &caller));
+    match (kind, result) {
+        ("project.todo.list.request", Ok(list)) => {
+            payload["items"] = list["items"].clone();
+            payload["categories"] = list["categories"].clone();
+            payload["error"] = Value::Null;
+        }
+        ("project.todo.list.request", Err(e)) => {
+            payload["items"] = json!([]);
+            payload["categories"] = json!([]);
+            payload["error"] = wire_error(e);
+        }
+        (_, Ok(detail)) => {
+            payload["item"] = detail["item"].clone();
+            payload["error"] = Value::Null;
+        }
+        (_, Err(e)) => {
+            payload["item"] = Value::Null;
+            payload["error"] = wire_error(e);
+        }
+    }
+    (response, payload)
+}
+
+/// `ProjectTodoService.delete`: drops the item and its plan; false when it was not there.
+fn delete(store: &TodoStore, project_id: &str, todo_id: &str) -> Result<bool, Fail> {
+    let root = resolve_root(&store.home, project_id)?;
+    let files = Files {
+        dir: root.join(".frogg").join("todos"),
+    };
+    let _guard = store.lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut index = files.read_index()?;
+    let before = index.items.len();
+    index.items.retain(|i| i.id != todo_id);
+    if index.items.len() == before {
+        return Ok(false);
+    }
+    files.write_index(&index)?;
+    if let Ok(plan) = files.plan_path(todo_id) {
+        let _ = std::fs::remove_file(plan);
+    }
+    if let Some(notify) = &store.on_change {
+        notify(TodoChange {
+            project_id: project_id.to_string(),
+            item: Value::Null,
+            removed_id: Some(todo_id.to_string()),
+        });
+    }
+    Ok(true)
 }

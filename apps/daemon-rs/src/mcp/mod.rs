@@ -12,8 +12,9 @@
 pub(crate) mod activity;
 mod catalog;
 mod local;
-mod todo;
-mod tools;
+pub(crate) mod todo;
+pub(crate) mod todo_session;
+pub(crate) mod tools;
 
 pub use local::LocalMcp;
 pub use tools::Services;

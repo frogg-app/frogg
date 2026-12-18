@@ -210,7 +210,7 @@ static TODO_CHANGES: std::sync::Mutex<Vec<super::todo::TodoChange>> =
     std::sync::Mutex::new(Vec::new());
 
 /// The store for `hub`'s home, built once: its lock serialises every native write.
-fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
+pub(crate) fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
     static STORE: std::sync::OnceLock<Arc<super::todo::TodoStore>> = std::sync::OnceLock::new();
     let weak = Arc::downgrade(hub);
     STORE
@@ -220,7 +220,12 @@ fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
                     .with_agent_running(move |id| {
                         weak.upgrade().is_some_and(|h| h.agent_running(id))
                     })
-                    .with_on_change(|change| TODO_CHANGES.lock().unwrap().push(change)),
+                    .with_on_change(|change| {
+                        super::todo_session::publish(change.payload());
+                        if change.removed_id.is_none() {
+                            TODO_CHANGES.lock().unwrap().push(change);
+                        }
+                    }),
             )
         })
         .clone()

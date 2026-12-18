@@ -2954,6 +2954,24 @@ async fn handle_text(
                     }
                 }
             }
+            // Project to-dos, on the agents' to-do store (no worker: nothing else owns them).
+            if let (Some((tx, hub, _)), Some(raw), Link::Absent) =
+                (agents_native, peeked.message, &*upstream)
+            {
+                if raw.get().contains("project.todo.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if mcp::todo_session::claims(&message) {
+                            tokio::spawn(mcp::todo_session::handle(
+                                hub.clone(),
+                                message,
+                                tx.clone(),
+                                NativeOut::Client,
+                            ));
+                            return true;
+                        }
+                    }
+                }
+            }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
             if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
                 if raw.get().contains("agent") || raw.get().contains("provider") {

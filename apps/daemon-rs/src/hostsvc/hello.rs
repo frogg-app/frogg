@@ -4,7 +4,7 @@
 //!
 //! Only what the native runtime serves is advertised. Node features gated on services
 //! the front does not run (device access RPCs, presence, host resources,
-//! storage, provider accounts, workspace labels, project todos, update/service control,
+//! storage, provider accounts, update/service control,
 //! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
 
 use crate::auth::Role;
@@ -254,8 +254,9 @@ fn features(n: &Native) -> Map<String, Value> {
     on("workspaceLabels", n.workspaces);
     on("projectGithubClone", n.workspaces);
     // Node advertises these as booleans even when off.
-    f.insert("projectTodos".into(), json!(false));
-    f.insert("projectTodoOrder".into(), json!(false));
+    // project.todo.* run on the native agents' to-do store (`mcp::todo_session`).
+    f.insert("projectTodos".into(), json!(n.agents));
+    f.insert("projectTodoOrder".into(), json!(n.agents));
     f.insert("daemonSelfUpdate".into(), json!(false));
     f.insert("daemonUpdateRuns".into(), json!(false));
     f.insert("daemonService".into(), json!(false));
