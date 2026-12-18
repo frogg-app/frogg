@@ -237,6 +237,7 @@ fn features(n: &Native) -> Map<String, Value> {
     on("fsEntryDuplicate", n.files);
     on("checkoutDiscardChanges", n.workspaces);
     on("agentConfigApply", n.agents);
+    on("agentProcessLifecycle", n.agents);
     // Node advertises these as booleans even when off.
     f.insert("projectTodos".into(), json!(false));
     f.insert("projectTodoOrder".into(), json!(false));

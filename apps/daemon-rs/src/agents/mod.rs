@@ -20,11 +20,13 @@ pub mod claude_history;
 pub mod codex;
 mod idle;
 mod legacy;
+pub mod lifecycle;
 pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
 mod owned;
 pub mod pi;
+pub mod procs;
 pub mod projection;
 pub mod provider;
 pub mod providers;
@@ -88,6 +90,8 @@ pub const CLAIMED: &[&str] = &[
     "get_providers_snapshot_request",
     "import_agent_request",
     "refresh_agent_request",
+    "agent.processes.list.request",
+    "agent.processes.unload_idle.request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -206,6 +210,11 @@ struct Agent {
     /// `autoArchive`: archive after the first turn ends, with the worktree made
     /// for the agent (archived by Node, which owns workspaces).
     auto_archive: Option<Option<Value>>,
+    /// The provider holds a session (process) for this agent ([`lifecycle`]).
+    process_live: bool,
+    /// When the session went live, and when its last turn ended (unix ms).
+    process_since_ms: Option<i64>,
+    idle_since_ms: Option<i64>,
 }
 
 /// A prompt waiting for its turn.
@@ -296,6 +305,7 @@ pub struct Hub {
     /// The daemon MCP server to inject into agents: its URL and the run secret
     /// agents' bearers derive from. None when off.
     mcp: Mutex<Option<(String, String)>>,
+    lifecycle: Mutex<lifecycle::LifecycleState>,
 }
 
 fn now() -> String {
@@ -449,6 +459,7 @@ impl Hub {
             generation: uuid::Uuid::new_v4().to_string(),
             node: std::sync::OnceLock::new(),
             mcp: Mutex::new(None),
+            lifecycle: Mutex::default(),
         })
     }
 
@@ -617,6 +628,14 @@ impl Hub {
             get("lastUserMessageAt").unwrap_or(Value::Null),
         );
         s.insert("status".into(), json!(agent.status));
+        s.insert(
+            "processState".into(),
+            json!(if agent.process_live {
+                "live"
+            } else {
+                "unloaded"
+            }),
+        );
         s.insert(
             "activeTurn".into(),
             match &agent.active_turn {
@@ -1092,6 +1111,10 @@ impl Hub {
             .to_string();
         let reply = |message: Value| vec![session_frame(message)];
         match kind {
+            "agent.processes.list.request" => reply(self.processes_list_reply(&request_id)),
+            "agent.processes.unload_idle.request" => {
+                reply(self.processes_unload_reply(message, &request_id))
+            }
             "create_agent_request" => reply(self.create(message, &request_id, None)),
             "resume_agent_request" => {
                 let Some(handle) = message.get("handle").filter(|h| h.is_object()) else {
@@ -1991,10 +2014,14 @@ impl Hub {
                     mcp_servers: self.mcp_servers(&id, agent.record.get("config")),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
+                let went_live = provider.is_some() && !agent.process_live;
+                if provider.is_some() {
+                    self.note_process_live(agent);
+                }
                 self.publish(&mut state, &id);
-                provider.map(|p| (p, input, cancel_rx, turn))
+                provider.map(|p| (p, input, cancel_rx, turn, went_live))
             };
-            let Some((provider, input, cancel_rx, turn_id)) = started else {
+            let Some((provider, input, cancel_rx, turn_id, went_live)) = started else {
                 self.finish(
                     &id,
                     "",
@@ -2002,6 +2029,9 @@ impl Hub {
                 );
                 return;
             };
+            if went_live {
+                self.check_process_threshold();
+            }
             let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
             let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
             let mut terminal: Option<Value> = None;
@@ -3418,6 +3448,7 @@ impl Hub {
         } else {
             agent.cancel_rx = None;
             agent.active_turn = None;
+            agent.idle_since_ms = Some(lifecycle::now_ms());
             match kind {
                 "turn_failed" => {
                     agent.status = "error";
@@ -3758,6 +3789,9 @@ impl Hub {
             agent.queue.clear();
             agent.record.insert("archivedAt".into(), json!(at));
             self.release(agent);
+            agent.process_live = false;
+            agent.process_since_ms = None;
+            agent.idle_since_ms = None;
             Ok(())
         })?;
         Ok((id, at))
@@ -3917,6 +3951,7 @@ impl Hub {
 
     /// Stops what the agent's provider holds for it (process, session).
     fn release(&self, agent: &Agent) {
+        // Callers that keep the agent clear `process_live` themselves.
         let (Some(provider), Some(id)) = (
             self.provider(agent.str("provider").unwrap_or("")),
             agent.str("id").map(str::to_owned),
@@ -4016,6 +4051,9 @@ impl Agent {
             auto_resume: None,
             resume_attempts: 0,
             auto_archive: None,
+            process_live: false,
+            process_since_ms: None,
+            idle_since_ms: None,
         }
     }
 

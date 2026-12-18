@@ -64,6 +64,10 @@ pub struct SidecarProvider {
     routes: Routes,
     /// Persistence handles reported by the sidecar, by agent id.
     handles: Arc<Mutex<HashMap<String, Value>>>,
+    /// Agents with a session open in the sidecar; the sidecar stops when the last closes.
+    open: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Each agent's last listed slash commands, answered while its session is unloaded.
+    commands: Arc<Mutex<HashMap<String, Value>>>,
     capabilities: Value,
     modes: Value,
     /// Claude itself or a config.json provider with `extends: "claude"`: its
@@ -88,6 +92,8 @@ impl SidecarProvider {
             process: Arc::default(),
             routes: Arc::default(),
             handles: Arc::default(),
+            open: Arc::default(),
+            commands: Arc::default(),
             capabilities: json!({
                 "supportsStreaming": true,
                 "supportsSessionPersistence": true,
@@ -138,6 +144,7 @@ async fn ensure_process(
         .map_err(|e| format!("could not start the {provider} sidecar: {e}"))?;
     let routes = routes.clone();
     let provider = provider.to_string();
+    let this = Arc::as_ptr(&process) as usize;
     tokio::spawn(async move {
         while let Some(message) = incoming.recv().await {
             match message {
@@ -156,8 +163,14 @@ async fn ensure_process(
                     for route in routes.lock().unwrap().values() {
                         let _ = route.send(failure.clone());
                     }
-                    // The next turn starts a new sidecar.
-                    *shared.lock().await = None;
+                    // The next turn starts a new sidecar (unless one already replaced this).
+                    let mut slot = shared.lock().await;
+                    if slot
+                        .as_ref()
+                        .is_some_and(|p| Arc::as_ptr(p) as usize == this)
+                    {
+                        *slot = None;
+                    }
                 }
                 _ => {}
             }
@@ -307,34 +320,54 @@ impl Provider for SidecarProvider {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         self.handles.lock().unwrap().remove(agent_id);
         self.routes.lock().unwrap().remove(agent_id);
+        let open = self.open.clone();
         Box::pin(async move {
             // Nothing to close when the sidecar is not running.
             let process = slot.lock().await.clone();
             if let Some(process) = process {
-                process
+                let closed = process
                     .request(
                         "session.close",
                         json!({ "agentId": agent }),
                         Some(RPC_TIMEOUT),
                     )
-                    .await?;
+                    .await;
+                let last = {
+                    let mut open = open.lock().unwrap();
+                    open.remove(&agent);
+                    open.is_empty()
+                };
+                // No session left: stop the sidecar (and so every `claude` it held). The
+                // next turn starts a new one.
+                if last {
+                    let mut slot = slot.lock().await;
+                    if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
+                        *slot = None;
+                    }
+                }
+                closed?;
             }
             Ok(())
         })
     }
     fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
-        let (slot, launch, id, routes) = (
-            self.process_handle(),
-            self.launch.clone(),
-            self.id.clone(),
-            self.routes.clone(),
-        );
+        let slot = self.process_handle();
+        let live = agent_id.is_some_and(|a| self.open.lock().unwrap().contains(a));
+        let cache = self.commands.clone();
         let mut config = config.as_object().cloned().unwrap_or_default();
-        config.insert("provider".into(), json!(id));
+        config.insert("provider".into(), json!(self.id));
         config.insert("cwd".into(), json!(cwd));
         let agent = agent_id.map(str::to_owned);
         Box::pin(async move {
-            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            // Only a live session lists commands: the sidecar answers [] for anything else, so
+            // starting it (or a `claude`) just to ask would leave a process behind for nothing.
+            let process = slot.lock().await.clone().filter(|_| live);
+            let Some(process) = process else {
+                let cached = agent
+                    .as_ref()
+                    .and_then(|a| cache.lock().unwrap().get(a).cloned());
+                return Ok(cached.unwrap_or(json!([])));
+            };
             let reply = process
                 .request(
                     "commands.list",
@@ -342,7 +375,11 @@ impl Provider for SidecarProvider {
                     Some(RPC_TIMEOUT),
                 )
                 .await?;
-            Ok(reply.get("commands").cloned().unwrap_or(json!([])))
+            let commands = reply.get("commands").cloned().unwrap_or(json!([]));
+            if let Some(agent) = agent {
+                cache.lock().unwrap().insert(agent, commands.clone());
+            }
+            Ok(commands)
         })
     }
     fn models(&self, cwd: &str) -> BoxValue {
@@ -414,6 +451,7 @@ impl Provider for SidecarProvider {
             self.routes.clone(),
             self.handles.clone(),
         );
+        let open = self.open.clone();
         Box::pin(async move {
             let fail =
                 |error: String| json!({ "type": "turn_failed", "provider": id, "error": error });
@@ -425,6 +463,7 @@ impl Provider for SidecarProvider {
                 }
             };
             let agent = input.agent_id.clone();
+            open.lock().unwrap().insert(agent.clone());
             let (tx, mut rx) = mpsc::unbounded_channel();
             routes.lock().unwrap().insert(agent.clone(), tx);
             let mut config = input.config.as_object().cloned().unwrap_or_default();

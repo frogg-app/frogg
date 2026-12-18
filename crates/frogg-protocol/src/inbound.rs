@@ -577,6 +577,10 @@ pub enum SessionMessage {
     ProjectIconGetRequest(ProjectIconGetRequest),
     #[serde(rename = "agent.provider_definitions.list.request")]
     AgentProviderDefinitionsListRequest(AgentProviderDefinitionsListRequest),
+    #[serde(rename = "agent.processes.list.request")]
+    AgentProcessesListRequest(AgentProcessesListRequest),
+    #[serde(rename = "agent.processes.unload_idle.request")]
+    AgentProcessesUnloadIdleRequest(AgentProcessesUnloadIdleRequest),
     #[serde(rename = "file_download_token_request")]
     FileDownloadTokenRequest(FileDownloadTokenRequest),
     #[serde(rename = "file.upload.request")]
@@ -4365,6 +4369,20 @@ pub struct ProjectIconGetRequest {
 pub struct AgentProviderDefinitionsListRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesUnloadIdleRequest {
+    #[serde(rename = "agentIds", skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<Vec<String>>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

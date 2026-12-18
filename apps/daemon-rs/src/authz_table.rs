@@ -34,6 +34,16 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Viewer,
     ),
     (
+        "agent.processes.list.request",
+        Permission::WorkspaceRead,
+        Role::Operator,
+    ),
+    (
+        "agent.processes.unload_idle.request",
+        Permission::WorkspaceWrite,
+        Role::Operator,
+    ),
+    (
         "agent.provider_account.transfer.request",
         Permission::WorkspaceWrite,
         Role::Operator,

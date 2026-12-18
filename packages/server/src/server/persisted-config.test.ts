@@ -35,6 +35,19 @@ describe("PersistedConfigSchema daemon auth config", () => {
   });
 });
 
+describe("PersistedConfigSchema agent process lifecycle keys", () => {
+  test("accepts the Rust daemon's idle unload and warning threshold keys", () => {
+    const parsed = PersistedConfigSchema.parse({
+      daemon: { agentProcessIdleUnloadMinutes: 0, agentProcessWarnThreshold: 12 },
+    });
+    expect(parsed.daemon?.agentProcessIdleUnloadMinutes).toBe(0);
+    expect(parsed.daemon?.agentProcessWarnThreshold).toBe(12);
+    expect(
+      PersistedConfigSchema.safeParse({ daemon: { agentProcessWarnThreshold: -1 } }).success,
+    ).toBe(false);
+  });
+});
+
 describe("PersistedConfigSchema removed plugin keys", () => {
   test("rejects plugin keys in the schema; loading strips them first", () => {
     expect(PersistedConfigSchema.safeParse({ version: 1, pluginsEnabled: true }).success).toBe(

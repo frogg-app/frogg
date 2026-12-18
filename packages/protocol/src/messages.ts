@@ -1238,6 +1238,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   attentionTimestamp: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   providerUnavailable: z.boolean().optional(),
+  // COMPAT(agentProcessLifecycle): added in v1.7.3, remove after 2027-12-18.
+  // Whether the provider holds a session (process) for this agent. "unloaded" agents
+  // resume on their next prompt; absent from daemons without idle unload.
+  processState: z.enum(["live", "unloaded"]).optional(),
   /**
    * COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
    * The account this agent launched with, echoed back so the composer can show
@@ -3803,6 +3807,18 @@ export const ProjectIconRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const AgentProcessesListRequestSchema = z.object({
+  type: z.literal("agent.processes.list.request"),
+  requestId: z.string(),
+});
+
+export const AgentProcessesUnloadIdleRequestSchema = z.object({
+  type: z.literal("agent.processes.unload_idle.request"),
+  // Only these agents; omit for every idle agent. Busy agents are skipped, never stopped.
+  agentIds: z.array(z.string()).optional(),
+  requestId: z.string(),
+});
+
 export const AgentProviderDefinitionsListRequestSchema = z.object({
   type: z.literal("agent.provider_definitions.list.request"),
   // Project root to scan for project-level definitions; omit for user-level only.
@@ -4387,6 +4403,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconRequestSchema,
   ProjectIconGetRequestSchema,
   AgentProviderDefinitionsListRequestSchema,
+  AgentProcessesListRequestSchema,
+  AgentProcessesUnloadIdleRequestSchema,
   FileDownloadTokenRequestSchema,
   FileUploadRequestSchema,
   ClearAgentAttentionMessageSchema,
@@ -4805,6 +4823,9 @@ export const ServerInfoStatusPayloadSchema = z
         // auth.device.set_role is available (owner only).
         deviceRoleManagement: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
+        // COMPAT(agentProcessLifecycle): added in v1.7.3, remove after 2027-12-18.
+        // agent.processes.list / unload_idle, agent.processes.warning and processState.
+        agentProcessLifecycle: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -8443,6 +8464,62 @@ export const AgentProviderDefinitionSchema = z.object({
   path: z.string(),
 });
 
+export const AgentProcessSchema = z.object({
+  agentId: z.string(),
+  provider: z.string(),
+  title: z.string().nullable(),
+  status: z.string(),
+  liveSince: z.string().nullable(),
+  // When the last turn ended; null while one runs or before the first ends.
+  idleSince: z.string().nullable(),
+  // The agent's own process, when it has one (not for shared servers or the Claude sidecar).
+  pid: z.number().nullable(),
+  memoryBytes: z.number().nullable(),
+  // Idle now: no running turn, pending permission or queued prompt, and not internal.
+  unloadable: z.boolean(),
+});
+
+export const AgentProcessesListResponseSchema = z.object({
+  type: z.literal("agent.processes.list.response"),
+  payload: z.object({
+    processes: z.array(AgentProcessSchema),
+    liveCount: z.number(),
+    // daemon.agentProcessWarnThreshold (0 = off).
+    threshold: z.number(),
+    // daemon.agentProcessIdleUnloadMinutes (0 = off).
+    idleUnloadMinutes: z.number(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const AgentProcessesUnloadIdleResponseSchema = z.object({
+  type: z.literal("agent.processes.unload_idle.response"),
+  payload: z.object({
+    unloaded: z.array(z.string()),
+    skipped: z.array(
+      z.object({
+        agentId: z.string(),
+        // running | pending_permission | queued | internal | not_live | not_found
+        reason: z.string(),
+      }),
+    ),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+// Server push: more provider processes are live than daemon.agentProcessWarnThreshold.
+// Sent once each time the count rises past it.
+export const AgentProcessesWarningSchema = z.object({
+  type: z.literal("agent.processes.warning"),
+  payload: z.object({
+    liveCount: z.number(),
+    threshold: z.number(),
+    idleUnloadMinutes: z.number(),
+  }),
+});
+
 export const AgentProviderDefinitionsListResponseSchema = z.object({
   type: z.literal("agent.provider_definitions.list.response"),
   payload: z.object({
@@ -9355,6 +9432,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconResponseSchema,
   ProjectIconGetResponseSchema,
   AgentProviderDefinitionsListResponseSchema,
+  AgentProcessesListResponseSchema,
+  AgentProcessesUnloadIdleResponseSchema,
+  AgentProcessesWarningSchema,
   FileDownloadTokenResponseSchema,
   FileUploadResponseSchema,
   ListProviderModelsResponseMessageSchema,
@@ -9997,6 +10077,14 @@ export type ProjectIconResponse = z.infer<typeof ProjectIconResponseSchema>;
 export type ProjectIconGetRequest = z.infer<typeof ProjectIconGetRequestSchema>;
 export type ProjectIconGetResponse = z.infer<typeof ProjectIconGetResponseSchema>;
 export type AgentProviderDefinition = z.infer<typeof AgentProviderDefinitionSchema>;
+export type AgentProcessesListRequest = z.infer<typeof AgentProcessesListRequestSchema>;
+export type AgentProcessesListResponse = z.infer<typeof AgentProcessesListResponseSchema>;
+export type AgentProcessesUnloadIdleRequest = z.infer<typeof AgentProcessesUnloadIdleRequestSchema>;
+export type AgentProcessesUnloadIdleResponse = z.infer<
+  typeof AgentProcessesUnloadIdleResponseSchema
+>;
+export type AgentProcessesWarning = z.infer<typeof AgentProcessesWarningSchema>;
+export type AgentProcess = z.infer<typeof AgentProcessSchema>;
 export type AgentProviderDefinitionsListRequest = z.infer<
   typeof AgentProviderDefinitionsListRequestSchema
 >;

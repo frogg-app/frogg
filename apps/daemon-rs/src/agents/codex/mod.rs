@@ -2298,6 +2298,10 @@ impl Provider for CodexProvider {
         read_history(self.launch.clone(), session_id.to_string())
     }
 
+    fn process_id(&self, agent_id: &str) -> Option<u32> {
+        self.sessions.lock().unwrap().get(agent_id)?.rpc.pid()
+    }
+
     /// Kills the agent's app-server.
     fn close(&self, agent_id: &str) -> BoxResult {
         let session = self.sessions.lock().unwrap().remove(agent_id);

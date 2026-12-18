@@ -126,6 +126,7 @@ pub struct PiProcess {
     next_id: AtomicU64,
     child: tokio::sync::Mutex<Child>,
     exited: Arc<AtomicBool>,
+    pid: Option<u32>,
 }
 
 impl PiProcess {
@@ -142,15 +143,19 @@ impl PiProcess {
         } else {
             PathBuf::from(cwd)
         };
-        let mut child = Command::new(bin)
+        let mut command = Command::new(bin);
+        command
             .args(args)
             .current_dir(dir)
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        super::procs::harden(&mut command);
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        super::procs::track(pid, bin);
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -223,8 +228,13 @@ impl PiProcess {
             next_id: AtomicU64::new(1),
             child: tokio::sync::Mutex::new(child),
             exited,
+            pid,
         });
         Ok((process, rx))
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn is_alive(&self) -> bool {
@@ -3458,6 +3468,10 @@ impl Provider for PiProvider {
             // ambiguous, so the manager falls back rather than lose it.
             Ok(session.turn_active.load(Ordering::SeqCst))
         })
+    }
+
+    fn process_id(&self, agent_id: &str) -> Option<u32> {
+        self.sessions.lock().unwrap().get(agent_id)?.process.pid()
     }
 
     fn close(&self, agent_id: &str) -> BoxResult {

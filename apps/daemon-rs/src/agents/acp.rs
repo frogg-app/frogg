@@ -1939,6 +1939,10 @@ impl Provider for AcpProvider {
         Some(json!({ "title": title }))
     }
 
+    fn process_id(&self, agent_id: &str) -> Option<u32> {
+        self.inner.sessions.lock().unwrap().get(agent_id)?.rpc.pid()
+    }
+
     fn close(&self, agent_id: &str) -> BoxResult {
         let inner = self.inner.clone();
         let agent_id = agent_id.to_string();

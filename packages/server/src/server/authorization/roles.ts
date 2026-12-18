@@ -57,6 +57,9 @@ const INBOUND_ROLE = {
   "agent.detach.request": "operator",
   "agent.fork_context.request": "viewer",
   "agent.provider_account.transfer.request": "operator",
+  // Host process details and unloading: operators, as for driving agents.
+  "agent.processes.list.request": "operator",
+  "agent.processes.unload_idle.request": "operator",
   "agent.provider_definitions.list.request": "viewer",
   "agent.provider_subagents.list.request": "viewer",
   "agent.provider_subagents.timeline.get.request": "viewer",

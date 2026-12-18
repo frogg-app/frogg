@@ -494,6 +494,12 @@ pub enum SessionMessage {
     ProjectIconGetResponse(ProjectIconGetResponse),
     #[serde(rename = "agent.provider_definitions.list.response")]
     AgentProviderDefinitionsListResponse(AgentProviderDefinitionsListResponse),
+    #[serde(rename = "agent.processes.list.response")]
+    AgentProcessesListResponse(AgentProcessesListResponse),
+    #[serde(rename = "agent.processes.unload_idle.response")]
+    AgentProcessesUnloadIdleResponse(AgentProcessesUnloadIdleResponse),
+    #[serde(rename = "agent.processes.warning")]
+    AgentProcessesWarning(AgentProcessesWarning),
     #[serde(rename = "file_download_token_response")]
     FileDownloadTokenResponse(FileDownloadTokenResponse),
     #[serde(rename = "file.upload.response")]
@@ -2193,6 +2199,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
+    pub process_state: Option<HubExecutionAgentUpdatePayloadAgentProcessState>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -2690,6 +2698,14 @@ pub struct HubExecutionAgentUpdatePayloadAgentSessionUsage {
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
     pub turns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HubExecutionAgentUpdatePayloadAgentProcessState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unloaded")]
+    Unloaded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4752,6 +4768,8 @@ pub struct AgentStatusPayloadInfo {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
+    pub process_state: Option<AgentStatusPayloadInfoProcessState>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -5251,6 +5269,14 @@ pub struct AgentStatusPayloadInfoSessionUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AgentStatusPayloadInfoProcessState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unloaded")]
+    Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponse {
     pub payload: FetchAgentsResponsePayload,
 }
@@ -5368,6 +5394,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
+    pub process_state: Option<FetchAgentsResponsePayloadEntriesItemAgentProcessState>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -5871,6 +5899,14 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentSessionUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentsResponsePayloadEntriesItemAgentProcessState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unloaded")]
+    Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponsePayloadEntriesItemProject {
     #[serde(rename = "projectKey")]
     pub project_key: String,
@@ -6069,6 +6105,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
+    pub process_state: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentProcessState>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -6573,6 +6611,14 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentSessionUsage {
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
     pub turns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentHistoryResponsePayloadEntriesItemAgentProcessState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unloaded")]
+    Unloaded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7622,6 +7668,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
+    pub process_state: Option<ClearAgentAttentionResponsePayloadAgentsItemProcessState>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -8123,6 +8171,14 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemSessionUsage {
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
     pub turns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ClearAgentAttentionResponsePayloadAgentsItemProcessState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unloaded")]
+    Unloaded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11763,6 +11819,76 @@ pub enum AgentProviderDefinitionsListResponsePayloadDefinitionsItemScope {
     User,
     #[serde(rename = "project")]
     Project,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesListResponse {
+    pub payload: AgentProcessesListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesListResponsePayload {
+    pub processes: Vec<AgentProcessesListResponsePayloadProcessesItem>,
+    #[serde(rename = "liveCount")]
+    pub live_count: f64,
+    pub threshold: f64,
+    #[serde(rename = "idleUnloadMinutes")]
+    pub idle_unload_minutes: f64,
+    pub error: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesListResponsePayloadProcessesItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub provider: String,
+    pub title: Option<String>,
+    pub status: String,
+    #[serde(rename = "liveSince")]
+    pub live_since: Option<String>,
+    #[serde(rename = "idleSince")]
+    pub idle_since: Option<String>,
+    pub pid: Option<f64>,
+    #[serde(rename = "memoryBytes")]
+    pub memory_bytes: Option<f64>,
+    pub unloadable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesUnloadIdleResponse {
+    pub payload: AgentProcessesUnloadIdleResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesUnloadIdleResponsePayload {
+    pub unloaded: Vec<String>,
+    pub skipped: Vec<AgentProcessesUnloadIdleResponsePayloadSkippedItem>,
+    pub error: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesUnloadIdleResponsePayloadSkippedItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesWarning {
+    pub payload: AgentProcessesWarningPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProcessesWarningPayload {
+    #[serde(rename = "liveCount")]
+    pub live_count: f64,
+    pub threshold: f64,
+    #[serde(rename = "idleUnloadMinutes")]
+    pub idle_unload_minutes: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

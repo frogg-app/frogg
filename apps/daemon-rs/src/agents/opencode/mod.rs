@@ -282,16 +282,20 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     let _ = std::fs::create_dir_all(&launch.home);
     let mut args = launch.args.clone();
     args.extend(["serve".into(), "--port".into(), port.to_string()]);
-    let mut child = Command::new(&launch.command)
+    let mut command = Command::new(&launch.command);
+    command
         .args(&args)
         .current_dir(&launch.home)
         .envs(launch.env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    super::procs::harden(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
+    super::procs::track(child.id(), &launch.command);
     let stdout = child.stdout.take().ok_or("OpenCode stdout unavailable")?;
     let mut stderr = child.stderr.take().ok_or("OpenCode stderr unavailable")?;
     let stderr_buf = Arc::new(Mutex::new(String::new()));

@@ -21,7 +21,7 @@ pub fn configured_days(home: &std::path::Path) -> Option<f64> {
 }
 
 /// `Date.parse` for the UTC ISO times the daemon writes (`YYYY-MM-DDTHH:MM:SS[.mmm]Z`).
-fn parse_iso_ms(t: &str) -> Option<i64> {
+pub(super) fn parse_iso_ms(t: &str) -> Option<i64> {
     let t = t.strip_suffix('Z')?;
     let (date, time) = t.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());

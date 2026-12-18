@@ -231,6 +231,10 @@ pub trait Provider: Send + Sync {
     /// Releases what the provider holds for an agent (its process, session or
     /// server-side state). Called when the agent is deleted or archived, and
     /// after internal one-shot turns. Idempotent.
+    /// The OS process holding this agent's session, when it has its own (memory lookups).
+    fn process_id(&self, _agent_id: &str) -> Option<u32> {
+        None
+    }
     fn close(&self, _agent_id: &str) -> BoxResult {
         Box::pin(async { Ok(()) })
     }

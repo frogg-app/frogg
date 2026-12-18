@@ -56,6 +56,7 @@ pub struct RpcProcess {
     next_id: AtomicU64,
     child: tokio::sync::Mutex<Child>,
     tagged: bool,
+    pid: Option<u32>,
 }
 
 fn id_key(id: &Value) -> String {
@@ -66,6 +67,11 @@ fn id_key(id: &Value) -> String {
 }
 
 impl RpcProcess {
+    /// The child's PID, if it was known at spawn.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub fn spawn(
         launch: &Launch,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
@@ -80,7 +86,10 @@ impl RpcProcess {
         for (k, v) in &launch.env {
             command.env(k, v);
         }
+        super::procs::harden(&mut command);
         let mut child = command.spawn()?;
+        let pid = child.id();
+        super::procs::track(pid, &launch.command);
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -112,6 +121,7 @@ impl RpcProcess {
             next_id: AtomicU64::new(1),
             child: tokio::sync::Mutex::new(child),
             tagged: launch.tagged,
+            pid,
         });
         let weak = Arc::downgrade(&process);
         tokio::spawn(async move {

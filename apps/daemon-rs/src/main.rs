@@ -426,8 +426,23 @@ async fn main() -> anyhow::Result<()> {
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
         skills::install(home);
     }
+    // Provider processes a crashed or killed previous daemon left behind, then this one's.
+    if let Some(home) = home.as_deref() {
+        let killed = agents::procs::init(home);
+        if !killed.is_empty() {
+            tracing::warn!(
+                count = killed.len(),
+                "killed provider processes left by a previous daemon"
+            );
+        }
+    }
     if let Some(hub) = state.agents.as_ref() {
         hub.spawn_idle_sweep();
+        hub.spawn_process_lifecycle();
+        // Turns a planned stop cut off continue now (`interruptedTurn`).
+        if agents::lifecycle::resume_enabled() {
+            hub.resume_interrupted(agents::lifecycle::now_ms());
+        }
     }
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
@@ -500,6 +515,7 @@ async fn main() -> anyhow::Result<()> {
     // systemd `Type=notify`: up once the listener is bound; then the watchdog heartbeat.
     notifier.ready_and_watch();
 
+    let interrupt_hub = state.agents.clone();
     let shutdown = async move {
         #[cfg(unix)]
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -525,8 +541,18 @@ async fn main() -> anyhow::Result<()> {
             _ = tokio::signal::ctrl_c() => "supervisor_received_SIGINT",
             _ = terminate => "supervisor_received_SIGTERM",
             // Only a supervised run sends; standalone drops the sender and this disables.
-            Ok(code) = done_rx => return code,
+            Ok(code) = done_rx => {
+                if let Some(hub) = &interrupt_hub {
+                    hub.mark_interrupted_turns();
+                }
+                return code;
+            }
         };
+        // A planned stop (service stop, update, CLI): turns in flight continue after the
+        // restart. A crash or SIGKILL marks nothing; its children die with it.
+        if let Some(hub) = &interrupt_hub {
+            hub.mark_interrupted_turns();
+        }
         match stop {
             // Supervised: stop the worker first, then exit with the supervisor.
             Some((handle, done)) => {

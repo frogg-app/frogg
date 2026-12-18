@@ -5936,6 +5936,13 @@
                             "providerUnavailable": {
                               "type": "boolean"
                             },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -7293,6 +7300,13 @@
                         },
                         "providerUnavailable": {
                           "type": "boolean"
+                        },
+                        "processState": {
+                          "type": "string",
+                          "enum": [
+                            "live",
+                            "unloaded"
+                          ]
                         },
                         "providerAccountId": {
                           "type": [
@@ -13703,6 +13717,13 @@
                             "providerUnavailable": {
                               "type": "boolean"
                             },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -19464,6 +19485,13 @@
                         "providerUnavailable": {
                           "type": "boolean"
                         },
+                        "processState": {
+                          "type": "string",
+                          "enum": [
+                            "live",
+                            "unloaded"
+                          ]
+                        },
                         "providerAccountId": {
                           "type": [
                             "string",
@@ -20606,6 +20634,13 @@
                               },
                               "providerUnavailable": {
                                 "type": "boolean"
+                              },
+                              "processState": {
+                                "type": "string",
+                                "enum": [
+                                  "live",
+                                  "unloaded"
+                                ]
                               },
                               "providerAccountId": {
                                 "type": [
@@ -21917,6 +21952,13 @@
                               },
                               "providerUnavailable": {
                                 "type": "boolean"
+                              },
+                              "processState": {
+                                "type": "string",
+                                "enum": [
+                                  "live",
+                                  "unloaded"
+                                ]
                               },
                               "providerAccountId": {
                                 "type": [
@@ -25093,6 +25135,13 @@
                             "providerUnavailable": {
                               "type": "boolean"
                             },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -26277,6 +26326,13 @@
                             },
                             "providerUnavailable": {
                               "type": "boolean"
+                            },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
                             },
                             "providerAccountId": {
                               "type": [
@@ -35577,6 +35633,13 @@
                             "providerUnavailable": {
                               "type": "boolean"
                             },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -36734,6 +36797,13 @@
                           },
                           "providerUnavailable": {
                             "type": "boolean"
+                          },
+                          "processState": {
+                            "type": "string",
+                            "enum": [
+                              "live",
+                              "unloaded"
+                            ]
                           },
                           "providerAccountId": {
                             "type": [
@@ -44983,6 +45053,13 @@
                             },
                             "providerUnavailable": {
                               "type": "boolean"
+                            },
+                            "processState": {
+                              "type": "string",
+                              "enum": [
+                                "live",
+                                "unloaded"
+                              ]
                             },
                             "providerAccountId": {
                               "type": [
@@ -53828,6 +53905,208 @@
                     "definitions",
                     "error",
                     "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.processes.list.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "processes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "liveSince": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "idleSince": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "pid": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "memoryBytes": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "unloadable": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "provider",
+                          "title",
+                          "status",
+                          "liveSince",
+                          "idleSince",
+                          "pid",
+                          "memoryBytes",
+                          "unloadable"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "liveCount": {
+                      "type": "number"
+                    },
+                    "threshold": {
+                      "type": "number"
+                    },
+                    "idleUnloadMinutes": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "processes",
+                    "liveCount",
+                    "threshold",
+                    "idleUnloadMinutes",
+                    "error",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.processes.unload_idle.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "unloaded": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "unloaded",
+                    "skipped",
+                    "error",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.processes.warning"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "liveCount": {
+                      "type": "number"
+                    },
+                    "threshold": {
+                      "type": "number"
+                    },
+                    "idleUnloadMinutes": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "liveCount",
+                    "threshold",
+                    "idleUnloadMinutes"
                   ],
                   "additionalProperties": false
                 }

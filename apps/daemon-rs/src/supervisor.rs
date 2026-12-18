@@ -382,6 +382,11 @@ impl Supervisor {
             // worker walk past that header into anything a client wrote.
             .env(crate::branding::env_key("TRUSTED_PROXIES"), "loopback")
             .env(crate::branding::env_key("RS_FRONT"), "1")
+            // Native agents: the front resumes interrupted turns; the worker must not.
+            .envs(
+                crate::agents::enabled()
+                    .then(|| (crate::branding::env_key("RESUME_INTERRUPTED_TURNS"), "0")),
+            )
             .env(
                 crate::branding::env_key("RS_CHANNEL_SECRET"),
                 &self.spec.channel_secret,
