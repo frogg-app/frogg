@@ -285,7 +285,11 @@ jobs:
               if [ "$RUNNER_IS_WINDOWS" = "true" ]; then
                 cargo build --release --locked --target "$TRIPLE"
               else
-                cargo xwin build --release --locked --target "$TRIPLE"
+                # ring (via rustls) runs plain `clang` for aarch64 and needs `llvm-ar`: use
+                # cargo-xwin's clang mode and the runner's LLVM tools.
+                llvm="$(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V | tail -n1)"
+                if [ -n "$llvm" ]; then export PATH="$llvm:$PATH"; fi
+                cargo xwin build --cross-compiler clang --release --locked --target "$TRIPLE"
               fi
               ;;
             *) cargo build --release --locked --target "$TRIPLE" ;;

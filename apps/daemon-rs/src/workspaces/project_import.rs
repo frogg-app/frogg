@@ -8,10 +8,31 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
+
+/// Owner-only modes and no-follow opens are Unix permissions; elsewhere they are no-ops.
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
+#[cfg(not(unix))]
+const O_NOFOLLOW: i32 = 0;
+
+#[cfg(not(unix))]
+trait UnixModeShim {
+    fn mode(&mut self, _mode: u32) -> &mut Self {
+        self
+    }
+    fn custom_flags(&mut self, _flags: i32) -> &mut Self {
+        self
+    }
+}
+#[cfg(not(unix))]
+impl UnixModeShim for std::fs::DirBuilder {}
+#[cfg(not(unix))]
+impl UnixModeShim for std::fs::OpenOptions {}
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -192,7 +213,7 @@ impl Upload {
             .create(filename.parent().unwrap_or(&self.root))
             .map_err(io)?;
         let mut options = std::fs::OpenOptions::new();
-        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        options.custom_flags(O_NOFOLLOW).mode(0o600);
         if current.is_some() {
             options.append(true);
         } else {
@@ -236,8 +257,6 @@ impl Upload {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
-
-use std::os::unix::fs::DirBuilderExt;
 
 /// `disposeMaterialization`: remove a half-built destination this upload still owns.
 fn dispose_materialization(root: &Path) {
@@ -418,7 +437,7 @@ fn read_daemon_conversations(directory: &str) -> Result<Vec<(String, Vec<u8>)>, 
             }
             let file = std::fs::OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
+                .custom_flags(O_NOFOLLOW)
                 .open(&path)
                 .map_err(io)?;
             let size = file.metadata().map_err(io)?.len();
