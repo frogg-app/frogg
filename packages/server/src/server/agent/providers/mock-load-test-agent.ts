@@ -664,6 +664,26 @@ function createToolCall(input: {
   };
 }
 
+/** Joins a streamed text delta onto the previous event of the same message. */
+export function mergeTextDelta(
+  previous: AgentStreamEvent,
+  next: AgentStreamEvent,
+): AgentStreamEvent | null {
+  if (previous.type !== "timeline" || next.type !== "timeline") return null;
+  if (previous.turnId !== next.turnId || previous.provider !== next.provider) return null;
+  const [a, b] = [previous.item, next.item];
+  if (
+    (a.type === "assistant_message" && b.type === "assistant_message") ||
+    (a.type === "reasoning" && b.type === "reasoning")
+  ) {
+    const sameMessage =
+      (a as { messageId?: string }).messageId === (b as { messageId?: string }).messageId;
+    if (!sameMessage) return null;
+    return { ...previous, item: { ...a, text: a.text + b.text } };
+  }
+  return null;
+}
+
 export class MockLoadTestAgentClient implements AgentClient {
   readonly provider: AgentProvider = MOCK_LOAD_TEST_PROVIDER_ID;
   readonly capabilities = CAPABILITIES;
@@ -1648,6 +1668,15 @@ export class MockLoadTestAgentSession implements AgentSession {
   }
 
   private remember(event: AgentStreamEvent): void {
+    // Streamed text arrives a token at a time; keeping each token event made the
+    // history grow by ~10k objects per turn and dominated soak-test memory.
+    // Consecutive deltas of one message are stored as a single event instead.
+    const last = this.history[this.history.length - 1];
+    const merged = last ? mergeTextDelta(last, event) : null;
+    if (merged) {
+      this.history[this.history.length - 1] = merged;
+      return;
+    }
     this.history.push(event);
   }
 
