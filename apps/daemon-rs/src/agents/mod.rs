@@ -17,6 +17,7 @@
 mod accounts;
 pub mod acp;
 pub mod claude_history;
+pub mod claude_native;
 pub mod codex;
 mod idle;
 mod legacy;

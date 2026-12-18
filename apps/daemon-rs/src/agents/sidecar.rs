@@ -1,4 +1,5 @@
-//! Providers hosted by the Node provider sidecar
+//! Providers hosted by the Node provider sidecar (unless `FROGG_RS_NATIVE_CLAUDE` picks
+//! `claude_native.rs`, see [`claude_provider`])
 //! (`packages/server/src/server/agent/provider-sidecar.ts`): Claude, which wraps
 //! the Agent SDK and so stays JavaScript (rust-rebuild.md). One sidecar process
 //! per provider serves every agent's session over JSON-RPC on stdio; it starts
@@ -94,28 +95,50 @@ impl SidecarProvider {
             handles: Arc::default(),
             open: Arc::default(),
             commands: Arc::default(),
-            capabilities: json!({
-                "supportsStreaming": true,
-                "supportsSessionPersistence": true,
-                "supportsSessionListing": true,
-                "supportsDynamicModes": true,
-                "supportsMcpServers": true,
-                "supportsChatProfile": true,
-                "supportsReasoningStream": true,
-                "supportsToolInvocations": true,
-                "supportsRewindConversation": true,
-                "supportsRewindFiles": true,
-                "supportsRewindBoth": true,
-            }),
-            modes: json!([
-                { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits" },
-                { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used" },
-                { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting" },
-                { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically" },
-                { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)" },
-            ]),
+            capabilities: claude_capabilities(),
+            modes: claude_modes(),
         }
     }
+}
+
+/// Claude's `AgentCapabilityFlags`, shared with the native provider.
+pub(super) fn claude_capabilities() -> Value {
+    json!({
+        "supportsStreaming": true,
+        "supportsSessionPersistence": true,
+        "supportsSessionListing": true,
+        "supportsDynamicModes": true,
+        "supportsMcpServers": true,
+        "supportsChatProfile": true,
+        "supportsReasoningStream": true,
+        "supportsToolInvocations": true,
+        "supportsRewindConversation": true,
+        "supportsRewindFiles": true,
+        "supportsRewindBoth": true,
+    })
+}
+
+/// Claude's permission modes, shared with the native provider.
+pub(super) fn claude_modes() -> Value {
+    json!([
+        { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits" },
+        { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used" },
+        { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting" },
+        { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically" },
+        { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)" },
+    ])
+}
+
+/// The Claude provider for a spec: native over stream-json (`claude_native.rs`) when
+/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar when one can be found.
+pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Option<Arc<dyn Provider>> {
+    if super::claude_native::enabled() == Some(true) {
+        return Some(Arc::new(
+            super::claude_native::ClaudeNativeProvider::from_spec(spec),
+        ));
+    }
+    let launch = launch()?;
+    Some(Arc::new(SidecarProvider::from_spec(launch, spec)))
 }
 
 /// The running sidecar, started (or restarted after an exit) on demand.
@@ -184,7 +207,7 @@ async fn ensure_process(
 /// `streamHistory`), or None when no config dir holds it. Config dirs, in order: the daemon's
 /// `$CLAUDE_CONFIG_DIR` (else `~/.claude`), as the sidecar's own env resolves it, then each
 /// stored Claude account's config dir, so a session moved to another account is still found.
-fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
+pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
     let session = ["nativeHandle", "sessionId"].iter().find_map(|k| {
         persistence
             .get(*k)

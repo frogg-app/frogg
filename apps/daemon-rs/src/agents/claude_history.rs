@@ -1763,6 +1763,28 @@ struct ToolUseEntry {
     started: bool,
 }
 
+/// The transcript mapper applied to a live stream-json session (`claude_native.rs`):
+/// stream-json `assistant` and `user` frames have the transcript records' shape, so tool
+/// calls are paired and rendered exactly as history renders them.
+#[derive(Default)]
+pub struct LiveConverter(Converter);
+
+impl LiveConverter {
+    pub fn convert(&mut self, entry: &Value) -> Vec<Value> {
+        self.0.convert_entry(entry)
+    }
+
+    /// Tool calls started and not finished, for marking them canceled on interrupt.
+    pub fn take_running(&mut self) -> Vec<(String, String, Value)> {
+        self.0
+            .tool_uses
+            .drain()
+            .filter(|(_, e)| e.started)
+            .map(|(id, e)| (id, e.name, e.input.unwrap_or(Value::Null)))
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Converter {
     tool_uses: HashMap<String, ToolUseEntry>,
@@ -2310,7 +2332,7 @@ fn is_speak_tool_name(name: &str) -> bool {
 }
 
 /// `mapClaudeToolCall`; None when the call id is missing.
-fn map_tool_call(
+pub(crate) fn map_tool_call(
     raw_name: &str,
     call_id: Option<&str>,
     input: Value,
