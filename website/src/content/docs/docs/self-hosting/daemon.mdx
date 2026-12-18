@@ -96,7 +96,10 @@ On start, the daemon removes debris earlier processes left behind, in the backgr
 - temp entries whose owning process has exited (after a 10-minute grace period), and
   older unnumbered `frogg-<kind>-XXXXXX` entries after 24 hours;
 - `.frogg-clone-*` directories older than 24 hours beside registered projects;
-- empty `~/frogg-classify-home-*` directories left by old test runs.
+- empty `~/frogg-classify-home-*` directories left by old test runs;
+- provider processes (agent CLIs, the Claude sidecar) a crashed Rust daemon left running,
+  from `~/.frogg/run/provider-processes.json`. A process is killed only when its PID and
+  start time both match the record. This one runs before agents resume, not in the background.
 
 It matches exact names only, skips symlinks, entries owned by another user and anything a
 live process holds, and logs what it removed. A sweep failure never stops the daemon.

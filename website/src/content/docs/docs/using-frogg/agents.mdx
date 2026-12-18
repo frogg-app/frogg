@@ -152,6 +152,23 @@ the agent keeps its history, and the app opens it and confirms with a toast. In 
 frogg agent detach <child-id>
 ```
 
+## Idle agents and provider processes
+
+An agent's provider process (the `claude`, Codex app-server, ACP or Pi process behind it)
+starts with its first turn. After the agent has been idle for
+[`daemon.agentProcessIdleUnloadMinutes`](/docs/reference/configuration/#agents-and-tools)
+(20 minutes by default) the daemon closes that process to free memory. The agent itself
+stays: its timeline, settings and provider session are kept, and the next message or command
+resumes the session transparently. An agent is idle when no turn is running, no permission
+prompt is waiting and nothing is queued. Internal agents are never unloaded.
+
+Agents report `processState` (`live` or `unloaded`) so the app can show which ones hold a
+process. When more processes are live than
+[`daemon.agentProcessWarnThreshold`](/docs/reference/configuration/#agents-and-tools) (10 by
+default), connected apps get a warning. Operators can list live processes (with PID and memory
+where the provider has its own process) and unload idle ones on demand; busy agents are
+skipped, never stopped. These need the Rust daemon with native agents.
+
 ## After a daemon restart
 
 Agents that were in the middle of a turn when the daemon stopped are resumed with a
@@ -163,6 +180,13 @@ The same applies when an agent resumes after its usage limit resets.
 A message you send while a resumed turn is running does not interrupt it. Providers that
 accept messages mid-turn (Claude, Codex) take it into the running turn; others answer it once
 the resumed turn finishes. Stop still cancels the resumed turn.
+
+A planned stop (service stop or restart, `frogg stop`, an update) marks running turns
+before the daemon exits. A crash or `kill -9` marks nothing, so those turns are not resumed.
+Either way, the Rust daemon does not leave provider processes running behind it: on Linux they
+die with the daemon, on Windows a job object ends them, and on every platform but Windows the
+next start kills any that a previous daemon left (it records their PIDs and start times in
+`~/.frogg/run/provider-processes.json` and never touches a process whose start time differs).
 
 To keep agent processes alive across daemon restarts entirely, opt in to independent
 execution with `FROGG_EXECUTION_SERVICE=1` on the daemon. It is off by default; check it
