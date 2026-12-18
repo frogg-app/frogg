@@ -171,7 +171,7 @@ pub fn server_info(facts: &Facts) -> Value {
 
 /// Features whose requests no native module answers yet: a client gated on one of these would
 /// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
-pub const NOT_SERVED: &[&str] = &["archivedChats"];
+pub const NOT_SERVED: &[&str] = &[];
 
 fn features(n: &Native) -> Map<String, Value> {
     let mut f = Map::new();
@@ -198,7 +198,7 @@ fn features(n: &Native) -> Map<String, Value> {
     on("directorySync", n.files);
     on("directoryZip", n.files);
     on("terminalStartCommand", n.terminals);
-    on("archivedChats", n.agents);
+    on("archivedChats", n.workspaces);
     on("providerAgentDefinitions", n.agents);
     on("agentCleanCut", n.agents);
     on("agentShellEscape", n.agents);

@@ -11,6 +11,7 @@ pub mod archive_bundle;
 pub mod archive_disk;
 pub mod archive_policy;
 pub mod archive_view;
+pub mod archived_chats;
 pub mod auto_name;
 pub mod branches;
 pub mod checkout;
@@ -227,6 +228,7 @@ pub fn claims(message: &Value) -> bool {
         || archive_view::claims(message)
         || projects::claims(message)
         || project_import::claims(message)
+        || archived_chats::claims(message)
 }
 
 /// Registry-writing handlers' dependencies; None when this front does not own the registry.
@@ -258,6 +260,13 @@ pub async fn handle(
     }
     if projects::claims(message) {
         return projects::handle(message, archive_deps(generator, conn)?).await;
+    }
+    if archived_chats::claims(message) {
+        let message = message.clone();
+        let home = git::Ctx::load().home;
+        return tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
+            .await
+            .ok();
     }
     if project_import::claims(message) {
         return project_import::handle(message, archive_deps(generator, conn)?).await;

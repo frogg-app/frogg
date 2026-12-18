@@ -119,3 +119,52 @@ describe("project import", () => {
     expect((await ctx.client.projectImportPreview(importId)).error).toMatch(/Import expired/);
   });
 });
+
+type ChatsRequest = (params: {
+  message: { type: string } & Record<string, unknown>;
+}) => Promise<Record<string, unknown> & { error: string | null }>;
+
+describe("archived chats", () => {
+  test("searches and reads a chat after its workspace is archived", async () => {
+    const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "daemon-e2e-chats-")));
+    const opened = await ctx.client.openProject(cwd);
+    const workspaceId = opened.workspace!.id;
+    const agent = await ctx.client.createAgent({
+      provider: "codex",
+      model: "gpt-5.4-mini",
+      thinkingOptionId: "low",
+      cwd,
+      title: "Archived chat",
+      workspaceId,
+    });
+    await ctx.client.sendMessage(agent.id, "Say 'zebra crossing' and nothing else");
+    await ctx.client.waitForFinish(agent.id, 120000);
+    const archived = await ctx.client.archiveWorkspace(workspaceId);
+    expect(archived.error).toBeNull();
+
+    // No typed client method yet; the Rust client calls these directly.
+    const request = (
+      ctx.client as unknown as { sendNamespacedCorrelatedSessionRequest: ChatsRequest }
+    ).sendNamespacedCorrelatedSessionRequest.bind(ctx.client);
+    const found = await request({
+      message: { type: "archive.chats.search.request", query: "ZEBRA", limit: 10 },
+    });
+    expect(found).toMatchObject({
+      error: null,
+      chats: [{ workspaceId, agentId: agent.id, title: "Archived chat", provider: "codex" }],
+    });
+    const none = await request({
+      message: { type: "archive.chats.search.request", query: "absent-term" },
+    });
+    expect(none.chats).toEqual([]);
+    const read = await request({
+      message: { type: "archive.chats.get_transcript.request", workspaceId, agentId: agent.id },
+    });
+    expect(read).toMatchObject({ error: null, chat: { agentId: agent.id } });
+    expect(read.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "user", text: "Say 'zebra crossing' and nothing else" }),
+      ]),
+    );
+  });
+});
