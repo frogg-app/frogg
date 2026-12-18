@@ -110,6 +110,7 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     ENV_PREFIX: brand.envPrefix,
     SCHEME: brand.scheme,
     SERVICE_NAME: brand.serviceName,
+    INSTALL_ID: brand.installId,
     LAUNCHD_LABEL: brand.launchdLabel,
     ARTIFACT_PREFIX: brand.artifactPrefix,
     DAEMON_ARTIFACT_PREFIX: brand.daemonArtifactPrefix,

@@ -25,6 +25,7 @@ mod files;
 mod frames;
 mod standalone;
 use frogg_protocol as generated;
+mod daemon_update;
 mod device_access;
 mod device_rpc;
 mod device_store;
@@ -1929,6 +1930,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     // closed on revocation and re-roled live (`device_rpc.rs`).
     let mut device_guard: Option<device_rpc::Connected> = None;
     let mut device_events = device_rpc::events().subscribe();
+    // Self-update progress for every connection, when this process owns the updater.
+    let mut update_events = (!state.expects_upstream).then(|| daemon_update::events().subscribe());
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
     let native_tx = ((state.native_workspaces
@@ -2150,6 +2153,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
 
     loop {
         tokio::select! {
+            Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
+                let text = json!({ "type": "session", "message": frame }).to_string();
+                if socket.send(Message::Text(text)).await.is_err() {
+                    break;
+                }
+            }
             Ok(event) = device_events.recv(), if device_guard.is_some() => {
                 let bound = device_guard.as_ref().map(|g| g.id().to_string()).unwrap_or_default();
                 match event {
@@ -2747,6 +2756,36 @@ async fn handle_text(
                         {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
+            }
+            // No worker: in-app daemon update, through the installed CLI (`daemon_update.rs`).
+            if let (Link::Absent, Some(raw), Some(home)) =
+                (&*upstream, peeked.message, app.home.as_deref())
+            {
+                if raw.get().contains("daemon.update") {
+                    let tx = files_native
+                        .map(|(tx, _)| tx)
+                        .or(agents_native.map(|(tx, ..)| tx))
+                        .or(live_native.map(|(tx, ..)| tx));
+                    if let (Some(tx), Ok(message)) =
+                        (tx, serde_json::from_str::<serde_json::Value>(raw.get()))
+                    {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if daemon_update::claims(kind) {
+                            let service = daemon_update::Service::global(home, &app.listen);
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                for reply in daemon_update::handle(&service, &message)
+                                    .await
+                                    .unwrap_or_default()
+                                {
+                                    let frame = json!({ "type": "session", "message": reply });
+                                    let _ = tx.send(NativeOut::Client(frame.to_string())).await;
+                                }
+                            });
+                            return true;
                         }
                     }
                 }
