@@ -138,6 +138,14 @@ function savePromptImages(
   return out;
 }
 
+/** Names of the uploaded files that rode along with a prompt, for the user_message chips. */
+function submittedPromptFiles(prompt: AgentPromptInput): Array<{ name: string }> {
+  if (typeof prompt === "string") return [];
+  return prompt.flatMap((block) =>
+    block.type === "uploaded_file" ? [{ name: block.fileName }] : [],
+  );
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -4877,6 +4885,7 @@ export class AgentManager {
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
     const images = savePromptImages(this.promptImagesRoot, prompt);
+    const files = submittedPromptFiles(prompt);
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
@@ -4884,6 +4893,7 @@ export class AgentManager {
       ...(options?.messageId ? { messageId: options.messageId } : {}),
       ...(options?.sender ? { sender: options.sender } : {}),
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
     };
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
