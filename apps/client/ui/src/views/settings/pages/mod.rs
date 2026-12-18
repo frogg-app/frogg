@@ -3,6 +3,7 @@
 pub mod account_prefs;
 pub mod agents;
 pub mod app;
+pub mod backup;
 pub mod changelog;
 pub mod ci;
 pub mod connector;
@@ -59,6 +60,7 @@ pub fn body(page: &Page) -> AnyView {
         "security" => host_page(|| view! { <security::Security /> }.into_any()),
         "connector" => host_page(|| view! { <connector::ClaudeConnector /> }.into_any()),
         "labels" => host_page(|| view! { <labels::SessionLabels /> }.into_any()),
+        "backup" => view! { <backup::Backup /> }.into_any(),
         "onboarding" => view! { <app::GettingStarted /> }.into_any(),
         "privacy" => view! { <app::Privacy /> }.into_any(),
         "about" => view! { <app::About /> }.into_any(),

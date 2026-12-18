@@ -420,6 +420,8 @@ pub fn TimelineItem(
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
             let e = entry.clone();
             let images = Signal::derive(move || e.with(|e| prompt_images(&e.item)));
+            let e = entry.clone();
+            let files = Signal::derive(move || e.with(|e| prompt_files(&e.item)));
             let rows = use_context::<QueuedRows>();
             let queued = Signal::derive(move || {
                 uid.zip(rows)
@@ -455,10 +457,10 @@ pub fn TimelineItem(
             let peer = text.with_untracked(|t| origin::from_agent(t));
             match (ctx.filter(|_| !peer), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued left=left legacy=legacy /> }
+                    view! { <SentUserMessage entry=entry text=text images=images files=files message_id=message_id ctx=ctx uid=uid queued=queued left=left legacy=legacy /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued left=left legacy=legacy /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued left=left legacy=legacy /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -571,6 +573,8 @@ fn SentUserMessage(
     entry: ArcRwSignal<Entry>,
     text: Signal<String>,
     images: Signal<Vec<String>>,
+    /// Names of uploaded files the daemon recorded with the prompt.
+    files: Signal<Vec<String>>,
     message_id: Option<String>,
     ctx: SenderCtx,
     uid: u64,
@@ -605,11 +609,11 @@ fn SentUserMessage(
         match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy />
+                <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
+        None => view! { <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
             .into_any(),
     }
     }
@@ -621,6 +625,8 @@ fn UserMessage(
     #[prop(into)] text: Signal<String>,
     /// Host paths of the images the daemon saved with the prompt.
     images: Signal<Vec<String>>,
+    /// Names of uploaded files the daemon recorded with the prompt.
+    files: Signal<Vec<String>>,
     message_id: Option<String>,
     /// Steered into the running turn and not picked up yet (see `queued`).
     #[prop(into)]
@@ -640,7 +646,7 @@ fn UserMessage(
         match relay.get() {
         // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
         Some(r) => view! { <PeerBubble msg=peer_of(r) /> }.into_any(),
-        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
+        None => view! { <UserBubble text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
             .into_any(),
     }
     }
@@ -654,17 +660,35 @@ fn UserMessage(
 fn UserBubble(
     #[prop(into)] text: Signal<String>,
     images: Signal<Vec<String>>,
+    /// Names of uploaded files the daemon recorded with the prompt.
+    files: Signal<Vec<String>>,
     message_id: Option<String>,
     queued: Signal<bool>,
     left: Signal<bool>,
     legacy: Signal<bool>,
 ) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
+    // This device's record (with pictures) wins; else the file names the daemon stamped.
     let sent = Memo::new(move |_| {
-        message_id
+        let local = message_id
             .get_value()
             .map(|id| sent::of(&id))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if local.is_empty() {
+            files
+                .get()
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| sent::SentAtt {
+                    id: format!("stamped-{i}"),
+                    kind: "file".to_owned(),
+                    name,
+                    uri: None,
+                })
+                .collect()
+        } else {
+            local
+        }
     });
     let pieces = Memo::new(move |_| text.with(|t| split_images(t)));
     let wide = move || {
@@ -842,6 +866,19 @@ pub fn TodoList(#[prop(into)] items: Signal<Vec<Value>>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// Names of a `user_message`'s uploaded files (`files: [{name}]`, daemon-stamped).
+fn prompt_files(item: &serde_json::Value) -> Vec<String> {
+    item.get("files")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.get("name").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Host paths of a `user_message`'s saved prompt images (`images: [{path, mimeType}]`).

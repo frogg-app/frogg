@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod agents;
 pub mod archive;
 pub mod background;
+pub mod backup;
 pub mod branches;
 pub mod branches_mock;
 pub mod checkout;

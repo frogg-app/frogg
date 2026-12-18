@@ -270,6 +270,8 @@ impl Ctx {
             .collect();
         let mut waiting: Vec<(String, Job)> = Vec::new();
         if !fresh.is_empty() {
+            // New agents read the brief from the checkout: refresh it once per run that boots one.
+            self.refresh_repo().await;
             fresh.sort_by_key(|(_, age)| *age);
             let running = match self.running_triage().await {
                 Ok(n) => n,

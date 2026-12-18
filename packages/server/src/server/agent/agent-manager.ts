@@ -138,6 +138,14 @@ function savePromptImages(
   return out;
 }
 
+/** Names of the uploaded files that rode along with a prompt, for the user_message chips. */
+function submittedPromptFiles(prompt: AgentPromptInput): Array<{ name: string }> {
+  if (typeof prompt === "string") return [];
+  return prompt.flatMap((block) =>
+    block.type === "uploaded_file" ? [{ name: block.fileName }] : [],
+  );
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -4586,6 +4594,7 @@ export class AgentManager {
     this.recordAndDispatchTimelineItem(agent.id, event.item, event.provider, event.turnId);
     if (event.item.type === "user_message") {
       agent.lastUserMessageAt = new Date();
+      resetUsageOnClear(agent, event.item.text);
       this.emitState(agent);
     }
     flags.shouldDispatchEvent = false;
@@ -4877,6 +4886,8 @@ export class AgentManager {
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
     const images = savePromptImages(this.promptImagesRoot, prompt);
+    resetUsageOnClear(agent, submittedPromptText(prompt));
+    const files = submittedPromptFiles(prompt);
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
@@ -4884,6 +4895,7 @@ export class AgentManager {
       ...(options?.messageId ? { messageId: options.messageId } : {}),
       ...(options?.sender ? { sender: options.sender } : {}),
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
     };
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
@@ -5705,6 +5717,20 @@ export function commandMayHaveChangedExternalState(command: string): boolean {
     // ahead/behind counts can drift stale until the next refresh.
     /\bgit\s+fetch\b/.test(normalized)
   );
+}
+
+/**
+ * `/clear` starts a new provider session with an empty context, so nothing cached is
+ * re-billed on the next send. Reset usage like a clean cut so the context meter and
+ * the composer's stale-cache warning stop reporting the cleared conversation.
+ */
+function resetUsageOnClear(
+  agent: { lastUsage?: AgentUsage; lastUsageAt?: Date | null },
+  text: string | undefined,
+): void {
+  if (text?.trim() !== "/clear") return;
+  agent.lastUsage = { contextWindowUsedTokens: 0 };
+  agent.lastUsageAt = new Date();
 }
 
 /**

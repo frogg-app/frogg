@@ -18,6 +18,41 @@ pub fn is_triage(a: &Value) -> bool {
 }
 
 impl Ctx {
+    /// Brings the agents' checkout up to `origin/<branch>` (detached) when `repoRefresh` is on,
+    /// so new agents read the current agent brief and wrapper. Failures are logged, never fatal.
+    pub(crate) async fn refresh_repo(&self) {
+        let Some(branch) = &self.settings.repo_refresh else {
+            return;
+        };
+        let repo = &self.settings.repo;
+        let target = format!("origin/{branch}");
+        for args in [
+            vec!["-C", repo, "fetch", "-q", "origin", branch],
+            vec!["-C", repo, "checkout", "-q", "--detach", &target],
+        ] {
+            let out = tokio::process::Command::new("git")
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await;
+            match out {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    eprintln!(
+                        "repo refresh: git {}: {}",
+                        args[2],
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    );
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("repo refresh: git: {e}");
+                    return;
+                }
+            }
+        }
+    }
+
     /// Boots a triage agent in the shared "Discord triage" workspace.
     pub async fn spawn(
         &self,
