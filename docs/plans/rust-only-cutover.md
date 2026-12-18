@@ -10,11 +10,11 @@ Frogg Next line only; nothing here touches `main`, `stable` or `frogg-next`.
 - **Default on `frogg-next-beta` and `frogg-next`:** a bare `frogg-daemond --supervise` (what
   `daemon start`, the service units and the daemon bundle run) starts no Node worker. Rollback
   without a reinstall: `FROGG_RS_LEGACY_WORKER=1`, `FROGG_RS_NO_WORKER=0` or `daemon.legacyWorker:
-  true`; `FROGG_RS_FRONT=0` goes back to the Node supervisor. Missed 1.8.0-next.1 (cut by CI before
+true`; `FROGG_RS_FRONT=0` goes back to the Node supervisor. Missed 1.8.0-next.1 (cut by CI before
   it landed); first ships in 1.8.0-next.2.
 - **Packaging:** every launch path goes through `apps/cli/src/commands/daemon/rust-front.ts`, which
   passes a bare `--supervise`, so the binary's default applies everywhere: the bundle's `daemon
-  start`, the systemd/launchd/Windows service units (they run `daemon start`) and in-app
+start`, the systemd/launchd/Windows service units (they run `daemon start`) and in-app
   self-update. The Frogg Next desktop app (Tauri, `apps/client`) bundles no daemon. Installer
   behaviour on Windows and macOS is verified only by the release CI.
 - **Batches A and B done:** native file edits, watching and uploads; `agent.fork_context`,
