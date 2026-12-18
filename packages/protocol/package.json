@@ -1,6 +1,6 @@
 {
   "name": "@frogg/protocol",
-  "version": "1.7.3-next.13",
+  "version": "1.8.0-next.0",
   "description": "Frogg shared protocol schemas and wire types",
   "files": [
     "dist",
