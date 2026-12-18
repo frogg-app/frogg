@@ -608,6 +608,7 @@ pub async fn env() -> Env {
         },
         ui_listen: "127.0.0.1:0".into(),
         ui_key: None,
+        repo_refresh: None,
         max_agents: 3,
         projects: Vec::new(),
         servers: Vec::new(),
