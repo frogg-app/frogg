@@ -9,7 +9,7 @@
 //! each tool are native; the caller identity always comes from the credential, never the
 //! URL.
 
-mod activity;
+pub(crate) mod activity;
 mod catalog;
 mod local;
 mod todo;

@@ -1282,3 +1282,168 @@ fn canonical_json_matches_node() {
         r#"{"b":1,"f":1.5,"g":"é\n","h":2}"#
     );
 }
+
+#[tokio::test]
+async fn fork_context_curates_the_chat_up_to_a_boundary() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    for (n, text) in [
+        "Say 'hello world' and nothing else",
+        "Say 'second' and nothing else",
+    ]
+    .iter()
+    .enumerate()
+    {
+        call(
+            &hub,
+            &c,
+            json!({ "type": "send_agent_message_request", "requestId": format!("s{n}"),
+            "agentId": id, "text": text }),
+        )
+        .await;
+        call(
+            &hub,
+            &c,
+            json!({ "type": "wait_for_finish_request", "requestId": format!("w{n}"),
+            "agentId": id, "timeoutMs": 5000 }),
+        )
+        .await;
+    }
+    let all = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.fork_context.request", "requestId": "f1", "agentId": id }),
+    )
+    .await;
+    let p = &all["payload"];
+    assert_eq!(all["type"], "agent.fork_context.response");
+    assert_eq!(p["error"], Value::Null, "{all}");
+    assert_eq!(p["itemCount"], 4);
+    assert_eq!(p["attachment"]["contextKind"], "chat_history");
+    let text = p["attachment"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("<chat-history-summary>\nChat history from a previous "),
+        "{text}"
+    );
+    assert!(text.contains("Source agent: T\n"), "{text}");
+    assert!(
+        text.contains("[User] Say 'hello world' and nothing else\n[Assistant] hello world"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("[Assistant] Done.\n</chat-history-summary>"),
+        "{text}"
+    );
+
+    // Up to the first assistant row, by cursor.
+    let tl = call(
+        &hub,
+        &c,
+        json!({ "type": "fetch_agent_timeline_request", "requestId": "t", "agentId": id,
+        "projection": "canonical" }),
+    )
+    .await;
+    let entries = tl["payload"]["entries"].as_array().unwrap();
+    let first_reply = entries
+        .iter()
+        .find(|e| e["item"]["type"] == "assistant_message")
+        .unwrap();
+    let cursor = json!({ "epoch": tl["payload"]["epoch"], "seq": first_reply["seqStart"] });
+    let cut = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.fork_context.request", "requestId": "f2", "agentId": id,
+        "boundaryCursor": cursor }),
+    )
+    .await;
+    assert_eq!(cut["payload"]["itemCount"], 2, "{cut}");
+    assert_eq!(cut["payload"]["boundaryCursor"], cursor);
+    assert!(!cut["payload"]["attachment"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Done."));
+
+    let stale = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.fork_context.request", "requestId": "f3", "agentId": id,
+        "boundaryCursor": { "epoch": "old", "seq": 1 } }),
+    )
+    .await;
+    assert_eq!(stale["payload"]["attachment"], Value::Null);
+    assert_eq!(
+        stale["payload"]["error"],
+        "Selected timeline position is no longer available."
+    );
+    let missing = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.fork_context.request", "requestId": "f4", "agentId": id,
+        "boundaryMessageId": "nope" }),
+    )
+    .await;
+    assert_eq!(
+        missing["payload"]["error"],
+        "Selected assistant message is no longer available."
+    );
+    assert_eq!(missing["payload"]["boundaryMessageId"], "nope");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn config_apply_sets_the_bundle_in_order() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    hub.mutate(&id, |agent| {
+        agent
+            .record
+            .insert("config".into(), json!({ "thinkingOptionId": "high" }));
+        Ok(())
+    })
+    .unwrap();
+    let applied = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.config.apply.request", "requestId": "a1", "agentId": id,
+        "config": { "modelId": "m2", "modeId": "plan", "thinkingOptionId": null,
+                    "featureValues": { "fast": true } } }),
+    )
+    .await;
+    assert_eq!(applied["type"], "agent.config.apply.response");
+    assert_eq!(
+        applied["payload"],
+        json!({ "requestId": "a1", "agentId": id, "accepted": true, "error": null, "notice": null })
+    );
+    let config = hub.state.lock().unwrap().agents[&id].record["config"].clone();
+    assert_eq!(config["model"], "m2");
+    assert_eq!(config["modeId"], "plan");
+    assert!(config.get("thinkingOptionId").is_none(), "{config}");
+    assert_eq!(config["featureValues"]["fast"], true);
+
+    // An omitted field is left alone.
+    call(
+        &hub,
+        &c,
+        json!({ "type": "agent.config.apply.request", "requestId": "a2", "agentId": id,
+        "config": { "modeId": "default" } }),
+    )
+    .await;
+    let config = hub.state.lock().unwrap().agents[&id].record["config"].clone();
+    assert_eq!(config["model"], "m2");
+    assert_eq!(config["modeId"], "default");
+
+    let unknown = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.config.apply.request", "requestId": "a3", "agentId": "nope",
+        "config": {} }),
+    )
+    .await;
+    assert_eq!(unknown["payload"]["accepted"], false);
+    assert_eq!(unknown["payload"]["agentId"], "nope");
+    std::fs::remove_dir_all(home).ok();
+}

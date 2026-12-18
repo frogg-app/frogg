@@ -178,11 +178,8 @@ pub const NOT_SERVED: &[&str] = &[
     "archivedChats",
     "agentTimelinePromptIndex",
     "agentDetach",
-    "agentForkContext",
-    "agentForkContextCursor",
     "projectCreateDirectory",
     "projectCustomIcon",
-    "agentConfigApply",
 ];
 
 fn features(n: &Native) -> Map<String, Value> {

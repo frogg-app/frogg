@@ -316,10 +316,24 @@ fn append_text(buffer: &mut String, text: &str) {
     }
 }
 
-fn flush(entries: &mut Vec<String>, message: &mut String, thought: &mut String) {
+/// `ActivityCuratorOptions`: the fork-context curation differs from the default.
+#[derive(Clone, Copy, Default)]
+struct Opts {
+    label_assistant: bool,
+    /// `includeKinds`; None takes every kind.
+    kinds: Option<&'static [&'static str]>,
+    /// `includeExternalToolInput` turned off.
+    no_external_input: bool,
+}
+
+fn flush(entries: &mut Vec<String>, message: &mut String, thought: &mut String, opts: Opts) {
     let m = js_trim(message);
     if !m.is_empty() {
-        entries.push(m.to_string());
+        entries.push(if opts.label_assistant {
+            format!("[Assistant] {m}")
+        } else {
+            m.to_string()
+        });
     }
     let t = js_trim(thought);
     if !t.is_empty() {
@@ -519,7 +533,7 @@ fn tool_display(item: &Value) -> (String, Option<String>) {
     (display_name, summary)
 }
 
-fn format_tool_call_entry(item: &Value) -> String {
+fn format_tool_call_entry(item: &Value, opts: Opts) -> String {
     let detail = item.get("detail");
     let is_unknown = detail.and_then(|d| d.get("type")).and_then(Value::as_str) == Some("unknown");
     let null = Value::Null;
@@ -532,7 +546,10 @@ fn format_tool_call_entry(item: &Value) -> String {
     let (display_name, summary) = tool_display(item);
     let summary = format_tool_summary(summary.as_deref());
     let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-    if let (true, Some(json)) = (is_likely_external_tool_name(name), input_json) {
+    if let (true, Some(json)) = (
+        !opts.no_external_input && is_likely_external_tool_name(name),
+        input_json,
+    ) {
         return format!("[{display_name}] {json}");
     }
     match summary {
@@ -543,22 +560,52 @@ fn format_tool_call_entry(item: &Value) -> String {
 
 /// `curateAgentActivity(timeline)` with default options.
 fn curate(timeline: &[Value]) -> String {
-    let projected = project(timeline);
+    let projected: Vec<Value> = project(timeline).into_iter().map(|e| e.item).collect();
+    let entries = curate_projected(&projected, Opts::default());
+    if entries.is_empty() {
+        "No activity to display.".into()
+    } else {
+        entries.join("\n")
+    }
+}
+
+/// The body of `buildAgentForkContextAttachment`: already projected items, user and assistant
+/// messages and tool calls only, assistant text labelled, no external tool input.
+pub fn fork_context_body(projected: &[Value]) -> String {
+    let entries = curate_projected(
+        projected,
+        Opts {
+            label_assistant: true,
+            kinds: Some(&["user_message", "assistant_message", "tool_call"]),
+            no_external_input: true,
+        },
+    );
+    if entries.is_empty() {
+        "No chat history to display.".into()
+    } else {
+        entries.join("\n")
+    }
+}
+
+/// `curateProjectedActivityEntries`.
+fn curate_projected(projected: &[Value], opts: Opts) -> Vec<String> {
     let mut entries: Vec<String> = Vec::new();
     let mut message = String::new();
     let mut thought = String::new();
-    for entry in &projected {
-        let item = &entry.item;
+    for item in projected {
+        if opts.kinds.is_some_and(|k| !k.contains(&kind(item))) {
+            continue;
+        }
         match kind(item) {
             "user_message" => {
-                flush(&mut entries, &mut message, &mut thought);
+                flush(&mut entries, &mut message, &mut thought, opts);
                 entries.push(format!("[User] {}", js_trim(&js_text(item.get("text")))));
             }
             "assistant_message" => append_text(&mut message, &js_text(item.get("text"))),
             "reasoning" => append_text(&mut thought, &js_text(item.get("text"))),
             "tool_call" => {
-                flush(&mut entries, &mut message, &mut thought);
-                entries.push(format_tool_call_entry(item));
+                flush(&mut entries, &mut message, &mut thought, opts);
+                entries.push(format_tool_call_entry(item, opts));
                 let detail = item.get("detail");
                 if detail.and_then(|d| d.get("type")).and_then(Value::as_str) == Some("sub_agent") {
                     let log = js_text(detail.and_then(|d| d.get("log")));
@@ -569,7 +616,7 @@ fn curate(timeline: &[Value]) -> String {
                 }
             }
             "todo" => {
-                flush(&mut entries, &mut message, &mut thought);
+                flush(&mut entries, &mut message, &mut thought, opts);
                 entries.push("[Tasks]".into());
                 for todo in item
                     .get("items")
@@ -583,11 +630,11 @@ fn curate(timeline: &[Value]) -> String {
                 }
             }
             "error" => {
-                flush(&mut entries, &mut message, &mut thought);
+                flush(&mut entries, &mut message, &mut thought, opts);
                 entries.push(format!("[Error] {}", js_text(item.get("message"))));
             }
             "compaction" => {
-                flush(&mut entries, &mut message, &mut thought);
+                flush(&mut entries, &mut message, &mut thought, opts);
                 let summary = item
                     .get("cleanCut")
                     .and_then(|c| c.get("summary"))
@@ -602,12 +649,8 @@ fn curate(timeline: &[Value]) -> String {
             _ => {}
         }
     }
-    flush(&mut entries, &mut message, &mut thought);
-    if entries.is_empty() {
-        "No activity to display.".into()
-    } else {
-        entries.join("\n")
-    }
+    flush(&mut entries, &mut message, &mut thought, opts);
+    entries
 }
 
 #[cfg(test)]

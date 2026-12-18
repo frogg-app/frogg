@@ -93,6 +93,8 @@ pub const CLAIMED: &[&str] = &[
     "refresh_agent_request",
     "agent.processes.list.request",
     "agent.processes.unload_idle.request",
+    "agent.fork_context.request",
+    "agent.config.apply.request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -1161,6 +1163,7 @@ impl Hub {
                 reply(json!({ "type": "fetch_agent_response", "payload": out }))
             }
             "fetch_agent_timeline_request" => reply(self.fetch_timeline(message, &request_id)),
+            "agent.fork_context.request" => reply(self.fork_context(message, &request_id)),
             "agent.provider_subagents.list.request"
             | "agent.provider_subagents.timeline.get.request" => {
                 reply(self.provider_subagents(message))
@@ -1279,6 +1282,9 @@ impl Hub {
                     Ok(())
                 });
                 reply(action_response(response, &request_id, &agent_key, result))
+            }
+            "agent.config.apply.request" => {
+                reply(self.config_apply(message, &request_id, &agent_key))
             }
             "set_agent_feature_request" => {
                 let feature = message
@@ -1679,6 +1685,166 @@ impl Hub {
             });
         }
         json!({ "type": "fetch_agents_response", "payload": payload })
+    }
+
+    /// `handleAgentConfigApplyRequest`: model, then mode, then thinking, then each feature; an
+    /// omitted field is left alone. Not a transaction: a rejected feature stops the rest and the
+    /// steps before it stay applied (and are published), as in Node.
+    fn config_apply(&self, message: &Value, request_id: &str, key: &str) -> Value {
+        let config = message.get("config").cloned().unwrap_or_else(|| json!({}));
+        let mut failure: Option<String> = None;
+        let result = self.mutate(key, |agent| {
+            let provider = self.provider(agent.str("provider").unwrap_or(""));
+            let stored = agent.record.entry("config").or_insert_with(|| json!({}));
+            if !stored.is_object() {
+                *stored = json!({});
+            }
+            let set = |stored: &mut Value, field: &str, value: &Value| {
+                let obj = stored.as_object_mut().expect("checked above");
+                if value.is_null() {
+                    obj.remove(field);
+                } else {
+                    obj.insert(field.into(), value.clone());
+                }
+            };
+            for (from, to) in [
+                ("modelId", "model"),
+                ("modeId", "modeId"),
+                ("thinkingOptionId", "thinkingOptionId"),
+            ] {
+                if let Some(value) = config.get(from) {
+                    set(stored, to, value);
+                }
+            }
+            if let Some(features) = config.get("featureValues").and_then(Value::as_object) {
+                for (feature, value) in features {
+                    if let Some(p) = &provider {
+                        if let Err(e) = p.check_feature(stored, feature, value) {
+                            failure = Some(e);
+                            break;
+                        }
+                    }
+                    let values = stored
+                        .as_object_mut()
+                        .expect("checked above")
+                        .entry("featureValues")
+                        .or_insert_with(|| json!({}));
+                    if !values.is_object() {
+                        *values = json!({});
+                    }
+                    values[feature.as_str()] = value.clone();
+                }
+            }
+            Ok(())
+        });
+        let result = match (result, failure) {
+            (Ok(_), Some(e)) => Err(e),
+            (r, _) => r,
+        };
+        let mut out = action_response("agent.config.apply.response", request_id, key, result);
+        if out["payload"]["accepted"] == true {
+            out["payload"]["notice"] = Value::Null;
+        }
+        out
+    }
+
+    /// `handleAgentForkContextRequest`: the agent's chat so far (or up to a boundary) as a text
+    /// attachment for a new agent (`buildAgentForkContextAttachment`).
+    fn fork_context(&self, message: &Value, request_id: &str) -> Value {
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let cursor = message.get("boundaryCursor").filter(|c| c.is_object());
+        let message_id = message
+            .get("boundaryMessageId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let respond = |result: Result<(Value, usize, Value, Value), String>| {
+            let payload = match result {
+                Ok((attachment, count, cursor, message_id)) => json!({
+                    "requestId": request_id, "agentId": key, "attachment": attachment,
+                    "itemCount": count, "boundaryCursor": cursor,
+                    "boundaryMessageId": message_id, "error": null,
+                }),
+                Err(error) => json!({
+                    "requestId": request_id, "agentId": key, "attachment": null, "itemCount": 0,
+                    "boundaryCursor": message.get("boundaryCursor").cloned().unwrap_or(Value::Null),
+                    "boundaryMessageId": message.get("boundaryMessageId").cloned().unwrap_or(Value::Null),
+                    "error": error,
+                }),
+            };
+            json!({ "type": "agent.fork_context.response", "payload": payload })
+        };
+        let mut state = self.state.lock().unwrap();
+        let id = match Self::resolve(&state, key) {
+            Ok(id) => id,
+            Err(e) => return respond(Err(e)),
+        };
+        self.hydrate(state.agents.get_mut(&id).unwrap());
+        let agent = &state.agents[&id];
+        let rows = &agent.timeline.rows;
+        let selected = if cursor.is_none() && message_id.is_none() {
+            &rows[..]
+        } else {
+            let unavailable = if cursor.is_some() {
+                "Selected timeline position is no longer available."
+            } else {
+                "Selected assistant message is no longer available."
+            };
+            if let Some(c) = cursor {
+                if c.get("epoch").and_then(Value::as_str) != Some(agent.timeline.epoch.as_str()) {
+                    return respond(Err(unavailable.into()));
+                }
+            }
+            let index = match cursor {
+                Some(c) => {
+                    let seq = c.get("seq").and_then(Value::as_i64);
+                    rows.iter().position(|r| Some(r.seq) == seq)
+                }
+                None => rows.iter().rposition(|r| {
+                    r.item.get("type").and_then(Value::as_str) == Some("assistant_message")
+                        && r.item.get("messageId").and_then(Value::as_str) == message_id
+                }),
+            };
+            match index {
+                Some(i) => &rows[..=i],
+                None => return respond(Err(unavailable.into())),
+            }
+        };
+        let items: Vec<Value> = projection::projected(selected)
+            .into_iter()
+            .map(|e| e.item)
+            .collect();
+        let body = crate::mcp::activity::fork_context_body(&items);
+        let snapshot = self.snapshot(agent);
+        let mut header = vec![format!(
+            "Chat history from a previous {} agent.",
+            crate::branding::NAME
+        )];
+        let trimmed = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(title) = trimmed(snapshot.get("title").and_then(Value::as_str)) {
+            header.push(format!("Source agent: {title}"));
+        }
+        if let Some(cwd) = trimmed(agent.str("cwd")) {
+            header.push(format!("Source directory: {cwd}"));
+        }
+        let text = format!(
+            "<chat-history-summary>\n{}\n\n{body}\n</chat-history-summary>",
+            header.join("\n")
+        );
+        let attachment = json!({
+            "type": "text", "mimeType": "text/plain", "contextKind": "chat_history",
+            "title": "Chat history", "text": text,
+        });
+        respond(Ok((
+            attachment,
+            items.len(),
+            cursor.cloned().unwrap_or(Value::Null),
+            message_id.map_or(Value::Null, |m| json!(m)),
+        )))
     }
 
     fn fetch_timeline(&self, message: &Value, request_id: &str) -> Value {
