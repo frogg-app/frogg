@@ -138,6 +138,33 @@ pub fn describe(install_dir: PathBuf, exe: &Path, docker: bool, desktop: bool) -
     }
 }
 
+/// This daemon's install, described once from its own binary.
+pub fn own_install() -> &'static InstallInfo {
+    static INFO: OnceLock<InstallInfo> = OnceLock::new();
+    INFO.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let docker = std::env::var("FROGG_DOCKER").as_deref() == Ok("1")
+            || Path::new("/.dockerenv").exists();
+        let desktop = desktop_managed();
+        describe(resolve_install_dir(), &exe, docker, desktop)
+    })
+}
+
+fn desktop_managed() -> bool {
+    std::env::var("FROGG_DESKTOP_MANAGED").as_deref() == Ok("1")
+}
+
+/// `server_info.features` for the update RPCs, as Node derives them: `daemonUpdateRuns` and
+/// `daemonUpdateProgressBytes` whenever the update service answers, `daemonSelfUpdate` (the
+/// legacy `daemon.update`) only outside the desktop app and a versioned install.
+pub fn advertised(served: bool) -> (bool, bool) {
+    if !served {
+        return (false, false);
+    }
+    let legacy = !desktop_managed() && own_install().running_root.is_none();
+    (true, legacy)
+}
+
 /// `readLastUpdateResult` + `reconcileLastUpdateResult`.
 pub fn last_result(install_dir: &Path, running: &str) -> Value {
     let Some(parsed) = std::fs::read_to_string(install_dir.join("last-update.json"))
@@ -235,13 +262,8 @@ impl Service {
         static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
         SERVICE
             .get_or_init(|| {
-                let exe = std::env::current_exe().unwrap_or_default();
-                let docker = std::env::var("FROGG_DOCKER").as_deref() == Ok("1")
-                    || Path::new("/.dockerenv").exists();
-                let desktop = std::env::var("FROGG_DESKTOP_MANAGED").as_deref() == Ok("1");
-                let info = describe(resolve_install_dir(), &exe, docker, desktop);
                 Arc::new(Service::new(
-                    info,
+                    own_install().clone(),
                     crate::branding::VERSION,
                     home,
                     Some(listen.to_string()).filter(|l| !l.is_empty()),

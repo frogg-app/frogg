@@ -248,10 +248,12 @@ fn features(n: &Native) -> Map<String, Value> {
     // project.todo.* run on the native agents' to-do store (`mcp::todo_session`).
     f.insert("projectTodos".into(), json!(n.agents));
     f.insert("projectTodoOrder".into(), json!(n.agents));
-    f.insert("daemonSelfUpdate".into(), json!(false));
-    f.insert("daemonUpdateRuns".into(), json!(false));
+    // daemon.update.* are answered natively wherever a native session is (main.rs).
+    let (runs, legacy) = crate::daemon_update::advertised(n.files || n.agents);
+    f.insert("daemonSelfUpdate".into(), json!(legacy));
+    f.insert("daemonUpdateRuns".into(), json!(runs));
     f.insert("daemonService".into(), json!(false));
-    f.insert("daemonUpdateProgressBytes".into(), json!(false));
+    f.insert("daemonUpdateProgressBytes".into(), json!(runs));
     f
 }
 
@@ -326,6 +328,11 @@ mod tests {
             assert_eq!(p["features"][key], true, "{key}");
         }
         assert!(p["features"].get("projectList").is_none());
+        // The test binary is no versioned install, so the legacy RPC is offered too.
+        assert_eq!(p["features"]["daemonUpdateRuns"], true);
+        assert_eq!(p["features"]["daemonUpdateProgressBytes"], true);
+        assert_eq!(p["features"]["daemonSelfUpdate"], true);
+        assert_eq!(p["features"]["daemonService"], false);
         for key in NOT_SERVED {
             assert!(
                 p["features"].get(*key).is_none(),
