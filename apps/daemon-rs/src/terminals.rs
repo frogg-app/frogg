@@ -654,6 +654,9 @@ pub enum Out {
     Text(String),
     /// A frame whose sender waits until it is written to the client.
     FrameThen(Vec<u8>, tokio::sync::oneshot::Sender<()>),
+    /// Streamed output, counted in [`QueuedBytes`] until the guard drops
+    /// (after the write to the client).
+    Output(Vec<u8>, QueuedGuard),
 }
 
 /// What to do with a client message.
@@ -691,11 +694,15 @@ const MAX_VISIBLE_SCROLLBACK: usize = 500;
 const MAX_OUTPUT_SINCE_SNAPSHOT: usize = 256 * 1024;
 /// `DEFAULT_FLUSH_DELAY_MS` of the output coalescer.
 const SNAPSHOT_GAP: Duration = Duration::from_millis(5);
-/// Free outbound slots at or under which the client counts as backed up.
+/// Free outbound slots the client must drain before a resnapshot is built.
 const BACKED_UP_FREE_SLOTS: usize = 32;
-/// How long a backed-up client may go without draining a frame before its
-/// stream is caught up with a snapshot rather than waited for.
-const CLIENT_STALL: Duration = Duration::from_millis(500);
+/// `MAX_CLIENT_BUFFERED_BYTES`: output queued for a client and not yet
+/// written past which a far-behind stream is caught up with a snapshot.
+const MAX_CLIENT_QUEUED_BYTES: usize = 4 * 1024 * 1024;
+/// Upper bound of one pty chunk (`pty::Chunk`), to size a broadcast backlog.
+const MAX_CHUNK_BYTES: usize = 8 * 1024;
+/// How often a stream blocked on a full outbound queue rechecks the bytes queued.
+const QUEUED_RECHECK: Duration = Duration::from_millis(20);
 
 impl Restore {
     fn parse(value: Option<&Value>) -> Option<Self> {
@@ -717,40 +724,40 @@ impl Restore {
 
 static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// How long the connection has been stuck writing a terminal frame to the
-/// client: the stand-in for Node's `bufferedAmount` backpressure signal.
+/// Bytes of terminal output queued for one connection and not yet written to
+/// the client: the stand-in for Node's `ws.bufferedAmount` (#258). A client that
+/// stops draining fills it; a client that drains, however slowly, holds the pty
+/// back through the bounded queue and the reader throttle and stays under it.
 #[derive(Clone, Default)]
-pub struct SendStall(Arc<std::sync::atomic::AtomicU64>);
+pub struct QueuedBytes(Arc<std::sync::atomic::AtomicUsize>);
 
-/// A write blocked this long means the client is not draining.
-const STALLED_AFTER_MS: u64 = CLIENT_STALL.as_millis() as u64;
+impl QueuedBytes {
+    fn guard(&self, bytes: usize) -> QueuedGuard {
+        self.0
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        QueuedGuard(self.0.clone(), bytes)
+    }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    fn get(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
-impl SendStall {
-    pub fn begin(&self) {
+/// One output frame's share of [`QueuedBytes`], released on drop.
+#[derive(Debug)]
+pub struct QueuedGuard(Arc<std::sync::atomic::AtomicUsize>, usize);
+
+impl Drop for QueuedGuard {
+    fn drop(&mut self) {
         self.0
-            .store(now_ms().max(1), std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub fn end(&self) {
-        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn stalled(&self) -> bool {
-        let since = self.0.load(std::sync::atomic::Ordering::Relaxed);
-        since != 0 && now_ms().saturating_sub(since) >= STALLED_AFTER_MS
+            .fetch_sub(self.1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 pub struct Attachments {
     registry: Arc<Registry>,
     out: mpsc::Sender<Out>,
-    stall: SendStall,
+    queued: QueuedBytes,
     /// Serializes overflow resnapshots across this connection's streams.
     catch_up_gate: Arc<tokio::sync::Semaphore>,
     /// Identifies this connection as a terminal size owner.
@@ -865,7 +872,7 @@ async fn pump(
     mut restore: Option<Restore>,
     out: mpsc::Sender<Out>,
     first: Subscription,
-    stall: SendStall,
+    queued: QueuedBytes,
     catch_up_gate: Arc<tokio::sync::Semaphore>,
 ) {
     let mut next = Some(first);
@@ -917,29 +924,40 @@ async fn pump(
                 Ok((_, chunk)) => {
                     since_snapshot += chunk.len();
                     let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
+                    let len = frame.len();
                     drop(chunk);
-                    let frame = match out.try_send(Out::Frame(frame)) {
+                    let frame = Out::Output(frame, queued.guard(len));
+                    let frame = match out.try_send(frame) {
                         Ok(()) => continue,
                         Err(mpsc::error::TrySendError::Closed(_)) => return,
                         Err(mpsc::error::TrySendError::Full(frame)) => frame,
                     };
-                    // Backpressure: a draining client is waited for, and the
-                    // pty reader waits on this stream in turn. Only a client
-                    // that stops draining while far behind is caught up with
-                    // a snapshot instead of the backlog.
-                    if since_snapshot <= MAX_OUTPUT_SINCE_SNAPSHOT {
-                        if out.send(frame).await.is_err() {
-                            return;
+                    // Backpressure, as Node's output flush: a stream far behind
+                    // (`MAX_TERMINAL_OUTPUT_FRAME_BYTES`) whose client has more
+                    // than `MAX_CLIENT_BUFFERED_BYTES` queued is caught up with a
+                    // snapshot. Queued counts the outbound queue, the write in
+                    // flight and this stream's broadcast backlog (which a client
+                    // that stopped draining grows once the reader stops waiting
+                    // on it). Otherwise the client is waited for, and the pty
+                    // reader waits on this stream in turn.
+                    let mut send = std::pin::pin!(out.send(frame));
+                    let overflow = loop {
+                        let behind = queued.get() + rx.len() * MAX_CHUNK_BYTES;
+                        if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT
+                            && behind > MAX_CLIENT_QUEUED_BYTES
+                        {
+                            break true;
                         }
-                        continue;
-                    }
-                    if stall.stalled() {
+                        tokio::select! {
+                            sent = &mut send => match sent {
+                                Ok(()) => break false,
+                                Err(_) => return,
+                            },
+                            () = tokio::time::sleep(QUEUED_RECHECK) => {}
+                        }
+                    };
+                    if overflow {
                         break true;
-                    }
-                    match tokio::time::timeout(CLIENT_STALL, out.send(frame)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(_)) => return,
-                        Err(_) => break true,
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -980,7 +998,7 @@ impl Attachments {
         Self {
             registry,
             out,
-            stall: SendStall::default(),
+            queued: QueuedBytes::default(),
             catch_up_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             streams: HashMap::new(),
@@ -990,11 +1008,6 @@ impl Attachments {
             node_lists: HashMap::new(),
             pending_lists: HashMap::new(),
         }
-    }
-
-    /// Set around each terminal frame write so streams can tell a stuck client.
-    pub fn send_stall(&self) -> SendStall {
-        self.stall.clone()
     }
 
     pub fn owns_slot(&self, slot: u8) -> bool {
@@ -1041,7 +1054,7 @@ impl Attachments {
             restore,
             self.out.clone(),
             first,
-            self.stall.clone(),
+            self.queued.clone(),
             self.catch_up_gate.clone(),
         ));
         self.streams.insert(
@@ -1569,7 +1582,7 @@ mod tests {
     async fn next_frame(rx: &mut mpsc::Receiver<Out>) -> Option<Vec<u8>> {
         loop {
             match rx.recv().await? {
-                Out::Frame(frame) => return Some(frame),
+                Out::Frame(frame) | Out::Output(frame, _) => return Some(frame),
                 Out::FrameThen(frame, written) => {
                     let _ = written.send(());
                     return Some(frame);
@@ -1712,7 +1725,6 @@ mod tests {
         let r = registry();
         let (tx, mut rx) = mpsc::channel(256);
         let mut a = Attachments::new(r.clone(), tx);
-        let stall = a.send_stall();
         let mut slots = HashMap::new();
         for i in 0..N {
             let info = create(&r, "/tmp");
@@ -1745,7 +1757,7 @@ mod tests {
                 continue;
             };
             let frame = match out {
-                Out::Frame(frame) => frame,
+                Out::Frame(frame) | Out::Output(frame, _) => frame,
                 Out::FrameThen(frame, written) => {
                     if first_snapshot.insert(frame[1]) {
                         let _ = written.send(());
@@ -1765,9 +1777,9 @@ mod tests {
             frames += 1;
             // One client stall, once every stream is well underway.
             if frames == 600 {
-                stall.begin();
+                // Not reading: the queue fills and the backlog grows past
+                // `MAX_CLIENT_QUEUED_BYTES`.
                 tokio::time::sleep(Duration::from_millis(1200)).await;
-                stall.end();
             }
             let slot = frame[1];
             let Some(&i) = slots.get(&slot) else { continue };
