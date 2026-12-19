@@ -1772,3 +1772,30 @@ async fn history_search_covers_names_and_messages() {
     hub.delete(&id).unwrap();
     assert!(hub.text.search("walrus").is_empty());
 }
+
+#[tokio::test]
+async fn provider_diagnostic_answers_natively() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(mock::MockProvider::new("claude"))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "provider_diagnostic_request", "requestId": "d", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(reply["type"], "provider_diagnostic_response");
+    assert_eq!(reply["payload"]["requestId"], "d");
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    assert!(text.contains("  Models: "), "{text}");
+    assert!(text.contains("  Status: "), "{text}");
+    let unknown = call(
+        &hub,
+        &conn(),
+        json!({ "type": "provider_diagnostic_request", "requestId": "u", "provider": "nope" }),
+    )
+    .await;
+    assert_eq!(
+        unknown["payload"]["diagnostic"],
+        "nope\n  Error: Provider nope is not configured"
+    );
+}

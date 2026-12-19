@@ -101,6 +101,7 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_feature_request",
     "list_provider_models_request",
     "get_providers_snapshot_request",
+    "provider_diagnostic_request",
     "import_agent_request",
     "refresh_agent_request",
     "agent.processes.list.request",
@@ -1211,6 +1212,13 @@ impl Hub {
                 vec![session_frame(
                     hub.provider_catalog(&message, compact, icons).await,
                 )]
+            }));
+        }
+        if kind == "provider_diagnostic_request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.provider_diagnostic(&message).await)]
             }));
         }
         if matches!(kind, "import_agent_request" | "refresh_agent_request") {
@@ -3286,6 +3294,79 @@ impl Hub {
         futures_util::future::join_all(entries).await
     }
 
+    /// `handleProviderDiagnosticRequest` + `getProviderDiagnostic`: label, binary and
+    /// version, then the snapshot's model count and status, in TS's text layout.
+    async fn provider_diagnostic(&self, message: &Value) -> Value {
+        let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let entry = self
+            .provider_snapshot("", Some(&provider))
+            .await
+            .into_iter()
+            .next();
+        let diagnostic = match entry {
+            None => format_provider_diagnostic(
+                &provider,
+                &[("Error", format!("Provider {provider} is not configured"))],
+            ),
+            Some(e) => {
+                let label = e["label"].as_str().unwrap_or(&provider).to_string();
+                let mut lines = Vec::new();
+                match which_binary(&provider) {
+                    Some(bin) => {
+                        lines.push(("Binary", bin.display().to_string()));
+                        let version = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            tokio::process::Command::new(&bin)
+                                .arg("--version")
+                                .kill_on_drop(true)
+                                .output(),
+                        )
+                        .await;
+                        let v = match version {
+                            Ok(Ok(o)) => {
+                                let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                                if out.is_empty() {
+                                    "unknown".to_string()
+                                } else {
+                                    out.lines().next().unwrap_or("").to_string()
+                                }
+                            }
+                            Ok(Err(err)) => format!("error: {err}"),
+                            Err(_) => "timed out".to_string(),
+                        };
+                        lines.push(("Version", v));
+                    }
+                    None => lines.push(("Binary", "not found".to_string())),
+                }
+                let ready = e["status"] == "ready";
+                let models = if ready {
+                    e["models"].as_array().map_or(0, Vec::len).to_string()
+                } else {
+                    "—".to_string()
+                };
+                let status = match e["status"].as_str() {
+                    Some("ready") => "Ready".to_string(),
+                    Some("error") => {
+                        format!("Error: {}", e["error"].as_str().unwrap_or("Unknown error"))
+                    }
+                    Some("unavailable") => "Unavailable".to_string(),
+                    _ => "Loading".to_string(),
+                };
+                lines.push(("Models", models));
+                lines.push(("Status", status));
+                format_provider_diagnostic(&label, &lines)
+            }
+        };
+        json!({ "type": "provider_diagnostic_response", "payload": {
+            "provider": provider, "diagnostic": diagnostic, "requestId": request_id,
+        }})
+    }
+
     /// `list_provider_models_request` (selectable models of one provider) and
     /// `get_providers_snapshot_request` (full entries; the compact encoding is an
     /// optional COMPAT optimization clients fall back from).
@@ -5013,4 +5094,21 @@ mod archived_cwd_missing_tests {
         assert_eq!(archived_cwd_missing(&record(json!({"cwd": gone}))), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// `formatProviderDiagnostic` from `diagnostic-utils.ts`.
+fn format_provider_diagnostic(name: &str, entries: &[(&str, String)]) -> String {
+    std::iter::once(name.to_string())
+        .chain(entries.iter().map(|(l, v)| format!("  {l}: {v}")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn which_binary(bin: &str) -> Option<PathBuf> {
+    if bin.is_empty() || bin.contains(['/', '\\']) {
+        return None;
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(bin))
+        .find(|p| p.is_file())
 }
