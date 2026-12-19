@@ -10,8 +10,15 @@
 //! - [`model`]: the records.
 //! - [`store`]: the database, the `principals.json` import and the queries.
 //! - [`rpc`]: `device.list` / `device.revoke` / `device.revoke_all` / `device.set_level`.
+//! - [`identifiers`], [`profile_rpc`]: phase 2 profiles, identifiers and one-time codes.
+//! - [`mailer`]: Settings › Email (SMTP) for the codes.
+//! - [`attest`]: plugin attestations (the Discord listener) and the history re-stamp.
 
+pub mod attest;
+pub mod identifiers;
+pub mod mailer;
 pub mod model;
+pub mod profile_rpc;
 pub mod rpc;
 pub mod store;
 

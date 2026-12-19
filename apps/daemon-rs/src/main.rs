@@ -347,6 +347,35 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Profiles phase 2: re-stamp history when an identifier verifies, and apply plugin
+    // attestations dropped into the inbox even while no client asks.
+    if let Some(hub) = state.agents.clone() {
+        identity::attest::install_restamp(Box::new(move |principal, user, name| {
+            hub.restamp_sender(principal, user, name)
+        }));
+    }
+    if let Some(home) = home.clone().filter(|_| state.devices.is_some()) {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3));
+            loop {
+                tick.tick().await;
+                if !identity::attest::inbox_dir(&home).is_dir() {
+                    continue;
+                }
+                let home = home.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(store) = identity::IdentityStore::shared(&home) {
+                        for user in identity::attest::drain_inbox(&home, &store) {
+                            let _ =
+                                device_rpc::events().send(device_rpc::DeviceEvent::Profile(user));
+                        }
+                    }
+                })
+                .await;
+            }
+        });
+    }
+
     // Native workspaces: this front is the single writer of the workspace registry files.
     // Node's registry queues its changes for it over the session channel.
     if config.native_workspaces {
@@ -2163,6 +2192,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         let mut conn = agent_conn.lock().unwrap();
         conn.front = conn_id.clone();
         conn.identity.owner = client.role == Some(auth::Role::Owner);
+        conn.identity.home = state.home.clone();
         // `isTrustedBridge`: may relay prompts for someone outside Frogg.
         conn.identity.bridge = client.via == Some(auth::Via::LocalToken)
             && client.addr.locality() == netclass::Locality::Loopback
@@ -2247,6 +2277,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     device_rpc::DeviceEvent::Role(id, role) if id == bound => {
                         session.set_role(role);
                         agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
+                    }
+                    // Every bound client refetches; the payload names whose profile it was.
+                    device_rpc::DeviceEvent::Profile(user_id) => {
+                        let frame = json!({ "type": "session", "message": {
+                            "type": "profile.changed", "payload": { "userId": user_id } } });
+                        if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                            break;
+                        }
                     }
                     _ => {}
                 }
@@ -2468,6 +2506,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         conn.identity.device_name = Some(d.name.clone());
                                         conn.identity.principal =
                                             Some((d.principal_id.clone(), d.principal_label.clone()));
+                                        conn.identity.device_id = Some(d.id.clone());
                                     }
                                     device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
                                     let security = (role == auth::Role::Owner).then(|| {
@@ -2850,7 +2889,11 @@ async fn handle_text(
             if let (Link::Absent, Some(raw), Some(home)) =
                 (&*upstream, peeked.message, app.home.as_deref())
             {
-                if raw.get().contains("\"device.") {
+                if raw.get().contains("\"device.")
+                    || raw.get().contains("\"profile.")
+                    || raw.get().contains("\"identifier.")
+                    || raw.get().contains("\"email.config.")
+                {
                     if let (Ok(message), Some(store)) = (
                         serde_json::from_str::<serde_json::Value>(raw.get()),
                         identity::IdentityStore::shared(home),
@@ -2864,6 +2907,7 @@ async fn handle_text(
                         };
                         if let Some(reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
+                                .or_else(|| identity::profile_rpc::handle(&ctx, &store, &message))
                         }) {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();

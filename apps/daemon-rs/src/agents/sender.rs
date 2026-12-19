@@ -23,6 +23,10 @@ pub struct Identity {
     pub bridge: bool,
     /// The registered device's name, which wins over the hello's.
     pub device_name: Option<String>,
+    /// The bound device (`crd_…`), for its user (profiles phase 2).
+    pub device_id: Option<String>,
+    /// `$FROGG_HOME`, where the identity store lives; None leaves senders unattributed.
+    pub home: Option<std::path::PathBuf>,
     client_key: Option<String>,
     client_type: Option<String>,
     hello_device_name: Option<String>,
@@ -57,6 +61,7 @@ impl Identity {
             if self.bridge && self.owner {
                 if let Some(relayed) = relayed_fields(relayed) {
                     out.extend(relayed);
+                    self.attribute(&mut out);
                     return Some(Value::Object(out));
                 }
             }
@@ -83,8 +88,84 @@ impl Identity {
         if let Some(platform) = &self.platform {
             out.insert("platform".into(), json!(platform));
         }
+        self.attribute(&mut out);
         Some(Value::Object(out))
     }
+
+    /// Adds `userId`, `userName` and `verified` (user-profiles phase 2). A relayed
+    /// sender maps to a user only through a verified identifier of that source; a
+    /// paired device through the user it belongs to. Without a user nothing is added,
+    /// so senders look exactly as before until someone opts in.
+    fn attribute(&self, out: &mut Map<String, Value>) {
+        let Some(store) = self
+            .home
+            .as_deref()
+            .and_then(crate::identity::IdentityStore::shared)
+        else {
+            return;
+        };
+        let relayed = out
+            .get("source")
+            .and_then(Value::as_str)
+            .zip(out.get("principalId").and_then(Value::as_str))
+            .map(|(source, principal)| {
+                let external = principal
+                    .strip_prefix(source)
+                    .and_then(|p| p.strip_prefix(':'))
+                    .unwrap_or("");
+                (source.to_owned(), external.to_owned())
+            });
+        let user = match relayed {
+            Some((source, external)) => {
+                let holder = crate::identity::identifiers::normalize(&source, &external)
+                    .and_then(|v| store.verified_holder(&source, &v));
+                if holder.is_none() {
+                    out.insert("verified".into(), json!(false));
+                }
+                holder
+            }
+            None => self
+                .device_id
+                .as_deref()
+                .and_then(|d| store.device(d))
+                .and_then(|d| d.user_id)
+                .and_then(|u| store.user(&u))
+                .map(|u| (u.id, u.display_name)),
+        };
+        if let Some((id, name)) = user {
+            out.insert("userId".into(), json!(id));
+            if !name.trim().is_empty() {
+                out.insert("userName".into(), json!(name));
+            }
+            out.insert("verified".into(), json!(true));
+        }
+    }
+}
+
+/// Re-stamps `user_message` rows whose sender is `principal` (e.g. `discord:1234`) to
+/// `user_id` once that identifier is verified. Returns how many rows changed.
+pub fn restamp(rows: &mut [Row], principal: &str, user_id: &str, user_name: &str) -> usize {
+    let mut n = 0;
+    for row in rows.iter_mut() {
+        if row.item.get("type").and_then(Value::as_str) != Some("user_message") {
+            continue;
+        }
+        let Some(sender) = row.item.get_mut("sender").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if sender.get("principalId").and_then(Value::as_str) != Some(principal)
+            || sender.get("userId").and_then(Value::as_str) == Some(user_id)
+        {
+            continue;
+        }
+        sender.insert("userId".into(), json!(user_id));
+        if !user_name.trim().is_empty() {
+            sender.insert("userName".into(), json!(user_name));
+        }
+        sender.insert("verified".into(), json!(true));
+        n += 1;
+    }
+    n
 }
 
 /// `relayedSender`, checked with the protocol's own types.
@@ -239,5 +320,67 @@ mod tests {
             &mut rows,
             &json!({ "type": "assistant_message", "text": "test" })
         ));
+    }
+
+    #[test]
+    fn attributes_verified_users_and_restamps_history() {
+        let home = std::env::temp_dir().join(format!("frogg-sender-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("principals.json"),
+            r#"{"version":2,"principals":[{"id":"prn_1","credentials":[
+                {"id":"crd_1","sha256":"aa","name":"Laptop","role":"operator","pairedVia":"code"}]}]}"#,
+        )
+        .unwrap();
+        let store = crate::identity::IdentityStore::shared(&home).unwrap();
+        let mut device = identity(false, false);
+        device.principal = Some(("prn_1".into(), "".into()));
+        device.device_id = Some("crd_1".into());
+        device.home = Some(home.clone());
+        // No user yet: nothing added.
+        assert!(device.sender(None).unwrap().get("userId").is_none());
+        let user = store.create_user("Ada").unwrap();
+        store.assign("crd_1", Some(&user.id));
+        let s = device.sender(None).unwrap();
+        assert_eq!(
+            (s["userId"].as_str(), s["verified"].as_bool()),
+            (Some(user.id.as_str()), Some(true))
+        );
+
+        let mut bridge = identity(true, true);
+        bridge.home = Some(home.clone());
+        let relayed = json!({ "source": "discord", "externalId": "109312345678904412", "displayName": "ada" });
+        let s = bridge.sender(Some(&relayed)).unwrap();
+        assert_eq!(s["verified"], false);
+        assert!(s.get("userId").is_none());
+        let mut rows = vec![Row {
+            seq: 1,
+            timestamp: "t".into(),
+            item: json!({ "type": "user_message", "sender": s }),
+            turn_id: None,
+            provider_message_id: None,
+        }];
+
+        let id = store
+            .add_identifier(&user.id, "discord", "109312345678904412", None, None)
+            .unwrap();
+        store
+            .mark_verified(&id.id, "frogg.discord", None, None, None)
+            .unwrap();
+        let s = bridge.sender(Some(&relayed)).unwrap();
+        assert_eq!(
+            (s["userId"].as_str(), s["userName"].as_str()),
+            (Some(user.id.as_str()), Some("Ada"))
+        );
+        assert_eq!(
+            restamp(&mut rows, "discord:109312345678904412", &user.id, "Ada"),
+            1
+        );
+        assert_eq!(rows[0].item["sender"]["verified"], true);
+        assert_eq!(
+            restamp(&mut rows, "discord:109312345678904412", &user.id, "Ada"),
+            0
+        );
+        std::fs::remove_dir_all(&home).ok();
     }
 }

@@ -1038,6 +1038,17 @@ impl Hub {
 
     /// An agent's cwd and workspace id by exact id (the agent MCP caller).
     /// The registered provider ids, sorted (the plugin agent bridge's `listProviders`).
+    /// Re-stamps every in-memory `user_message` from `principal` to the user, once an
+    /// identifier verifies (user-profiles phase 2). Returns the rows changed.
+    pub fn restamp_sender(&self, principal: &str, user_id: &str, user_name: &str) -> usize {
+        let mut state = self.state.lock().unwrap();
+        state
+            .agents
+            .values_mut()
+            .map(|agent| sender::restamp(&mut agent.timeline.rows, principal, user_id, user_name))
+            .sum()
+    }
+
     pub fn provider_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.providers.keys().cloned().collect();
         ids.sort();

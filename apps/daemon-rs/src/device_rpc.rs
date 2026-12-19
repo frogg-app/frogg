@@ -30,6 +30,8 @@ const LAST_OWNER_ERROR: &str = "This is the last owner device. Promote another d
 pub enum DeviceEvent {
     Revoked(String),
     Role(String, Role),
+    /// A user's profile or identifiers changed (`profile.changed`).
+    Profile(String),
 }
 
 pub fn events() -> &'static broadcast::Sender<DeviceEvent> {

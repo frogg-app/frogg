@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::model::{Credential, DeviceRecord, User};
 use crate::auth::Role;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -36,6 +36,39 @@ CREATE TABLE IF NOT EXISTS devices (
     revoked_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS devices_user ON devices(user_id);
+CREATE TABLE IF NOT EXISTS identifiers (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    value_norm  TEXT NOT NULL DEFAULT '',
+    display     TEXT,
+    state       TEXT NOT NULL DEFAULT 'unverified',
+    verifier    TEXT,
+    attestation BLOB,
+    link_code   TEXT,
+    expires_at  INTEGER,
+    verified_at INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS identifiers_user ON identifiers(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS identifiers_verified
+    ON identifiers(kind, value_norm) WHERE state = 'verified';
+CREATE TABLE IF NOT EXISTS otp_challenges (
+    identifier_id TEXT PRIMARY KEY REFERENCES identifiers(id) ON DELETE CASCADE,
+    code_hash     TEXT NOT NULL,
+    salt          TEXT NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    attempts      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS otp_sends (
+    user_id    TEXT NOT NULL,
+    address    TEXT NOT NULL,
+    sent_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attest_nonces (
+    nonce   TEXT PRIMARY KEY,
+    seen_at INTEGER NOT NULL
+);
 ";
 
 pub fn now_ms() -> i64 {
@@ -107,7 +140,8 @@ impl IdentityStore {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?1)",
+            "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![SCHEMA_VERSION.to_string()],
         )?;
         Ok(Self {
@@ -139,7 +173,7 @@ impl IdentityStore {
         }
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(super) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -250,7 +284,6 @@ impl IdentityStore {
             .unwrap_or(false)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // owner assignment lands with phase 2 profile RPCs
     pub fn create_user(&self, display_name: &str) -> rusqlite::Result<User> {
         let user = User {
             id: format!("usr_{}", uuid::Uuid::new_v4().simple()),
@@ -284,7 +317,6 @@ impl IdentityStore {
             .flatten()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // owner assignment lands with phase 2 profile RPCs
     pub fn assign(&self, device_id: &str, user_id: Option<&str>) -> bool {
         self.conn()
             .execute(
