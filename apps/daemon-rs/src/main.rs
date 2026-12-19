@@ -3240,10 +3240,7 @@ async fn handle_text(
             }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
             if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
-                if raw.get().contains("agent")
-                    || raw.get().contains("provider")
-                    || raw.get().contains("project.marketplace.")
-                {
+                if agents::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
                             // Applied here, in arrival order; only waits finish later.
