@@ -124,8 +124,9 @@ struct AppState {
     agents: Option<Arc<agents::Hub>>,
     /// Native push (`push/`), set when `FROGG_RS_NATIVE_PUSH` is on.
     push: Option<Arc<push::native::PushService>>,
-    /// The JS plugin host (`plugins/host.rs`), set when `FROGG_RS_NATIVE_PLUGINS` is on.
-    plugins: Option<Arc<plugins::host::PluginHost>>,
+    /// Native plugins (`plugins/service.rs`, with the JS host for what needs Node), set when
+    /// `FROGG_RS_NATIVE_PLUGINS` is on.
+    plugins: Option<Arc<plugins::service::PluginService>>,
 }
 
 impl AppState {
@@ -271,12 +272,10 @@ async fn main() -> anyhow::Result<()> {
             .as_deref()
             .filter(|_| push::enabled())
             .map(|home| push::native::PushService::new(home, persisted.server_id.clone())),
-        plugins: home
-            .as_deref()
-            .filter(|_| plugins::enabled())
-            .and_then(|home| {
-                plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home))
-            }),
+        plugins: home.as_deref().filter(|_| plugins::enabled()).map(|home| {
+            let host = plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home));
+            plugins::service::PluginService::new(home, host)
+        }),
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
         devices: home.as_deref().filter(|_| !expects_upstream).map(|home| {
             Arc::new(device_store::Devices::new(
@@ -2827,7 +2826,10 @@ async fn handle_text(
         &agents::ConnRef,
     )>,
     dictation: Option<&mut voice::conn::ConnVoice>,
-    plugins_native: Option<(&mpsc::Sender<NativeOut>, &Arc<plugins::host::PluginHost>)>,
+    plugins_native: Option<(
+        &mpsc::Sender<NativeOut>,
+        &Arc<plugins::service::PluginService>,
+    )>,
     companion: Option<&companion::session::Session>,
     session: &mut session::SessionState,
     app: &AppState,

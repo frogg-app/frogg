@@ -153,6 +153,8 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     DEFAULT_CLAIM_SCOPE_LOCAL: brand.daemon.claimScope === "local",
     // The daemon config's default `hostSettings.hiddenSections` (daemon_settings.rs).
     HOST_SETTINGS_HIDDEN_SECTIONS: JSON.stringify(brand.hostSettings.hiddenSections),
+    // The resolved plugin policy (PluginBrandPolicy), for plugins/service.rs.
+    PLUGINS_POLICY: JSON.stringify(brand.plugins),
     RELEASES_API: brand.distribution.releasesApi ?? "",
     RELEASE_BASE: brand.distribution.releaseBase ?? "",
     UPDATE_MODE: brand.distribution.updateMode,

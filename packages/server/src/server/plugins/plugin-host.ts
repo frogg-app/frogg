@@ -3,6 +3,9 @@
 //   -> { id, method: "session", params: { clientId, message } }   a plugins.* request
 //   <- { id, result: { messages: [...] } }                         the session's replies
 //   -> { id, method: "stop" }                                      deactivate every plugin
+//   -> { id, method: "sync", params: { pluginId? } }              re-read state.json (Rust wrote it)
+//   -> { id, method: "maintenance" }                               preinstall + auto-update
+//   <- { id, method: "plugins.claim", params: { pluginId } }      before a plugin starts: { run }
 //   <- { method: "event", params: <plugins.changed|notify|event> } broadcast to every client
 // Plugin code stays JavaScript; signing, tar, state and settings files are shared with the Rust
 // port (apps/daemon-rs/src/plugins) and keep the same on-disk format.
@@ -123,6 +126,12 @@ function createService(
       workspaces: available.workspaces ? createFrontWorkspacesBridge(link) : null,
       todos: available.todos ? createFrontTodosBridge(link) : null,
     },
+    // The Rust front runs plugins in its embedded engine; this host runs the rest.
+    claimRuntime: (pluginId) =>
+      link.call("plugins.claim", { pluginId }).then(
+        (v) => (v as { run?: boolean })?.run !== false,
+        () => true,
+      ),
     ...options.service,
   });
 }
@@ -149,7 +158,9 @@ function relayAttention(service: PluginService, link: FrontLink, logger: Logger)
   });
 }
 
-export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<void> } {
+export function runPluginHost(options: PluginHostOptions = {}): {
+  done: Promise<void>;
+} {
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const logger =
@@ -164,7 +175,9 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
     const service = createService(options, { froggHome, logger, version, link }, available);
     const reportFeatures = () =>
       void link
-        .call("features.report", { companion: service.isFeatureUnlocked("companion") })
+        .call("features.report", {
+          companion: service.isFeatureUnlocked("companion"),
+        })
         .catch(() => undefined);
     service.onEvent((event) => {
       if (event.type === "plugins.changed") reportFeatures();
@@ -196,6 +209,14 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
       }
       case "status":
         return { enabled: service.enabled };
+      case "sync":
+        await service.syncFromState(
+          typeof params.pluginId === "string" ? params.pluginId : undefined,
+        );
+        return {};
+      case "maintenance":
+        await service.installPreinstalled();
+        return { updated: await service.runAutoUpdate() };
       case "stop":
         await service.stop();
         return {};
@@ -207,7 +228,11 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
   const rl = readline.createInterface({ input });
   rl.on("line", (line) => {
     if (!line.trim()) return;
-    let frame: { id?: unknown; method?: string; params?: Record<string, unknown> };
+    let frame: {
+      id?: unknown;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
     try {
       frame = JSON.parse(line);
     } catch {
@@ -220,7 +245,10 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
       (err: unknown) =>
         write({
           id: frame.id,
-          error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+          error: {
+            code: -32000,
+            message: err instanceof Error ? err.message : String(err),
+          },
         }),
     );
   });

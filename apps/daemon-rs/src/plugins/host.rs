@@ -65,7 +65,15 @@ pub struct PluginHost {
     /// The host asked for agent frames (a plugin subscribed); off until then.
     watch_agents: std::sync::atomic::AtomicBool,
     watch_todos: std::sync::atomic::AtomicBool,
+    /// Host calls the owning service answers first (`plugins.claim`, `features.report`);
+    /// `None` from it falls through to the bridge.
+    intercept: OnceLock<Intercept>,
 }
+
+/// Answers a host call before the bridge does; `None` passes it on.
+pub type Intercept = Arc<
+    dyn Fn(String, Value) -> futures_util::future::BoxFuture<'static, Option<Value>> + Send + Sync,
+>;
 
 impl PluginHost {
     pub fn new(launch: HostLaunch, frogg_home: &Path) -> Arc<Self> {
@@ -79,6 +87,7 @@ impl PluginHost {
             services: OnceLock::new(),
             watch_agents: Default::default(),
             watch_todos: Default::default(),
+            intercept: OnceLock::new(),
         })
     }
 
@@ -178,7 +187,37 @@ impl PluginHost {
         });
     }
 
+    pub fn set_intercept(&self, f: Intercept) {
+        let _ = self.intercept.set(f);
+    }
+
+    /// Whether the host process is up now.
+    pub async fn running(&self) -> bool {
+        self.slot.lock().await.is_some()
+    }
+
+    /// A host method (`sync`, `maintenance`, `session`), starting the host when it is down.
+    pub async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
+        let p = self.process().await?;
+        p.request(method, params, Some(REQUEST_TIMEOUT)).await
+    }
+
+    /// Like `call`, but only when the host is already up.
+    pub async fn call_if_running(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, String>> {
+        let p = self.current().await?;
+        Some(p.request(method, params, Some(REQUEST_TIMEOUT)).await)
+    }
+
     async fn host_call(self: &Arc<Self>, method: &str, params: &Value) -> Value {
+        if let Some(f) = self.intercept.get() {
+            if let Some(v) = f(method.to_string(), params.clone()).await {
+                return v;
+            }
+        }
         let svc = self.services.get().cloned().unwrap_or_default();
         match method {
             "host.availability" => json!({ "result": super::bridge::availability(&svc) }),
@@ -322,6 +361,11 @@ impl PluginHost {
 /// The typed `plugins.*.response` with an error, when the host could not answer at all.
 /// Carries the same required empty fields as `plugins-session.ts`'s `emptyFields`.
 pub fn failure_reply(message: &Value, error: &str) -> Value {
+    error_reply(message, "not_active", error)
+}
+
+/// The typed `plugins.*.response` carrying `{ code, message }` and the required empty fields.
+pub fn error_reply(message: &Value, code: &str, error: &str) -> Value {
     let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
     let policy = json!({
@@ -348,7 +392,7 @@ pub fn failure_reply(message: &Value, error: &str) -> Value {
         _ => json!({ "success": false }),
     };
     payload["requestId"] = request_id;
-    payload["error"] = json!({ "code": "not_active", "message": error });
+    payload["error"] = json!({ "code": code, "message": error });
     json!({
         "type": kind.strip_suffix(".request").map(|b| format!("{b}.response")).unwrap_or_default(),
         "payload": payload,
