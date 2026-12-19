@@ -224,6 +224,7 @@ pub fn claims(message: &Value) -> bool {
         || streams::claims(message)
         || worktrees::claims(message)
         || forge::claims(message)
+        || forge::repo_search::claims(message)
         || forge::ci_watch::claims(message)
         || metadata::claims(message)
         || create::claims(message)
@@ -338,6 +339,9 @@ pub async fn handle(
     }
     if forge::ci_watch::claims(message) {
         return forge::ci_watch::handle(message, &diffs, push, forge::gh_bin()).await;
+    }
+    if forge::repo_search::claims(message) {
+        return forge::repo_search::handle(message, &forge::gh_bin()).await;
     }
     if forge::claims(message) {
         return forge::handle(message, &git::Ctx::load(), &forge::gh_bin()).await;
