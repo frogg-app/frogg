@@ -12,6 +12,7 @@ pub mod design_previews;
 pub mod desktop;
 pub mod developer;
 pub mod devices;
+pub mod email;
 pub mod host;
 pub mod labels;
 pub mod marketplace;
@@ -42,6 +43,7 @@ pub fn body(page: &Page) -> AnyView {
     match page.id {
         "profile" => host_page(|| view! { <profile::Profile /> }.into_any()),
         "my-devices" => host_page(|| view! { <devices::Devices /> }.into_any()),
+        "email" => host_page(|| view! { <email::Email /> }.into_any()),
         "appearance" => view! { <you::Appearance /> }.into_any(),
         "chat" => view! { <you::ChatComposer /> }.into_any(),
         "files" => view! { <you::FilesEditor /> }.into_any(),

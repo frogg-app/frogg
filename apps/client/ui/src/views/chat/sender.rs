@@ -32,6 +32,10 @@ pub struct Sender {
     pub platform: Option<String>,
     /// Where a bridge relayed the message from ("discord"); `None` for Frogg's own clients.
     pub source: Option<String>,
+    /// The Frogg user the daemon attributed this to (user-profiles phase 2).
+    pub user_id: Option<String>,
+    /// Whether that attribution is verified (a bound device or a verified identifier).
+    pub verified: bool,
 }
 
 impl Sender {
@@ -52,6 +56,8 @@ impl Sender {
             device_name: text("deviceName"),
             platform: text("platform"),
             source: text("source"),
+            user_id: text("userId"),
+            verified: s.get("verified") == Some(&Value::Bool(true)),
         })
     }
 
@@ -164,6 +170,8 @@ impl DeviceKind {
 pub struct Viewer {
     pub principal_id: Option<String>,
     pub client_key: Option<String>,
+    /// My user id on this host (`profile.get`), once this device belongs to a user.
+    pub user_id: Option<String>,
 }
 
 impl Viewer {
@@ -172,17 +180,33 @@ impl Viewer {
         Self {
             principal_id: text("callerPrincipalId"),
             client_key: text("callerClientKey"),
+            user_id: None,
         }
     }
 
+    pub fn with_user(mut self, user_id: Option<String>) -> Self {
+        self.user_id = user_id;
+        self
+    }
+
+    /// Mine from this device; mine from another device or a source (Discord) when the daemon
+    /// verified it as my user; else by principal as before, or theirs.
     pub fn side(&self, s: &Sender) -> Side {
-        if self.principal_id.as_deref() != Some(s.principal_id.as_str()) {
-            return Side::Theirs;
+        let same_principal = self.principal_id.as_deref() == Some(s.principal_id.as_str());
+        if same_principal && self.client_key.as_deref() == Some(s.client_key.as_str()) {
+            return Side::MineHere;
         }
-        if self.client_key.as_deref() == Some(s.client_key.as_str()) {
-            Side::MineHere
-        } else {
+        let same_user = s.verified
+            && s.user_id.is_some()
+            && self.user_id.is_some()
+            && s.user_id == self.user_id;
+        if same_user {
+            return Side::MineElsewhere;
+        }
+        if same_principal {
             Side::MineElsewhere
+        } else {
+            Side::Theirs
         }
     }
 }
@@ -199,6 +223,16 @@ pub enum Side {
 impl Side {
     pub fn mine(self) -> bool {
         self != Side::Theirs
+    }
+
+    /// Whether the message sits right: this device, or my verified user from another device or
+    /// source. An unverified same-principal message from another device keeps to the left.
+    pub fn right(self, s: &Sender) -> bool {
+        match self {
+            Side::MineHere => true,
+            Side::MineElsewhere => s.verified && s.user_id.is_some(),
+            Side::Theirs => false,
+        }
     }
 }
 
@@ -271,9 +305,10 @@ pub fn viewer_memo() -> Memo<Option<Viewer>> {
     let app = crate::state::get();
     Memo::new(move |prev: Option<&Option<Viewer>>| {
         let _ = app.conn.active_link();
+        let user = crate::state::profile::my_user_id();
         let now = app.conn.client().and_then(|c| c.server_info()).map(|info| {
             info.feature("messageSender")
-                .then(|| Viewer::from_server_info(&info.raw))
+                .then(|| Viewer::from_server_info(&info.raw).with_user(user))
         });
         match now {
             Some(v) => v,
@@ -395,8 +430,9 @@ pub fn SenderMessage(
         parts.join(" · ")
     };
     let other_device = side == Side::MineElsewhere;
-    // Right-hand only for this device; my other devices sit left with everyone else.
-    let right = side == Side::MineHere;
+    // Right for this device and for my verified user elsewhere (amber chip); other devices
+    // matched only by principal sit left with everyone else.
+    let right = side.right(&sender);
     let name_for_head = StoredValue::new(from_text.clone());
     let device_for_sheet = device.clone();
     let from = if side.mine() {
@@ -525,6 +561,7 @@ mod tests {
         let me = Viewer {
             principal_id: Some("owner".into()),
             client_key: Some("bridge".into()),
+            user_id: None,
         };
         assert_eq!(me.side(&s), Side::Theirs);
         // Two Discord authors through the one bridge are separate runs.
@@ -545,12 +582,56 @@ mod tests {
         let me = Viewer {
             principal_id: Some("owner".into()),
             client_key: Some("desk".into()),
+            user_id: None,
         };
         let of = |p, k| Sender::of(&sender(p, k)).unwrap();
         assert_eq!(me.side(&of("owner", "desk")), Side::MineHere);
         assert_eq!(me.side(&of("owner", "phone")), Side::MineElsewhere);
         assert_eq!(me.side(&of("prn_priya", "web")), Side::Theirs);
         assert_eq!(Viewer::default().side(&of("owner", "desk")), Side::Theirs);
+    }
+
+    #[test]
+    fn verified_same_user_from_elsewhere_is_mine() {
+        let me = Viewer {
+            principal_id: Some("prn_ada".into()),
+            client_key: Some("desk".into()),
+            user_id: Some("u_ada".into()),
+        };
+        let with = |v: Value| Sender::of(&json!({ "sender": v })).unwrap();
+        // Discord, verified as me: my side, amber chip.
+        let discord = with(json!({"principalId": "discord:1", "clientKey": "bridge",
+            "source": "discord", "userId": "u_ada", "verified": true}));
+        assert_eq!(me.side(&discord), Side::MineElsewhere);
+        assert!(Side::MineElsewhere.right(&discord));
+        // Same claim, unverified: stays theirs.
+        let unverified = with(json!({"principalId": "discord:1", "clientKey": "bridge",
+            "source": "discord", "userId": "u_ada", "verified": false}));
+        assert_eq!(me.side(&unverified), Side::Theirs);
+        assert!(!Side::Theirs.right(&unverified));
+        // Same principal on another device, no verified user: mine but left, as before.
+        let legacy = with(json!({"principalId": "prn_ada", "clientKey": "phone"}));
+        assert_eq!(me.side(&legacy), Side::MineElsewhere);
+        assert!(!Side::MineElsewhere.right(&legacy));
+        // Verified, but another user: theirs.
+        let bob = with(json!({"principalId": "prn_bob", "clientKey": "k",
+            "userId": "u_bob", "verified": true}));
+        assert_eq!(me.side(&bob), Side::Theirs);
+        // My phone, another principal but my verified user.
+        let phone = with(json!({"principalId": "prn_phone", "clientKey": "p",
+            "userId": "u_ada", "verified": true}));
+        assert_eq!(me.side(&phone), Side::MineElsewhere);
+        // This device stays MineHere whatever the user stamp says.
+        let here = with(json!({"principalId": "prn_ada", "clientKey": "desk",
+            "userId": "u_ada", "verified": true}));
+        assert_eq!(me.side(&here), Side::MineHere);
+        // Without my user id (unassigned), a verified stamp does not make it mine.
+        let anon = Viewer {
+            user_id: None,
+            ..me.clone()
+        };
+        assert_eq!(anon.side(&discord), Side::Theirs);
+        assert!(discord.verified && discord.user_id.as_deref() == Some("u_ada"));
     }
 
     #[test]

@@ -54,6 +54,7 @@ const fn page(id: &'static str, label: &'static str, icon: Ico, scope: Scope, bu
 pub const PAGES: &[Page] = &[
     page("profile", "Profile", Ico::Pencil, Scope::You, true),
     page("my-devices", "Devices", Ico::Laptop, Scope::You, true),
+    page("email", "Email", Ico::Mail, Scope::Host, true),
     page("appearance", "Appearance", Ico::Eye, Scope::You, true),
     page(
         "lists",
@@ -261,7 +262,9 @@ pub fn visible_on(p: &Page, desktop: bool) -> bool {
 
 /// Whether a page shows on this device: visible on this target, and the shortcuts page only with a keyboard.
 pub fn available(p: &Page) -> bool {
-    visible(p) && !(p.id == "keys" && crate::state::keymap::touch_only())
+    visible(p)
+        && !(p.id == "keys" && crate::state::keymap::touch_only())
+        && (p.id != "email" || pages::email::available())
 }
 
 /// Where a section's settings live: never mixed in one nav group.
@@ -346,7 +349,7 @@ pub const SECTIONS: &[Section] = &[
         "access",
         "Access & network",
         H,
-        &["devices", "connections", "security", "connector"],
+        &["devices", "connections", "security", "connector", "email"],
     ),
     sec("service", "Service", H, &["service"]),
     // Project

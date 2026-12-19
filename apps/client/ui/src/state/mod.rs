@@ -35,6 +35,7 @@ pub mod pairing;
 pub mod plugin_contrib;
 pub mod prefs;
 pub mod processes;
+pub mod profile;
 pub mod projects;
 pub mod provider_install;
 pub mod scm;

@@ -54,8 +54,10 @@ pub const fn t(
 #[rustfmt::skip]
 pub const ENTRIES: &[Entry] = &[
     // You · Profile & Devices
-    e("profile", "Display name", "Shown on your messages and in @mentions. Editing arrives with profiles; until then your device name is used", "user name identity"),
-    e("profile", "Email", "Optional. Verification arrives with profiles", "identity verify"),
+    e("profile", "Display name", "Shown on your messages and in @mentions", "user name identity"),
+    e("profile", "Email", "Optional. Verified with a one-time code when the host can send mail", "identity verify code"),
+    e("profile", "Discord", "Lets the Frogg bot attribute your Discord messages to you", "link linked identities verify"),
+    e("email", "Host", "The SMTP server this host sends one-time codes through", "smtp mail email server password"),
     e("my-devices", "Revoke all other devices", "Signs out every other device you may manage and rotates their keys", "sign out revoke keys level developer viewer owner"),
     // You · Appearance
     e("appearance", "Density", "Row height and padding in lists and panels", "compact comfortable spacing"),

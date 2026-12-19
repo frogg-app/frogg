@@ -51,6 +51,7 @@ pub fn App() -> impl IntoView {
     state::merge_offer::install(app);
     state::branches::install(app);
     state::processes::install(app);
+    state::profile::install(app);
     view! {
         <TitleBar />
         <Shell />

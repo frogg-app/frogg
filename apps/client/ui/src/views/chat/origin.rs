@@ -1,6 +1,7 @@
 //! Which side a user turn sits on, and how this agent's own sends to other agents show.
 //!
-//! Right means "sent from this device", nothing else: messages typed on another device, sent
+//! Right means "sent from this device", or by my verified user (profiles) from another device
+//! or a source like Discord. Otherwise messages typed on another device, sent
 //! through the CLI or a bridge, from other agents (framed or the legacy "From the X agent" prefix)
 //! all sit on the left. A row with no origin at all is not this device's unless this run of the
 //! app sent it.
@@ -8,7 +9,7 @@
 use serde_json::Value;
 
 use super::relay::{parse_peer_message, parse_relay};
-use super::sender::{Sender, Side, Viewer};
+use super::sender::{Sender, Viewer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -35,7 +36,7 @@ pub fn align(item: &Value, viewer: Option<&Viewer>, local: impl Fn(&str) -> bool
         return Align::Left;
     }
     let here = match (Sender::of(item), viewer) {
-        (Some(s), Some(v)) => v.side(&s) == Side::MineHere,
+        (Some(s), Some(v)) => v.side(&s).right(&s),
         _ => message_ids(item).any(local),
     };
     if here {
@@ -164,6 +165,7 @@ mod tests {
         Viewer {
             principal_id: Some("owner".into()),
             client_key: Some("here".into()),
+            user_id: Some("u_me".into()),
         }
     }
 
@@ -200,6 +202,21 @@ mod tests {
             }),
             Align::Left
         );
+    }
+
+    #[test]
+    fn verified_mine_from_elsewhere_sits_right() {
+        let v = viewer();
+        let mut m = msg("hi", Some(("discord:1", "bridge")), "m1");
+        m["sender"]["source"] = json!("discord");
+        m["sender"]["userId"] = json!("u_me");
+        m["sender"]["verified"] = json!(true);
+        assert_eq!(align(&m, Some(&v), NONE), Align::Right);
+        m["sender"]["verified"] = json!(false);
+        assert_eq!(align(&m, Some(&v), NONE), Align::Left);
+        m["sender"]["verified"] = json!(true);
+        m["sender"]["userId"] = json!("u_other");
+        assert_eq!(align(&m, Some(&v), NONE), Align::Left);
     }
 
     #[test]
