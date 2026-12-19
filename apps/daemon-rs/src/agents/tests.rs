@@ -1289,6 +1289,42 @@ async fn provider_catalog_and_import_answer_natively() {
     )
     .await;
     assert_eq!(unknown["payload"]["error"], "Unknown provider: nope");
+    let modes = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_modes_request", "requestId": "md", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(modes["type"], "list_provider_modes_response");
+    assert_eq!(modes["payload"]["error"], Value::Null, "{modes}");
+    assert!(modes["payload"]["modes"].is_array(), "{modes}");
+    let features = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_features_request", "requestId": "f",
+            "draftConfig": { "provider": "claude", "cwd": cwd,
+                "featureValues": { "test_feature": true } } }),
+    )
+    .await;
+    assert_eq!(features["type"], "list_provider_features_response");
+    assert_eq!(
+        features["payload"]["features"][0]["id"], "test_feature",
+        "{features}"
+    );
+    assert_eq!(features["payload"]["features"][0]["value"], true);
+    let available = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_available_providers_request", "requestId": "a" }),
+    )
+    .await;
+    assert_eq!(available["type"], "list_available_providers_response");
+    let list = available["payload"]["providers"].as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|p| p["provider"] == "claude" && p["available"] == true),
+        "{available}"
+    );
     let snapshot = call(
         &hub,
         &conn(),
