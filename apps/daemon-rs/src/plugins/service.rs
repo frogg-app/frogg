@@ -4,9 +4,9 @@
 //! the built-in features active plugins unlock.
 //!
 //! The Node plugin host (`host.rs`, `plugin-host.ts`) starts only when something needs it: a
-//! plugin the engine cannot run ([`Activation::NeedsNode`]), dev links (hot reload), preinstalls
-//! and auto-update, and the repo-facing requests (install, update, uninstall, repos, catalog, dev
-//! link/unlink), which are forwarded to it. The host asks `plugins.claim` before it starts any
+//! plugin the engine cannot run ([`Activation::NeedsNode`]) and dev links (hot reload, link and
+//! unlink are forwarded to it). Repos, the catalog, install, update, uninstall, preinstalls and
+//! auto-update run here (`service/manage.rs`); Node re-reads state.json after them. The host asks `plugins.claim` before it starts any
 //! plugin and runs only the ones this service hands it, so no plugin runs twice.
 //!
 //! `state.json` has two writers: each side re-reads it after the other wrote it (the host's
@@ -61,6 +61,8 @@ pub struct Policy {
     pub official_repo: bool,
     /// Brand repositories as (url, publicKey).
     pub repos: Vec<(String, String)>,
+    /// Brand repository names by url.
+    pub repo_names: HashMap<String, String>,
     pub auto_update: String,
     pub remote_control: String,
 }
@@ -134,6 +136,20 @@ impl Policy {
                         .collect()
                 })
                 .unwrap_or_default(),
+            repo_names: v
+                .get("repos")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| {
+                            Some((
+                                r.get("url")?.as_str()?.to_string(),
+                                r.get("name")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             auto_update: s("autoUpdate", "brand-repos"),
             remote_control: s("remoteControl", "allowed"),
         }
@@ -188,10 +204,11 @@ pub fn is_stable_version(version: &str) -> bool {
     }
 }
 
-struct Fail(String, String);
+/// A `PluginServiceError`: code, message, and the capabilities a consent error names.
+struct Fail(String, String, Option<Vec<String>>);
 
 fn err(code: &str, message: impl Into<String>) -> Fail {
-    Fail(code.to_string(), message.into())
+    Fail(code.to_string(), message.into(), None)
 }
 
 /// One installed plugin this service knows. Dev links live in the Node host only.
@@ -234,6 +251,8 @@ pub struct PluginService {
     /// Repo indexes, for "update available" on the plugins this service runs.
     indexes: super::updates::IndexCache,
     refreshing: AtomicBool,
+    /// `exclusive`: one install, update, uninstall or repo change at a time.
+    manage: tokio::sync::Mutex<()>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -381,6 +400,7 @@ impl PluginService {
             audit: Default::default(),
             indexes: Default::default(),
             refreshing: Default::default(),
+            manage: Default::default(),
         });
         if let Some(host) = me.host.as_ref() {
             let weak = Arc::downgrade(&me);
@@ -503,13 +523,17 @@ impl PluginService {
             }
         }
         let dev_links = self.dev_mode_active() && !state.dev_links.is_empty();
+        if need_node || dev_links {
+            self.start_node();
+        }
         let missing_preinstall = self
             .policy
             .preinstalled
             .iter()
             .any(|id| !state.installed.contains_key(id));
-        if need_node || dev_links || missing_preinstall {
-            self.start_node();
+        if missing_preinstall && !cfg!(test) {
+            let me = self.clone();
+            tokio::spawn(async move { me.install_preinstalled().await });
         }
         self.report_features().await;
         self.refresh_own_updates().await;
@@ -1441,7 +1465,16 @@ impl PluginService {
             "plugins.list.request"
             | "plugins.get_contributions.request"
             | "plugins.policy.set.request"
-            | "plugins.dev.set_enabled.request" => true,
+            | "plugins.dev.set_enabled.request"
+            | "plugins.repos.list.request"
+            | "plugins.repos.add.request"
+            | "plugins.repos.remove.request"
+            | "plugins.get_catalog.request"
+            | "plugins.install.request" => true,
+            // Dev links stay with the Node host (hot reload).
+            "plugins.update.request" | "plugins.uninstall.request" => {
+                self.plugins.lock().await.contains_key(&id) || !self.node_may_know(&id).await
+            }
             "plugins.set_enabled.request"
             | "plugins.set_remote_control.request"
             | "plugins.rpc.call.request"
@@ -1467,7 +1500,13 @@ impl PluginService {
                 fields["error"] = Value::Null;
                 json!({ "type": response_type, "payload": fields })
             }
-            Err(Fail(code, msg)) => error_reply(message, &code, &msg),
+            Err(Fail(code, msg, caps)) => {
+                let mut reply = error_reply(message, &code, &msg);
+                if let Some(caps) = caps {
+                    reply["payload"]["error"]["capabilities"] = json!(caps);
+                }
+                reply
+            }
         };
         vec![reply]
     }
@@ -1492,6 +1531,16 @@ impl PluginService {
             "plugins.list.request" => Ok(self.list(client_id).await),
             "plugins.get_contributions.request" => Ok(self.contributions(client_id).await),
             "plugins.dev.set_enabled.request" => Ok(json!({ "policy": self.policy_view() })),
+            "plugins.repos.list.request" => self.list_repos(),
+            "plugins.repos.add.request" => self.add_repo(m).await,
+            "plugins.repos.remove.request" => self.remove_repo(s(m, "url")).await,
+            "plugins.get_catalog.request" => {
+                self.catalog(m.get("refresh").and_then(Value::as_bool) == Some(true))
+                    .await
+            }
+            "plugins.install.request" => self.install(m, false).await,
+            "plugins.update.request" => self.update(m).await,
+            "plugins.uninstall.request" => self.uninstall(id).await,
             "plugins.policy.set.request" => self.set_owner_policy(client_id, m).await,
             "plugins.set_enabled.request" => self.set_enabled(id, enabled).await,
             "plugins.set_remote_control.request" => self.set_remote_control(id, enabled).await,
@@ -1513,7 +1562,7 @@ impl PluginService {
                 let params = m.get("params").cloned().unwrap_or(Value::Null);
                 match engine.call(s(m, "method"), params, context).await {
                     Ok(result) => Ok(json!({ "result": result })),
-                    Err(e) => Err(Fail(e.code, e.message)),
+                    Err(e) => Err(Fail(e.code, e.message, None)),
                 }
             }
             "plugins.get_logs.request" => {
@@ -1728,8 +1777,7 @@ impl PluginService {
         }
     }
 
-    /// Requests the Node host answers: repos, catalog, install, update, uninstall, dev links,
-    /// and anything about a plugin it runs.
+    /// Requests the Node host answers: dev links, and anything about a plugin it runs.
     async fn forward(
         self: &Arc<Self>,
         client_id: &str,
@@ -1782,24 +1830,11 @@ impl PluginService {
         out
     }
 
-    /// Updates plugins the auto-update mode covers, through the Node host (it fetches indexes).
+    /// Updates plugins the auto-update mode covers.
     async fn auto_update(self: &Arc<Self>) {
-        let mode = self.auto_update_mode();
-        if !self.policy.enabled || mode == "off" {
-            return;
-        }
-        let state = self.state.get();
-        let covered = state
-            .installed
-            .values()
-            .any(|r| mode == "all" || r.tier == "brand");
-        if !covered {
-            return;
-        }
-        if let Some(host) = self.host.as_ref() {
-            if let Err(e) = host.call("maintenance", json!({})).await {
-                tracing::warn!(error = %e, "plugin auto-update failed");
-            }
+        let updated = self.run_auto_update().await;
+        if !updated.is_empty() {
+            tracing::info!(plugins = ?updated, "auto-updated plugins");
         }
     }
 }
@@ -1819,5 +1854,6 @@ fn valid_setting(field: &Value, value: &Value) -> bool {
     }
 }
 
+mod manage;
 #[cfg(test)]
 mod tests;

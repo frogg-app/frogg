@@ -1,12 +1,13 @@
 //! "Update available" for plugins this front runs, without the Node host: the repo indexes
 //! (`repo-client.ts` `fetchVerifiedIndex`), the version helpers of `repo-index.ts`
 //! (`comparePluginVersions`, `pluginVersionSatisfies`, `pickPluginVersion`) and
-//! `PluginService.cachedUpdate`. Install and update themselves stay in the Node host.
+//! `PluginService.cachedUpdate`. The full entries back the catalog and installs
+//! (`fetchVerifiedTarball`, `fetchRepoPublicKey`, `assertRepoUrl`).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
@@ -16,9 +17,12 @@ use crate::workspaces::https;
 /// `indexCacheTtlMs` default.
 pub const INDEX_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_INDEX_BYTES: usize = 10 * 1024 * 1024;
+/// `MAX_PLUGIN_TARBALL_BYTES`.
+const MAX_TARBALL_BYTES: usize = 50 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `OFFICIAL_PLUGIN_REPO`.
+pub const OFFICIAL_NAME: &str = "Frogg plugins";
 pub const OFFICIAL_URL: &str = "https://frogg-app.github.io/frogg-plugins/index.json";
 pub const OFFICIAL_KEY: &str = "6NkzNDGG54fvBJE/dDlQGmPD2ZZRiA9bKo6alMU+2H4=";
 
@@ -51,19 +55,64 @@ pub struct Repo {
     pub public_key: String,
 }
 
-/// One index version this build understands.
+/// One valid index version (`PluginIndexVersion`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexVersion {
     pub version: String,
     pub api_version: u64,
+    pub scope: String,
+    pub capabilities: Vec<String>,
+    pub tarball: String,
+    pub sha256: String,
+    /// The entry as the index has it (display metadata, `publishedAt`).
+    pub raw: Value,
 }
 
-/// Plugin id -> its versions.
-pub type Index = HashMap<String, Vec<IndexVersion>>;
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexPlugin {
+    pub id: String,
+    pub category: Option<String>,
+    pub versions: Vec<IndexVersion>,
+}
+
+/// A parsed repo index, plugins in index order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Index {
+    pub name: String,
+    pub plugins: Vec<IndexPlugin>,
+}
+
+impl Index {
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+    pub fn get(&self, id: &str) -> Option<&IndexPlugin> {
+        self.plugins.iter().find(|p| p.id == id)
+    }
+}
+
+impl std::ops::Index<&str> for Index {
+    type Output = Vec<IndexVersion>;
+    fn index(&self, id: &str) -> &Self::Output {
+        &self.get(id).expect("plugin in index").versions
+    }
+}
+
+/// `CachedIndex`: the last fetch of one repo.
+#[derive(Debug, Clone)]
+pub struct Cached {
+    pub index: Option<Index>,
+    pub at: Instant,
+    pub fetched_at: SystemTime,
+    pub error: Option<String>,
+}
 
 #[derive(Default)]
 pub struct IndexCache {
-    entries: Mutex<HashMap<String, (Option<Index>, Instant)>>,
+    entries: Mutex<HashMap<String, Cached>>,
 }
 
 impl IndexCache {
@@ -73,14 +122,44 @@ impl IndexCache {
             .lock()
             .unwrap()
             .get(url)
-            .map_or(true, |(_, at)| at.elapsed() >= INDEX_TTL)
+            .map_or(true, |c| c.at.elapsed() >= INDEX_TTL)
     }
 
     pub fn put(&self, url: &str, index: Option<Index>) {
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(url.to_string(), (index, Instant::now()));
+        self.put_result(url, index.ok_or_else(String::new));
+    }
+
+    pub fn put_result(&self, url: &str, r: Result<Index, String>) {
+        let (index, error) = match r {
+            Ok(i) => (Some(i), None),
+            Err(e) => (None, Some(e).filter(|e| !e.is_empty())),
+        };
+        self.entries.lock().unwrap().insert(
+            url.to_string(),
+            Cached {
+                index,
+                at: Instant::now(),
+                fetched_at: SystemTime::now(),
+                error,
+            },
+        );
+    }
+
+    pub fn get(&self, url: &str) -> Option<Cached> {
+        self.entries.lock().unwrap().get(url).cloned()
+    }
+
+    /// The cached index when younger than the TTL.
+    pub fn fresh(&self, url: &str) -> Option<Index> {
+        let e = self.entries.lock().unwrap();
+        let c = e.get(url)?;
+        (c.at.elapsed() < INDEX_TTL)
+            .then(|| c.index.clone())
+            .flatten()
+    }
+
+    pub fn remove(&self, url: &str) {
+        self.entries.lock().unwrap().remove(url);
     }
 
     /// `cachedUpdate`: the best version above `installed` in `range`, from the cached index.
@@ -92,7 +171,7 @@ impl IndexCache {
         range: Option<&str>,
     ) -> Option<String> {
         let entries = self.entries.lock().unwrap();
-        let versions = entries.get(repo_url)?.0.as_ref()?.get(id)?;
+        let versions = &entries.get(repo_url)?.index.as_ref()?.get(id)?.versions;
         let best = pick(versions, range)?;
         (compare(&best.version, installed) == Ordering::Greater).then(|| best.version.clone())
     }
@@ -122,8 +201,12 @@ pub fn v2_url(url: &str) -> Option<String> {
 }
 
 /// Err((fetch_failed, message)).
-async fn fetch_bytes(url: &str, limit: usize) -> Result<Vec<u8>, (bool, String)> {
-    let res = https::get(url, &[], FETCH_TIMEOUT)
+async fn fetch_bytes(
+    url: &str,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, (bool, String)> {
+    let res = https::get(url, &[], timeout)
         .await
         .map_err(|e| (true, format!("Could not fetch {url}: {e}")))?;
     if !res.ok() {
@@ -138,8 +221,8 @@ async fn fetch_bytes(url: &str, limit: usize) -> Result<Vec<u8>, (bool, String)>
 async fn fetch_file(url: &str, public_key: &str) -> Result<Index, (bool, String)> {
     let sig_url = format!("{url}.sig");
     let (bytes, sig) = tokio::join!(
-        fetch_bytes(url, MAX_INDEX_BYTES),
-        fetch_bytes(&sig_url, 1024)
+        fetch_bytes(url, MAX_INDEX_BYTES, FETCH_TIMEOUT),
+        fetch_bytes(&sig_url, 1024, FETCH_TIMEOUT)
     );
     let (bytes, sig) = (bytes?, sig?);
     let sig = String::from_utf8_lossy(&sig);
@@ -162,12 +245,15 @@ pub fn parse_index(raw: &Value) -> Option<Index> {
         return None;
     }
     raw.get("generatedAt")?.as_str()?;
-    let mut out = Index::new();
+    let mut out = Index {
+        name: name.to_string(),
+        plugins: Vec::new(),
+    };
     for e in raw.get("plugins")?.as_array()? {
         let Some(id) = e.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if !valid_id(id) || out.contains_key(id) {
+        if !valid_id(id) || out.get(id).is_some() {
             continue;
         }
         let Some(raw_versions) = e.get("versions").and_then(Value::as_array) else {
@@ -184,7 +270,16 @@ pub fn parse_index(raw: &Value) -> Option<Index> {
             versions.push(parsed);
         }
         if !versions.is_empty() {
-            out.insert(id.to_string(), versions);
+            let category = e
+                .get("category")
+                .and_then(Value::as_str)
+                .filter(|c| c.chars().count() <= 64)
+                .map(String::from);
+            out.plugins.push(IndexPlugin {
+                id: id.to_string(),
+                category,
+                versions,
+            });
         }
     }
     Some(out)
@@ -208,11 +303,26 @@ fn parse_version_entry(v: &Value) -> Option<IndexVersion> {
         return None;
     }
     let api = v.get("apiVersion")?.as_u64().filter(|a| *a > 0)?;
-    if !SCOPES.contains(&v.get("scope")?.as_str()?) {
+    let scope = v.get("scope")?.as_str()?;
+    if !SCOPES.contains(&scope) {
         return None;
     }
+    let mut capabilities = Vec::new();
     for c in v.get("capabilities")?.as_array()? {
         if !CAPABILITIES.contains(&c.as_str()?) {
+            return None;
+        }
+        capabilities.push(c.as_str()?.to_string());
+    }
+    for k in [
+        "commit",
+        "name",
+        "description",
+        "author",
+        "homepage",
+        "publishedAt",
+    ] {
+        if v.get(k).is_some_and(|x| !x.is_string()) {
             return None;
         }
     }
@@ -231,6 +341,11 @@ fn parse_version_entry(v: &Value) -> Option<IndexVersion> {
     Some(IndexVersion {
         version: version.to_string(),
         api_version: api,
+        scope: scope.to_string(),
+        capabilities,
+        tarball: tarball.to_string(),
+        sha256: sha.to_string(),
+        raw: v.clone(),
     })
 }
 
@@ -380,6 +495,95 @@ pub fn pick<'a>(versions: &'a [IndexVersion], range: Option<&str>) -> Option<&'a
             satisfies(&v.version, range) && super::service::API_VERSIONS.contains(&v.api_version)
         })
         .max_by(|a, b| compare(&a.version, &b.version))
+}
+
+/// `pickPluginVersion` without the API filter.
+pub fn pick_any<'a>(versions: &'a [IndexVersion], range: Option<&str>) -> Option<&'a IndexVersion> {
+    versions
+        .iter()
+        .filter(|v| satisfies(&v.version, range))
+        .max_by(|a, b| compare(&a.version, &b.version))
+}
+
+/// `assertRepoUrl`: https, or http to a loopback host. Err is the message.
+pub fn assert_repo_url(url: &str) -> Result<String, String> {
+    let not_url = || format!("Not a URL: {url}");
+    let (scheme, rest) = url.split_once("://").ok_or_else(not_url)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        || (matches!(scheme.as_str(), "http" | "https") && host_port.is_empty())
+    {
+        return Err(not_url());
+    }
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split_once(']')
+            .map(|(h, _)| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        host_port
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let loopback = ["localhost", "127.0.0.1", "[::1]"].contains(&host.as_str());
+    if scheme != "https" && !(scheme == "http" && loopback) {
+        return Err(format!("Repository URLs must use https: {url}"));
+    }
+    // `new URL(..).toString()`: a bare origin gains a trailing slash.
+    let mut out = format!("{scheme}://{rest}");
+    if !rest.contains(['/', '?', '#']) {
+        out.push('/');
+    }
+    Ok(out)
+}
+
+/// Fetch failures: (code, message), codes as `PluginServiceError`.
+pub type FetchError = (&'static str, String);
+
+/// `fetchRepoPublicKey`: TOFU, the key `<index>.pub` serves now.
+pub async fn fetch_public_key(index_url: &str) -> Result<String, FetchError> {
+    let url = format!("{index_url}.pub");
+    let bytes = fetch_bytes(&url, 1024, Duration::from_secs(15))
+        .await
+        .map_err(|(_, e)| ("fetch_failed", e))?;
+    let key = String::from_utf8_lossy(&bytes).trim().to_string();
+    if !super::signing::is_valid_public_key(&key) {
+        return Err((
+            "invalid_request",
+            format!("{url} is not a base64 ed25519 public key"),
+        ));
+    }
+    Ok(key)
+}
+
+/// `fetchVerifiedTarball`: the sha256 is checked before anything reads it.
+pub async fn fetch_tarball(url: &str, sha256: &str) -> Result<Vec<u8>, FetchError> {
+    let bytes = fetch_bytes(url, MAX_TARBALL_BYTES, Duration::from_secs(120))
+        .await
+        .map_err(|(_, e)| ("fetch_failed", e))?;
+    if super::signing::sha256_hex(&bytes) != sha256.to_ascii_lowercase() {
+        return Err(("hash_mismatch", format!("sha256 mismatch for {url}")));
+    }
+    Ok(bytes)
+}
+
+/// `fetchVerifiedIndex` with the error code (`signature_invalid` or `fetch_failed`).
+pub async fn fetch_index_coded(url: &str, public_key: &str) -> Result<Index, FetchError> {
+    fetch_index(url, public_key).await.map_err(|e| {
+        let code = if e.starts_with("Signature check failed") {
+            "signature_invalid"
+        } else {
+            "fetch_failed"
+        };
+        (code, e)
+    })
 }
 
 #[cfg(test)]

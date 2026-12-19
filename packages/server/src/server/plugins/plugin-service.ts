@@ -130,6 +130,11 @@ export interface PluginServiceOptions {
    * so no plugin runs twice. Absent: every plugin runs here.
    */
   claimRuntime?: (pluginId: string) => Promise<boolean>;
+  /**
+   * Preinstall missing plugins and poll auto-update on start. Default true; the Rust daemon
+   * does both itself, so its Node host turns this off.
+   */
+  maintenance?: boolean;
 }
 
 interface ResolvedRepo {
@@ -228,6 +233,7 @@ export class PluginService {
       }
     });
     this.changed(null, "loaded");
+    if (this.opts.maintenance === false) return;
     void this.installPreinstalled().catch((err) =>
       this.logger.warn({ err }, "preinstalling plugins failed"),
     );

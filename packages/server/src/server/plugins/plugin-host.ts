@@ -4,7 +4,7 @@
 //   <- { id, result: { messages: [...] } }                         the session's replies
 //   -> { id, method: "stop" }                                      deactivate every plugin
 //   -> { id, method: "sync", params: { pluginId? } }              re-read state.json (Rust wrote it)
-//   -> { id, method: "maintenance" }                               preinstall + auto-update
+//   -> { id, method: "maintenance" }                               preinstall + auto-update (unused by the Rust front)
 //   <- { id, method: "plugins.claim", params: { pluginId } }      before a plugin starts: { run }
 //   <- { method: "event", params: <plugins.changed|notify|event> } broadcast to every client
 // Plugin code stays JavaScript; signing, tar, state and settings files are shared with the Rust
@@ -126,7 +126,9 @@ function createService(
       workspaces: available.workspaces ? createFrontWorkspacesBridge(link) : null,
       todos: available.todos ? createFrontTodosBridge(link) : null,
     },
-    // The Rust front runs plugins in its embedded engine; this host runs the rest.
+    // The Rust front installs, updates and preinstalls; it runs plugins in its embedded engine
+    // and this host runs the rest.
+    maintenance: false,
     claimRuntime: (pluginId) =>
       link.call("plugins.claim", { pluginId }).then(
         (v) => (v as { run?: boolean })?.run !== false,
