@@ -514,6 +514,37 @@ const SQUASH_MAX_AHEAD = 200;
 const SQUASH_MAX_BASE_COMMITS = 500;
 
 /**
+ * Shared state for checking many refs against the same bases in one pass: `ancestors` maps a
+ * base ref to the full refnames already merged into it (one `git for-each-ref --merged` per
+ * base instead of one `merge-base` per ref), and `upstreamPatchIds` memoises the squash scan's
+ * upstream `git log -p` per range.
+ */
+export interface MergedBatch {
+  ancestors: Map<string, Set<string>>;
+  upstreamPatchIds: Map<string, Promise<string[]>>;
+}
+
+/** Builds a MergedBatch: refnames under `patterns` reachable from each base. */
+export async function mergedBatch(
+  repoRoot: string,
+  bases: string[],
+  patterns: string[],
+): Promise<MergedBatch> {
+  const ancestors = new Map<string, Set<string>>();
+  await Promise.all(
+    bases.map(async (ref) => {
+      const result = await runGitCommand(
+        ["for-each-ref", "--format=%(refname)", `--merged=${ref}`, ...patterns],
+        { cwd: repoRoot, timeout: GIT_TIMEOUT_MS },
+      ).catch(() => null);
+      // On failure leave the base out: findMergedInto falls back to per-ref checks.
+      if (result) ancestors.set(ref, new Set(result.stdout.split("\n").filter(Boolean)));
+    }),
+  );
+  return { ancestors, upstreamPatchIds: new Map() };
+}
+
+/**
  * The base ref HEAD has landed in, or null. Counts a fast-forward/merge (HEAD
  * is an ancestor), a rebase or cherry-pick (every commit's patch-id is
  * upstream, per `git cherry`) and a squash merge (the branch's whole diff
@@ -523,9 +554,15 @@ export async function findMergedInto(
   repoRoot: string,
   head: string | null,
   bases: string[],
+  batch?: MergedBatch,
 ): Promise<string | null> {
   if (!head) return null;
   for (const ref of bases) {
+    const known = batch?.ancestors.get(ref);
+    if (known) {
+      if (known.has(head)) return ref;
+      continue;
+    }
     const result = await runGitCommand(["merge-base", "--is-ancestor", head, ref], {
       cwd: repoRoot,
       timeout: GIT_TIMEOUT_MS,
@@ -534,7 +571,7 @@ export async function findMergedInto(
     if (result?.exitCode === 0) return ref;
   }
   for (const ref of bases) {
-    if (await isSquashOrRebaseMerged(repoRoot, head, ref)) return ref;
+    if (await isSquashOrRebaseMerged(repoRoot, head, ref, batch)) return ref;
   }
   return null;
 }
@@ -543,6 +580,7 @@ async function isSquashOrRebaseMerged(
   repoRoot: string,
   head: string,
   ref: string,
+  batch?: MergedBatch,
 ): Promise<boolean> {
   const mergeBase = await runGitCommand(["merge-base", ref, head], {
     cwd: repoRoot,
@@ -569,18 +607,26 @@ async function isSquashOrRebaseMerged(
   // Squash: one upstream commit carries the branch's combined change.
   const [branchId] = await patchIds(repoRoot, ["diff", base, head]);
   if (!branchId) return false;
-  const upstream = await patchIds(repoRoot, [
+  const upstreamArgs = [
     "log",
     "-p",
     "--no-merges",
     `--max-count=${SQUASH_MAX_BASE_COMMITS}`,
     `${base}..${ref}`,
-  ]);
+  ];
+  const key = `${base}..${ref}`;
+  let pending = batch?.upstreamPatchIds.get(key);
+  if (!pending) {
+    // A scan cut short by the timeout is partial: keep it out of the cache so later heads retry.
+    pending = patchIds(repoRoot, upstreamArgs, () => batch?.upstreamPatchIds.delete(key));
+    batch?.upstreamPatchIds.set(key, pending);
+  }
+  const upstream = await pending;
   return upstream.includes(branchId);
 }
 
 /** `git <args> | git patch-id --stable`, the ids only. */
-function patchIds(cwd: string, args: string[]): Promise<string[]> {
+function patchIds(cwd: string, args: string[], onTimeout?: () => void): Promise<string[]> {
   return new Promise((resolve) => {
     const producer = spawn("git", ["--no-pager", ...args], {
       cwd,
@@ -591,6 +637,7 @@ function patchIds(cwd: string, args: string[]): Promise<string[]> {
       stdio: ["pipe", "pipe", "ignore"],
     });
     const timer = setTimeout(() => {
+      onTimeout?.();
       producer.kill();
       consumer.kill();
     }, GIT_TIMEOUT_MS);
