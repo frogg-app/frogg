@@ -25,6 +25,7 @@ mod files;
 mod frames;
 mod standalone;
 use frogg_protocol as generated;
+mod daemon_controls;
 mod daemon_update;
 mod device_access;
 mod device_rpc;
@@ -158,6 +159,10 @@ async fn main() -> anyhow::Result<()> {
     } else {
         daemon_config::resolve_home()
     };
+    if let Some(home) = home.as_deref() {
+        // `startupPersisted`, for `daemon.config.reload`'s restart-required paths.
+        daemon_config_store::snapshot_startup(home);
+    }
     // A supervised run without the worker (`standalone.rs`): `--no-worker`, or the env.
     if let Some(spec) = cli.supervise.as_mut() {
         spec.no_worker = standalone::resolve_no_worker(
@@ -2792,6 +2797,12 @@ fn note_device_key(home: &std::path::Path, device_id: &str, hello: &serde_json::
 /// Session RPCs a front with no worker answers from its own stores: the mutable
 /// daemon config, the relay pairing offer and the security posture.
 fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
+    if daemon_controls::may_claim(raw) {
+        let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+        if let Some(reply) = daemon_controls::handle(&message) {
+            return Some(json!({ "type": "session", "message": reply }));
+        }
+    }
     if !(raw.contains("daemon_config_request")
         || raw.contains("daemon.get_pairing_offer")
         || raw.contains("daemon.get_status")
@@ -2937,7 +2948,9 @@ async fn handle_text(
             }
             // No worker: daemon config get/set against config.json (daemon-config-store.ts).
             if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
-                if raw.get().contains("_daemon_config_request") {
+                if raw.get().contains("_daemon_config_request")
+                    || raw.get().contains("daemon.config.reload.request")
+                {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         let reply = daemon_config::resolve_home()
                             .and_then(|home| daemon_config_store::handle(&home, &message));

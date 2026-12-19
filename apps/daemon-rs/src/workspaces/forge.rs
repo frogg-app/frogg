@@ -24,6 +24,7 @@ pub(super) mod gitea;
 pub(super) mod gitlab;
 mod jenkins;
 mod pr;
+pub mod repo_search;
 pub mod resolve;
 
 use super::git::{self, checkout_error, Ctx};

@@ -594,6 +594,7 @@ pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
         return Err("Relay endpoint is controlled by a daemon launch override. Remove FROGG_RELAY_ENDPOINT, FROGG_RELAY_USE_TLS, or the relay TLS CLI flag before changing it here.".into());
     }
     let persisted = load(home);
+    remember_startup(home, &persisted);
     let next = merge_patch(&persisted, patch);
     let (before, after) = (resolve(&persisted), resolve(&next));
     if after != before || next != persisted {
@@ -604,7 +605,242 @@ pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
     if after != before {
         let _ = changes().send(after.clone());
     }
+    last_known()
+        .lock()
+        .unwrap()
+        .insert(home.to_path_buf(), next);
     Ok(after)
+}
+
+/// Persisted paths `daemon.config.reload` applies live, with their mutable path
+/// (`RELOADABLE_PATHS` / `PERSISTED_TO_MUTABLE_PATH`).
+const RELOADABLE: &[(&str, &str)] = &[
+    ("daemon.relay.enabled", "relay.enabled"),
+    ("daemon.relay.endpoint", "relay.endpoint"),
+    ("daemon.relay.useTls", "relay.useTls"),
+    ("daemon.mcp.enabled", "mcp.enabled"),
+    ("daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"),
+    ("daemon.browserTools.enabled", "browserTools.enabled"),
+    ("daemon.hostnames", "hostnames"),
+    ("daemon.cors.allowedOrigins", "cors.allowedOrigins"),
+    ("daemon.trustedProxies", "trustedProxies"),
+    ("daemon.auth.trustLan", "trustLan"),
+    ("daemon.auth.claimMode", "claimMode"),
+    (
+        "daemon.git.maxProcessesPerSecond",
+        "git.maxProcessesPerSecond",
+    ),
+    (
+        "daemon.git.maxProcessConcurrency",
+        "git.maxProcessConcurrency",
+    ),
+    ("daemon.autoArchiveAfterMerge", "autoArchiveAfterMerge"),
+    (
+        "daemon.autoArchiveIdleAgentsAfterDays",
+        "autoArchiveIdleAgentsAfterDays",
+    ),
+    ("daemon.autoResumeOnUsageLimit", "autoResumeOnUsageLimit"),
+    ("daemon.archiveCleanup", "archiveCleanup"),
+    ("daemon.usageStats", "usageStats"),
+    ("daemon.autoCleanCutOnColdCache", "cleanCut"),
+    ("daemon.cleanCut", "cleanCut"),
+    ("features.companion.model", "companionModel"),
+    (
+        "daemon.hostSettings.hiddenSections",
+        "hostSettings.hiddenSections",
+    ),
+    ("daemon.storage.alerts", "storage.alerts"),
+    ("daemon.autoUpdate", "autoUpdate"),
+    (
+        "daemon.enableTerminalAgentHooks",
+        "enableTerminalAgentHooks",
+    ),
+    ("daemon.appendSystemPrompt", "appendSystemPrompt"),
+    ("daemon.terminalProfiles", "terminalProfiles"),
+    ("app.baseUrl", "app.baseUrl"),
+    ("app.pairingBaseUrl", "app.pairingBaseUrl"),
+    ("agents.providers", "providers"),
+    ("agents.catalogRefreshTimeoutMs", "catalogRefreshTimeoutMs"),
+    ("agents.metadataGeneration", "metadataGeneration"),
+];
+
+type HomeMap = std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Value>>;
+
+/// config.json as the daemon started with it, per home (`startupPersisted`).
+fn startup() -> &'static HomeMap {
+    static S: std::sync::OnceLock<HomeMap> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// config.json as last applied by a patch or reload, per home (`lastKnownPersisted`).
+fn last_known() -> &'static HomeMap {
+    static L: std::sync::OnceLock<HomeMap> = std::sync::OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn remember_startup(home: &Path, persisted: &Value) -> Value {
+    startup()
+        .lock()
+        .unwrap()
+        .entry(home.to_path_buf())
+        .or_insert_with(|| persisted.clone())
+        .clone()
+}
+
+/// Snapshot config.json at boot so a later reload can tell what needs a restart.
+pub fn snapshot_startup(home: &Path) {
+    remember_startup(home, &load(home));
+}
+
+fn at_path<'a>(v: &'a Value, dotted: &str) -> Option<&'a Value> {
+    dotted.split('.').try_fold(v, |v, k| v.get(k))
+}
+
+fn belongs(path: &str, owner: &str) -> bool {
+    path == owner || path.strip_prefix(owner).is_some_and(|r| r.starts_with('.'))
+}
+
+fn leaf_paths(v: &serde_json::Map<String, Value>, prefix: &str, out: &mut Vec<String>) {
+    for (k, val) in v {
+        let p = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        match val.as_object() {
+            Some(o) => leaf_paths(o, &p, out),
+            None => out.push(p),
+        }
+    }
+}
+
+/// `diffPaths`: leaf paths that differ between two persisted configs.
+fn diff_paths(prev: Option<&Value>, next: Option<&Value>, prefix: &str, out: &mut Vec<String>) {
+    if prev == next {
+        return;
+    }
+    match (
+        prev.and_then(Value::as_object),
+        next.and_then(Value::as_object),
+    ) {
+        (Some(a), Some(b)) => {
+            let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                diff_paths(a.get(k), b.get(k), &p, out);
+            }
+        }
+        (Some(o), None) | (None, Some(o)) => leaf_paths(o, prefix, out),
+        (None, None) if !prefix.is_empty() => out.push(prefix.to_string()),
+        _ => {}
+    }
+}
+
+fn compact(paths: &[String], owners: &[&str]) -> Vec<String> {
+    let mut set: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            owners
+                .iter()
+                .find(|o| belongs(p, o))
+                .map_or_else(|| p.clone(), |o| o.to_string())
+        })
+        .collect();
+    set.sort();
+    set.dedup();
+    set
+}
+
+/// Persisted paths a launch env override owns (`overrideControlledPaths` of the reload source).
+fn override_owners() -> Vec<&'static str> {
+    let mut owners = Vec::new();
+    if std::env::var_os("FROGG_RELAY_ENABLED").is_some() {
+        owners.push("daemon.relay.enabled");
+    }
+    if std::env::var_os("FROGG_RELAY_ENDPOINT").is_some()
+        || std::env::var_os("FROGG_RELAY_USE_TLS").is_some()
+    {
+        owners.extend(["daemon.relay.endpoint", "daemon.relay.useTls"]);
+    }
+    owners
+}
+
+/// `daemonConfigStore.reload()`: re-read config.json, broadcast what changed and say which
+/// persisted paths were applied, need a restart, or are held by a launch override.
+pub fn reload(home: &Path) -> Value {
+    let persisted = load(home);
+    let start = remember_startup(home, &persisted);
+    let previous_persisted = last_known()
+        .lock()
+        .unwrap()
+        .get(home)
+        .cloned()
+        .unwrap_or_else(|| start.clone());
+    let owners = override_owners();
+    let mut desired = resolve(&persisted);
+    let current = resolve(&previous_persisted);
+    // Override-held values keep what the daemon runs with.
+    for owner in &owners {
+        if let Some((_, m)) = RELOADABLE.iter().find(|(p, _)| p == owner) {
+            if let (Some(v), Some(slot)) =
+                (at_path(&current, m).cloned(), pointer_mut(&mut desired, m))
+            {
+                *slot = v;
+            }
+        }
+    }
+    let mut changed = Vec::new();
+    diff_paths(
+        Some(&previous_persisted),
+        Some(&persisted),
+        "",
+        &mut changed,
+    );
+    let overridden: Vec<String> = changed
+        .into_iter()
+        .filter(|p| owners.iter().any(|o| belongs(p, o)))
+        .collect();
+    let mut applied: Vec<String> = RELOADABLE
+        .iter()
+        .filter(|(p, m)| {
+            !owners.iter().any(|o| belongs(p, o)) && at_path(&current, m) != at_path(&desired, m)
+        })
+        .map(|(p, _)| p.to_string())
+        .collect();
+    applied.sort();
+    let mut since_start = Vec::new();
+    diff_paths(Some(&start), Some(&persisted), "", &mut since_start);
+    let restart: Vec<String> = since_start
+        .into_iter()
+        .filter(|p| {
+            p != "$schema"
+                && p != "version"
+                && !RELOADABLE.iter().any(|(o, _)| belongs(p, o))
+                && !owners.iter().any(|o| belongs(p, o))
+        })
+        .collect();
+    if desired != current {
+        let _ = changes().send(desired);
+    }
+    last_known()
+        .lock()
+        .unwrap()
+        .insert(home.to_path_buf(), persisted);
+    json!({
+        "appliedPaths": applied,
+        "restartRequiredPaths": compact(&restart, &[]),
+        "overrideControlledPaths": compact(&overridden, &owners),
+    })
+}
+
+fn pointer_mut<'a>(v: &'a mut Value, dotted: &str) -> Option<&'a mut Value> {
+    dotted.split('.').try_fold(v, |v, k| v.get_mut(k))
 }
 
 /// Mutable configs a native patch changed, for every connection
@@ -642,6 +878,11 @@ pub fn handle(home: &Path, message: &Value) -> Option<Value> {
                                  "error": error, "code": "daemon_config_failed" },
                 }),
             })
+        }
+        "daemon.config.reload.request" => {
+            let mut payload = reload(home);
+            payload["requestId"] = json!(request_id);
+            Some(json!({ "type": "daemon.config.reload.response", "payload": payload }))
         }
         _ => None,
     }
@@ -768,5 +1009,45 @@ mod tests {
             "daemon_config_changed"
         );
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn reload_reports_applied_and_restart_paths() {
+        let h = home();
+        snapshot_startup(&h);
+        std::fs::write(
+            h.join("config.json"),
+            r#"{"daemon":{"autoArchiveAfterMerge":true,"listen":"127.0.0.1:1"},"version":2}"#,
+        )
+        .unwrap();
+        let mut rx = changes().subscribe();
+        let r = handle(
+            &h,
+            &json!({ "type": "daemon.config.reload.request", "requestId": "r" }),
+        )
+        .unwrap();
+        assert_eq!(r["type"], "daemon.config.reload.response");
+        assert_eq!(r["payload"]["requestId"], "r");
+        assert_eq!(
+            r["payload"]["appliedPaths"],
+            json!(["daemon.autoArchiveAfterMerge"])
+        );
+        assert_eq!(
+            r["payload"]["restartRequiredPaths"],
+            json!(["daemon.listen"])
+        );
+        assert_eq!(r["payload"]["overrideControlledPaths"], json!([]));
+        assert!(rx.try_recv().is_ok());
+        // Nothing new: nothing applied, the restart is still pending.
+        let r = handle(
+            &h,
+            &json!({ "type": "daemon.config.reload.request", "requestId": "s" }),
+        )
+        .unwrap();
+        assert_eq!(r["payload"]["appliedPaths"], json!([]));
+        assert_eq!(
+            r["payload"]["restartRequiredPaths"],
+            json!(["daemon.listen"])
+        );
     }
 }
