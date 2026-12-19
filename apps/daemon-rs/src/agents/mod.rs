@@ -307,6 +307,16 @@ struct Subagent {
     timeline: timeline::Timeline,
 }
 
+/// Node reloads an archived agent from storage before serving it, and that reload
+/// fails when the working directory is gone (an auto-archived worktree was
+/// removed): `Working directory does not exist: <cwd>`.
+fn archived_cwd_missing(record: &Map<String, Value>) -> Option<String> {
+    record.get("archivedAt").filter(|v| !v.is_null())?;
+    let cwd = record.get("cwd").and_then(Value::as_str)?;
+    (!std::path::Path::new(cwd).exists())
+        .then(|| format!("Working directory does not exist: {cwd}"))
+}
+
 fn new_timeline() -> timeline::Timeline {
     timeline::Timeline {
         epoch: uuid::Uuid::new_v4().to_string(),
@@ -2108,6 +2118,9 @@ impl Hub {
             Ok(id) => id,
             Err(e) => return error_reply(e),
         };
+        if let Some(e) = archived_cwd_missing(&state.agents[&id].record) {
+            return error_reply(e);
+        }
         self.hydrate(state.agents.get_mut(&id).unwrap());
         let agent = &state.agents[&id];
         let options = timeline::FetchOptions {
@@ -4944,5 +4957,38 @@ mod uploaded_file_names_tests {
             {"type":"github_pr","number":1}]});
         assert_eq!(uploaded_file_names(&m), vec![json!({"name":"deck.pdf"})]);
         assert!(uploaded_file_names(&json!({"text":"x"})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod archived_cwd_missing_tests {
+    use super::*;
+
+    fn record(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn rejects_only_archived_agents_whose_cwd_is_gone() {
+        let dir = std::env::temp_dir().join(format!("frogg-acm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.to_str().unwrap();
+        let gone = dir.join("removed-worktree");
+        let gone = gone.to_str().unwrap();
+        let at = "2026-12-19T00:00:00.000Z";
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": gone, "archivedAt": at}))),
+            Some(format!("Working directory does not exist: {gone}"))
+        );
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": live, "archivedAt": at}))),
+            None
+        );
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": gone, "archivedAt": null}))),
+            None
+        );
+        assert_eq!(archived_cwd_missing(&record(json!({"cwd": gone}))), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
