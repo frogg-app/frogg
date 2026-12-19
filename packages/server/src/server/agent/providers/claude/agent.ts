@@ -453,6 +453,14 @@ function resolvePathEnvKey(): "Path" | "PATH" | null {
   return null;
 }
 
+// The SDK reports any failed spawn of the native binary as a libc mismatch, even when the
+// real cause is the host running out of memory or process slots. Say what is likely instead.
+const SDK_LAUNCH_FAILURE = /native binary at .+ exists but failed to launch/i;
+export function rewriteClaudeLaunchError(message: string): string {
+  if (!SDK_LAUNCH_FAILURE.test(message)) return message;
+  return "Claude Code couldn't start. The host is most likely out of memory or process slots; free some up (close idle agents) and retry.";
+}
+
 function errorToMessageString(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -3741,7 +3749,7 @@ class ClaudeAgentSession implements AgentSession {
   private buildTurnFailedEvent(
     errorMessage: string,
   ): Extract<AgentStreamEvent, { type: "turn_failed" }> {
-    const normalized = errorMessage.trim() || "Claude run failed";
+    const normalized = rewriteClaudeLaunchError(errorMessage.trim()) || "Claude run failed";
     const exitCodeMatch = normalized.match(/\bcode\s+(\d+)\b/i);
     const code = exitCodeMatch ? exitCodeMatch[1] : undefined;
     const diagnostic = this.getRecentStderrDiagnostic();

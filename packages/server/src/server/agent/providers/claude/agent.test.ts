@@ -3143,3 +3143,13 @@ describe("Claude question permission notifications", () => {
     expect(request.description).toBeUndefined();
   });
 });
+
+describe("rewriteClaudeLaunchError", () => {
+  test("replaces the SDK's libc guess with the likely cause", async () => {
+    const { rewriteClaudeLaunchError } = await import("./agent.js");
+    const sdk =
+      "Claude Code native binary at /x/claude exists but failed to launch. This usually means the binary does not match this system's libc";
+    expect(rewriteClaudeLaunchError(sdk)).toMatch(/out of memory/);
+    expect(rewriteClaudeLaunchError("other")).toBe("other");
+  });
+});
