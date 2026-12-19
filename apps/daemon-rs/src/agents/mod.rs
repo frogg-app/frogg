@@ -590,31 +590,41 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
-    /// `applyDaemonAppendSystemPrompt`'s connector part, appended to
-    /// `config.daemonAppendSystemPrompt`.
-    async fn append_connector_context(&self, config: &mut Value) {
-        let Some(plugins) = crate::plugins::service::PluginService::global() else {
+    /// `applyDaemonAppendSystemPrompt`: the daemon's `appendSystemPrompt` setting, the
+    /// agent's provider-account system prompt and (when the agent gets the Frogg tools) the
+    /// running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
+    /// is dropped.
+    async fn apply_daemon_append_system_prompt(
+        &self,
+        provider: &str,
+        input: &mut TurnInput,
+        connectors: bool,
+    ) {
+        let account_id = input.provider_account_id.clone();
+        let Some(obj) = input.config.as_object_mut() else {
             return;
         };
-        let summary = crate::plugins::service::agent_connector_summary(
-            &plugins.list_agent_connectors().await,
-        );
-        let summary = summary.trim();
-        if summary.is_empty() || !config.is_object() {
-            return;
+        let daemon = crate::daemon_config_store::get(&self.home);
+        let account = {
+            let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            provider_rpc::account_system_prompt(&self.home, &user_home, provider, account_id)
+                .unwrap_or_default()
+        };
+        let summary = match (connectors, crate::plugins::service::PluginService::global()) {
+            (true, Some(plugins)) => crate::plugins::service::agent_connector_summary(
+                &plugins.list_agent_connectors().await,
+            ),
+            _ => String::new(),
+        };
+        let joined = join_system_prompt_parts(&[
+            daemon["appendSystemPrompt"].as_str().unwrap_or(""),
+            &account,
+            &summary,
+        ]);
+        obj.remove("daemonAppendSystemPrompt");
+        if !joined.is_empty() {
+            obj.insert("daemonAppendSystemPrompt".into(), json!(joined));
         }
-        let joined = [
-            config["daemonAppendSystemPrompt"]
-                .as_str()
-                .unwrap_or("")
-                .trim(),
-            summary,
-        ]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-        config["daemonAppendSystemPrompt"] = json!(joined);
     }
 
     /// `savePromptImages`: writes a prompt's images under
@@ -2826,9 +2836,10 @@ impl Hub {
             };
             // `connectorContext`: the running connectors go in the hidden system context
             // whenever agents get the Frogg tools.
-            if self.mcp.lock().unwrap().is_some() {
-                self.append_connector_context(&mut input.config).await;
-            }
+            let connectors = self.mcp.lock().unwrap().is_some();
+            let provider_id = provider.id().to_string();
+            self.apply_daemon_append_system_prompt(&provider_id, &mut input, connectors)
+                .await;
             if went_live {
                 self.check_process_threshold();
             }
@@ -5621,3 +5632,13 @@ const METADATA_GENERATION_PROMPT_PREFIX: &str =
     "Generate metadata for a coding agent based on the user prompt.";
 /// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
 const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";
+
+/// Trims each part and joins the non-empty ones with a blank line.
+pub(crate) fn join_system_prompt_parts(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}

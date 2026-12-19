@@ -592,3 +592,39 @@ async fn account_changes_keep_the_terminal_commands_current() {
         .await;
     assert!(!bin.join("claude-dayjob").exists());
 }
+
+#[tokio::test]
+async fn account_system_prompt_resolves_like_system_prompt_for() {
+    let d = Dirs::new();
+    d.ok(
+        json!({ "type": "provider.account.set_preferences.request", "requestId": "r",
+        "accountId": "default:claude", "preferences": { "systemPrompt": "Be terse." } }),
+    )
+    .await;
+    let get = |id: Option<Option<String>>| account_system_prompt(&d.home, &d.user, "claude", id);
+    assert_eq!(get(Some(None)).as_deref(), Some("Be terse."));
+    assert_eq!(
+        get(Some(Some("default:claude".into()))).as_deref(),
+        Some("Be terse.")
+    );
+    // No active account set: nothing.
+    assert_eq!(get(None), None);
+    assert_eq!(get(Some(Some("missing".into()))), None);
+    assert_eq!(
+        account_system_prompt(
+            &d.home,
+            &d.user,
+            "codex",
+            Some(Some("default:claude".into()))
+        ),
+        None
+    );
+}
+
+#[test]
+fn system_prompt_parts_join_in_order() {
+    assert_eq!(
+        crate::agents::join_system_prompt_parts(&[" daemon ", "", "  ", "account", "connectors\n"]),
+        "daemon\n\naccount\n\nconnectors"
+    );
+}
