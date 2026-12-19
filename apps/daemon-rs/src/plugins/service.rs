@@ -315,6 +315,38 @@ fn agent_connector(
     }))
 }
 
+/// `agentConnectorSummary`: one paragraph for the agent's hidden system context, or "" when
+/// no connector is running. Names only; `list_connectors` has the detail.
+pub fn agent_connector_summary(connectors: &[Value]) -> String {
+    let parts: Vec<String> = connectors
+        .iter()
+        .filter(|c| c["status"] == "active")
+        .map(|c| {
+            let tools: Vec<&str> = c["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            let (name, id) = (s(c, "name"), s(c, "id"));
+            if tools.is_empty() {
+                format!("{name} ({id}; no agent tools)")
+            } else {
+                format!("{name} ({id}; tools: {})", tools.join(", "))
+            }
+        })
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    [
+        format!("Frogg connectors running on this host: {}.", parts.join("; ")),
+        "Call connector tools with the Frogg MCP tool call_connector_tool; list_connectors shows their input schemas.".into(),
+        "Do not read plugin settings or data files for credentials; use the connector tools instead.".into(),
+    ]
+    .join(" ")
+}
+
 impl PluginService {
     pub fn new(home: &Path, host: Option<Arc<PluginHost>>) -> Arc<Self> {
         let me = Self::with(home, host, Policy::brand(), crate::branding::VERSION);

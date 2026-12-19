@@ -590,6 +590,33 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
+    /// `applyDaemonAppendSystemPrompt`'s connector part, appended to
+    /// `config.daemonAppendSystemPrompt`.
+    async fn append_connector_context(&self, config: &mut Value) {
+        let Some(plugins) = crate::plugins::service::PluginService::global() else {
+            return;
+        };
+        let summary = crate::plugins::service::agent_connector_summary(
+            &plugins.list_agent_connectors().await,
+        );
+        let summary = summary.trim();
+        if summary.is_empty() || !config.is_object() {
+            return;
+        }
+        let joined = [
+            config["daemonAppendSystemPrompt"]
+                .as_str()
+                .unwrap_or("")
+                .trim(),
+            summary,
+        ]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        config["daemonAppendSystemPrompt"] = json!(joined);
+    }
+
     /// `savePromptImages`: writes a prompt's images under
     /// `$FROGG_HOME/prompt-images`, content-addressed, so the timeline can show them.
     fn save_images(&self, images: Option<&Value>) -> Vec<ImageInput> {
@@ -2789,7 +2816,7 @@ impl Hub {
                 self.publish(&mut state, &id);
                 provider.map(|p| (p, input, cancel_rx, turn, went_live))
             };
-            let Some((provider, input, cancel_rx, turn_id, went_live)) = started else {
+            let Some((provider, mut input, cancel_rx, turn_id, went_live)) = started else {
                 self.finish(
                     &id,
                     "",
@@ -2797,6 +2824,11 @@ impl Hub {
                 );
                 return;
             };
+            // `connectorContext`: the running connectors go in the hidden system context
+            // whenever agents get the Frogg tools.
+            if self.mcp.lock().unwrap().is_some() {
+                self.append_connector_context(&mut input.config).await;
+            }
             if went_live {
                 self.check_process_threshold();
             }
