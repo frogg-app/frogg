@@ -277,7 +277,8 @@ missing from the harness's `NATIVE_FLAGS`; add it.
     - `workspace.github.search_repositories.request`
     - `presence.list_connections.request` (gated on `connectedClients`, not advertised)
   - **Served, but unknown ids fall through to `unsupported` instead of Node's answer (5):**
-    `kill_terminal_request`, `terminal.rename.request` and `unsubscribe_terminal_request` for a
+    `kill_terminal_request`, `terminal.rename.request`, `terminal_input` and
+    `unsubscribe_terminal_request` for a
     terminal id this front does not own (Node reports success), and
     `workspace_setup_status_request` for a workspace this front did not set up. The forge RPCs
     (`checkout_pr_*`, `checkout.{forge,github}.*`, `github_search_request`) do the same in a
