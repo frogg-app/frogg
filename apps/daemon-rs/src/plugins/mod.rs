@@ -1,5 +1,6 @@
-//! Phase 6 plugins. The JS plugin host (`plugins/runtime-v2.ts`) keeps running plugin code;
-//! these are the Rust building blocks it and the front share: repo index signing
+//! Phase 6 plugins. `service.rs` owns the running plugin set and runs plugins in the embedded
+//! engine (`engine/`); the JS plugin host (`host.rs`) runs only what needs Node and handles
+//! installs. The Rust building blocks it and the front share: repo index signing
 //! (`signing.rs`), strict tarball extraction (`tar.rs`), the per-plugin settings store
 //! (`settings.rs`) and `$FROGG_HOME/plugins/state.json` (`state.rs`). The host child and its
 //! stdio RPC live in `host.rs`.
@@ -9,6 +10,8 @@
 pub mod bridge;
 pub mod engine;
 pub mod host;
+pub mod logs;
+pub mod service;
 pub mod settings;
 pub mod signing;
 pub mod state;

@@ -124,6 +124,12 @@ export interface PluginServiceOptions {
   /** Watch dev-linked folders for changes. Default true. */
   watchDevLinks?: boolean;
   devReloadDebounceMs?: number;
+  /**
+   * Asked before a plugin's runtime starts; false means another owner runs it (the Rust daemon
+   * runs plugins in its embedded engine and hands only the ones that need Node to this host),
+   * so no plugin runs twice. Absent: every plugin runs here.
+   */
+  claimRuntime?: (pluginId: string) => Promise<boolean>;
 }
 
 interface ResolvedRepo {
@@ -482,7 +488,12 @@ export class PluginService {
     const name = input.name?.trim() || index.name;
     await this.exclusive(() =>
       this.state.update((s) => {
-        s.userRepos.push({ url, name, publicKey: publicKey!, addedAt: new Date().toISOString() });
+        s.userRepos.push({
+          url,
+          name,
+          publicKey: publicKey!,
+          addedAt: new Date().toISOString(),
+        });
       }),
     );
     this.changed(null, "repos");
@@ -584,7 +595,13 @@ export class PluginService {
   private origin(
     p: LoadedPlugin,
   ): Pick<PluginInstalled, "source" | "repoUrl" | "devPath" | "enabled"> {
-    if (p.dev) return { source: "dev", repoUrl: null, devPath: p.rootDir, enabled: true };
+    if (p.dev)
+      return {
+        source: "dev",
+        repoUrl: null,
+        devPath: p.rootDir,
+        enabled: true,
+      };
     return {
       source: p.record?.tier ?? "user",
       repoUrl: p.record?.repoUrl ?? null,
@@ -675,7 +692,9 @@ export class PluginService {
     p.runtime = null;
     if (!isSupportedPluginApiVersion(p.manifest.apiVersion)) {
       p.status = "incompatible";
-      p.error = `apiVersion ${p.manifest.apiVersion} is not supported (host supports ${SUPPORTED_PLUGIN_API_VERSIONS.join(", ")})`;
+      p.error = `apiVersion ${
+        p.manifest.apiVersion
+      } is not supported (host supports ${SUPPORTED_PLUGIN_API_VERSIONS.join(", ")})`;
       return;
     }
     if (!this.isAllowed(p.manifest.id)) {
@@ -697,6 +716,17 @@ export class PluginService {
       p.error = null;
       return;
     }
+    if (this.opts.claimRuntime) {
+      const run = await this.opts.claimRuntime(p.manifest.id).catch((err: unknown) => {
+        this.logger.warn({ err, pluginId: p.manifest.id }, "plugin claim failed");
+        return false;
+      });
+      if (!run) {
+        p.status = "inactive";
+        p.error = null;
+        return;
+      }
+    }
     const runtime = new PluginRuntime({
       manifest: p.manifest,
       rootDir: p.rootDir,
@@ -712,9 +742,15 @@ export class PluginService {
       onLog: (level, message, detail) => this.logs.append(p.manifest.id, level, message, detail),
       hooks: {
         notify: (pluginId, message, level: PluginNotifyLevel) =>
-          this.emit({ type: "plugins.notify", payload: { pluginId, message, level } }),
+          this.emit({
+            type: "plugins.notify",
+            payload: { pluginId, message, level },
+          }),
         emitEvent: (pluginId, event, data) =>
-          this.emit({ type: "plugins.event", payload: { pluginId, event, data } }),
+          this.emit({
+            type: "plugins.event",
+            payload: { pluginId, event, data },
+          }),
         badgesChanged: (pluginId) => this.changed(pluginId, "contributions"),
         refreshPanel: (pluginId) => this.changed(pluginId, "contributions"),
       },
@@ -767,6 +803,35 @@ export class PluginService {
     await this.startRuntime(p, record.grantedCapabilities);
   }
 
+  /**
+   * Re-reads state.json after another owner wrote it (the Rust daemon). Loaded records follow the
+   * file; with `pluginId`, that plugin is reloaded (and claimed again).
+   */
+  async syncFromState(pluginId?: string): Promise<void> {
+    await this.exclusive(async () => {
+      await this.state.load();
+      const installed = this.state.get().installed;
+      for (const [id, p] of this.plugins) {
+        if (p.dev) continue;
+        const record = installed[id];
+        if (!record) {
+          await p.runtime?.deactivate();
+          this.plugins.delete(id);
+        } else if (id !== pluginId) p.record = record;
+      }
+      if (!pluginId) return;
+      const record = installed[pluginId];
+      const existing = this.plugins.get(pluginId);
+      if (existing?.dev) {
+        await this.startRuntime(existing, existing.manifest.capabilities);
+        return;
+      }
+      if (!record) return;
+      await existing?.runtime?.deactivate();
+      await this.loadInstalled(record);
+    });
+  }
+
   // ----------------------------------------------------------------- install
 
   private async resolveVersion(
@@ -803,7 +868,12 @@ export class PluginService {
       ({ manifest, entries } = readManifestFromTarball(tgz, v.tarball));
       assertManifestMatches(
         manifest,
-        { id, version: v.version, scope: v.scope, capabilities: v.capabilities },
+        {
+          id,
+          version: v.version,
+          scope: v.scope,
+          capabilities: v.capabilities,
+        },
         v.tarball,
       );
     } catch (err) {
@@ -944,7 +1014,10 @@ export class PluginService {
         s.installed[record.id] = next;
       });
       await this.loadInstalled(next);
-      await fs.rm(this.installDir(record.id, oldVersion), { recursive: true, force: true });
+      await fs.rm(this.installDir(record.id, oldVersion), {
+        recursive: true,
+        force: true,
+      });
       this.changed(record.id, "updated");
       return this.view(this.require(record.id));
     });
@@ -967,7 +1040,10 @@ export class PluginService {
         delete s.installed[id];
         s.remoteControl = s.remoteControl.filter((x) => x !== id);
       });
-      await fs.rm(path.join(this.pluginsDir, id), { recursive: true, force: true });
+      await fs.rm(path.join(this.pluginsDir, id), {
+        recursive: true,
+        force: true,
+      });
       await fs.rm(this.dataDir(id), { recursive: true, force: true });
       this.settingsFiles.delete(id);
       this.logs.drop(id);
@@ -1100,7 +1176,9 @@ export class PluginService {
       if (strict)
         throw new PluginServiceError(
           "already_installed",
-          `${manifest.id} is already ${existing.dev ? "linked from " + existing.rootDir : "installed"}`,
+          `${manifest.id} is already ${
+            existing.dev ? "linked from " + existing.rootDir : "installed"
+          }`,
         );
       return manifest.id;
     }
