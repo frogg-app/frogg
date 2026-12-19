@@ -364,6 +364,8 @@
         <h2>Agents</h2>
         <div class="muted" id="agentsState"></div>
         <div class="row" id="agentFields"></div>
+        <label>Max agents running at once</label
+        ><input id="maxAgents" type="number" min="1" step="1" />
         <button onclick="saveAgents()">Save</button>
         <span id="savedAgents" class="muted"></span>
       </section>
@@ -516,6 +518,7 @@
           if (projects[0]) expanded[0] = true;
           set("daemonUrl", c.daemonUrl);
           set("deviceName", c.deviceName);
+          set("maxAgents", c.maxAgents);
           agentConfig = c.agent || {};
           render();
           servers.forEach((x) => loadChannels(x.id));
@@ -809,7 +812,7 @@
         const agent = {};
         for (const [k] of FIELDS) agent[k] = v("a_" + k);
         try {
-          await post("/api/config", { agent });
+          await post("/api/config", { agent, maxAgents: Number(v("maxAgents")) || null });
           agentConfig = { ...agentConfig, ...agent };
           flash("savedAgents", "Saved");
           load();

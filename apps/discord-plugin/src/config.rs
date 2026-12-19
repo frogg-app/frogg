@@ -387,7 +387,7 @@ pub fn effective_projects(
     }
 }
 
-pub const DEFAULT_MAX_AGENTS: usize = 3;
+pub const DEFAULT_MAX_AGENTS: usize = 10;
 
 impl Settings {
     /// Resolves from the environment, `plugin.json` and the plugin settings.

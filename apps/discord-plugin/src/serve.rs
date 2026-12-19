@@ -228,6 +228,7 @@ pub fn view(app: &App) -> Value {
             "repo": cfg.repo,
             "daemonUrl": cfg.daemon.url,
             "deviceName": cfg.daemon.device_name,
+            "maxAgents": cfg.max_agents.unwrap_or(crate::config::DEFAULT_MAX_AGENTS),
             "agent": cfg.agent,
             "projects": cfg.projects,
             "servers": cfg.servers.as_ref().map(|l| l.iter().map(|sv| json!({
