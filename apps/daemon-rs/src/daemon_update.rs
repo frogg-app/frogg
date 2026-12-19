@@ -511,9 +511,21 @@ impl Service {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(run_id.is_none());
+        // The CLI reads only the brand's own keys and prefers `<BRAND>_PUBLIC_LISTEN`:
+        // name the address this daemon really serves so the restart keeps it and the
+        // verifier probes it (#241). A bare FROGG_LISTEN is ignored by non-default brands.
+        let public_listen = crate::branding::env_key("PUBLIC_LISTEN");
         match &self.listen {
-            Some(listen) => command.env("FROGG_LISTEN", listen),
-            None => command.env_remove("FROGG_LISTEN"),
+            Some(listen) => {
+                command
+                    .env("FROGG_LISTEN", listen)
+                    .env(&public_listen, listen);
+            }
+            None => {
+                command
+                    .env_remove("FROGG_LISTEN")
+                    .env_remove(&public_listen);
+            }
         };
         tracing::info!(launcher = %launcher.display(), args = ?extra, ?run_id, "running daemon self-update");
         let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -727,6 +739,24 @@ mod tests {
         assert_eq!(out[0]["type"], "daemon.update.response");
         assert_eq!(out[0]["payload"]["success"], false);
         assert_eq!(out[0]["payload"]["previousVersion"], "1.2.3-beta.1");
+    }
+
+    /// The CLI must see the address this daemon serves under the brand's own key (#241).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cli_is_told_the_served_address_under_the_brand_key() {
+        let key = crate::branding::env_key("PUBLIC_LISTEN");
+        let (dir, info) = install(&format!(
+            r#"echo "{{\"event\":\"result\",\"status\":\"up_to_date\",\"targetVersion\":\"${key}\"}}""#
+        ));
+        let service = Arc::new(Service::new(
+            info,
+            "1.0.0",
+            &dir,
+            Some("0.0.0.0:9969".into()),
+        ));
+        let result = service.run_cli(&["--check"], None).await.unwrap().unwrap();
+        assert_eq!(result["targetVersion"], "0.0.0.0:9969");
     }
 
     #[cfg(unix)]

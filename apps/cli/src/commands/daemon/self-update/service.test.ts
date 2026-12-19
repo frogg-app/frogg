@@ -99,7 +99,11 @@ describe("daemon ownership reconciliation", () => {
   });
 
   test("stops a hand-started daemon so an inactive unit can take over", async () => {
-    const harness = deps({ isDaemonRunning: () => true });
+    const harness = deps({
+      isDaemonRunning: () => true,
+      unitListen: "0.0.0.0:9969",
+      daemonListen: "0.0.0.0:9969",
+    });
     expect(await reconcileDaemonOwnership(harness.deps)).toBe("stopped_unowned_daemon");
     expect(harness.stops).toBe(1);
     expect(harness.logs.join("\n")).toContain("inactive");
@@ -235,9 +239,40 @@ describe("ownership with a drifted unit (#241)", () => {
       "stopped_unowned_daemon",
     ],
     [
-      "unit without a listen setting",
+      "unit without a listen setting (its address is unknown)",
       { unitListen: null, daemonListen: "0.0.0.0:9969" },
+      "kept_outside_unit",
+    ],
+    [
+      "running daemon's address unknown",
+      { unitListen: "0.0.0.0:9969", daemonListen: null },
+      "kept_outside_unit",
+    ],
+    ["neither address known", { unitListen: null, daemonListen: null }, "kept_outside_unit"],
+    [
+      "same address spelled differently",
+      { unitListen: "tcp://localhost:9969", daemonListen: "127.0.0.1:9969" },
       "stopped_unowned_daemon",
+    ],
+    [
+      "same unix socket",
+      { unitListen: "unix:///run/frogg.sock", daemonListen: "/run/frogg.sock" },
+      "stopped_unowned_daemon",
+    ],
+    [
+      "different unix sockets",
+      { unitListen: "unix:///a.sock", daemonListen: "unix:///b.sock" },
+      "kept_outside_unit",
+    ],
+    [
+      "same listen, different home",
+      {
+        unitListen: "0.0.0.0:9969",
+        daemonListen: "0.0.0.0:9969",
+        unitHome: "/a",
+        daemonHome: "/b",
+      },
+      "kept_outside_unit",
     ],
   ] as const)("%s", async (_name, fields, expected) => {
     const { deps, state } = base(fields);

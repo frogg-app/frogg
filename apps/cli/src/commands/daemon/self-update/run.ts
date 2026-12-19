@@ -1,6 +1,6 @@
 import { brand } from "@frogg/branding";
 import { brandEnv } from "@frogg/branding/identity";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { resolveLoopbackHttpBase } from "../daemon-http.js";
 import { resolveLocalDaemonState } from "../local-daemon.js";
@@ -293,6 +293,43 @@ async function waitForOutcome(
   return null;
 }
 
+function realpathOr(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
+/**
+ * The runtime and CLI entry that run `--apply`: the target version's own copies when
+ * the running ones live inside the current version's root and the target ships the
+ * same files. The restart, verify and rollback logic then comes from the version
+ * being installed, so a fix to that logic (#241) takes effect on the update that
+ * delivers it instead of one release later. Falls back to the running CLI.
+ */
+export function resolveSupervisorEntry(
+  runtime: { execPath: string; cliEntry: string },
+  installDir: string,
+  currentVersion: string,
+  targetVersion: string,
+  exists: (file: string) => boolean = existsSync,
+): { execPath: string; cliEntry: string } {
+  const fromRoot = realpathOr(versionRoot(installDir, currentVersion));
+  const toRoot = versionRoot(installDir, targetVersion);
+  const swap = (file: string): string | null => {
+    const real = realpathOr(file);
+    const relative = path.relative(fromRoot, real);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+    const candidate = path.join(toRoot, relative);
+    return exists(candidate) ? candidate : null;
+  };
+  const cliEntry = swap(runtime.cliEntry);
+  if (!cliEntry) return runtime;
+  // A system node (not shipped in the bundle) stays as it is.
+  return { execPath: swap(runtime.execPath) ?? runtime.execPath, cliEntry };
+}
+
 /** Spawns the detached `--apply` supervisor and reports the hand-off. */
 function handOffToSupervisor(
   options: SelfUpdateOptions,
@@ -319,9 +356,13 @@ function handOffToSupervisor(
     installDir,
     `handing off to supervisor: ${currentVersion} -> ${targetVersion}`,
   );
+  const entry = resolveSupervisorEntry(runtime, installDir, currentVersion, targetVersion);
+  if (entry.cliEntry !== runtime.cliEntry) {
+    appendSelfUpdateLog(installDir, `the ${targetVersion} CLI drives the apply step`);
+  }
   const spawned = spawnDetachedSupervisor({
-    execPath: runtime.execPath,
-    cliEntry: runtime.cliEntry,
+    execPath: entry.execPath,
+    cliEntry: entry.cliEntry,
     args,
     logPath: path.join(installDir, SELF_UPDATE_LOG_FILE),
     env: runtime.env,

@@ -178,6 +178,21 @@ export type OwnershipOutcome =
   | "kept_outside_unit";
 
 /**
+ * A listen address in a comparable form: no scheme or query, `localhost` as
+ * `127.0.0.1`, `unix:` prefix dropped. Null for empty input.
+ */
+export function normalizeListen(listen: string | null | undefined): string | null {
+  const trimmed = listen?.trim();
+  if (!trimmed) return null;
+  return trimmed
+    .replace(/^(tcp|unix):\/\//i, "")
+    .replace(/^unix:/i, "")
+    .split("?")[0]!
+    .replace(/^localhost:/i, "127.0.0.1:")
+    .toLowerCase();
+}
+
+/**
  * The listen address a unit file or launchd plist configures: a `*_LISTEN` environment
  * entry (systemd `Environment=`, launchd `EnvironmentVariables`) or a `--listen` flag on
  * the start command. Null when the definition does not set one.
@@ -219,10 +234,17 @@ export async function reconcileDaemonOwnership(deps: OwnershipDeps): Promise<Own
   if (await deps.isUnitActive()) return "unit_active";
   if (!deps.isDaemonRunning()) return "no_daemon";
   // Taking over would move the daemon to the unit's address: clients, the relay and
-  // the verifier all still point at the running one. Keep the daemon where it is.
-  if (deps.unitListen && deps.daemonListen && deps.unitListen !== deps.daemonListen) {
+  // the verifier all still point at the running one. Take over only when both
+  // addresses are known and the same; otherwise keep the daemon where it is (#241).
+  const unitListen = normalizeListen(deps.unitListen);
+  const daemonListen = normalizeListen(deps.daemonListen);
+  if (!unitListen || !daemonListen || unitListen !== daemonListen) {
     deps.log(
-      `service unit is inactive and listens on ${deps.unitListen}, but the running daemon listens on ${deps.daemonListen}; restarting outside the unit to keep its address`,
+      `service unit is inactive and listens on ${
+        deps.unitListen ?? "an address it does not set"
+      }, but the running daemon listens on ${
+        deps.daemonListen ?? "an unknown address"
+      }; restarting outside the unit to keep its address`,
     );
     return "kept_outside_unit";
   }
