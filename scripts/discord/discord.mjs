@@ -1005,10 +1005,18 @@ async function close(msgId) {
   await archiveOwner(state.ledger[msgId]?.agentId);
 }
 
-// A closed thread's agent is archived too. A working agent (or the caller itself) is left to finish;
-// reapIdle archives it once it's idle.
+// A closed thread's agent is archived too (its workers with it: archiving cascades). A working agent
+// is left to finish; reapIdle archives it once it's idle. The caller closing its own thread hands off
+// to a detached watcher that archives it as soon as its turn ends.
 async function archiveOwner(agentId) {
-  if (!agentId || agentId === ME) return;
+  if (!agentId) return;
+  if (agentId === ME) {
+    spawnChild(process.execPath, [fileURLToPath(import.meta.url), "archive-when-idle", ME], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+    return;
+  }
   try {
     const c = await daemon();
     const a = (await c.fetchAgent({ agentId }))?.agent;
@@ -1016,6 +1024,17 @@ async function archiveOwner(agentId) {
       await c.archiveAgent(agentId);
   } catch (e) {
     console.error(`archive ${agentId}: ${e.message}`);
+  }
+}
+
+// Poll until the agent's turn ends (up to 15 min), then archive it.
+async function archiveWhenIdle(agentId) {
+  const c = await daemon();
+  for (let i = 0; i < 180; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const a = (await c.fetchAgent({ agentId }).catch(() => null))?.agent;
+    if (!a || a.archivedAt) return;
+    if (!["running", "initializing"].includes(a.status)) return c.archiveAgent(agentId);
   }
 }
 
@@ -2220,6 +2239,7 @@ const cmds = {
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
   close: () => close(rest[0]),
+  "archive-when-idle": () => archiveWhenIdle(rest[0]),
   status,
   link: () => console.log(sessionLink(rest[0] ?? ME)),
   dispatch: () => dispatch(rest),
