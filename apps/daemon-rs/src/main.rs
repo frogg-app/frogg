@@ -2020,10 +2020,6 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .filter(|_| client.role.is_some());
     let mut terminal_changes = registry.as_ref().map(|r| r.changes());
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
-    let send_stall = terminals
-        .as_ref()
-        .map(|t| t.send_stall())
-        .unwrap_or_default();
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
     // The paired device this connection is bound to: marked connected while it lives,
@@ -2363,14 +2359,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             }
             // Frames from natively-owned terminals.
             Some(out) = local_rx.recv() => {
-                let (message, written) = match out {
-                    terminals::Out::Frame(bytes) => (Message::Binary(bytes), None),
-                    terminals::Out::Text(text) => (Message::Text(text), None),
-                    terminals::Out::FrameThen(bytes, written) => (Message::Binary(bytes), Some(written)),
+                // `queued` is released once the frame is written (`QueuedBytes`).
+                let (message, written, queued) = match out {
+                    terminals::Out::Frame(bytes) => (Message::Binary(bytes), None, None),
+                    terminals::Out::Output(bytes, queued) => (Message::Binary(bytes), None, Some(queued)),
+                    terminals::Out::Text(text) => (Message::Text(text), None, None),
+                    terminals::Out::FrameThen(bytes, written) => (Message::Binary(bytes), Some(written), None),
                 };
-                send_stall.begin();
                 let sent = socket.send(message).await;
-                send_stall.end();
+                drop(queued);
                 if let Some(written) = written {
                     let _ = written.send(());
                 }

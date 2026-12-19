@@ -1220,12 +1220,9 @@ test("fast output to a slow websocket client falls back to a snapshot", async ()
     data: `node -e 'process.stdout.write("A".repeat(${32 * 1024 * 1024}))'\r`,
   });
 
-  // Stay paused well past the point the burst blocks the daemon's writes. Node snapshots on
-  // bufferedAmount alone; Rust waits for a draining client and snapshots one whose write has
-  // been blocked for CLIENT_STALL (500 ms, apps/daemon-rs/src/terminals.rs). A 750 ms pause
-  // counted from sending the command left the write blocked for less than that once node's
-  // startup and the ~10 MB of socket buffers were taken out, so the client drained every byte
-  // instead (no snapshot, which is correct for a client that resumes).
+  // Stay paused until the daemon has more than MAX_CLIENT_BUFFERED_BYTES queued for this
+  // client. Node and Rust both snapshot on queued bytes (Rust counts its outbound queue and
+  // the stream's backlog, apps/daemon-rs/src/terminals.rs), not on how long a write blocked.
   await new Promise((resolve) => setTimeout(resolve, 2500));
   const catchUpFramePromise = waitForRawBinaryFrame(
     ws,
