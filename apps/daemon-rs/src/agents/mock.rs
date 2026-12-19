@@ -43,6 +43,83 @@ impl MockProvider {
     }
 }
 
+/// `listCommands` of the TS fake: codex reads `$CODEX_HOME` prompts and skills,
+/// claude and opencode get fixed defaults.
+fn fake_commands(provider: &str) -> Vec<Value> {
+    let cmd = |name: &str, description: &str, hint: &str| json!({ "name": name, "description": description, "argumentHint": hint });
+    match provider {
+        "codex" => {
+            let home = std::env::var_os("CODEX_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or("/tmp".into()))
+                        .join(".codex")
+                });
+            let entries = |dir: &str| -> Vec<std::fs::DirEntry> {
+                let mut list: Vec<_> = std::fs::read_dir(home.join(dir))
+                    .map(|it| it.flatten().collect())
+                    .unwrap_or_default();
+                list.sort_by_key(|e| e.file_name());
+                list
+            };
+            let mut out = Vec::new();
+            for entry in entries("prompts") {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.file_type().is_ok_and(|t| t.is_file()) {
+                    if let Some(stem) = name.strip_suffix(".md") {
+                        out.push(cmd(&format!("prompts:{stem}"), "Prompt command", ""));
+                    }
+                }
+            }
+            for entry in entries("skills") {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    out.push(cmd(
+                        &entry.file_name().to_string_lossy(),
+                        "Skill command",
+                        "",
+                    ));
+                }
+            }
+            out
+        }
+        "claude" => vec![
+            cmd("help", "Help", ""),
+            cmd("context", "Context", ""),
+            cmd(
+                "rewind",
+                "Rewind tracked files to a previous user message",
+                "[user_message_uuid]",
+            ),
+        ],
+        _ => vec![cmd("help", "Help", ""), cmd("context", "Context", "")],
+    }
+}
+
+/// `resolveSlashCommandInput` of the TS fake: a known `/name args` for codex and
+/// opencode, as (name, args).
+fn slash_command(provider: &str, prompt: &str) -> Option<(String, String)> {
+    if provider != "codex" && provider != "opencode" {
+        return None;
+    }
+    let rest = prompt.trim().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    fake_commands(provider)
+        .iter()
+        .any(|c| c["name"] == name)
+        .then(|| (name.to_string(), args.trim().to_string()))
+}
+
+/// `runSlashCommand` of the TS fake: the reply text of a slash command turn.
+fn slash_reply(provider: &str, name: &str) -> String {
+    match name.strip_prefix("prompts:") {
+        Some(id) if provider == "codex" => format!("FROGG_OK {id}"),
+        _ => "FROGG_SKILL_OK".to_string(),
+    }
+}
+
 /// Resolves once the turn is canceled (the watch guard never crosses an await).
 async fn until_canceled(cancel: &mut watch::Receiver<bool>) {
     let _ = cancel.wait_for(|c| *c).await.map(|_| ());
@@ -501,6 +578,11 @@ impl Provider for MockProvider {
         }))
     }
 
+    fn list_commands(&self, _agent_id: Option<&str>, _cwd: &str, _config: Value) -> BoxValue {
+        let commands = Value::from(fake_commands(&self.id));
+        Box::pin(async move { Ok(commands) })
+    }
+
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
         let marker = self.markers.lock().unwrap().get(session_id).cloned()?;
         Some(json!({ "marker": marker }))
@@ -577,6 +659,17 @@ impl Provider for MockProvider {
             }
             if lower.contains("emit a turn failure") {
                 send(json!({ "type": "turn_failed", "provider": provider, "error": "Requested fake provider failure" })).await;
+                return;
+            }
+
+            if let Some((name, _args)) = slash_command(&provider, &prompt) {
+                let text = slash_reply(&provider, &name);
+                send(json!({ "type": "timeline", "provider": provider,
+                             "item": { "type": "assistant_message", "text": text } }))
+                .await;
+                send(json!({ "type": "turn_completed", "provider": provider,
+                             "usage": { "inputTokens": 1, "outputTokens": 1 } }))
+                .await;
                 return;
             }
 

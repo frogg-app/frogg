@@ -36,8 +36,10 @@ function passthroughEnv(): Record<string, string> {
       key === "FROGG_RS_PLUGIN_HOST" ||
       key === "FROGG_RS_PLUGIN_HOST_NODE" ||
       key === "FROGG_EXPO_PUSH_URL" ||
-      // Provider config dirs a test points at fixtures (Claude's on-disk sessions).
-      key === "CLAUDE_CONFIG_DIR"
+      // Provider config dirs a test points at fixtures (Claude's on-disk sessions, Codex
+      // prompts and skills).
+      key === "CLAUDE_CONFIG_DIR" ||
+      key === "CODEX_HOME"
     ) {
       out[key] = value;
     }
