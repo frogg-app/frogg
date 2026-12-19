@@ -441,18 +441,9 @@ impl IdentityStore {
             .is_ok()
     }
 
-    /// Appends an audit event (phase 3 adds the hash chain and export).
+    /// Appends an audit event to the hash-chained log (`audit.rs`).
     pub fn audit(&self, user_id: Option<&str>, action: &str, detail: Value) {
-        let conn = self.conn();
-        let _ = conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS audit_events (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
-                user_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL)",
-        );
-        let _ = conn.execute(
-            "INSERT INTO audit_events(at, user_id, action, detail) VALUES (?1, ?2, ?3, ?4)",
-            params![now_ms(), user_id, action, detail.to_string()],
-        );
+        self.append_audit(user_id, None, action, None, detail);
     }
 
     #[cfg(test)]

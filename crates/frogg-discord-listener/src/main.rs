@@ -10,6 +10,7 @@ mod debounce;
 mod filter;
 mod gateway;
 mod interaction;
+mod mentions;
 mod rest;
 
 use debounce::{Batch, Debouncer};
@@ -57,6 +58,10 @@ async fn main() -> ExitCode {
     }
 
     attest::init(cfg.home.clone());
+    // Frogg @mentions for users with a verified Discord ID, posted in the first watched channel.
+    if let (Some(home), Some(channel)) = (cfg.home.clone(), cfg.channels.iter().min().cloned()) {
+        tokio::spawn(mentions::run(home, cfg.token.clone(), channel));
+    }
     let (hit_tx, mut hit_rx) = mpsc::unbounded_channel();
     let mut gw = tokio::spawn(gateway::run(
         cfg.token.clone(),

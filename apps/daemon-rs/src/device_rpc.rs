@@ -32,6 +32,10 @@ pub enum DeviceEvent {
     Role(String, Role),
     /// A user's profile or identifiers changed (`profile.changed`).
     Profile(String),
+    /// A device's level or pending raise request changed (`device.changed`).
+    Changed(String),
+    /// A mention for a user, pushed to that user's live devices (`mention.new`).
+    Mention(String, serde_json::Value),
 }
 
 pub fn events() -> &'static broadcast::Sender<DeviceEvent> {

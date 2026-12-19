@@ -17,6 +17,7 @@ mod lightbox;
 pub mod mentions;
 mod notices;
 mod origin;
+pub mod people;
 mod permission;
 mod queued;
 mod relay;

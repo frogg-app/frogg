@@ -2287,6 +2287,28 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
+                    device_rpc::DeviceEvent::Changed(device_id) => {
+                        let frame = json!({ "type": "session", "message": {
+                            "type": "device.changed", "payload": { "deviceId": device_id } } });
+                        if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Only the mentioned user's own devices hear about it.
+                    device_rpc::DeviceEvent::Mention(user_id, mention) => {
+                        let mine = state.home.as_deref()
+                            .and_then(identity::IdentityStore::shared)
+                            .and_then(|s| s.device(&bound))
+                            .and_then(|d| d.user_id)
+                            .is_some_and(|u| u == user_id);
+                        if mine {
+                            let frame = json!({ "type": "session", "message": {
+                                "type": "mention.new", "payload": mention } });
+                            if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2838,6 +2860,13 @@ async fn handle_text(
                         None => true,
                     };
                 }
+                // Audit trail: launch / approve / merge, whoever handles them.
+                if let Some(home) = app.home.as_deref() {
+                    let device = session.device_id.clone();
+                    tokio::task::block_in_place(|| {
+                        identity::audit::observe_session(home, device.as_deref(), raw.get())
+                    });
+                }
             }
             // No worker: daemon config get/set against config.json (daemon-config-store.ts).
             if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
@@ -2891,6 +2920,10 @@ async fn handle_text(
                 (&*upstream, peeked.message, app.home.as_deref())
             {
                 if raw.get().contains("\"device.")
+                    || raw.get().contains("\"users.directory")
+                    || raw.get().contains("\"mention.")
+                    || raw.get().contains("\"notify.prefs.")
+                    || raw.get().contains("\"audit.")
                     || raw.get().contains("\"profile.")
                     || raw.get().contains("\"identifier.")
                     || raw.get().contains("\"email.config.")
@@ -2909,6 +2942,9 @@ async fn handle_text(
                         if let Some(reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
                                 .or_else(|| identity::profile_rpc::handle(&ctx, &store, &message))
+                                .or_else(|| identity::levels::handle(&ctx, &store, &message))
+                                .or_else(|| identity::mentions::handle(&ctx, &store, &message))
+                                .or_else(|| identity::audit_rpc(&ctx, &store, &message))
                         }) {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();

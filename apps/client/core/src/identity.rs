@@ -22,6 +22,17 @@ pub const DEVICE_KEY_KEY: &str = "frogg-next-rs.device-key.v1";
 pub const SIGN_KEY_KEY: &str = "frogg-next-rs.sign-key.v1";
 pub const DEFAULT_IDENTITY_PROOF_TIMEOUT_MS: u64 = 8_000;
 
+/// The exact bytes a level grant signs; `identity/levels.rs` in daemon-rs builds the same.
+pub fn grant_message(
+    target: &str,
+    level: &str,
+    key_epoch: u32,
+    expires_at: i64,
+    signer: &str,
+) -> String {
+    format!("frogg.grant.v1\n{target}\n{level}\n{key_epoch}\n{expires_at}\n{signer}")
+}
+
 #[derive(Debug, Clone)]
 pub struct DeviceIdentity {
     /// `cid_<32 hex>`, like ui-next's `client-id.ts`.
@@ -68,6 +79,23 @@ impl SigningKey {
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer;
         self.0.sign(message).to_bytes()
+    }
+
+    /// Signs a level grant for `device.raise` (user-profiles phase 3) and returns the
+    /// request fields: `deviceId`, `level`, `keyEpoch`, `expiresAt`, `signature`.
+    pub fn sign_grant(
+        &self,
+        target: &str,
+        level: &str,
+        key_epoch: u32,
+        expires_at: i64,
+        signer: &str,
+    ) -> Value {
+        let message = grant_message(target, level, key_epoch, expires_at, signer);
+        serde_json::json!({
+            "deviceId": target, "level": level, "keyEpoch": key_epoch,
+            "expiresAt": expires_at, "signature": STANDARD.encode(self.sign(message.as_bytes())),
+        })
     }
 
     /// `ed25519:<16 hex>`, the same short fingerprint the daemon lists in `device.list`.
@@ -320,6 +348,29 @@ mod tests {
         let verifying = ed25519_dalek::VerifyingKey::from_bytes(&public).unwrap();
         let sig = ed25519_dalek::Signature::from_bytes(&key.sign(b"grant"));
         assert!(verifying.verify(b"grant", &sig).is_ok());
+    }
+
+    #[test]
+    fn grant_signature_covers_the_canonical_message() {
+        use ed25519_dalek::Verifier;
+        let key = SigningKey::load_or_create(&MemoryStorage::new()).unwrap();
+        let g = key.sign_grant("crd_v", "developer", 2, 1_000, "crd_d");
+        assert_eq!(g["keyEpoch"], 2);
+        let public: [u8; 32] = STANDARD
+            .decode(key.public_key_b64())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sig: [u8; 64] = STANDARD
+            .decode(g["signature"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let msg = "frogg.grant.v1\ncrd_v\ndeveloper\n2\n1000\ncrd_d";
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&public)
+            .unwrap()
+            .verify(msg.as_bytes(), &ed25519_dalek::Signature::from_bytes(&sig))
+            .is_ok());
     }
 
     /// Plays the daemon side of `/api/identity/proof`.

@@ -722,6 +722,14 @@ pub fn Composer(
         };
         known.with(|k| mentions::match_agents(k, &q, 8))
     });
+    // People (user-profiles phase 3): Enter mentions, Tab assigns; notified after the send.
+    let person_matches = Memo::new(move |_| {
+        let Some((_, q)) = mention.get() else {
+            return Vec::new();
+        };
+        super::people::match_people(&super::people::people(), &q, 5)
+    });
+    let picked = RwSignal::new(Vec::<(super::people::Person, super::people::Pick)>::new());
     let sync_caret = move || {
         if let Some(el) = input.get_untracked() {
             let v = el.value();
@@ -743,6 +751,25 @@ pub fn Composer(
         if let Some(el) = input.get_untracked() {
             let _ = el.focus();
             // After the value lands from `prop:value`.
+            request_animation_frame(move || {
+                let _ = el.set_selection_range(u, u);
+            });
+        }
+    };
+
+    let pick_person = move |p: super::people::Person, kind: super::people::Pick| {
+        let Some((at, _)) = mention.get_untracked() else {
+            return;
+        };
+        let (next, pos) =
+            text.with_untracked(|t| mentions::apply_mention(t, at, caret.get_untracked(), &p.name));
+        let u = mentions::utf16_of_byte(&next, pos) as u32;
+        text.set(next);
+        caret.set(pos);
+        mention_hi.set(0);
+        picked.update(|v| v.push((p, kind)));
+        if let Some(el) = input.get_untracked() {
+            let _ = el.focus();
             request_animation_frame(move || {
                 let _ = el.set_selection_range(u, u);
             });
@@ -810,6 +837,9 @@ pub fn Composer(
             return;
         }
         let agent = id.get_value();
+        let named = picked.get_untracked();
+        picked.set(Vec::new());
+        super::people::notify(agent.clone(), t.clone(), named);
         // A move or clean cut is rewriting the conversation: hold the message until it lands.
         if cut || session_state::busy(&agent) {
             session_state::queue_message(&agent, &t, list);
@@ -889,11 +919,13 @@ pub fn Composer(
             return;
         }
         let mm = mention_matches.get_untracked();
+        let pm = person_matches.get_untracked();
+        let total = pm.len() + mm.len();
         if mention.get_untracked().is_some() {
             match k.as_str() {
-                "ArrowDown" | "ArrowUp" if !mm.is_empty() => {
+                "ArrowDown" | "ArrowUp" if total > 0 => {
                     ev.prevent_default();
-                    let n = mm.len();
+                    let n = total;
                     mention_hi.update(|h| {
                         *h = if k == "ArrowDown" {
                             (*h + 1) % n
@@ -903,9 +935,19 @@ pub fn Composer(
                     });
                     return;
                 }
-                "Tab" | "Enter" if !ev.shift_key() && !mm.is_empty() => {
+                "Tab" | "Enter" if !ev.shift_key() && total > 0 => {
                     ev.prevent_default();
-                    pick_mention(mm[mention_hi.get_untracked().min(mm.len() - 1)].clone());
+                    let i = mention_hi.get_untracked().min(total - 1);
+                    if i < pm.len() {
+                        let kind = if k == "Tab" {
+                            super::people::Pick::Assign
+                        } else {
+                            super::people::Pick::Mention
+                        };
+                        pick_person(pm[i].clone(), kind);
+                    } else {
+                        pick_mention(mm[i - pm.len()].clone());
+                    }
                     return;
                 }
                 "Escape" => {
@@ -976,15 +1018,44 @@ pub fn Composer(
     view! {
         <div class="composer" class:compact=compact>
             <Show when=move || mention.get().is_some()>
-                <div class="slash mention-list floating up m-pop-up" role="menu" aria-label="Mention an agent">
+                <div class="slash mention-list floating up m-pop-up" role="menu" aria-label="Mention a person or agent">
                     {move || {
                         let m = mention_matches.get();
-                        if m.is_empty() {
-                            return view! { <div class="slash-empty t-label">"No matching agents"</div> }.into_any();
+                        let pm = person_matches.get();
+                        if m.is_empty() && pm.is_empty() {
+                            return view! { <div class="slash-empty t-label">"No matching people or agents"</div> }.into_any();
                         }
-                        let h = mention_hi.get().min(m.len() - 1);
-                        let mut out = vec![view! { <div class="slash-head t-label">"Agents"</div> }.into_any()];
+                        let h = mention_hi.get().min(m.len() + pm.len() - 1);
+                        let off = pm.len();
+                        let mut out = Vec::new();
+                        if !pm.is_empty() {
+                            out.push(view! { <div class="slash-head t-label">"People · ↵ mention · ⇥ assign"</div> }.into_any());
+                        }
+                        for (i, p) in pm.into_iter().enumerate() {
+                            let pp = p.clone();
+                            out.push(view! {
+                                <button
+                                    class="opt slash-opt mention-opt"
+                                    class:on=i == h
+                                    role="menuitem"
+                                    on:mousedown=move |ev| {
+                                        ev.prevent_default();
+                                        pick_person(pp.clone(), super::people::Pick::Mention);
+                                    }
+                                >
+                                    <span class="mention-row">
+                                        <span class="mention-initials t-mono">{p.initials.clone()}</span>
+                                        <span class="mention-title">{p.name.clone()}</span>
+                                    </span>
+                                    <span class="slash-desc">{p.sub()}</span>
+                                </button>
+                            }.into_any());
+                        }
+                        if !m.is_empty() {
+                            out.push(view! { <div class="slash-head t-label">"Agents"</div> }.into_any());
+                        }
                         for (i, k) in m.into_iter().enumerate() {
+                            let i = i + off;
                             let kk = k.clone();
                             let sid = mentions::session_id(&k.id);
                             out.push(view! {

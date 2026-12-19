@@ -52,6 +52,7 @@ pub fn App() -> impl IntoView {
     state::branches::install(app);
     state::processes::install(app);
     state::profile::install(app);
+    crate::views::chat::people::install(app);
     view! {
         <TitleBar />
         <Shell />

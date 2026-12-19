@@ -53,6 +53,25 @@ pub fn callback_request(id: &str, token: &str, body: &str) -> String {
     )
 }
 
+/// `POST /channels/{id}/messages` with the bot token (Frogg @mention tags).
+pub fn message_request(token: &str, channel_id: &str, body: &str) -> String {
+    format!(
+        "POST /api/v10/channels/{channel_id}/messages HTTP/1.1\r\n\
+         Host: {HOST}\r\nAuthorization: Bot {token}\r\n\
+         User-Agent: DiscordBot (https://frogg.app, 0.1) frogg-discord-listener\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+pub async fn post_message(token: &str, channel_id: &str, body: &str) -> Result<u16, String> {
+    let req = message_request(token, channel_id, body);
+    match tokio::time::timeout(Duration::from_secs(15), send(req)).await {
+        Ok(r) => r,
+        Err(_) => Err("timed out".into()),
+    }
+}
+
 /// Acks a button click. Discord drops the interaction after 3s, so there is no retry.
 pub async fn interaction_callback(id: String, token: String, reply: serde_json::Value) {
     let req = callback_request(&id, &token, &reply.to_string());

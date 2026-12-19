@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::model::{Credential, DeviceRecord, User};
 use crate::auth::Role;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -69,6 +69,37 @@ CREATE TABLE IF NOT EXISTS attest_nonces (
     nonce   TEXT PRIMARY KEY,
     seen_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS raise_requests (
+    device_id    TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    level        TEXT NOT NULL,
+    requested_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grant_nonces (
+    signature TEXT PRIMARY KEY,
+    used_at   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    user_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    channels    TEXT NOT NULL,
+    quiet_from  TEXT,
+    quiet_to    TEXT,
+    tz          TEXT,
+    tz_offset   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS mentions (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    from_user    TEXT,
+    from_device  TEXT,
+    session_id   TEXT,
+    kind         TEXT NOT NULL,
+    excerpt      TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    delivered_at INTEGER,
+    held         INTEGER NOT NULL DEFAULT 0,
+    acked_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS mentions_user ON mentions(user_id, created_at);
 ";
 
 pub fn now_ms() -> i64 {

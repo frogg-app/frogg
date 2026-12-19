@@ -481,6 +481,16 @@
   gap: 6px;
   max-width: 100%;
 }
+.mention-initials {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 8.5px;
+  color: var(--text);
+  background: var(--cyanWash3);
+}
 .mention-title {
   font-size: calc(12.5px * var(--text-scale));
   color: var(--text);

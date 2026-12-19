@@ -54,6 +54,7 @@ const fn page(id: &'static str, label: &'static str, icon: Ico, scope: Scope, bu
 pub const PAGES: &[Page] = &[
     page("profile", "Profile", Ico::Pencil, Scope::You, true),
     page("my-devices", "Devices", Ico::Laptop, Scope::You, true),
+    page("mentions", "Mentions", Ico::Bell, Scope::You, true),
     page("email", "Email", Ico::Mail, Scope::Host, true),
     page("appearance", "Appearance", Ico::Eye, Scope::You, true),
     page(
@@ -331,7 +332,12 @@ pub const SECTIONS: &[Section] = &[
     sec("backup", "Backup & move to phone", D, &["backup"]),
     // Host
     sec("host", "Overview", H, &["overview", "resources", "daemon"]),
-    sec("people", "Profile & devices", H, &["profile", "my-devices"]),
+    sec(
+        "people",
+        "Profile & devices",
+        H,
+        &["profile", "my-devices", "mentions"],
+    ),
     sec(
         "models",
         "Agents",
