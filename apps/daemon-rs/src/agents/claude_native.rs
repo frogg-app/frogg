@@ -1130,6 +1130,9 @@ impl Provider for ClaudeNativeProvider {
     fn async_history(&self) -> bool {
         true
     }
+    fn stored_history(&self, persistence: Value) -> BoxHistory {
+        self.load_history(persistence)
+    }
     fn load_history(&self, persistence: Value) -> BoxHistory {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || super::sidecar::claude_native_history(&persistence))

@@ -1819,6 +1819,9 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // project name. Present only on history: agent subscriptions filter on
   // structure, not on relevance. Ranking replaces `sort` when it is set.
   search: z.string().optional(),
+  // Also match what was said in each session. Off unless asked for: a client that
+  // cannot show `textMatches` would list sessions with no visible reason.
+  searchText: z.boolean().optional(),
   sort: z
     .array(
       z.object({
@@ -5555,6 +5558,15 @@ export const AgentSearchMatchSchema = z.object({
 
 export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
+// A message in the session that holds every word of the query.
+export const AgentTextMatchSchema = z.object({
+  role: z.string(),
+  at: z.string(),
+  // One line around the match; `ranges` are offsets into it.
+  snippet: z.string(),
+  ranges: AgentSearchMatchSchema.shape.ranges,
+});
+
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
   project: ProjectPlacementPayloadSchema,
@@ -5566,6 +5578,8 @@ const AgentDirectoryResponseEntrySchema = z.object({
   // anyway; sending it keeps the client from re-deriving a second opinion that
   // could disagree with the ranking it is explaining.
   searchMatches: z.array(AgentSearchMatchSchema).optional(),
+  // Matching messages, newest first (a few per session). Only with `searchText`.
+  textMatches: z.array(AgentTextMatchSchema).optional(),
   // COMPAT(directorySync): sequence of this latest directory projection.
   syncSeq: z.number().int().positive().optional(),
 });

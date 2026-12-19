@@ -21010,6 +21010,53 @@
                               "additionalProperties": false
                             }
                           },
+                          "textMatches": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "role": {
+                                  "type": "string"
+                                },
+                                "at": {
+                                  "type": "string"
+                                },
+                                "snippet": {
+                                  "type": "string"
+                                },
+                                "ranges": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "start": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "length": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "start",
+                                      "length"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "at",
+                                "snippet",
+                                "ranges"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
                           "syncSeq": {
                             "type": "integer",
                             "exclusiveMinimum": 0,
@@ -22323,6 +22370,53 @@
                               },
                               "required": [
                                 "field",
+                                "ranges"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "textMatches": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "role": {
+                                  "type": "string"
+                                },
+                                "at": {
+                                  "type": "string"
+                                },
+                                "snippet": {
+                                  "type": "string"
+                                },
+                                "ranges": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "start": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "length": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "start",
+                                      "length"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "at",
+                                "snippet",
                                 "ranges"
                               ],
                               "additionalProperties": false
