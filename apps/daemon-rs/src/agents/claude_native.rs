@@ -1497,6 +1497,7 @@ impl Provider for ClaudeNativeProvider {
             mode.to_string(),
         );
         let spec = self.spec.clone();
+        let plan = self.plan(agent);
         let (cwd, account, agent_id) = (
             agent.cwd.clone(),
             agent.provider_account_id.clone(),
@@ -1520,12 +1521,30 @@ impl Provider for ClaudeNativeProvider {
                 Some((path, content.clone(), rewind_target(&content, &message_id)?))
             };
             if mode != "conversation" {
-                let (_, session) = live
-                    .as_ref()
-                    .ok_or("Send a message first; the session is not open.")?;
+                // No running process (never sent, crashed or unloaded): resume the session
+                // in a short-lived one for the rewind, as Node's `ensureQuery` does.
+                let (session, temporary) = match live.as_ref() {
+                    Some((_, s)) => (s.clone(), false),
+                    None => {
+                        if session_id.is_empty() {
+                            return Err("Claude session is not ready for rewind".into());
+                        }
+                        let s = spawn_session(&plan, Some(&session_id), false, None, None)
+                            .map_err(|e| format!("could not start claude: {e}"))?;
+                        if let Err(e) = initialize(&s, plan.append_system_prompt.as_deref()).await {
+                            s.kill().await;
+                            return Err(format!("claude did not initialize: {e}"));
+                        }
+                        (s, true)
+                    }
+                };
                 let reply = session
                     .control(json!({ "subtype": "rewind_files", "user_message_id": message_id }))
-                    .await?;
+                    .await;
+                if temporary {
+                    session.kill().await;
+                }
+                let reply = reply?;
                 if reply.get("canRewind") == Some(&json!(false)) {
                     return Err(str_of(&reply, "error")
                         .map(str::to_owned)
@@ -2268,6 +2287,23 @@ mod tests {
         turn.persistence = Some(json!({ "provider": "claude", "sessionId": next }));
         let events = run(&p, turn, None, Value::Null).await;
         assert!(texts(&events).starts_with(&format!("resume={next}")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn file_rewind_without_a_process_starts_one() {
+        let root = std::env::temp_dir().join(format!("claude-rewind-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let mut turn = input("a1", "echo args");
+        turn.cwd = cwd.to_string_lossy().into_owned();
+        assert!(p.sessions.lock().unwrap().is_empty());
+        p.rewind("sess-1", "u1", "files", &turn).await.unwrap();
+        // The short-lived process is not kept as the agent's session.
+        assert!(p.sessions.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 
