@@ -3149,6 +3149,54 @@ async fn handle_text(
                     }
                 }
             }
+            // Archived chats, with native agents: Node may own workspaces and write the archive's
+            // `transcript.json`, but it cannot read the hub's timelines, so its sessions come out
+            // empty. Answer here and fill them from the hub (`archived_chats::handle_with`).
+            if let (Some((_, hub, _)), Some(raw), None) = (
+                agents_native,
+                peeked.message,
+                workspaces::registry::global(),
+            ) {
+                if raw.get().contains("archive_workspace_request") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if let (Some("archive_workspace_request"), Some(id)) =
+                            (message["type"].as_str(), message["workspaceId"].as_str())
+                        {
+                            // Before Node archives: its bundle can't see the hub's agents.
+                            workspaces::archived_chats::write_from_agents(
+                                hub.home(),
+                                id,
+                                hub.workspace_archive_agents(id),
+                            );
+                        }
+                    }
+                }
+            }
+            if let (Some((tx, hub, _)), Some(raw)) = (agents_native, peeked.message) {
+                if raw.get().contains("archive.chats.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if workspaces::archived_chats::claims(&message) {
+                            let (tx, hub) = (tx.clone(), hub.clone());
+                            tokio::spawn(async move {
+                                let home = hub.home().to_path_buf();
+                                let reply = tokio::task::spawn_blocking(move || {
+                                    workspaces::archived_chats::handle_with(
+                                        &message,
+                                        &home,
+                                        &|id: &str| hub.workspace_archive_agents(id),
+                                    )
+                                })
+                                .await;
+                                if let Ok(outcome) = reply {
+                                    let _ =
+                                        tx.send(NativeOut::Client(outcome.reply.to_string())).await;
+                                }
+                            });
+                            return true;
+                        }
+                    }
+                }
+            }
             // Hub relationship management, with native agents (`hubexec`).
             if let (Some((tx, _, _)), Some(raw)) = (agents_native, peeked.message) {
                 if raw.get().contains("hub.management.daemon.") {
