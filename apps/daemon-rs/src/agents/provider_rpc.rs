@@ -162,7 +162,7 @@ pub async fn handle(home: &Path, user_home: &Path, message: &Value) -> (Vec<Valu
             return (vec![json!({ "type": response, "payload": payload })], false);
         }
         "provider.usage.list.request" => {
-            return (vec![usage_list(&request_id)], false);
+            return (vec![usage_list(&store, message, &request_id).await], false);
         }
         _ => return (Vec::new(), false),
     };
@@ -192,32 +192,30 @@ fn rpc_error(request_id: &Value, request_type: &str, error: &str, code: &str) ->
     }})
 }
 
-/// `ProviderUsageService.listUsage`. The per-provider quota fetchers (each provider's
-/// own HTTP API and credential formats) are not ported, so every provider reports
-/// the error state the service gives a failed fetch rather than going silent.
-fn usage_list(request_id: &Value) -> Value {
-    const FETCHERS: &[(&str, &str)] = &[
-        ("claude", "Claude"),
-        ("codex", "Codex"),
-        ("copilot", "GitHub Copilot"),
-        ("cursor", "Cursor"),
-        ("zai", "Z.ai"),
-        ("grok", "Grok"),
-        ("kimi", "Kimi"),
-        ("minimax", "MiniMax"),
-    ];
-    let providers: Vec<Value> = FETCHERS
-        .iter()
-        .map(|(id, name)| {
-            json!({
-                "providerId": id, "displayName": name, "status": "error", "planLabel": null,
-                "windows": [], "balances": [], "details": [],
-                "error": "Provider usage is not available on this daemon yet.",
-            })
-        })
-        .collect();
+/// `handleProviderUsageListRequest`. Only the provider the client named is scoped
+/// (COMPAT(providerUsageAccountScoped)): `providerAccountId` absent means its active
+/// account, `null` its primary directory.
+async fn usage_list(store: &Store, message: &Value, request_id: &Value) -> Value {
+    let mut dirs = std::collections::HashMap::new();
+    if let Some(provider) = message
+        .get("provider")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        let account = message
+            .get("providerAccountId")
+            .map(|v| v.as_str().filter(|s| !s.is_empty()));
+        if let Some(dir) = store.usage_config_dir(provider, account) {
+            dirs.insert(provider.to_owned(), dir);
+        }
+    }
+    let max_age = message
+        .get("maxAgeMs")
+        .and_then(Value::as_f64)
+        .map(|m| m as i64);
+    let usage = super::usage::list(store.user.clone(), max_age, &dirs).await;
     json!({ "type": "provider.usage.list.response", "payload": {
-        "requestId": request_id, "fetchedAt": crate::now_iso8601(), "providers": providers,
+        "requestId": request_id, "fetchedAt": usage.fetched_at, "providers": usage.providers,
     }})
 }
 
@@ -1020,6 +1018,24 @@ impl Store {
         config.insert(provider.into(), entry);
         self.write(config)?;
         Ok(warnings)
+    }
+
+    /// `resolveProviderAccountConfigDir` with the wire's three states: `None` (absent) is
+    /// the active account, `Some(None)` the primary directory, `Some(Some(id))` that account.
+    fn usage_config_dir(&self, provider: &str, account: Option<Option<&str>>) -> Option<PathBuf> {
+        let cap = self.capability(provider).filter(|c| c["enabled"] == true)?;
+        let id = match account {
+            None => self
+                .active_ids()
+                .get(provider)
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            Some(a) => a.map(str::to_owned),
+        };
+        match id {
+            None => Some(self.primary_dir(&cap)),
+            Some(id) => self.resolve_config_dir(provider, &id),
+        }
     }
 
     /// `resolveProviderAccountConfigDir(store, provider, accountId)`.

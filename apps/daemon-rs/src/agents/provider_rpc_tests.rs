@@ -408,7 +408,7 @@ async fn claude_plugins_list_reads_marketplaces() {
 }
 
 #[tokio::test]
-async fn usage_list_reports_every_provider_with_error_state() {
+async fn usage_list_reports_every_provider_unavailable_without_credentials() {
     let d = Dirs::new();
     let (reply, _) = d
         .rpc(json!({ "type": "provider.usage.list.request", "requestId": "u" }))
@@ -417,7 +417,10 @@ async fn usage_list_reports_every_provider_with_error_state() {
     let providers = reply["payload"]["providers"].as_array().unwrap();
     assert_eq!(providers.len(), 8);
     assert_eq!(providers[0]["providerId"], "claude");
-    assert_eq!(providers[0]["status"], "error");
+    for p in providers {
+        assert_eq!(p["status"], "unavailable", "{p}");
+        assert_eq!(p["windows"], json!([]));
+    }
     assert!(reply["payload"]["fetchedAt"].is_string());
 }
 
