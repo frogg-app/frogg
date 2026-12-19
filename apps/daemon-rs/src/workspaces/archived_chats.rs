@@ -117,14 +117,65 @@ pub fn backfill(
     });
 }
 
+/// The archived agents of a workspace as the bundle stores them (`{record, timeline}`), from
+/// whoever owns the agents; `&no_agents` when the transcripts are the only source.
+pub type Agents<'a> = &'a dyn Fn(&str) -> Vec<Value>;
+
+pub fn no_agents(_: &str) -> Vec<Value> {
+    Vec::new()
+}
+
+/// Fills sessions the transcript holds no messages for from `agents`: with native agents and
+/// Node-owned workspaces, Node writes `transcript.json` but cannot read the agents' timelines.
+fn fill(mut transcript: Value, agents: Agents) -> Value {
+    let Some(workspace_id) = transcript["workspaceId"].as_str().map(str::to_owned) else {
+        return transcript;
+    };
+    let empty = |s: &Value| s["messages"].as_array().is_none_or(Vec::is_empty);
+    let Some(sessions) = transcript["sessions"].as_array_mut() else {
+        return transcript;
+    };
+    if !sessions.iter().any(empty) {
+        return transcript;
+    }
+    let live: Vec<Value> = agents(&workspace_id).iter().map(minimal_session).collect();
+    for session in sessions.iter_mut().filter(|s| empty(s)) {
+        if let Some(found) = live
+            .iter()
+            .find(|l| l["agentId"] == session["agentId"] && !empty(l))
+        {
+            session["messages"] = found["messages"].clone();
+        }
+    }
+    transcript
+}
+
+/// Writes the archive bundle of `workspace_id` from `agents` (the hub's), for a workspace Node
+/// archives while this front owns its agents. Nothing when it has no chat.
+pub fn write_from_agents(home: &Path, workspace_id: &str, agents: Vec<Value>) {
+    let has_chat = agents
+        .iter()
+        .map(minimal_session)
+        .any(|s| s["messages"].as_array().is_some_and(|m| !m.is_empty()));
+    if !has_chat {
+        return;
+    }
+    let bundle = json!({ "version": 1, "workspaceId": workspace_id,
+        "archivedAt": crate::now_iso8601(), "workspace": null, "agents": agents });
+    if let Err(error) = super::archive_bundle::write_bundle(home, &bundle) {
+        tracing::warn!(workspace = %workspace_id, %error, "failed to write archived chats");
+    }
+}
+
 /// `listMinimalTranscripts`: newest first.
-fn list(home: &Path) -> Vec<Value> {
+fn list(home: &Path, agents: Agents) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(home.join("archives")) else {
         return Vec::new();
     };
     let mut out: Vec<Value> = entries
         .filter_map(Result::ok)
         .filter_map(|e| read(&e.path()))
+        .map(|t| fill(t, agents))
         .collect();
     let at = |t: &Value| t["archivedAt"].as_str().unwrap_or_default().to_string();
     out.sort_by_key(|t| std::cmp::Reverse(at(t)));
@@ -194,11 +245,16 @@ fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
 }
 
 pub fn handle(message: &Value, home: &Path) -> Outcome {
+    handle_with(message, home, &no_agents)
+}
+
+/// `handle`, filling empty archived sessions from `agents`.
+pub fn handle_with(message: &Value, home: &Path, agents: Agents) -> Outcome {
     let request_id = message["requestId"].clone();
     if message["type"] == "archive.chats.search.request" {
         let query = message["query"].as_str().unwrap_or_default();
         let limit = message["limit"].as_u64().unwrap_or(200) as usize;
-        let chats = search(&list(home), query, limit);
+        let chats = search(&list(home, agents), query, limit);
         return Outcome::reply(
             "archive.chats.search.response",
             json!({ "requestId": request_id, "chats": chats, "error": null }),
@@ -206,7 +262,8 @@ pub fn handle(message: &Value, home: &Path) -> Outcome {
     }
     let workspace_id = message["workspaceId"].as_str().unwrap_or_default();
     let agent_id = &message["agentId"];
-    let found = read(&bundle_dir(home, workspace_id)).and_then(|mut t| {
+    let found = read(&bundle_dir(home, workspace_id)).and_then(|t| {
+        let mut t = fill(t, agents);
         let session = t["sessions"]
             .as_array()?
             .iter()
@@ -250,16 +307,16 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let all = search(&list(&home), "", 200);
+        let all = search(&list(&home, &no_agents), "", 200);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0]["branch"], "main");
-        let hit = search(&list(&home), "NEEDLE fix", 200);
+        let hit = search(&list(&home, &no_agents), "NEEDLE fix", 200);
         let snippet = hit[0]["snippet"].as_str().unwrap();
         assert!(
             snippet.starts_with('…') && snippet.ends_with("needle here"),
             "{snippet}"
         );
-        assert!(search(&list(&home), "absent", 200).is_empty());
+        assert!(search(&list(&home, &no_agents), "absent", 200).is_empty());
         let read = handle(
             &json!({ "type": "archive.chats.get_transcript.request", "requestId": "r",
                 "workspaceId": "w1", "agentId": "a1" }),
@@ -277,6 +334,40 @@ mod tests {
             missing.reply["message"]["payload"]["error"],
             "Archived chat not found"
         );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn writes_and_fills_chats_from_hub_agents() {
+        let home = std::env::temp_dir().join(format!("frogg-chats-{}", uuid::Uuid::new_v4()));
+        let agent = |text: &str| {
+            json!({ "record": { "id": "a1", "title": "T", "provider": "codex" },
+                "timeline": [{ "item": { "type": "user_message", "text": text },
+                    "timestamp": "t" }] })
+        };
+        write_from_agents(&home, "w1", vec![agent("")]);
+        assert!(list(&home, &no_agents).is_empty(), "no chat, no archive");
+        write_from_agents(&home, "w1", vec![agent("zebra crossing")]);
+        assert_eq!(search(&list(&home, &no_agents), "ZEBRA", 10).len(), 1);
+        // A transcript Node wrote without the hub's messages is filled from the hub.
+        let dir = bundle_dir(&home, "w2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(MINIMAL_TRANSCRIPT_FILE),
+            json!({ "version": 1, "workspaceId": "w2", "archivedAt": "2026-01-01T00:00:00Z",
+                "sessions": [{ "agentId": "a1", "messages": [] }] })
+            .to_string(),
+        )
+        .unwrap();
+        let hub = |id: &str| {
+            if id == "w2" {
+                vec![agent("zebra two")]
+            } else {
+                Vec::new()
+            }
+        };
+        assert!(search(&list(&home, &no_agents), "two", 10).is_empty());
+        assert_eq!(search(&list(&home, &hub), "two", 10).len(), 1);
         let _ = std::fs::remove_dir_all(home);
     }
 }
