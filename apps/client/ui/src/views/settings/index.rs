@@ -58,6 +58,9 @@ pub const ENTRIES: &[Entry] = &[
     e("profile", "Email", "Optional. Verified with a one-time code when the host can send mail", "identity verify code"),
     e("profile", "Discord", "Lets the Frogg bot attribute your Discord messages to you", "link linked identities verify"),
     e("email", "Host", "The SMTP server this host sends one-time codes through", "smtp mail email server password"),
+    e("mentions", "Quiet hours", "Mentions only land in your inbox during these hours", "notifications mention quiet hours dnd discord tag push"),
+    e("mentions", "Tag me on Discord", "Ping your verified Discord account when someone @mentions you", "notifications mention discord"),
+    e("my-devices", "Sign & raise", "Approve another of your devices' request for a higher level", "raise level grant request developer owner"),
     e("my-devices", "Revoke all other devices", "Signs out every other device you may manage and rotates their keys", "sign out revoke keys level developer viewer owner"),
     // You · Appearance
     e("appearance", "Density", "Row height and padding in lists and panels", "compact comfortable spacing"),

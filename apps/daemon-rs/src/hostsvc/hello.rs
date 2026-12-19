@@ -198,6 +198,9 @@ fn features(n: &Native) -> Map<String, Value> {
     // COMPAT(userProfilesV2): phase 2 (profile.*, identifier.*, email.config.*); next.9 hosts
     // advertise userProfiles without these handlers.
     on("userProfilesV2", n.user_profiles);
+    // COMPAT(userProfilesV3): phase 3 (device.raise, users.directory, mention.*, notify.prefs.*,
+    // audit.list).
+    on("userProfilesV3", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.

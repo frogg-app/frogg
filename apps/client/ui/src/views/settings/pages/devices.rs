@@ -2,12 +2,16 @@
 //! with its level, user and signing key. Owners lower, raise and revoke any device; any
 //! device can revoke itself; "Revoke all" signs out every other device. Needs
 //! `server_info.features.userProfiles`.
+//!
+//! Phase 3: a device asks for a higher level (`device.request_raise`); another device of
+//! the same user (or any owner) signs a grant with this install's Ed25519 key and sends
+//! it as `device.raise`, capped at its own level.
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use crate::components::{Select, SelectOption};
+use crate::components::{Button, ButtonKind, Select, SelectOption};
 use crate::state::config::{self, ago_ms, need, ns, s, Action};
 use crate::views::settings::kit::*;
 use crate::views::settings::pages::host::device_icon;
@@ -27,6 +31,39 @@ pub fn level_label(level: &str) -> &'static str {
     }
 }
 
+pub fn level_rank(level: &str) -> u8 {
+    match level {
+        "owner" => 2,
+        "developer" | "operator" => 1,
+        _ => 0,
+    }
+}
+
+/// Levels strictly above `from` and at most `cap`.
+pub fn levels_between(from: &str, cap: &str) -> Vec<(&'static str, &'static str)> {
+    LEVELS
+        .iter()
+        .copied()
+        .filter(|(v, _)| level_rank(v) > level_rank(from) && level_rank(v) <= level_rank(cap))
+        .collect()
+}
+
+/// Whether this device (`me`: id, level, user) may sign a grant for `d`.
+pub fn may_sign_for(me: &Me, d: &Value) -> bool {
+    let target_user = d.get("userId").and_then(Value::as_str);
+    d.get("current") != Some(&Value::Bool(true))
+        && s(d, "pairedVia") != "local"
+        && (me.level == "owner" || (me.user_id.is_some() && me.user_id.as_deref() == target_user))
+        && !levels_between(&s(d, "level"), &me.level).is_empty()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Me {
+    pub id: String,
+    pub level: String,
+    pub user_id: Option<String>,
+}
+
 fn level_tint(level: &str) -> &'static str {
     match level {
         "owner" => "amber",
@@ -40,6 +77,9 @@ pub fn device_sub(d: &Value, now_ms: f64) -> String {
     let mut parts = Vec::new();
     if d.get("current") == Some(&Value::Bool(true)) {
         parts.push("this device".to_owned());
+    }
+    if let Some(r) = d.get("requestedLevel").and_then(Value::as_str) {
+        parts.push(format!("asks for {}", level_label(r).to_lowercase()));
     }
     if d.get("connected") == Some(&Value::Bool(true)) {
         parts.push("active now".to_owned());
@@ -100,8 +140,13 @@ pub fn Devices() -> impl IntoView {
                 {move || {
                     let list = devices.data.get().and_then(|d| d.get("devices").and_then(Value::as_array).cloned()).unwrap_or_default();
                     let owner = caller_level.get() == "owner";
+                    let me = list.iter().find(|d| d.get("current") == Some(&Value::Bool(true))).map(|d| Me {
+                        id: s(d, "id"),
+                        level: caller_level.get(),
+                        user_id: d.get("userId").and_then(Value::as_str).map(str::to_owned),
+                    }).unwrap_or_default();
                     list.into_iter().map(|d| view! {
-                        <DeviceLine device=d owner=owner on_change=Callback::new(move |_| devices.reload()) />
+                        <DeviceLine device=d owner=owner me=me.clone() on_change=Callback::new(move |_| devices.reload()) />
                     }).collect_view()
                 }}
             </RpcStatus>
@@ -117,7 +162,7 @@ pub fn Devices() -> impl IntoView {
 }
 
 #[component]
-fn DeviceLine(device: Value, owner: bool, on_change: Callback<()>) -> impl IntoView {
+fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> impl IntoView {
     let act = Action::new();
     let id = StoredValue::new(s(&device, "id"));
     let name = s(&device, "name");
@@ -157,6 +202,94 @@ fn DeviceLine(device: Value, owner: bool, on_change: Callback<()>) -> impl IntoV
             move |_| on_change.run(()),
         );
     });
+    // Phase 3: signed raises and requests.
+    let requested = device
+        .get("requestedLevel")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let epoch = device.get("keyEpoch").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let v3 = config::feature_untracked("userProfilesV3") == Some(true);
+    let can_sign = v3 && !me.id.is_empty() && may_sign_for(&me, &device);
+    let raise_to: Vec<SelectOption> = levels_between(&level, &me.level)
+        .into_iter()
+        .map(|(v, l)| SelectOption::new(v, l))
+        .collect();
+    let raise_sel = RwSignal::new(
+        requested
+            .clone()
+            .filter(|r| {
+                levels_between(&level, &me.level)
+                    .iter()
+                    .any(|(v, _)| v == r)
+            })
+            .or_else(|| raise_to.first().map(|o| o.value.clone()))
+            .unwrap_or_default(),
+    );
+    let signer = StoredValue::new(me.id.clone());
+    let sign_raise = Callback::new(move |_| {
+        let level = raise_sel.get_untracked();
+        act.run(
+            "raise",
+            async move {
+                let key = crate::state::connection::signing_key()
+                    .ok_or("This app has no device signing key")?;
+                let expires = js_sys::Date::now() as i64 + 5 * 60 * 1000;
+                let mut body =
+                    key.sign_grant(&id.get_value(), &level, epoch, expires, &signer.get_value());
+                body["type"] = json!("device.raise.request");
+                ns(&need()?, "device.raise.request", body).await
+            },
+            move |_| on_change.run(()),
+        );
+    });
+    let deny = Callback::new(move |_| {
+        act.run(
+            "deny",
+            async move {
+                ns(
+                    &need()?,
+                    "device.deny_raise.request",
+                    json!({ "deviceId": id.get_value() }),
+                )
+                .await
+            },
+            move |_| on_change.run(()),
+        );
+    });
+    let ask_options: Vec<SelectOption> = levels_between(&level, "owner")
+        .into_iter()
+        .map(|(v, l)| SelectOption::new(v, l))
+        .collect();
+    let ask_sel = RwSignal::new(requested.clone().unwrap_or_default());
+    let ask = Callback::new(move |l: String| {
+        ask_sel.set(l.clone());
+        act.run(
+            "ask",
+            async move {
+                ns(
+                    &need()?,
+                    "device.request_raise.request",
+                    json!({ "level": l }),
+                )
+                .await
+            },
+            move |_| on_change.run(()),
+        );
+    });
+    let cancel_ask = Callback::new(move |_| {
+        act.run(
+            "ask",
+            async move {
+                ns(
+                    &need()?,
+                    "device.request_raise.request",
+                    json!({ "level": "" }),
+                )
+                .await
+            },
+            move |_| on_change.run(()),
+        );
+    });
     let title = if current {
         format!("{name} · this device")
     } else {
@@ -165,6 +298,18 @@ fn DeviceLine(device: Value, owner: bool, on_change: Callback<()>) -> impl IntoV
     view! {
         <Item ico=device_icon(&name) title=title sub=sub>
             {(!fp.is_empty()).then(|| view! { <span class="set-row-hint t-mono" title="Device signing key">{fp.clone()}</span> })}
+            {(v3 && current && !owner && !local && !ask_options.is_empty()).then(|| if requested.is_some() {
+                view! { <Button label="Cancel request" on_press=cancel_ask disabled=Signal::derive(move || act.busy()) /> }.into_any()
+            } else {
+                view! { <Select options=ask_options.clone() value=ask_sel on_change=ask chip=true placeholder="Ask for…" /> }.into_any()
+            })}
+            {can_sign.then(|| view! {
+                {(!owner).then(|| view! { <Select options=raise_to.clone() value=raise_sel on_change=Callback::new(move |l: String| raise_sel.set(l)) chip=true /> })}
+                {(!owner || requested.is_some()).then(|| view! {
+                    <Button kind=ButtonKind::Primary label="Sign & raise" on_press=sign_raise busy=Signal::derive(move || act.busy()) />
+                })}
+                {requested.is_some().then(|| view! { <Button label="Deny" on_press=deny disabled=Signal::derive(move || act.busy()) /> })}
+            })}
             {if owner && !local {
                 let options: Vec<SelectOption> = LEVELS.iter().map(|(v, l)| SelectOption::new(*v, *l)).collect();
                 view! { <Select options=options value=sel on_change=set_level chip=true /> }.into_any()
@@ -186,6 +331,41 @@ fn DeviceLine(device: Value, owner: bool, on_change: Callback<()>) -> impl IntoV
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_rules_mirror_the_daemon() {
+        let me = Me {
+            id: "crd_d".into(),
+            level: "developer".into(),
+            user_id: Some("u1".into()),
+        };
+        let mine = json!({ "id": "crd_v", "level": "viewer", "userId": "u1" });
+        let theirs = json!({ "id": "crd_x", "level": "viewer", "userId": "u2" });
+        assert!(may_sign_for(&me, &mine));
+        assert!(!may_sign_for(&me, &theirs));
+        assert!(!may_sign_for(
+            &me,
+            &json!({ "level": "developer", "userId": "u1" })
+        ));
+        assert!(!may_sign_for(
+            &me,
+            &json!({ "level": "viewer", "userId": "u1", "current": true })
+        ));
+        let owner = Me {
+            id: "crd_o".into(),
+            level: "owner".into(),
+            user_id: None,
+        };
+        assert!(may_sign_for(&owner, &theirs));
+        assert_eq!(
+            levels_between("viewer", "developer"),
+            vec![("developer", "Developer")]
+        );
+        assert_eq!(
+            levels_between("operator", "owner"),
+            vec![("owner", "Owner")]
+        );
+    }
 
     #[test]
     fn levels_read_both_wire_names() {
