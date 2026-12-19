@@ -182,11 +182,16 @@ export function activate(ctx) {
     let status = engine.status().await.unwrap();
     assert_eq!(status["badges"], json!({ "b": "3" }));
 
-    let mut got = Vec::new();
-    while let Ok(o) = seen.try_recv() {
-        got.push(format!("{o:?}"));
+    // The forwarder task in `serve` may not have run since the last outbound (the `emit`
+    // Event lands just before its reply), so wait for it instead of draining with try_recv.
+    let mut all = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !["hello", "Badges", "ping"].iter().all(|k| all.contains(k)) {
+        match tokio::time::timeout_at(deadline, seen.recv()).await {
+            Ok(Some(o)) => all.push_str(&format!("{o:?}\n")),
+            _ => break,
+        }
     }
-    let all = got.join("\n");
     assert!(all.contains("hello"), "{all}");
     assert!(all.contains("Badges"), "{all}");
     assert!(all.contains("ping"), "{all}");
