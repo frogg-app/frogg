@@ -150,7 +150,7 @@ pub fn own_install() -> &'static InstallInfo {
     })
 }
 
-fn desktop_managed() -> bool {
+pub fn desktop_managed() -> bool {
     std::env::var("FROGG_DESKTOP_MANAGED").as_deref() == Ok("1")
 }
 

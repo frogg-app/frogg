@@ -2476,6 +2476,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         }),
                                         security,
                                         permissions: None,
+                                        voice: Some(crate::voice::mode::capability(&crate::voice::service::shared())),
                                     })
                                     .to_string();
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;

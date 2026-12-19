@@ -168,6 +168,69 @@ fn activity(kind: &str, content: &str) -> Value {
     }})
 }
 
+/// `capabilities.voice` of `server_info` (`buildServerCapabilities` with
+/// `buildDictationReadiness` / `buildRealtimeVoiceReadiness` of speech-runtime.ts).
+pub fn capability(speech: &Speech) -> Value {
+    capability_for(&speech.config(), |local| {
+        !local || speech.sidecar().is_some()
+    })
+}
+
+/// `served(is_local)`: whether a route of that kind can be served.
+pub(crate) fn capability_for(
+    c: &super::config::SpeechConfig,
+    served: impl Fn(bool) -> bool,
+) -> Value {
+    let ready = |route_local: Option<bool>| route_local.is_some_and(&served);
+    let local = |r: super::config::Requested| r.provider == ProviderKind::Local;
+    let state = |enabled: bool, reason: &str| json!({ "enabled": enabled, "reason": reason });
+    let dictation = if !c.dictation_stt.enabled {
+        state(false, "Dictation is disabled in daemon config.")
+    } else if !ready(
+        c.dictation_route()
+            .map(|r| matches!(r, super::config::Route::Local)),
+    ) {
+        state(
+            true,
+            "Dictation is unavailable: speech-to-text service is not ready.",
+        )
+    } else {
+        state(true, "")
+    };
+    let (td, stt, tts) = (c.voice_turn_detection, c.voice_stt, c.voice_tts);
+    let voice = if !td.enabled && !stt.enabled && !tts.enabled {
+        state(false, "Realtime voice is disabled in daemon config.")
+    } else if td.enabled && !(local(td) && served(true)) {
+        state(
+            true,
+            "Realtime voice is unavailable: turn-detection service is not ready.",
+        )
+    } else if stt.enabled
+        && !ready(
+            c.voice_stt_route()
+                .map(|r| matches!(r, super::config::Route::Local)),
+        )
+    {
+        state(
+            true,
+            "Realtime voice is unavailable: speech-to-text service is not ready.",
+        )
+    } else if tts.enabled
+        && !ready(
+            c.voice_tts_route()
+                .map(|r| matches!(r, super::config::Route::Local)),
+        )
+    {
+        state(
+            true,
+            "Realtime voice is unavailable: text-to-speech service is not ready.",
+        )
+    } else {
+        state(true, "")
+    };
+    json!({ "dictation": dictation, "voice": voice })
+}
+
 /// Why voice mode cannot start (`SpeechReadinessState` of `speech-runtime.ts`).
 pub(crate) fn readiness_error(speech: &Speech) -> Option<(&'static str, &'static str)> {
     let c = speech.config();
@@ -802,6 +865,49 @@ impl TurnCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_reports_node_reasons() {
+        let mut c = super::super::config::resolve(None, &Value::Null, &|_| None, true);
+        for r in [
+            &mut c.dictation_stt,
+            &mut c.voice_turn_detection,
+            &mut c.voice_stt,
+            &mut c.voice_tts,
+        ] {
+            r.enabled = false;
+        }
+        let v = capability_for(&c, |_| true);
+        assert_eq!(
+            v,
+            json!({
+                "dictation": { "enabled": false, "reason": "Dictation is disabled in daemon config." },
+                "voice": { "enabled": false, "reason": "Realtime voice is disabled in daemon config." },
+            })
+        );
+        for r in [
+            &mut c.dictation_stt,
+            &mut c.voice_turn_detection,
+            &mut c.voice_stt,
+            &mut c.voice_tts,
+        ] {
+            r.enabled = true;
+            r.provider = ProviderKind::Local;
+        }
+        // Local routes with no sidecar are not ready.
+        let v = capability_for(&c, |local| !local);
+        assert_eq!(
+            v["dictation"]["reason"],
+            "Dictation is unavailable: speech-to-text service is not ready."
+        );
+        assert_eq!(
+            v["voice"]["reason"],
+            "Realtime voice is unavailable: turn-detection service is not ready."
+        );
+        let v = capability_for(&c, |_| true);
+        assert_eq!(v["dictation"], json!({ "enabled": true, "reason": "" }));
+        assert_eq!(v["voice"], json!({ "enabled": true, "reason": "" }));
+    }
 
     #[test]
     fn voice_prompt_round_trips_like_node() {

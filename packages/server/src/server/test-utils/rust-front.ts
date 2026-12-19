@@ -122,6 +122,8 @@ export async function startRustFront(input: {
   downloadTokenTtlMs?: number;
   /** `daemon.browserTools.enabled`, which the front's own MCP endpoint reads with no worker. */
   browserToolsEnabled?: boolean;
+  /** FROGG_DESKTOP_MANAGED, as the desktop app sets it for the daemon it runs. */
+  desktopManaged?: boolean;
   /** Overrides FROGG_RS_UPSTREAM; null runs the front with no Node behind it. */
   upstreamUrl?: string | null;
   /** The web UI bundle; the front serves it (and the claim gate) on its own port. */
@@ -165,6 +167,7 @@ export async function startRustFront(input: {
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",
+      ...(input.desktopManaged ? { FROGG_DESKTOP_MANAGED: "1" } : {}),
       ...(input.downloadTokenTtlMs !== undefined
         ? { FROGG_RS_DOWNLOAD_TOKEN_TTL_MS: String(input.downloadTokenTtlMs) }
         : {}),
