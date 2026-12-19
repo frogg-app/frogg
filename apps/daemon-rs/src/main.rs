@@ -23,6 +23,7 @@ mod envelope;
 mod fanout;
 mod files;
 mod frames;
+mod service_installer;
 mod standalone;
 use frogg_protocol as generated;
 mod daemon_controls;
@@ -339,6 +340,7 @@ async fn main() -> anyhow::Result<()> {
             hub: hub_installed,
             devices: state.devices.is_some(),
             dev_daemon: home.is_some(),
+            service: home.is_some(),
             web_ui: home.is_some() && !state.expects_upstream && config.upstream.is_none(),
             user_profiles: state.devices.is_some()
                 && home
@@ -3119,6 +3121,21 @@ async fn handle_text(
                         let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         if web_ui_server::claims(kind) {
                             if let Some(reply) = web_ui_server::handle(server, &message).await {
+                                let frame = json!({ "type": "session", "message": reply });
+                                return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                            }
+                        }
+                    }
+                }
+                // daemon.service.* (service_installer.rs): background-service status and install.
+                if raw.get().contains("daemon.service.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if service_installer::claims(kind) {
+                            let installer = std::sync::Arc::new(
+                                service_installer::ServiceInstaller::for_host(home),
+                            );
+                            if let Some(reply) = service_installer::handle(installer, &message) {
                                 let frame = json!({ "type": "session", "message": reply });
                                 return socket.send(Message::Text(frame.to_string())).await.is_ok();
                             }
