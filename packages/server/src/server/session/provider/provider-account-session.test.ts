@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -50,6 +50,26 @@ describe("ProviderAccountSession", () => {
     writeFileSync(path.join(account.configDir, ".credentials.json"), '{"token":"secret"}');
     return account;
   }
+
+  it("keeps the account's terminal command current", async () => {
+    await session.handleProviderAccountCreateRequest({
+      type: "provider.account.create.request",
+      provider: "codex",
+      name: "steve",
+      requestId: "r-create",
+    });
+    const account = store.list("codex").find((candidate) => candidate.name === "steve")!;
+    const extension = process.platform === "win32" ? ".cmd" : "";
+    const command = path.join(homeDir, ".local", "bin", `codex-steve${extension}`);
+    expect(readFileSync(command, "utf8")).toContain(account.configDir);
+
+    await session.handleProviderAccountDeleteRequest({
+      type: "provider.account.delete.request",
+      accountId: account.id,
+      requestId: "r-delete",
+    });
+    expect(existsSync(command)).toBe(false);
+  });
 
   it("lets an owner switch a provider's accounts on, then create one", async () => {
     await session.handleProviderAccountSetEnabledRequest({

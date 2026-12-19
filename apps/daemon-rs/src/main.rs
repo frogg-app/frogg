@@ -296,6 +296,15 @@ async fn main() -> anyhow::Result<()> {
         }),
     });
 
+    // The hub answers the account RPCs, so it also keeps the account commands current.
+    if let (Some(_), Some(home), Ok(user)) = (
+        state.agents.as_ref(),
+        home.as_deref(),
+        std::env::var("HOME"),
+    ) {
+        agents::provider_rpc::sync_account_aliases(home, std::path::Path::new(&user));
+    }
+
     // The hub owns agent records, so Node's startup workspaceId backfill runs here.
     if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
         let file = store::Layout::new(home).workspaces_file();

@@ -565,3 +565,27 @@ fn account_launch_matches_resolve_provider_account_env_by_id() {
     }
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn account_changes_keep_the_terminal_commands_current() {
+    let d = Dirs::new();
+    let bin = d.user.join(".local/bin");
+    let id = create(&d, "work").await;
+    let script = std::fs::read_to_string(bin.join("claude-work")).unwrap();
+    let dir = d.user.join(".claude-work");
+    assert!(script.contains(&format!("CLAUDE_CONFIG_DIR='{}'", dir.display())));
+    d.ok(
+        json!({ "type": "provider.account.rename.request", "requestId": "r",
+        "accountId": id, "name": "DayJob" }),
+    )
+    .await;
+    assert!(!bin.join("claude-work").exists());
+    assert!(bin.join("claude-dayjob").exists());
+    std::fs::remove_file(bin.join("claude-dayjob")).unwrap();
+    sync_account_aliases(&d.home, &d.user);
+    assert!(bin.join("claude-dayjob").exists());
+    d.ok(json!({ "type": "provider.account.delete.request", "requestId": "d", "accountId": id }))
+        .await;
+    assert!(!bin.join("claude-dayjob").exists());
+}

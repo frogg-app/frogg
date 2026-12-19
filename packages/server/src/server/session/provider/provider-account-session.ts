@@ -195,6 +195,7 @@ export class ProviderAccountSession {
     try {
       const result = mutate();
       if (type !== "provider.account.list.response") {
+        result.warnings.push(...this.store.syncAliases());
         this.host.onProviderAccountsChanged?.();
       }
       this.emitResult(type, requestId, result, null);

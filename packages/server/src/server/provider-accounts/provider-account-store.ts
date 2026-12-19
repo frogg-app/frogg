@@ -28,6 +28,7 @@ import {
   savePersistedConfig,
   type PersistedConfig,
 } from "../persisted-config.js";
+import { syncProviderAccountAliases } from "./provider-account-aliases.js";
 import { provisionProviderAccount } from "./provider-account-provisioner.js";
 
 export class ProviderAccountError extends Error {}
@@ -738,6 +739,16 @@ export class ProviderAccountStore {
       seenIds.add(account.id);
       seenNames.add(account.name);
     }
+  }
+
+  /** Brings the account commands in `~/.local/bin` up to date. Returns warnings. */
+  syncAliases(): string[] {
+    return syncProviderAccountAliases({
+      froggHome: this.froggHome,
+      homeDir: this.homeDir,
+      accounts: Object.values(this.readConfig()).flatMap((entry) => entry.accounts ?? []),
+      capabilities: this.listCapabilities(),
+    });
   }
 
   buildResult(warnings: string[]): ProviderAccountMutationResult {

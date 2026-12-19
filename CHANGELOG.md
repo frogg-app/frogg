@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A terminal command for every provider account.** Each named account gets
+  `<provider>-<name>` in `~/.local/bin`, such as `claude-work` or `codex-steve`, kept in step as
+  accounts are added, renamed or removed. Existing accounts get theirs when the daemon starts.
+  Linux, macOS and Windows (`.cmd`).
+
 - **Frogg Next runs client plugins.** Plugins → **Install on: This client** lists
   `client`-scope plugins from trusted sources, checks each repository signature, checksum and
   manifest on the device, and runs each plugin in its own sandbox. Their commands, session and

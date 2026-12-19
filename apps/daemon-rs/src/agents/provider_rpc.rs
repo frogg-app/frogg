@@ -167,10 +167,13 @@ pub async fn handle(home: &Path, user_home: &Path, message: &Value) -> (Vec<Valu
         _ => return (Vec::new(), false),
     };
     let mutation = kind != "provider.account.list.request";
-    let (warnings, error, changed) = match result {
+    let (mut warnings, error, changed) = match result {
         Ok(w) => (w, Value::Null, mutation),
         Err(e) => (Vec::new(), json!(e), false),
     };
+    if changed {
+        warnings.extend(store.sync_aliases());
+    }
     let mut payload = store.build_result();
     payload["requestId"] = request_id;
     if !warnings.is_empty() {
@@ -333,6 +336,17 @@ pub fn account_launch(home: &Path, user_home: &Path, account_id: &str) -> Option
         args: strs(&cap["loginCommand"]["args"]),
         env,
     })
+}
+
+/// Brings the account commands in `~/.local/bin` up to date with `config.json` at startup.
+pub fn sync_account_aliases(home: &Path, user_home: &Path) {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    for warning in store.sync_aliases() {
+        tracing::warn!("{warning}");
+    }
 }
 
 /// `ProviderAccountStore` over `$FROGG_HOME/config.json`.
@@ -508,6 +522,36 @@ impl Store {
                 .then_with(|| locale_cmp(&text(a, "name"), &text(b, "name")))
         });
         states
+    }
+
+    /// `syncAliases`: every stored account but an unnamed default, which is the plain command.
+    fn sync_aliases(&self) -> Vec<String> {
+        let accounts: Vec<_> = self
+            .read()
+            .iter()
+            .flat_map(|(provider, entry)| {
+                accounts_of(entry)
+                    .into_iter()
+                    .map(move |a| (provider.clone(), a))
+            })
+            .filter_map(|(provider, a)| {
+                let name = a["name"].as_str()?.to_string();
+                let is_default = parse_default_id(a["id"].as_str()?).is_some();
+                if is_default && name == DEFAULT_NAME {
+                    return None;
+                }
+                let config_dir = match is_default {
+                    true => None,
+                    false => Some(a["configDir"].as_str()?.to_string()),
+                };
+                Some(super::account_aliases::Account {
+                    provider,
+                    name,
+                    config_dir,
+                })
+            })
+            .collect();
+        super::account_aliases::sync(&self.home, &self.user, &accounts, &self.list_capabilities())
     }
 
     fn build_result(&self) -> Value {

@@ -14,6 +14,7 @@
 //! switches, rename/labels, attention, archive, delete, and restore from disk on
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
+mod account_aliases;
 mod accounts;
 pub mod acp;
 pub mod claude_history;

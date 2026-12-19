@@ -17,6 +17,7 @@ import {
 } from "@frogg/protocol/provider-accounts";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { describePortHolder, findPortHolder, isAddressInUse } from "./port-holder.js";
+import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { openSupervisorChannel } from "./supervisor-channel.js";
 import { installChildOomScore } from "./child-oom-score.js";
 
@@ -153,6 +154,16 @@ function warnOnHomeModeProviderAccounts(
   );
 }
 
+/** Accounts may predate the commands, or config.json may have been edited by hand. */
+function syncAccountAliases(froggHome: string, logger: BootstrapResult["logger"]): void {
+  try {
+    const warnings = new ProviderAccountStore({ froggHome }).syncAliases();
+    for (const warning of warnings) logger.warn(warning);
+  } catch (err) {
+    logger.warn({ err }, "Could not update the provider account commands");
+  }
+}
+
 function bootstrapFromEnvironment(): BootstrapResult {
   try {
     normalizeBrandEnvironment(brand, process.env);
@@ -164,6 +175,7 @@ function bootstrapFromEnvironment(): BootstrapResult {
     warnOnLegacyAccountProviders(config, logger);
     warnOnUnverifiedProviderAccounts(froggHome, logger);
     warnOnHomeModeProviderAccounts(froggHome, logger);
+    syncAccountAliases(froggHome, logger);
     return { froggHome, logger, config };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

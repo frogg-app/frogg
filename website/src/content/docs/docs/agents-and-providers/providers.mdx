@@ -187,6 +187,14 @@ implicit **Default** account can be renamed too. In the Frogg Next app, open **M
 account row in **Settings → Accounts** to rename it; the account new agents use is marked
 **active** (**Make active** switches it).
 
+Every named account also gets its own terminal command, `<provider>-<name>`: `claude-work` runs
+Claude on the **work** account and `codex-steve` runs Codex on **steve**. Other characters in a
+name become hyphens (**Steve 2** is `claude-steve-2`). The daemon writes them to `~/.local/bin`
+when it starts and whenever accounts change, and removes a command when its account is renamed or
+deleted. The folder must be on your `PATH`; the installer adds it on Linux and macOS. On Windows
+they are `.cmd` files in `%USERPROFILE%\.local\bin`. A default account gets a command once you
+rename it. A file Frogg did not create is never replaced; the app shows a warning instead.
+
 Sign an account in by opening a terminal for it: the daemon launches the provider's
 interactive login command with `CLAUDE_CONFIG_DIR` pointed at that account's directory, and
 you run `/login` inside it. An account shows as authenticated once its credential file
