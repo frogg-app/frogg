@@ -91,6 +91,7 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_thinking_request",
     "update_agent_request",
     "clear_agent_attention",
+    "workspace.clear_attention.request",
     "agent.rewind.request",
     "agent.clean_cut.request",
     "agent.cancel_auto_resume.request",
@@ -1625,6 +1626,9 @@ impl Hub {
                     result,
                 ))
             }
+            "workspace.clear_attention.request" => {
+                reply(self.clear_workspace_attention(&request_id, message))
+            }
             "clear_agent_attention" => {
                 let ids: Vec<String> = match message.get("agentId") {
                     Some(Value::Array(a)) => a
@@ -1664,6 +1668,79 @@ impl Hub {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// `handleWorkspaceClearAttentionRequest`: clears attention on every
+    /// non-archived agent owned (by workspaceId) by each requested workspace,
+    /// except agents waiting on a permission.
+    fn clear_workspace_attention(&self, request_id: &str, message: &Value) -> Value {
+        let workspace_id = message.get("workspaceId").cloned().unwrap_or(Value::Null);
+        let requested: Vec<String> = match &workspace_id {
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        let registry = self.registry();
+        let mut results = Vec::new();
+        let mut all_cleared = Vec::new();
+        let mut errors = Vec::new();
+        for ws in &requested {
+            let live = registry
+                .workspaces
+                .iter()
+                .any(|w| &w.workspace_id == ws && w.archived_at.is_none());
+            if !live {
+                let error = format!("Workspace not found: {ws}");
+                errors.push(error.clone());
+                results.push(json!({ "workspaceId": ws, "clearedAgentIds": [],
+                    "success": false, "error": error }));
+                continue;
+            }
+            let clearable: Vec<String> = {
+                let state = self.state.lock().unwrap();
+                state
+                    .agents
+                    .iter()
+                    .filter(|(_, a)| a.record.get("archivedAt").is_none_or(Value::is_null))
+                    .filter(|(_, a)| a.str("workspaceId") == Some(ws.as_str()))
+                    .filter(|(_, a)| a.record.get("requiresAttention") == Some(&json!(true)))
+                    .filter(|(_, a)| a.permissions.is_empty())
+                    .filter(|(_, a)| a.str("attentionReason") != Some("permission"))
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            };
+            let mut cleared = Vec::new();
+            for id in clearable {
+                if self
+                    .mutate_with(&id, true, |agent| {
+                        agent
+                            .record
+                            .insert("requiresAttention".into(), json!(false));
+                        agent.record.insert("attentionReason".into(), Value::Null);
+                        agent
+                            .record
+                            .insert("attentionTimestamp".into(), Value::Null);
+                        Ok(())
+                    })
+                    .is_ok()
+                {
+                    cleared.push(id);
+                }
+            }
+            all_cleared.extend(cleared.iter().cloned());
+            results.push(json!({ "workspaceId": ws, "clearedAgentIds": cleared,
+                "success": true, "error": null }));
+        }
+        crate::workspaces::directory::nudge(requested.iter().cloned());
+        json!({ "type": "workspace.clear_attention.response", "payload": {
+            "requestId": request_id, "workspaceId": workspace_id,
+            "clearedAgentIds": all_cleared, "results": results,
+            "success": errors.is_empty(),
+            "error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) },
+        }})
     }
 
     /// Applies `change` to one agent, bumps `updatedAt`, persists and publishes.
