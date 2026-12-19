@@ -336,6 +336,34 @@ pub fn account_launch(home: &Path, user_home: &Path, account_id: &str) -> Option
     })
 }
 
+/// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
+/// `account_id` None = the provider's active account, Some(None) = its implicit default.
+pub fn account_system_prompt(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    account_id: Option<Option<String>>,
+) -> Option<String> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    if store.capability(provider)?["enabled"] != true {
+        return None;
+    }
+    let id = match account_id {
+        None => store.active_ids().get(provider)?.as_str()?.to_owned(),
+        Some(id) => id.unwrap_or_else(|| default_id(provider)),
+    };
+    let account = store.find_account(&id)?;
+    if account["provider"] != provider {
+        return None;
+    }
+    account["preferences"]["systemPrompt"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Brings the account commands in `~/.local/bin` up to date with `config.json` at startup.
 pub fn sync_account_aliases(home: &Path, user_home: &Path) {
     let store = Store {
