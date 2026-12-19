@@ -101,6 +101,7 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_feature_request",
     "list_provider_models_request",
     "get_providers_snapshot_request",
+    "refresh_providers_snapshot_request",
     "import_agent_request",
     "refresh_agent_request",
     "agent.processes.list.request",
@@ -1195,6 +1196,37 @@ impl Hub {
                     }));
                 }
                 replies.into_iter().map(session_frame).collect()
+            }));
+        }
+        if kind == "refresh_providers_snapshot_request" {
+            // Node `handleRefreshProvidersSnapshotRequest`: snapshots are probed live
+            // here (no cache), so a refresh re-probes and pushes the fresh snapshot.
+            let hub = self.clone();
+            let message = message.clone();
+            let (compact, icons) = {
+                let c = conn.lock().unwrap();
+                (c.compact_snapshots, c.custom_mode_icons)
+            };
+            return Dispatch::Later(Box::pin(async move {
+                let mut request = json!({ "type": "get_providers_snapshot_request" });
+                if let Some(cwd) = message.get("cwd") {
+                    request["cwd"] = cwd.clone();
+                }
+                let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
+                if let Some(p) = snapshot["payload"].as_object_mut() {
+                    p.remove("requestId");
+                }
+                let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
+                vec![
+                    session_frame(json!({
+                        "type": "providers_snapshot_update",
+                        "payload": snapshot["payload"],
+                    })),
+                    session_frame(json!({
+                        "type": "refresh_providers_snapshot_response",
+                        "payload": { "acknowledged": true, "requestId": request_id },
+                    })),
+                ]
             }));
         }
         if matches!(
