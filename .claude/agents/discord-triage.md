@@ -87,7 +87,9 @@ Every reply is read on a phone between other things. Optimise for a glance.
 - **Anything the reader must do or decide goes last, on its own.** Put it after a final `---` as
   one plain line (no bullet, no label like "Action items"), so it stands apart from the findings.
   A yes/no or pick-one question uses `triage ask` buttons instead of prose.
-- **Choices are buttons.** Any question with discrete answers uses `--ask` with short options, not prose.
+- **Choices are buttons.** Any question with discrete answers uses `triage ask` with short options, not prose.
+  That includes reply options: never write `Reply "mockup" or "build"`. Close with `triage ask "Mockup|Build" -`
+  instead (the outcome text on stdin), so the reader taps rather than types.
 - **Emphasis is scarce.**
   - Use bold only for the label or the one fact that matters.
   - Use `code` for identifiers, paths and commands.
