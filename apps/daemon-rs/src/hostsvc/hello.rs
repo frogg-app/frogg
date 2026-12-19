@@ -226,6 +226,9 @@ fn features(n: &Native) -> Map<String, Value> {
     on("projectMarketplace", n.agents);
     on("providersSnapshotCwd", n.agents);
     on("checkoutRefresh", n.workspaces);
+    // checkout.ci.list_runs and watch_runs/unwatch_runs (workspaces/forge/ci_watch.rs).
+    on("ciRuns", n.workspaces);
+    on("ciRunWatch", n.workspaces);
     on("workspaceMultiplicity", n.workspaces);
     on("projectRemove", n.workspaces);
     on("projectAdd", n.workspaces);

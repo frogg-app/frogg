@@ -89,9 +89,28 @@ pub fn claims(message: &Value) -> bool {
 #[derive(Default, Clone)]
 pub struct Subscriptions {
     tasks: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    /// Latest `checkout.ci.watched_runs.update` set per CI watch key (`forge::ci_watch`).
+    ci_runs: Arc<Mutex<HashMap<String, Vec<Value>>>>,
 }
 
 impl Subscriptions {
+    pub fn insert(&self, id: &str, handle: AbortHandle) {
+        self.replace(id, Some(handle));
+    }
+
+    pub fn close(&self, id: &str) {
+        self.replace(id, None);
+        self.ci_runs.lock().unwrap().remove(id);
+    }
+
+    pub fn ci_runs(&self, id: &str) -> Option<Vec<Value>> {
+        self.ci_runs.lock().unwrap().get(id).cloned()
+    }
+
+    pub fn set_ci_runs(&self, id: &str, runs: Vec<Value>) {
+        self.ci_runs.lock().unwrap().insert(id.to_string(), runs);
+    }
+
     fn replace(&self, id: &str, handle: Option<AbortHandle>) {
         let mut tasks = self.tasks.lock().unwrap();
         if let Some(old) = tasks.remove(id) {
@@ -106,6 +125,7 @@ impl Subscriptions {
         for (_, h) in self.tasks.lock().unwrap().drain() {
             h.abort();
         }
+        self.ci_runs.lock().unwrap().clear();
     }
 
     #[cfg(test)]
