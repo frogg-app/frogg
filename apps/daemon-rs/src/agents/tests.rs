@@ -1791,3 +1791,51 @@ async fn history_search_covers_names_and_messages() {
     hub.delete(&id).unwrap();
     assert!(hub.text.search("walrus").is_empty());
 }
+
+#[tokio::test]
+async fn workspace_clear_attention_clears_owned_agents_only() {
+    let home = temp_home();
+    std::fs::create_dir_all(home.join("projects")).unwrap();
+    std::fs::write(
+        home.join("projects").join("workspaces.json"),
+        json!([{ "workspaceId": "w1", "projectId": "p1", "cwd": home.to_str().unwrap(),
+                 "kind": "directory", "displayName": "w", "createdAt": "c", "updatedAt": "u",
+                 "archivedAt": null }])
+        .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::load(&home);
+    let a = create(&hub, home.to_str().unwrap()).await;
+    let b = create(&hub, home.to_str().unwrap()).await;
+    let c = create(&hub, home.to_str().unwrap()).await;
+    {
+        let mut state = hub.state.lock().unwrap();
+        for (id, ws, reason) in [
+            (&a, "w1", "finished"),
+            (&b, "w1", "permission"),
+            (&c, "w2", "finished"),
+        ] {
+            let r = &mut state.agents.get_mut(id).unwrap().record;
+            r.insert("workspaceId".into(), json!(ws));
+            r.insert("requiresAttention".into(), json!(true));
+            r.insert("attentionReason".into(), json!(reason));
+        }
+    }
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "workspace.clear_attention.request", "requestId": "r1",
+                "workspaceId": ["w1", "missing"] }),
+    )
+    .await;
+    assert_eq!(reply["type"], "workspace.clear_attention.response");
+    let p = &reply["payload"];
+    assert_eq!(p["clearedAgentIds"], json!([a]), "{reply}");
+    assert_eq!(p["success"], false);
+    assert_eq!(p["results"][0]["success"], true);
+    assert_eq!(p["error"], "Workspace not found: missing");
+    let state = hub.state.lock().unwrap();
+    assert_eq!(state.agents[&a].record["requiresAttention"], false);
+    assert_eq!(state.agents[&b].record["requiresAttention"], true);
+    assert_eq!(state.agents[&c].record["requiresAttention"], true);
+}
