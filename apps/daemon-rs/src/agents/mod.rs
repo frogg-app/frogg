@@ -117,6 +117,8 @@ pub struct Event {
     pub agent_id: String,
     pub kind: EventKind,
     pub frame: String,
+    /// The connection (`Conn::front`) that must not receive it: a rewind's initiator.
+    pub exclude: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +131,12 @@ pub enum EventKind {
     All,
     /// `agent.provider_subagents.update`: clients with the capability.
     Subagents,
+    /// `agent.timeline.replacement` (`deliverTimelineReplacement`): capable
+    /// clients viewing the agent, except the initiator.
+    Replacement,
+    /// The replaced timeline's rows as `agent_stream`, for clients without
+    /// `timeline_replacement_invalidation` (COMPAT, until 2027-02-21).
+    ReplacementRows,
 }
 
 /// Per-connection agent subscription state.
@@ -144,6 +152,8 @@ pub struct Conn {
     pub compact_snapshots: bool,
     /// `custom_mode_icons` client capability.
     pub custom_mode_icons: bool,
+    /// `timeline_replacement_invalidation` client capability.
+    pub timeline_replacement: bool,
     pub viewed: HashSet<String>,
     /// Who the connection is, for the `sender` on its prompts.
     pub identity: sender::Identity,
@@ -156,6 +166,15 @@ impl Conn {
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
             EventKind::Subagents => self.provider_subagents,
+            EventKind::Replacement => {
+                self.timeline_replacement
+                    && self.viewed.contains(&event.agent_id)
+                    && event.exclude.as_deref() != Some(self.front.as_str())
+            }
+            EventKind::ReplacementRows => {
+                !self.timeline_replacement
+                    && (!self.selective || self.viewed.contains(&event.agent_id))
+            }
         }
     }
     /// From the client's `hello`: `selective_agent_timeline` in capabilities.
@@ -174,6 +193,7 @@ impl Conn {
         self.provider_subagents = on("provider_subagents");
         self.compact_snapshots = on("compact_provider_snapshots");
         self.custom_mode_icons = on("custom_mode_icons");
+        self.timeline_replacement = on("timeline_replacement_invalidation");
         self.identity.observe_hello(&value);
     }
 }
@@ -602,7 +622,37 @@ impl Hub {
             agent_id: agent_id.to_string(),
             kind,
             frame: session_frame(message).to_string(),
+            exclude: None,
         }));
+    }
+
+    /// `deliverTimelineReplacement`: invalidate capable viewers (not `initiator`)
+    /// and replay the rebuilt rows to legacy clients.
+    fn emit_replacement(&self, agent: &Agent, id: &str, initiator: Option<String>) {
+        let epoch = &agent.timeline.epoch;
+        let replacement = json!({ "type": "agent.timeline.replacement",
+                                  "payload": { "agentId": id, "epoch": epoch }});
+        let _ = self.events.send(Arc::new(Event {
+            agent_id: id.to_string(),
+            kind: EventKind::Replacement,
+            frame: session_frame(replacement).to_string(),
+            exclude: initiator,
+        }));
+        for row in &agent.timeline.rows {
+            let mut event =
+                json!({ "type": "timeline", "provider": agent.str("provider"), "item": row.item });
+            if let Some(t) = &row.turn_id {
+                event["turnId"] = json!(t);
+            }
+            self.emit(
+                id,
+                EventKind::ReplacementRows,
+                json!({ "type": "agent_stream", "payload": {
+                    "agentId": id, "event": event, "timestamp": row.timestamp,
+                    "seq": row.seq, "epoch": epoch,
+                }}),
+            );
+        }
     }
 
     fn provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
@@ -1119,11 +1169,12 @@ impl Hub {
             }));
         }
         if kind == "agent.rewind.request" || kind == "agent.clean_cut.request" {
+            let front = conn.lock().unwrap().front.clone();
             let hub = self.clone();
             let message = message.clone();
             return Dispatch::Later(Box::pin(async move {
                 let reply = if message["type"] == "agent.rewind.request" {
-                    hub.rewind(&message).await
+                    hub.rewind(&message, Some(front)).await
                 } else {
                     hub.clean_cut(&message).await
                 };
@@ -2789,7 +2840,7 @@ impl Hub {
 
     /// `agent.rewind.request`: the provider rewinds, and the timeline is reloaded
     /// from its history under a new epoch unless only files were rewound.
-    async fn rewind(self: &Arc<Self>, message: &Value) -> Value {
+    async fn rewind(self: &Arc<Self>, message: &Value, initiator: Option<String>) -> Value {
         let request_id = message
             .get("requestId")
             .and_then(Value::as_str)
@@ -2890,12 +2941,7 @@ impl Hub {
                 };
                 agent.hydrated = false;
                 self.hydrate(agent);
-                let epoch = agent.timeline.epoch.clone();
-                self.emit(
-                    &id,
-                    EventKind::All,
-                    json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
-                );
+                self.emit_replacement(agent, &id, initiator);
             }
             self.persist(agent);
         }
