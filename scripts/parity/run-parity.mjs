@@ -118,6 +118,7 @@ export const NATIVE_FLAGS = [
   "plugins",
   "server_info",
   "store",
+  "host",
 ];
 
 /**
