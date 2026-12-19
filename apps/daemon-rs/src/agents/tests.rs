@@ -1854,3 +1854,30 @@ async fn provider_diagnostic_answers_natively() {
         "nope\n  Error: Provider nope is not configured"
     );
 }
+
+#[tokio::test]
+async fn daemon_diagnostics_answers_natively() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(mock::MockProvider::new("claude"))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "diagnostics.request", "requestId": "x" }),
+    )
+    .await;
+    assert_eq!(reply["type"], "diagnostics.response");
+    assert_eq!(reply["payload"]["requestId"], "x");
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    for heading in [
+        "Frogg diagnostics",
+        "Daemon process",
+        "System",
+        "Agents",
+        "Workspaces",
+        "Providers",
+        "Tools",
+        "Daemon log tail",
+    ] {
+        assert!(text.contains(heading), "{heading} missing: {text}");
+    }
+}
