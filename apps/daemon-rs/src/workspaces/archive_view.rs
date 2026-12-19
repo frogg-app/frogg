@@ -501,6 +501,8 @@ mod tests {
             hub: None,
             conn: None,
         };
+        // The list never waits on du (unmeasured sizes read as "full"), so measure first.
+        measure_now(&wt_s).await;
         let msg = json!({"type":"workspace.archive.list.request","requestId":"r"});
         let out = handle(&msg, deps.clone()).await.unwrap();
         let entry = &payload(&out)["entries"][0];
