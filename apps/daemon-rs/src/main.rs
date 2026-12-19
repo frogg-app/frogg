@@ -25,6 +25,7 @@ mod files;
 mod frames;
 mod standalone;
 use frogg_protocol as generated;
+mod daemon_controls;
 mod daemon_update;
 mod device_access;
 mod device_rpc;
@@ -2796,6 +2797,12 @@ fn note_device_key(home: &std::path::Path, device_id: &str, hello: &serde_json::
 /// Session RPCs a front with no worker answers from its own stores: the mutable
 /// daemon config, the relay pairing offer and the security posture.
 fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
+    if daemon_controls::may_claim(raw) {
+        let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+        if let Some(reply) = daemon_controls::handle(&message) {
+            return Some(json!({ "type": "session", "message": reply }));
+        }
+    }
     if !(raw.contains("daemon_config_request")
         || raw.contains("daemon.get_pairing_offer")
         || raw.contains("daemon.get_status")
