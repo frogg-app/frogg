@@ -26,7 +26,7 @@
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
-//   discord.mjs close <msgId>              archive and lock <msgId>'s thread
+//   discord.mjs close <msgId>              archive, lock and empty <msgId>'s thread
 //   discord.mjs ack [msgId]                close the caller's open posts (by hand: also move the cursor to msgId)
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs link [agentId]             https://frogg.app/open/h/<serverId>/agent/<id> for a session (default: the
@@ -1010,10 +1010,19 @@ async function close(msgId) {
   const state = loadState();
   const tid = state.ledger[msgId]?.threadId ?? msgId;
   // Locked too, so a stray reply can't reopen it. Discord won't edit an archived thread, so an
-  // already-archived one is reopened locked first.
+  // already-archived one is reopened locked first (a locked thread takes no user replies).
   const t = await api(`/channels/${tid}`);
   if (t.thread_metadata?.archived)
     await api(`/channels/${tid}`, { method: "PATCH", body: { archived: false, locked: true } });
+  // Drop everyone else from the thread so it leaves their sidebar (only possible while it's open).
+  const me = (await api("/users/@me")).id;
+  // Listing thread members needs the privileged members intent, so take the posters instead.
+  const msgs = (await api(`/channels/${tid}/messages?limit=100`)) ?? [];
+  const users = new Set(msgs.map((m) => m.author?.id).filter((id) => id && id !== me));
+  for (const id of users)
+    await api(`/channels/${tid}/thread-members/${id}`, { method: "DELETE" }).catch((e) =>
+      console.error(`remove ${id}: ${e.message}`),
+    );
   await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true, locked: true } });
   mutate((s) => {
     s.ledger[msgId] = { ...s.ledger[msgId], closed: true };
