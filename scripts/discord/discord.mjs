@@ -26,7 +26,7 @@
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
-//   discord.mjs close <msgId>              archive <msgId>'s thread
+//   discord.mjs close <msgId>              archive and lock <msgId>'s thread
 //   discord.mjs ack [msgId]                close the caller's open posts (by hand: also move the cursor to msgId)
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs link [agentId]             https://frogg.app/open/h/<serverId>/agent/<id> for a session (default: the
@@ -1009,7 +1009,12 @@ function ack(msgId) {
 async function close(msgId) {
   const state = loadState();
   const tid = state.ledger[msgId]?.threadId ?? msgId;
-  await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true } });
+  // Locked too, so a stray reply can't reopen it. Discord won't edit an archived thread, so an
+  // already-archived one is reopened locked first.
+  const t = await api(`/channels/${tid}`);
+  if (t.thread_metadata?.archived)
+    await api(`/channels/${tid}`, { method: "PATCH", body: { archived: false, locked: true } });
+  await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true, locked: true } });
   mutate((s) => {
     s.ledger[msgId] = { ...s.ledger[msgId], closed: true };
   });
