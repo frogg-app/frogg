@@ -325,6 +325,15 @@ impl PluginService {
 
     /// Whether the Node host has `id` dev-linked.
     async fn node_dev_linked(&self, id: &str) -> bool {
+        if self
+            .plugins
+            .lock()
+            .await
+            .get(id)
+            .is_some_and(|p| p.dev.is_some())
+        {
+            return true;
+        }
         if !self.dev_mode_active() || self.state.get().dev_links.is_empty() {
             return false;
         }
@@ -350,7 +359,7 @@ impl PluginService {
         self.report_features().await;
     }
 
-    async fn installed_view(&self, id: &str) -> Result<Value, Fail> {
+    pub(super) async fn installed_view(&self, id: &str) -> Result<Value, Fail> {
         let plugins = self.plugins.lock().await;
         let p = plugins
             .get(id)
@@ -377,13 +386,14 @@ impl PluginService {
             .find_resolved(repo_url)
             .ok_or_else(|| err("not_found", format!("Unknown repository {repo_url}")))?;
         let _guard = self.manage.lock().await;
-        if self.node_dev_linked(&id).await {
+        let dev = self.plugins.lock().await.get(&id).map(|p| p.dev.is_some());
+        if dev == Some(true) || (dev.is_none() && self.node_dev_linked(&id).await) {
             return Err(err(
                 "already_installed",
                 format!("{id} is dev-linked; unlink it first"),
             ));
         }
-        if self.plugins.lock().await.contains_key(&id) {
+        if dev.is_some() {
             return Err(err(
                 "already_installed",
                 format!("{id} is already installed; use update"),
@@ -440,7 +450,13 @@ impl PluginService {
         self.require_enabled()?;
         let id = s(m, "id").to_string();
         let _guard = self.manage.lock().await;
-        let record = self.plugins.lock().await.get(&id).map(|p| p.record.clone());
+        let record = self
+            .plugins
+            .lock()
+            .await
+            .get(&id)
+            .filter(|p| p.dev.is_none())
+            .map(|p| p.record.clone());
         let Some(record) = record else {
             if self.node_dev_linked(&id).await {
                 return Err(err("invalid_request", format!("{id} is dev-linked")));
@@ -502,7 +518,13 @@ impl PluginService {
     pub(super) async fn uninstall(self: &Arc<Self>, id: &str) -> Result<Value, Fail> {
         self.require_enabled()?;
         let _guard = self.manage.lock().await;
-        let record = self.plugins.lock().await.get(id).map(|p| p.record.clone());
+        let record = self
+            .plugins
+            .lock()
+            .await
+            .get(id)
+            .filter(|p| p.dev.is_none())
+            .map(|p| p.record.clone());
         let Some(record) = record else {
             if self.node_dev_linked(id).await {
                 return Err(err(
@@ -594,6 +616,7 @@ impl PluginService {
             .lock()
             .await
             .values()
+            .filter(|p| p.dev.is_none())
             .map(|p| p.record.clone())
             .collect();
         let mut updated = Vec::new();

@@ -4,9 +4,9 @@
 //! the built-in features active plugins unlock.
 //!
 //! The Node plugin host (`host.rs`, `plugin-host.ts`) starts only when something needs it: a
-//! plugin the engine cannot run ([`Activation::NeedsNode`]) and dev links (hot reload, link and
-//! unlink are forwarded to it). Repos, the catalog, install, update, uninstall, preinstalls and
-//! auto-update run here (`service/manage.rs`); Node re-reads state.json after them. The host asks `plugins.claim` before it starts any
+//! plugin the engine cannot run ([`Activation::NeedsNode`]), installed or dev-linked. Repos, the
+//! catalog, install, update, uninstall, preinstalls and auto-update (`service/manage.rs`) and
+//! dev links with hot reload (`service/dev.rs`) run here; Node re-reads state.json after them. The host asks `plugins.claim` before it starts any
 //! plugin and runs only the ones this service hands it, so no plugin runs twice.
 //!
 //! `state.json` has two writers: each side re-reads it after the other wrote it (the host's
@@ -211,8 +211,10 @@ fn err(code: &str, message: impl Into<String>) -> Fail {
     Fail(code.to_string(), message.into(), None)
 }
 
-/// One installed plugin this service knows. Dev links live in the Node host only.
+/// One installed or dev-linked plugin this service knows.
 struct Loaded {
+    /// The linked folder, for dev links (`record` is then synthetic: every capability granted).
+    dev: Option<PathBuf>,
     manifest: Value,
     root: PathBuf,
     record: InstalledRecord,
@@ -253,6 +255,8 @@ pub struct PluginService {
     refreshing: AtomicBool,
     /// `exclusive`: one install, update, uninstall or repo change at a time.
     manage: tokio::sync::Mutex<()>,
+    /// Hot-reload watchers of dev links, by plugin id.
+    dev_watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -401,6 +405,7 @@ impl PluginService {
             indexes: Default::default(),
             refreshing: Default::default(),
             manage: Default::default(),
+            dev_watchers: Default::default(),
         });
         if let Some(host) = me.host.as_ref() {
             let weak = Arc::downgrade(&me);
@@ -522,8 +527,14 @@ impl PluginService {
                 need_node |= self.load_installed(&mut plugins, record.clone()).await;
             }
         }
-        let dev_links = self.dev_mode_active() && !state.dev_links.is_empty();
-        if need_node || dev_links {
+        if self.dev_mode_active() {
+            for link in &state.dev_links {
+                if let Ok((_, node)) = self.load_dev_link(Path::new(&link.path), false).await {
+                    need_node |= node;
+                }
+            }
+        }
+        if need_node {
             self.start_node();
         }
         let missing_preinstall = self
@@ -635,8 +646,19 @@ impl PluginService {
         {
             let mut plugins = self.plugins.lock().await;
             let gone: Vec<String> = plugins
-                .keys()
-                .filter(|id| !state.installed.contains_key(*id))
+                .iter()
+                .filter(|(id, p)| match &p.dev {
+                    None => !state.installed.contains_key(*id),
+                    // A link the Node host runs, unlinked there.
+                    Some(dir) => {
+                        p.node
+                            && !state
+                                .dev_links
+                                .iter()
+                                .any(|l| Path::new(&l.path) == dir.as_path())
+                    }
+                })
+                .map(|(id, _)| id)
                 .cloned()
                 .collect();
             for id in gone {
@@ -647,6 +669,9 @@ impl PluginService {
                 self.logs.drop_plugin(&id);
             }
             for record in state.installed.values() {
+                if plugins.get(&record.id).is_some_and(|p| p.dev.is_some()) {
+                    continue;
+                }
                 let same = plugins.get(&record.id).is_some_and(|p| {
                     p.record.version == record.version
                         && p.record.enabled == record.enabled
@@ -762,6 +787,7 @@ impl PluginService {
         let root = self.plugins_dir.join(&record.id).join(&record.version);
         let mut p = match read_manifest(&root) {
             Ok(manifest) => Loaded {
+                dev: None,
                 manifest,
                 root,
                 record,
@@ -780,6 +806,7 @@ impl PluginService {
                 plugins.insert(
                     id,
                     Loaded {
+                        dev: None,
                         manifest,
                         root,
                         record,
@@ -858,7 +885,7 @@ impl PluginService {
             manifest: p.manifest.clone(),
             root_dir: p.root.clone(),
             data_dir: self.data_dir(&id),
-            dev: false,
+            dev: p.dev.is_some(),
             granted: p.record.granted_capabilities.clone(),
             remote_control: self.is_remote_control_enabled(&id),
             host_version: self.version.clone(),
@@ -1294,7 +1321,7 @@ impl PluginService {
             .lock()
             .await
             .iter()
-            .filter(|(_, p)| !p.node)
+            .filter(|(_, p)| !p.node && p.dev.is_none())
             .map(|(id, p)| (id.clone(), p.record.clone()))
             .collect();
         self.refresh_updates(ids);
@@ -1305,6 +1332,23 @@ impl PluginService {
     fn view(&self, p: &Loaded) -> Value {
         let m = &p.manifest;
         let opt = |k: &str| m.get(k).cloned().unwrap_or(Value::Null);
+        if let Some(dir) = &p.dev {
+            return json!({
+                "id": m["id"], "name": m["name"], "version": m["version"],
+                "apiVersion": m["apiVersion"], "scope": m["scope"],
+                "description": opt("description"), "author": opt("author"),
+                "homepage": opt("homepage"),
+                "source": "dev", "repoUrl": null, "devPath": dir.to_string_lossy(),
+                "enabled": true,
+                "status": p.status, "error": p.error,
+                "capabilities": m.get("capabilities").cloned().unwrap_or(json!([])),
+                "grantedCapabilities": p.record.granted_capabilities,
+                "updateAvailable": null, "preinstalled": false,
+                "features": str_list(m.pointer("/contributes/features")),
+                "installedAt": null,
+                "remoteControl": self.is_remote_control_enabled(&p.record.id),
+            });
+        }
         json!({
             "id": m["id"], "name": m["name"], "version": m["version"],
             "apiVersion": m["apiVersion"], "scope": m["scope"],
@@ -1410,7 +1454,7 @@ impl PluginService {
                 out.insert(
                     id.clone(),
                     json!({
-                        "pluginId": id, "pluginName": p.manifest["name"], "dev": false,
+                        "pluginId": id, "pluginName": p.manifest["name"], "dev": p.dev.is_some(),
                         "commands": list("commands"), "sessionActions": list("sessionActions"),
                         "panels": list("panels"), "views": list("views"),
                         "composerActions": list("composerActions"), "settings": list("settings"),
@@ -1470,9 +1514,11 @@ impl PluginService {
             | "plugins.repos.add.request"
             | "plugins.repos.remove.request"
             | "plugins.get_catalog.request"
-            | "plugins.install.request" => true,
-            // Dev links stay with the Node host (hot reload).
-            "plugins.update.request" | "plugins.uninstall.request" => {
+            | "plugins.install.request"
+            | "plugins.dev.link.request" => true,
+            "plugins.update.request"
+            | "plugins.uninstall.request"
+            | "plugins.dev.unlink.request" => {
                 self.plugins.lock().await.contains_key(&id) || !self.node_may_know(&id).await
             }
             "plugins.set_enabled.request"
@@ -1513,10 +1559,7 @@ impl PluginService {
 
     /// Whether the Node host may hold `id` (a plugin it runs or a dev link).
     async fn node_may_know(&self, id: &str) -> bool {
-        if self.plugins.lock().await.get(id).is_some_and(|p| p.node) {
-            return true;
-        }
-        self.dev_mode_active() && !self.state.get().dev_links.is_empty()
+        self.plugins.lock().await.get(id).is_some_and(|p| p.node)
     }
 
     async fn native(
@@ -1541,6 +1584,8 @@ impl PluginService {
             "plugins.install.request" => self.install(m, false).await,
             "plugins.update.request" => self.update(m).await,
             "plugins.uninstall.request" => self.uninstall(id).await,
+            "plugins.dev.link.request" => self.dev_link(client_id, m).await,
+            "plugins.dev.unlink.request" => self.dev_unlink(id).await,
             "plugins.policy.set.request" => self.set_owner_policy(client_id, m).await,
             "plugins.set_enabled.request" => self.set_enabled(id, enabled).await,
             "plugins.set_remote_control.request" => self.set_remote_control(id, enabled).await,
@@ -1655,6 +1700,12 @@ impl PluginService {
             let p = plugins
                 .get_mut(id)
                 .ok_or_else(|| err("not_found", format!("Plugin {id} is not installed")))?;
+            if p.dev.is_some() {
+                return Err(err(
+                    "invalid_request",
+                    format!("{id} is dev-linked; unlink it to stop it"),
+                ));
+            }
             let mut next = p.record.clone();
             next.enabled = enabled;
             let saved = next.clone();
@@ -1777,7 +1828,7 @@ impl PluginService {
         }
     }
 
-    /// Requests the Node host answers: dev links, and anything about a plugin it runs.
+    /// Requests the Node host answers: anything about a plugin it runs.
     async fn forward(
         self: &Arc<Self>,
         client_id: &str,
@@ -1854,6 +1905,7 @@ fn valid_setting(field: &Value, value: &Value) -> bool {
     }
 }
 
+mod dev;
 mod manage;
 #[cfg(test)]
 mod tests;

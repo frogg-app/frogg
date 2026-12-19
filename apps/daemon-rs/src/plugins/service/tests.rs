@@ -225,9 +225,14 @@ async fn runs_installed_plugins_natively() {
 
     let r = one(&svc, "plugins.get_logs.request", json!({ "id": "nope" })).await;
     assert_eq!(r["error"]["code"], "not_found");
-    // No Node host here: dev links fail with a typed reply; repos are answered here.
-    let r = one(&svc, "plugins.dev.link.request", json!({ "path": "/x" })).await;
-    assert_eq!(r["error"]["code"], "not_active");
+    // Repos and dev links are answered here, without a Node host.
+    let r = one(
+        &svc,
+        "plugins.dev.link.request",
+        json!({ "path": "/nonexistent-x" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
     assert_eq!(r["plugin"], Value::Null);
     let r = one(&svc, "plugins.repos.list.request", json!({})).await;
     assert_eq!(r["repos"][0]["tier"], "official");
@@ -683,4 +688,112 @@ fn repo_urls_follow_assert_repo_url() {
     assert!(assert_repo_url("nope")
         .unwrap_err()
         .starts_with("Not a URL"));
+}
+
+#[tokio::test]
+async fn dev_links_run_natively_and_hot_reload() {
+    let home = temp();
+    let dir = temp().join("echo");
+    let manifest = |v: &str| {
+        json!({ "id": "dev.echo", "name": "Dev", "version": v, "apiVersion": 2,
+            "scope": "daemon", "capabilities": ["rpc"], "entry": { "daemon": "daemon.js" } })
+        .to_string()
+    };
+    write(&dir.join(MANIFEST_FILENAME), &manifest("0.1.0"));
+    write(
+        &dir.join("daemon.js"),
+        r#"export function activate(ctx) { ctx.rpc.handle("v", async () => 1); }"#,
+    );
+    let stable = PluginService::with(&home, None, Policy::default(), "1.0.0");
+    let r = one(&stable, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"]["code"], "forbidden");
+
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": "rel/x" })).await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert_eq!(r["plugin"]["source"], "dev");
+    assert_eq!(r["plugin"]["devPath"], dir.to_string_lossy().as_ref());
+    assert_eq!(r["plugin"]["status"], "active");
+    assert_eq!(svc.state.get().dev_links.len(), 1);
+    let again = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(
+        again["error"],
+        Value::Null,
+        "relinking the same folder reloads it"
+    );
+    let call = one(
+        &svc,
+        "plugins.rpc.call.request",
+        json!({ "pluginId": "dev.echo", "method": "v", "params": null }),
+    )
+    .await;
+    assert_eq!(call["result"], 1);
+    let r = one(
+        &svc,
+        "plugins.uninstall.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+    let r = one(
+        &svc,
+        "plugins.set_enabled.request",
+        json!({ "id": "dev.echo", "enabled": false }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+
+    // Hot reload.
+    let mut events = svc.subscribe();
+    write(
+        &dir.join("daemon.js"),
+        r#"export function activate(ctx) { ctx.rpc.handle("v", async () => 2); }"#,
+    );
+    write(&dir.join(MANIFEST_FILENAME), &manifest("0.2.0"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = events.recv().await.unwrap();
+            if e["payload"]["reason"] == "reloaded" {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("reloaded");
+    let call = one(
+        &svc,
+        "plugins.rpc.call.request",
+        json!({ "pluginId": "dev.echo", "method": "v", "params": null }),
+    )
+    .await;
+    assert_eq!(call["result"], 2, "{call}");
+    let list = one(&svc, "plugins.list.request", json!({})).await;
+    assert_eq!(list["plugins"][0]["version"], "0.2.0");
+
+    // A restart loads the link again.
+    svc.stop().await;
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let list = one(&svc, "plugins.list.request", json!({})).await;
+    assert_eq!(list["plugins"][0]["source"], "dev", "{list}");
+
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["success"], true, "{r}");
+    assert!(svc.state.get().dev_links.is_empty());
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "not_found");
+    svc.stop().await;
 }
