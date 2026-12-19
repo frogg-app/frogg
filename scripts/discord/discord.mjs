@@ -1016,9 +1016,22 @@ async function close(msgId) {
     await api(`/channels/${tid}`, { method: "PATCH", body: { archived: false, locked: true } });
   // Drop everyone else from the thread so it leaves their sidebar (only possible while it's open).
   const me = (await api("/users/@me")).id;
-  // Listing thread members needs the privileged members intent, so take the posters instead.
+  // Listing thread members needs the privileged members intent; try it, then add everyone the
+  // thread touched: posters, mentions, button clickers and the root post's author (auto-joined).
+  const users = new Set();
+  const members = await api(`/channels/${tid}/thread-members?limit=100`).catch(() => null);
+  for (const m of Array.isArray(members) ? members : []) users.add(m.user_id);
   const msgs = (await api(`/channels/${tid}/messages?limit=100`)) ?? [];
-  const users = new Set(msgs.map((m) => m.author?.id).filter((id) => id && id !== me));
+  const root = t.parent_id
+    ? await api(`/channels/${t.parent_id}/messages/${tid}`).catch(() => null)
+    : null;
+  for (const m of root ? [...msgs, root] : msgs) {
+    users.add(m.author?.id);
+    for (const u of m.mentions ?? []) users.add(u.id);
+    users.add(m.interaction_metadata?.user?.id ?? m.interaction?.user?.id);
+  }
+  users.delete(me);
+  users.delete(undefined);
   for (const id of users)
     await api(`/channels/${tid}/thread-members/${id}`, { method: "DELETE" }).catch((e) =>
       console.error(`remove ${id}: ${e.message}`),
