@@ -95,6 +95,12 @@ fn is_transport_ping(frame: &Frame) -> bool {
             .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("ping"))
 }
 
+/// The reply to a transport `ping` on an open session, answered by this front whoever serves
+/// the session: `{"type":"pong"}`, as websocket-server.ts sends for any ping.
+fn local_pong(open: bool, frame: &Frame) -> Option<Frame> {
+    (open && is_transport_ping(frame)).then(|| Frame::Text(json!({ "type": "pong" }).to_string()))
+}
+
 /// The credential a relay client's `hello` carries (`auth.token`).
 fn hello_token(frame: &proxy::Frame) -> Option<String> {
     let proxy::Frame::Text(text) = frame else {
@@ -507,8 +513,6 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
     // Decrypted frames held until Node's socket is up.
     let mut pending: Vec<proxy::Frame> = Vec::new();
     let mut upstream: Option<proxy::Upstream> = None;
-    // Whether the session is served by Node (dialled as an external relay socket).
-    let mut via_node = false;
     let conn = uuid::Uuid::new_v4().to_string();
     loop {
         tokio::select! {
@@ -539,7 +543,6 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                                 match proxy::Upstream::connect_relay(&url, secret, &conn, connection_id).await {
                                     Ok(up) => {
                                         upstream = Some(up);
-                                        via_node = true;
                                     }
                                     Err(err) => tracing::info!(%err, "Node unreachable; serving the relay session here"),
                                 }
@@ -557,10 +560,11 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                             }
                         }
                         Action::Deliver(f) => {
-                            // Served here: the transport `ping` is answered at once, as Node
-                            // answers it ahead of the hello's credential check.
-                            if !via_node && channel.is_open() && is_transport_ping(&f) {
-                                match channel.send(Frame::Text(json!({ "type": "pong" }).to_string())) {
+                            // Served here, Node or not: Node pongs any `ping` ahead of the hello's
+                            // credential check, but a ping forwarded behind a refused hello races
+                            // Node's close and is lost (#256). Answering here is deterministic.
+                            if let Some(pong) = local_pong(channel.is_open(), &f) {
+                                match channel.send(pong) {
                                     Ok(out) => sink.send(to_ws(out)).await?,
                                     Err(_) => return Ok(()),
                                 }
@@ -645,6 +649,25 @@ mod tests {
     #[test]
     fn parses_control_messages_like_node() {
         assert_eq!(parse_control(r#"{"type":"ping"}"#), Some(Control::Ping));
+    }
+
+    #[test]
+    fn transport_ping_is_answered_here_once_the_session_is_open() {
+        let ping = Frame::Text(r#"{"type":"ping"}"#.into());
+        match local_pong(true, &ping) {
+            Some(Frame::Text(t)) => assert_eq!(
+                serde_json::from_str::<Value>(&t).unwrap(),
+                json!({ "type": "pong" })
+            ),
+            other => panic!("expected a pong, got {other:?}"),
+        }
+        assert!(local_pong(false, &ping).is_none());
+        assert!(local_pong(
+            true,
+            &Frame::Text(r#"{"type":"hello","clientId":"ping"}"#.into())
+        )
+        .is_none());
+        assert!(local_pong(true, &Frame::Binary(b"{\"type\":\"ping\"}".to_vec())).is_none());
         assert_eq!(
             parse_control(r#"{"type":"sync","connectionIds":["a"," ",3,"b"]}"#),
             Some(Control::Sync(vec!["a".into(), "b".into()]))
