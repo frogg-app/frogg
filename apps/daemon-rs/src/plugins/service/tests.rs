@@ -225,10 +225,17 @@ async fn runs_installed_plugins_natively() {
 
     let r = one(&svc, "plugins.get_logs.request", json!({ "id": "nope" })).await;
     assert_eq!(r["error"]["code"], "not_found");
-    // No Node host here: repo requests fail with a typed reply.
+    // Repos and dev links are answered here, without a Node host.
+    let r = one(
+        &svc,
+        "plugins.dev.link.request",
+        json!({ "path": "/nonexistent-x" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+    assert_eq!(r["plugin"], Value::Null);
     let r = one(&svc, "plugins.repos.list.request", json!({})).await;
-    assert_eq!(r["error"]["code"], "not_active");
-    assert_eq!(r["repos"], json!([]));
+    assert_eq!(r["repos"][0]["tier"], "official");
 
     svc.stop().await;
     let _ = std::fs::remove_dir_all(home);
@@ -349,7 +356,7 @@ async fn hands_node_only_plugins_to_the_host() {
     .await;
     assert_eq!(r["result"]["p"], 1);
     let r = one(&svc, "plugins.repos.list.request", json!({})).await;
-    assert_eq!(r["repos"], json!([]));
+    assert_eq!(r["repos"][0]["tier"], "official", "repos are answered here");
     svc.stop().await;
     let _ = std::fs::remove_dir_all(home);
 }
@@ -445,4 +452,348 @@ Call connector tools with the Frogg MCP tool call_connector_tool; list_connector
 Do not read plugin settings or data files for credentials; use the connector tools instead."
     );
     assert_eq!(agent_connector_summary(&connectors[2..]), "");
+}
+
+/// Serves fixed bytes by path over plain HTTP on loopback.
+async fn serve_bytes(routes: HashMap<String, Vec<u8>>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = Arc::new(routes);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body) = match routes.get(&path) {
+                    Some(b) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+    base
+}
+
+fn plugin_tgz(id: &str, version: &str, caps: &[&str]) -> Vec<u8> {
+    use crate::plugins::tar::{create_tar_gz, TarEntry};
+    let manifest = json!({ "id": id, "name": "Echo", "version": version, "apiVersion": 2,
+        "scope": "daemon", "capabilities": caps, "entry": { "daemon": "daemon.js" } });
+    create_tar_gz(&[
+        TarEntry {
+            path: MANIFEST_FILENAME.into(),
+            data: manifest.to_string().into_bytes(),
+            mode: 0o644,
+        },
+        TarEntry {
+            path: "daemon.js".into(),
+            data: br#"export function activate(ctx) { ctx.rpc.handle("echo", async (p) => ({ p })); }"#.to_vec(),
+            mode: 0o644,
+        },
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn repos_catalog_install_update_uninstall_natively() {
+    use crate::plugins::signing::{generate_key_pair, sha256_hex, sign_index};
+    let keys = generate_key_pair();
+    let id = "acme.echo";
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    let t1 = plugin_tgz(id, "1.0.0", &["rpc"]);
+    let t2 = plugin_tgz(id, "1.1.0", &["rpc"]);
+    let t3 = plugin_tgz(id, "2.0.0", &["rpc", "network"]);
+    routes.insert("/t1.tgz".into(), t1.clone());
+    routes.insert("/t2.tgz".into(), t2.clone());
+    routes.insert("/t3.tgz".into(), t3.clone());
+    let index = |base: &str, upto: usize| {
+        let all = [
+            ("1.0.0", "t1", &t1, json!(["rpc"])),
+            ("1.1.0", "t2", &t2, json!(["rpc"])),
+            ("2.0.0", "t3", &t3, json!(["rpc", "network"])),
+        ];
+        let versions: Vec<Value> = all[..upto]
+            .iter()
+            .map(|(v, t, b, c)| {
+                json!({ "version": v, "apiVersion": 2, "scope": "daemon", "capabilities": c,
+                "tarball": format!("{base}/{t}.tgz"), "sha256": sha256_hex(b), "name": "Echo",
+                "description": "echoes" })
+            })
+            .collect();
+        json!({ "schemaVersion": 1, "name": "Acme", "generatedAt": "t",
+            "plugins": [ { "id": id, "category": "tools", "versions": versions } ] })
+        .to_string()
+    };
+    // Two repos: the brand one (all versions) and a user one (TOFU key).
+    let base = serve_bytes(routes.clone()).await;
+    let body = index(&base, 3);
+    let sig = sign_index(body.as_bytes(), &keys.private_key).unwrap();
+    routes.insert("/brand/index.json".into(), body.clone().into_bytes());
+    routes.insert("/brand/index.json.sig".into(), sig.clone().into_bytes());
+    routes.insert("/user/index.json".into(), body.into_bytes());
+    routes.insert("/user/index.json.sig".into(), sig.into_bytes());
+    routes.insert(
+        "/user/index.json.pub".into(),
+        keys.public_key.clone().into_bytes(),
+    );
+    // Re-serve with the index routes (tarball URLs point at the first server, still up).
+    let base2 = serve_bytes(routes).await;
+    let brand_url = format!("{base2}/brand/index.json");
+    let home = temp();
+    let policy = Policy::from_value(&json!({ "officialRepo": false, "allowUserRepos": true,
+        "repos": [ { "url": brand_url, "publicKey": keys.public_key, "name": "Brand" } ] }));
+    let svc = PluginService::with(&home, None, policy, "1.0.0");
+    svc.boot().await;
+
+    let repos = one(&svc, "plugins.repos.list.request", json!({})).await;
+    assert_eq!(repos["repos"][0]["name"], "Brand");
+    assert_eq!(repos["repos"][0]["removable"], false);
+
+    let cat = one(&svc, "plugins.get_catalog.request", json!({})).await;
+    assert_eq!(cat["error"], Value::Null, "{cat}");
+    let entry = &cat["plugins"][0];
+    assert_eq!(entry["id"], id);
+    assert_eq!(entry["latest"]["version"], "2.0.0");
+    assert_eq!(entry["versions"][0]["version"], "2.0.0");
+    assert_eq!(entry["category"], "tools");
+    assert_eq!(entry["description"], "echoes");
+    assert_eq!(entry["installedVersion"], Value::Null);
+    assert_eq!(cat["repos"][0]["pluginCount"], 1);
+
+    let denied = one(
+        &svc,
+        "plugins.install.request",
+        json!({ "id": id, "repoUrl": brand_url, "version": "1.0.0", "grantedCapabilities": [] }),
+    )
+    .await;
+    assert_eq!(denied["error"]["code"], "forbidden");
+    assert_eq!(denied["error"]["capabilities"], json!(["rpc"]));
+
+    let ok = one(&svc, "plugins.install.request",
+        json!({ "id": id, "repoUrl": brand_url, "version": "1.0.0", "grantedCapabilities": ["rpc"] })).await;
+    assert_eq!(ok["error"], Value::Null, "{ok}");
+    assert_eq!(ok["plugin"]["version"], "1.0.0");
+    assert_eq!(ok["plugin"]["source"], "brand");
+    assert_eq!(ok["plugin"]["status"], "active", "{ok}");
+    let again = one(
+        &svc,
+        "plugins.install.request",
+        json!({ "id": id, "repoUrl": brand_url, "grantedCapabilities": ["rpc"] }),
+    )
+    .await;
+    assert_eq!(again["error"]["code"], "already_installed");
+
+    // 2.0.0 adds network: consent needed.
+    let consent = one(&svc, "plugins.update.request", json!({ "id": id })).await;
+    assert_eq!(consent["error"]["code"], "consent_required");
+    assert_eq!(consent["error"]["capabilities"], json!(["network"]));
+    // Auto-update resolves the latest (2.0.0), which adds a capability: skipped.
+    assert!(svc.run_auto_update().await.is_empty());
+    let up = one(
+        &svc,
+        "plugins.update.request",
+        json!({ "id": id, "version": "1.1.0" }),
+    )
+    .await;
+    assert_eq!(up["plugin"]["version"], "1.1.0", "{up}");
+    assert!(!home.join("plugins").join(id).join("1.0.0").exists());
+    assert!(home
+        .join("plugins")
+        .join(id)
+        .join("1.1.0")
+        .join("daemon.js")
+        .exists());
+    let call = one(
+        &svc,
+        "plugins.rpc.call.request",
+        json!({ "pluginId": id, "method": "echo", "params": 1 }),
+    )
+    .await;
+    assert_eq!(call["result"]["p"], 1, "{call}");
+
+    // User repos: TOFU key, then remove.
+    let user_url = format!("{base2}/user/index.json");
+    let added = one(
+        &svc,
+        "plugins.repos.add.request",
+        json!({ "url": user_url }),
+    )
+    .await;
+    assert_eq!(added["repo"]["name"], "Acme", "{added}");
+    assert_eq!(added["repo"]["publicKey"], keys.public_key);
+    assert_eq!(added["repo"]["tier"], "user");
+    let dup = one(
+        &svc,
+        "plugins.repos.add.request",
+        json!({ "url": user_url }),
+    )
+    .await;
+    assert_eq!(dup["error"]["code"], "already_installed");
+    let insecure = one(
+        &svc,
+        "plugins.repos.add.request",
+        json!({ "url": "http://x.test/i.json" }),
+    )
+    .await;
+    assert_eq!(insecure["error"]["code"], "invalid_request");
+    let builtin = one(
+        &svc,
+        "plugins.repos.remove.request",
+        json!({ "url": brand_url }),
+    )
+    .await;
+    assert_eq!(builtin["error"]["code"], "forbidden");
+    let removed = one(
+        &svc,
+        "plugins.repos.remove.request",
+        json!({ "url": user_url }),
+    )
+    .await;
+    assert_eq!(removed["success"], true);
+    assert_eq!(svc.state.get().user_repos.len(), 0);
+
+    let gone = one(&svc, "plugins.uninstall.request", json!({ "id": id })).await;
+    assert_eq!(gone["success"], true, "{gone}");
+    assert!(!home.join("plugins").join(id).exists());
+    assert!(svc.state.get().installed.is_empty());
+    let missing = one(&svc, "plugins.uninstall.request", json!({ "id": id })).await;
+    assert_eq!(missing["error"]["code"], "not_found");
+    svc.stop().await;
+}
+
+#[test]
+fn repo_urls_follow_assert_repo_url() {
+    use crate::plugins::updates::assert_repo_url;
+    assert_eq!(assert_repo_url("https://x.io").unwrap(), "https://x.io/");
+    assert!(assert_repo_url("http://localhost:3/i.json").is_ok());
+    assert!(assert_repo_url("http://127.0.0.1/i.json").is_ok());
+    assert!(assert_repo_url("http://x.io/i.json")
+        .unwrap_err()
+        .contains("https"));
+    assert!(assert_repo_url("nope")
+        .unwrap_err()
+        .starts_with("Not a URL"));
+}
+
+#[tokio::test]
+async fn dev_links_run_natively_and_hot_reload() {
+    let home = temp();
+    let dir = temp().join("echo");
+    let manifest = |v: &str| {
+        json!({ "id": "dev.echo", "name": "Dev", "version": v, "apiVersion": 2,
+            "scope": "daemon", "capabilities": ["rpc"], "entry": { "daemon": "daemon.js" } })
+        .to_string()
+    };
+    write(&dir.join(MANIFEST_FILENAME), &manifest("0.1.0"));
+    write(
+        &dir.join("daemon.js"),
+        r#"export function activate(ctx) { ctx.rpc.handle("v", async () => 1); }"#,
+    );
+    let stable = PluginService::with(&home, None, Policy::default(), "1.0.0");
+    let r = one(&stable, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"]["code"], "forbidden");
+
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": "rel/x" })).await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert_eq!(r["plugin"]["source"], "dev");
+    assert_eq!(r["plugin"]["devPath"], dir.to_string_lossy().as_ref());
+    assert_eq!(r["plugin"]["status"], "active");
+    assert_eq!(svc.state.get().dev_links.len(), 1);
+    let again = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(
+        again["error"],
+        Value::Null,
+        "relinking the same folder reloads it"
+    );
+    let call = one(
+        &svc,
+        "plugins.rpc.call.request",
+        json!({ "pluginId": "dev.echo", "method": "v", "params": null }),
+    )
+    .await;
+    assert_eq!(call["result"], 1);
+    let r = one(
+        &svc,
+        "plugins.uninstall.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+    let r = one(
+        &svc,
+        "plugins.set_enabled.request",
+        json!({ "id": "dev.echo", "enabled": false }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "invalid_request");
+
+    // Hot reload.
+    let mut events = svc.subscribe();
+    write(
+        &dir.join("daemon.js"),
+        r#"export function activate(ctx) { ctx.rpc.handle("v", async () => 2); }"#,
+    );
+    write(&dir.join(MANIFEST_FILENAME), &manifest("0.2.0"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = events.recv().await.unwrap();
+            if e["payload"]["reason"] == "reloaded" {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("reloaded");
+    let call = one(
+        &svc,
+        "plugins.rpc.call.request",
+        json!({ "pluginId": "dev.echo", "method": "v", "params": null }),
+    )
+    .await;
+    assert_eq!(call["result"], 2, "{call}");
+    let list = one(&svc, "plugins.list.request", json!({})).await;
+    assert_eq!(list["plugins"][0]["version"], "0.2.0");
+
+    // A restart loads the link again.
+    svc.stop().await;
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let list = one(&svc, "plugins.list.request", json!({})).await;
+    assert_eq!(list["plugins"][0]["source"], "dev", "{list}");
+
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["success"], true, "{r}");
+    assert!(svc.state.get().dev_links.is_empty());
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.echo" }),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], "not_found");
+    svc.stop().await;
 }
