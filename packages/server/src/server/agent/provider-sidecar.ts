@@ -39,6 +39,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import { ProviderAccountStore } from "../provider-accounts/provider-account-store.js";
+import { resolveFroggHome } from "../frogg-home.js";
 import { resolveAgentProviderAccountEnv } from "../provider-accounts/provider-account-env.js";
 
 type Params = Record<string, unknown>;
@@ -56,7 +57,7 @@ interface OpenSession {
  * command, env, models and disallowed tools.
  */
 function createClient(provider: string, logger: Logger): AgentClient {
-  const providerOverrides = readProviderOverrides(process.env.FROGG_HOME);
+  const providerOverrides = readProviderOverrides(resolveFroggHome());
   if (provider === "claude" && !providerOverrides?.claude) {
     return new ClaudeAgentClient({ logger });
   }
@@ -67,10 +68,7 @@ function createClient(provider: string, logger: Logger): AgentClient {
 }
 
 /** `agents.providers` from config.json, the entries that parse (as config.ts reads them). */
-function readProviderOverrides(
-  froggHome: string | undefined,
-): Record<string, ProviderOverride> | undefined {
-  if (!froggHome) return undefined;
+function readProviderOverrides(froggHome: string): Record<string, ProviderOverride> | undefined {
   let providers: unknown;
   try {
     const config = JSON.parse(readFileSync(join(froggHome, "config.json"), "utf8")) as {
@@ -120,8 +118,7 @@ export async function runProviderSidecar(
     pino.destination(2),
   );
   const client = options.client ?? createClient(provider, logger);
-  const froggHome = process.env.FROGG_HOME;
-  const accounts = froggHome ? new ProviderAccountStore({ froggHome }) : null;
+  const accounts = new ProviderAccountStore({ froggHome: resolveFroggHome() });
   const sessions = new Map<string, OpenSession>();
 
   const write = (frame: Params) => {
@@ -132,7 +129,6 @@ export async function runProviderSidecar(
   const notify = (method: string, params: Params) => write({ method, params });
 
   const accountEnv = (accountId: unknown): Record<string, string> | undefined => {
-    if (!accounts) return undefined;
     let id: string | null | undefined;
     if (accountId === null) id = null;
     else if (typeof accountId === "string") id = accountId;

@@ -1,11 +1,17 @@
 import { PassThrough } from "node:stream";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { runProviderSidecar } from "./provider-sidecar.js";
+
+// Frogg Next's daemon names its home FROGG_NEXT_HOME, never FROGG_HOME.
+vi.mock("@frogg/branding", async (original) => {
+  const actual = await original<typeof import("@frogg/branding")>();
+  return { ...actual, brand: { ...actual.brand, envPrefix: "FROGG_NEXT_" } };
+});
 
 interface Frame {
   id?: number;
@@ -15,13 +21,13 @@ interface Frame {
   error?: { message: string };
 }
 
-function startSidecar() {
+function startSidecar(client = createTestAgentClient("claude")) {
   const input = new PassThrough();
   const frames: Frame[] = [];
   const waiters: Array<() => void> = [];
   let nextId = 1;
   void runProviderSidecar("claude", {
-    client: createTestAgentClient("claude"),
+    client,
     input,
     output: (line) => {
       frames.push(JSON.parse(line) as Frame);
@@ -52,7 +58,15 @@ function startSidecar() {
 
 describe("provider sidecar", () => {
   const dirs: string[] = [];
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), "sidecar-home-"));
+    dirs.push(home);
+    vi.stubEnv("FROGG_HOME", undefined);
+    vi.stubEnv("FROGG_NEXT_HOME", home);
+  });
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -91,6 +105,38 @@ describe("provider sidecar", () => {
     const { persistence } = await sidecar.request("session.persistence", { agentId: "a1" });
     expect(persistence).toMatchObject({ provider: "claude" });
     await sidecar.request("session.close", { agentId: "a1" });
+    sidecar.input.end();
+  });
+
+  test("launches on the picked account, found through the branded home", async () => {
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        providerAccounts: {
+          claude: {
+            activeAccountId: "active",
+            accounts: ["active", "picked"].map((id) => ({
+              id,
+              provider: "claude",
+              name: id,
+              configDir: `/acct/${id}`,
+              linkedFolders: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+            })),
+          },
+        },
+      }),
+    );
+    const client = createTestAgentClient("claude");
+    const create = vi.spyOn(client, "createSession");
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
+    await sidecar.request("session.open", { agentId: "a2", config });
+    expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
+      { CLAUDE_CONFIG_DIR: "/acct/picked" },
+      { CLAUDE_CONFIG_DIR: "/acct/active" },
+    ]);
     sidecar.input.end();
   });
 
