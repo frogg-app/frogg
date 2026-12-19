@@ -1,7 +1,7 @@
 //! Host-control RPCs this daemon answers the way Node does when its runtime has no such
 //! service (daemon-session.ts / session.ts), with no worker linked:
 //!
-//! - `daemon.service.*`: no `daemonRuntimeConfig.service` (`daemonService` stays `false`).
+//! - `daemon.service.*`: only with no FROGG_HOME; otherwise `service_installer.rs` serves them.
 //! - `daemon.dev_daemon.*`: only with no FROGG_HOME; otherwise `dev_daemon.rs` serves them.
 //! - `daemon.web_ui.*`: only with no FROGG_HOME; otherwise `web_ui_server.rs` serves them.
 //! - `list_available_editors_request` / `open_in_editor_request`: the legacy editor RPCs,
