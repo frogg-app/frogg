@@ -46,6 +46,8 @@ pub struct Files {
     /// Open viewer tabs, in order; `preview` is the one a single click opened.
     pub tabs: RwSignal<Vec<String>>,
     pub preview: RwSignal<Option<String>>,
+    /// A file to show at a 1-based line, taken by its viewer once loaded.
+    pub goto_line: RwSignal<Option<(String, u32)>>,
 }
 
 thread_local! {
@@ -63,6 +65,7 @@ fn reset(f: Files) {
     f.browse.set(None);
     f.tabs.set(Vec::new());
     f.preview.set(None);
+    f.goto_line.set(None);
 }
 
 pub fn store() -> Files {
@@ -77,6 +80,7 @@ pub fn store() -> Files {
             browse: RwSignal::new(None),
             tabs: RwSignal::new(Vec::new()),
             preview: RwSignal::new(None),
+            goto_line: RwSignal::new(None),
         },
         reset,
     );
@@ -168,6 +172,62 @@ fn entries_of(dir: &serde_json::Value) -> Vec<Entry> {
         .unwrap_or_default();
     sort_entries(&mut v);
     v
+}
+
+/// `abs` relative to `root`, when it is strictly inside it and has no `..` left to resolve.
+fn within(root: &str, abs: &str) -> Option<String> {
+    let root = root.replace('\\', "/");
+    let abs = abs.replace('\\', "/");
+    let rel = abs
+        .strip_prefix(root.trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    (!parts.is_empty() && !parts.contains(&"..")).then(|| parts.join("/"))
+}
+
+/// The one file among `hits` that `path` names by its tail (`files.rs`, `panels/files.rs`);
+/// `Err` is how many share it.
+fn by_tail(hits: &[String], path: &str) -> Result<Option<String>, usize> {
+    let tail = format!("/{path}");
+    let mut found = hits.iter().filter(|h| format!("/{h}").ends_with(&tail));
+    match (found.next(), found.count()) {
+        (None, _) => Ok(None),
+        (Some(h), 0) => Ok(Some(h.clone())),
+        (Some(_), more) => Err(more + 1),
+    }
+}
+
+async fn search_files(
+    c: &frogg_client_core::DaemonClient,
+    root: String,
+    query: String,
+    limit: i64,
+) -> Result<Vec<String>, String> {
+    let r = c
+        .get_directory_suggestions(
+            &frogg_client_core::protocol::inbound::DirectorySuggestionsRequest {
+                query,
+                cwd: Some(root),
+                include_files: Some(true),
+                include_directories: Some(false),
+                include_hidden_directories: None,
+                match_mode: None,
+                limit: Some(limit),
+                request_id: String::new(),
+            },
+        )
+        .await
+        .map_err(err_text)?;
+    if let Some(e) = r.error {
+        return Err(e);
+    }
+    Ok(r.entries
+        .into_iter()
+        .map(|e| e.path.replace('\\', "/"))
+        .collect())
 }
 
 /// `success: false` / `error` of an fs response, as an error message.
@@ -283,6 +343,48 @@ impl Files {
         }
     }
 
+    /// Opens a path written in a reply. A file inside the checkout `cwd` keeps the checkout as
+    /// the root; anything else goes through [`Self::jump_to`]. A relative path that is not there
+    /// is looked up by name, since replies often shorten paths. Returns the file to open, or
+    /// `None` for a folder.
+    pub async fn open_from(
+        self,
+        cwd: Option<String>,
+        path: &str,
+    ) -> Result<Option<String>, String> {
+        let c = get().conn.client().ok_or("not connected")?;
+        let abs = resolve_typed_path(path, cwd.as_deref()).ok_or("No session folder to look in")?;
+        let Some((cwd, rel)) = cwd.and_then(|w| within(&w, &abs).map(|r| (w, r))) else {
+            return self.jump_to(abs).await;
+        };
+        let parent = parent_of(&rel);
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        let there = c.list_directory(&cwd, &parent).await.ok().and_then(|dir| {
+            entries_of(&dir)
+                .into_iter()
+                .find(|e| e.name == name)
+                .map(|e| e.is_dir())
+        });
+        let file = match there {
+            Some(true) => return self.jump_to(abs).await,
+            Some(false) => rel,
+            None if is_absolute(path) || path.ends_with('/') => {
+                return Err(format!("Nothing at {abs}"))
+            }
+            None => {
+                let hits = search_files(&c, cwd.clone(), name.to_owned(), 100).await?;
+                match by_tail(&hits, &rel) {
+                    Ok(Some(hit)) => hit,
+                    Ok(None) => return Err(format!("Nothing at {abs}")),
+                    Err(n) => return Err(format!("{n} files here are named {rel}")),
+                }
+            }
+        };
+        self.browse.set(None);
+        self.set_root(cwd);
+        Ok(Some(file))
+    }
+
     pub async fn read(self, path: String) -> Result<Doc, String> {
         let root = self.root.get_untracked().ok_or("no folder open")?;
         let c = get().conn.client().ok_or("not connected")?;
@@ -336,28 +438,7 @@ impl Files {
     pub async fn search(self, query: String, limit: i64) -> Result<Vec<String>, String> {
         let root = self.root.get_untracked().ok_or("no folder open")?;
         let c = get().conn.client().ok_or("not connected")?;
-        let r = c
-            .get_directory_suggestions(
-                &frogg_client_core::protocol::inbound::DirectorySuggestionsRequest {
-                    query,
-                    cwd: Some(root),
-                    include_files: Some(true),
-                    include_directories: Some(false),
-                    include_hidden_directories: None,
-                    match_mode: None,
-                    limit: Some(limit),
-                    request_id: String::new(),
-                },
-            )
-            .await
-            .map_err(err_text)?;
-        if let Some(e) = r.error {
-            return Err(e);
-        }
-        Ok(r.entries
-            .into_iter()
-            .map(|e| e.path.replace('\\', "/"))
-            .collect())
+        search_files(&c, root, query, limit).await
     }
 
     /// Reads a file whole, or zips a folder, for saving on this device: (name, mime, bytes).
@@ -508,5 +589,20 @@ mod tests {
         assert_eq!(split_parent("/a"), Some(("/".into(), "a".into())));
         assert_eq!(parent_of("a/b/c"), "a/b");
         assert_eq!(parent_of("a"), ".");
+    }
+
+    #[test]
+    fn reply_paths() {
+        assert_eq!(within("/r", "/r/a/./b.rs").as_deref(), Some("a/b.rs"));
+        assert_eq!(within("/r/", "/r/a").as_deref(), Some("a"));
+        assert_eq!(within("C:\\r", "C:/r/a").as_deref(), Some("a"));
+        assert_eq!(within("/r", "/r"), None);
+        assert_eq!(within("/r", "/rest/a"), None);
+        assert_eq!(within("/r", "/r/../a"), None);
+        let hits = ["x/files.rs", "y/files.rs", "y/my-files.rs", "z/one.rs"].map(str::to_owned);
+        assert_eq!(by_tail(&hits, "one.rs"), Ok(Some("z/one.rs".into())));
+        assert_eq!(by_tail(&hits, "y/files.rs"), Ok(Some("y/files.rs".into())));
+        assert_eq!(by_tail(&hits, "files.rs"), Err(2));
+        assert_eq!(by_tail(&hits, "none.rs"), Ok(None));
     }
 }

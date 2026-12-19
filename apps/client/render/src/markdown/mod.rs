@@ -4,6 +4,7 @@
 
 mod image;
 mod parse;
+mod path;
 
 pub use image::{
     clear_image_cache, image_data_url, HostImage, ImageLoader, ImageRead, ImageRoot,
@@ -13,6 +14,7 @@ pub use parse::{
     app_href, base64, column_widths, data_url, linkify, parse, plain_text, resolve_image,
     safe_href, Align, Block, ImageSource, Inline, Item, Node,
 };
+pub use path::{file_path, FilePath};
 
 use crate::code::CodeFence;
 use leptos::prelude::*;
@@ -20,6 +22,7 @@ use leptos::prelude::*;
 #[derive(Clone, Copy)]
 struct Ctx {
     on_link: Option<Callback<String>>,
+    on_path: Option<Callback<FilePath>>,
     image_src: Option<Callback<String, Option<String>>>,
     text_view: Option<Callback<String, AnyView>>,
 }
@@ -28,12 +31,15 @@ struct Ctx {
 ///
 /// - `on_link`: called with the href when a (web or mail) link is clicked, instead of the
 ///   browser following it. Without it links open in a new tab.
+/// - `on_path`: called when a file path (an inline code span or a link target, see
+///   [`file_path`]) is pressed. Without it paths are plain text.
 /// - `image_src`: maps an image `src` that is not a direct URL (a host path, `file://`) to a
 ///   loadable URL, e.g. a blob URL fetched through the daemon. See [`resolve_image`].
 #[component]
 pub fn Markdown(
     #[prop(into)] text: Signal<String>,
     #[prop(optional, into)] on_link: Option<Callback<String>>,
+    #[prop(optional, into)] on_path: Option<Callback<FilePath>>,
     #[prop(optional, into)] image_src: Option<Callback<String, Option<String>>>,
     /// Renders plain text runs (not code) itself, e.g. to turn references into chips.
     #[prop(optional, into)]
@@ -41,6 +47,7 @@ pub fn Markdown(
 ) -> impl IntoView {
     let ctx = Ctx {
         on_link,
+        on_path,
         image_src,
         text_view,
     };
@@ -173,7 +180,10 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
             Some(f) => f.run(t.clone()),
             None => t.clone().into_any(),
         },
-        Inline::Code(t) => view! { <code>{t.clone()}</code> }.into_any(),
+        Inline::Code(t) => match ctx.on_path.zip(file_path(t)) {
+            Some((cb, p)) => path_view(cb, p, view! { <code>{t.clone()}</code> }.into_any()),
+            None => view! { <code>{t.clone()}</code> }.into_any(),
+        },
         Inline::Strong(c) => view! { <strong>{inlines_view(c, ctx)}</strong> }.into_any(),
         Inline::Em(c) => view! { <em>{inlines_view(c, ctx)}</em> }.into_any(),
         Inline::Strike(c) => view! { <del>{inlines_view(c, ctx)}</del> }.into_any(),
@@ -182,8 +192,22 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
             // App links (`frogg://…`) only when the host handles links itself.
             ctx.on_link.and(app_href(href))
         }) {
-            None => inlines_view(children, ctx),
+            None => {
+                // The label is the link, so a path inside it is not one of its own.
+                let inner = Ctx {
+                    on_path: None,
+                    ..ctx
+                };
+                match ctx.on_path.zip(file_path(href)) {
+                    Some((cb, p)) => path_view(cb, p, inlines_view(children, inner)),
+                    None => inlines_view(children, ctx),
+                }
+            }
             Some(href) => {
+                let ctx = Ctx {
+                    on_path: None,
+                    ..ctx
+                };
                 let target = href.to_string();
                 let click = move |ev: web_sys::MouseEvent| {
                     if let Some(cb) = ctx.on_link {
@@ -214,6 +238,29 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
             }
         }
     }
+}
+
+/// A pressable file path. A span, not a `<button>`: long paths must wrap with the prose.
+fn path_view(on_path: Callback<FilePath>, p: FilePath, body: AnyView) -> AnyView {
+    let key = p.clone();
+    view! {
+        <span
+            class="fr-md-path"
+            role="link"
+            tabindex="0"
+            title=format!("Open {}", p.path)
+            on:click=move |_| on_path.run(p.clone())
+            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                if ev.key() == "Enter" {
+                    ev.prevent_default();
+                    on_path.run(key.clone());
+                }
+            }
+        >
+            {body}
+        </span>
+    }
+    .into_any()
 }
 
 #[cfg(test)]

@@ -138,6 +138,10 @@
   display: flex;
   min-height: 19px;
 }
+/* The line a `file.rs:12` link opened at. */
+.fr-code-line.at {
+  background: color-mix(in srgb, var(--cyan2, #b0c9ff) 14%, transparent);
+}
 .fr-code-src {
   white-space: pre;
   padding-right: 24px;
@@ -271,6 +275,21 @@
   color: var(--cyan2, #b0c9ff);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.fr-md-path {
+  cursor: pointer;
+  color: var(--cyan2, #b0c9ff);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--cyan2, #b0c9ff) 45%, transparent);
+  text-underline-offset: 3px;
+}
+.fr-md-path:hover,
+.fr-md-path:focus-visible {
+  text-decoration-color: currentColor;
+}
+.fr-md-path:hover code,
+.fr-md-path:focus-visible code {
+  background: color-mix(in srgb, var(--cyan2, #b0c9ff) 18%, transparent);
 }
 .fr-md hr {
   border: 0;

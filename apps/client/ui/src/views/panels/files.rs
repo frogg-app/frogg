@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use frogg_render::markdown::FilePath;
 use frogg_render::Code;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -16,6 +17,7 @@ use crate::shell::panel_head::PanelHead;
 use crate::shell::toast::{Toast, ToastKind};
 use crate::state::checkout::{base_name, online, session_cwd};
 use crate::state::files::{parent_of, store, Doc, Entry, Listing};
+use crate::state::ui::Tool;
 use crate::state::{self};
 
 /// Double-click window that keeps a preview tab.
@@ -36,6 +38,29 @@ fn toast_err(title: &str, e: String) {
     state::get()
         .toasts
         .push(Toast::new(ToastKind::Error, title.to_owned()).detail(e));
+}
+
+/// Opens a path from a reply in the Files tool: a file in the viewer (at its line), a folder as
+/// the tree's root. Relative paths start at the open session's checkout.
+pub fn open_path(p: FilePath) {
+    let app = state::get();
+    let cwd = untrack(session_cwd);
+    spawn_local(async move {
+        let f = store();
+        match f.open_from(cwd, &p.path).await {
+            Ok(Some(file)) => {
+                f.goto_line.set(p.line.map(|l| (file.clone(), l)));
+                app.ui.tool.set(Tool::Files);
+                f.preview_tab(&file);
+                app.ui.open_file(Some(file));
+            }
+            Ok(None) => {
+                app.ui.open_file(None);
+                app.ui.set_tool(Tool::Files);
+            }
+            Err(e) => toast_err("Could not open the path", e),
+        }
+    });
 }
 
 /// Downloads a file, or a folder as a zip.
@@ -1038,6 +1063,23 @@ pub fn FileViewer(
         }
     });
     on_cleanup(move || handle.remove());
+    // A reply's `file.rs:12` opens scrolled to that line, once the text is on screen.
+    let body = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        let Some((file, line)) = f.goto_line.get() else {
+            return;
+        };
+        if path_s.with_value(|p| *p != file) || !doc.with(|d| matches!(d, Some(Ok(_)))) {
+            return;
+        }
+        f.goto_line.set(None);
+        mode.set("source".to_owned());
+        request_animation_frame(move || {
+            if let Some(el) = body.try_get_untracked().flatten() {
+                show_line(&el, line);
+            }
+        });
+    });
     let more_items = move || {
         let p = path_s.get_value();
         let p2 = p.clone();
@@ -1120,7 +1162,7 @@ pub fn FileViewer(
                 </div>
             </div>
             {move || save_error.get().map(|e| view! { <div class="pn-error t-mono pn-save-error">{e}</div> })}
-            <div class="pn-viewer-body">
+            <div class="pn-viewer-body" node_ref=body>
                 {move || match (reverted.track(), doc.get()).1 {
                     None => view! { <SkeletonRows rows=10 icon=false /> }.into_any(),
                     Some(Err(e)) => view! { <div class="pn-error t-mono">{e}</div> }.into_any(),
@@ -1169,6 +1211,27 @@ pub fn FileViewer(
             <Prompt spec=prompt />
         </div>
     }
+}
+
+/// Centres a 1-based line of the rendered source and marks it.
+fn show_line(body: &web_sys::Element, line: u32) {
+    if let Ok(Some(old)) = body.query_selector(".fr-code-line.at") {
+        let _ = old.class_list().remove_1("at");
+    }
+    let Ok(Some(row)) = body.query_selector(&format!(".fr-code-line:nth-child({line})")) else {
+        return;
+    };
+    let _ = row.class_list().add_1("at");
+    // `.fr-code` scrolls sideways, which makes it the vertical scroller too.
+    let Ok(Some(scroller)) = row.closest(".fr-code") else {
+        return;
+    };
+    let (b, r) = (
+        scroller.get_bounding_client_rect(),
+        row.get_bounding_client_rect(),
+    );
+    let by = r.top() - b.top() - (b.height() - r.height()) / 2.0;
+    scroller.set_scroll_top(scroller.scroll_top() + by as i32);
 }
 
 fn render_doc(path: &str, d: Doc) -> impl IntoView {

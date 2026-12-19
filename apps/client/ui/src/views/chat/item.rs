@@ -15,7 +15,7 @@ use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
 use crate::components::{Ico, Icon};
 use crate::state::timeline::{sent, Entry};
-use frogg_render::markdown::HostImage;
+use frogg_render::markdown::{FilePath, HostImage};
 
 /// Links in rendered markdown: service URLs (a local port) go through the Service URLs
 /// choice, pull/merge request links follow "Pull requests open in", the rest open outside.
@@ -39,6 +39,11 @@ pub fn on_link() -> Callback<String> {
         }
         _ => crate::native::open_external(&href),
     })
+}
+
+/// File paths in rendered markdown open in the Files tool.
+pub fn on_path() -> Callback<FilePath> {
+    Callback::new(crate::views::panels::files::open_path)
 }
 
 #[derive(Debug, PartialEq)]
