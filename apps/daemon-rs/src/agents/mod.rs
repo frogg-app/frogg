@@ -21,6 +21,7 @@ pub mod acp;
 pub mod claude_history;
 pub mod claude_native;
 pub mod codex;
+mod diagnostics;
 mod idle;
 mod legacy;
 pub mod lifecycle;
@@ -107,6 +108,7 @@ pub const CLAIMED: &[&str] = &[
     "get_providers_snapshot_request",
     "refresh_providers_snapshot_request",
     "provider_diagnostic_request",
+    "diagnostics.request",
     "import_agent_request",
     "fetch_recent_provider_sessions_request",
     "refresh_agent_request",
@@ -1270,6 +1272,13 @@ impl Hub {
                 vec![session_frame(
                     hub.provider_catalog(&message, compact, icons).await,
                 )]
+            }));
+        }
+        if kind == "diagnostics.request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.daemon_diagnostics(&message).await)]
             }));
         }
         if kind == "provider_diagnostic_request" {

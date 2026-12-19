@@ -1940,3 +1940,30 @@ async fn workspace_clear_attention_clears_owned_agents_only() {
     assert_eq!(state.agents[&b].record["requiresAttention"], true);
     assert_eq!(state.agents[&c].record["requiresAttention"], true);
 }
+
+#[tokio::test]
+async fn daemon_diagnostics_answers_natively() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(mock::MockProvider::new("claude"))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "diagnostics.request", "requestId": "x" }),
+    )
+    .await;
+    assert_eq!(reply["type"], "diagnostics.response");
+    assert_eq!(reply["payload"]["requestId"], "x");
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    for heading in [
+        "Frogg diagnostics",
+        "Daemon process",
+        "System",
+        "Agents",
+        "Workspaces",
+        "Providers",
+        "Tools",
+        "Daemon log tail",
+    ] {
+        assert!(text.contains(heading), "{heading} missing: {text}");
+    }
+}
