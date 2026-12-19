@@ -15,6 +15,7 @@ import {
   type ServiceRegistration,
 } from "./service/state.js";
 import { upgradeWindowsRunKey } from "./service/windows-run-key.js";
+import { bridgeOldUnitTakeover } from "./self-update/takeover-bridge.js";
 
 export type { DaemonStartOptions as StartOptions } from "./local-daemon.js";
 
@@ -85,6 +86,8 @@ export interface StartRuntime {
   startService?(registration: ServiceRegistration): void;
   /** Rewrites a pre-headless Windows Run key so the next login opens no console. */
   upgradeRunKey?(): void;
+  /** COMPAT(#241): the address to keep when an old updater hands the daemon to its unit. */
+  bridgeTakeover?(input: { home?: string; log(line: string): void }): string | null;
   log(message: string): void;
   error(message: string): void;
   exit(code: number): never;
@@ -133,6 +136,14 @@ export async function runStart(
       exitWithError(getErrorMessage(err), runtime);
     }
     return;
+  }
+  // COMPAT(#241): an old updater restarting the unit in a hand-started daemon's place.
+  if (!options.listen && !options.port) {
+    const kept = (runtime.bridgeTakeover ?? bridgeOldUnitTakeover)({
+      home: options.home,
+      log: runtime.log,
+    });
+    if (kept) options = { ...options, listen: kept };
   }
   try {
     const status = await runtime.startForeground(options);

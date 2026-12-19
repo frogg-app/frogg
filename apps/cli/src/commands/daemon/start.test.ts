@@ -53,6 +53,8 @@ class FakeStartRuntime implements StartRuntime {
     this.runKeyUpgrades += 1;
   };
   detectService = () => this.registration;
+  bridged: string | null = null;
+  bridgeTakeover = () => this.bridged;
   startService = (registration: ServiceRegistration) => {
     if (this.serviceFailure) throw this.serviceFailure;
     this.started.push(registration);
@@ -92,6 +94,20 @@ describe("daemon start with a registered service", () => {
     await expect(runStart({ foreground: true }, runtime)).rejects.toThrow(/^exit:/);
     expect(runtime.started).toEqual([]);
     expect(runtime.launches).toEqual([{ foreground: true }]);
+  });
+
+  test("an old updater's unit takeover keeps the previous address (#241)", async () => {
+    const runtime = new FakeStartRuntime();
+    runtime.bridged = "0.0.0.0:9969";
+    await expect(runStart({ foreground: true }, runtime)).rejects.toThrow(/^exit:/);
+    expect(runtime.launches).toEqual([{ foreground: true, listen: "0.0.0.0:9969" }]);
+  });
+
+  test("an explicit --listen is never replaced by the takeover bridge", async () => {
+    const runtime = new FakeStartRuntime();
+    runtime.bridged = "0.0.0.0:9969";
+    await expect(runStart({ foreground: true, listen: "127.0.0.1:1" }, runtime)).rejects.toThrow();
+    expect(runtime.launches).toEqual([{ foreground: true, listen: "127.0.0.1:1" }]);
   });
 
   test("a service that will not start reports how to start a daemon anyway", async () => {

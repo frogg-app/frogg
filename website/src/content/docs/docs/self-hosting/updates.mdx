@@ -54,12 +54,11 @@ daemon under the unit, align the unit's `FROGG_LISTEN` with the running daemon (
 service) and run `frogg restart`. A unix-socket listen has no HTTP check; the updater assumes
 the new version is up once the restart succeeds.
 
-From the release after 1.8.0-next.3 the CLI of the version being installed drives the restart, check and rollback, so
-a fix to the updater applies on the update that delivers it. Older versions drive it with
-their own CLI. On those, if an enabled but inactive unit sets a different address than the
-daemon you started by hand, run once before updating:
-`systemctl --user disable --now frogg-daemon`, or align the unit's `FROGG_LISTEN`
-with the running daemon and move the daemon under it with `frogg restart`.
+From the release after 1.8.0-next.3 the CLI of the version being installed drives the restart,
+check and rollback. Updates driven by an older updater also succeed: when it hands a
+hand-started daemon to a unit that sets another address, the new daemon keeps the previous
+address and rewrites the unit's `FROGG_LISTEN` to match, logging
+`self-update takeover: keeping the daemon on …`. No manual step is needed.
 
 If the address answers with a different daemon (another product, such as a leftover FDE
 service, or another install), the updater stops and disables a legacy `fde-daemon` service
