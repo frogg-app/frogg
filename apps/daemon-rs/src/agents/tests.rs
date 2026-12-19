@@ -169,6 +169,59 @@ async fn interrupt_and_continuation() {
     std::fs::remove_dir_all(home).ok();
 }
 
+/// #252: a turn whose provider refuses the interrupt rejects Stop and a
+/// replacement prompt, as Node's `AgentRunCancellationError`.
+#[tokio::test]
+async fn unacknowledged_cancel_rejects() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s1",
+        "agentId": id, "text": "Keep working until stopped." }),
+    )
+    .await;
+    // Let the turn start so the provider holds it.
+    for _ in 0..100 {
+        if hub.state.lock().unwrap().agents[&id].cancel_rx.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let stop = call(
+        &hub,
+        &c,
+        json!({ "type": "cancel_agent_request", "requestId": "x", "agentId": id }),
+    )
+    .await;
+    assert_eq!(
+        stop["payload"]["error"],
+        format!("Cannot stop agent {id} because its active run cancellation was not acknowledged"),
+        "{stop}"
+    );
+
+    let replace = call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s2",
+        "agentId": id, "text": "Replace it with this prompt." }),
+    )
+    .await;
+    assert!(
+        replace.to_string().contains(&format!(
+            "Cannot replace agent {id} because its active run cancellation was not acknowledged"
+        )),
+        "{replace}"
+    );
+    assert_eq!(hub.state.lock().unwrap().agents[&id].status, "running");
+    std::fs::remove_dir_all(home).ok();
+}
+
 #[tokio::test]
 async fn permission_round_trip() {
     let home = temp_home();

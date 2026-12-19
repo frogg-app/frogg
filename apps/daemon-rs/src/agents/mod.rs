@@ -2104,6 +2104,11 @@ impl Hub {
         {
             return Err(error);
         }
+        if interrupt && agent.status == "running" && !self.acknowledges_interrupt(agent, &id) {
+            return Err(format!(
+                "Cannot replace agent {id} because its active run cancellation was not acknowledged"
+            ));
+        }
         self.hydrate(agent);
         let at = now();
         agent.record.insert("lastUserMessageAt".into(), json!(at));
@@ -2239,6 +2244,12 @@ impl Hub {
         if start {
             self.clone().response_loop(id.to_string()).await;
         }
+    }
+
+    /// False when the agent's provider refuses to interrupt its running turn.
+    fn acknowledges_interrupt(&self, agent: &Agent, id: &str) -> bool {
+        self.provider(agent.str("provider").unwrap_or(""))
+            .is_none_or(|p| p.acknowledges_interrupt(id))
     }
 
     fn begin_turn(agent: &mut Agent) {
@@ -4067,6 +4078,11 @@ impl Hub {
         let mut state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key)?;
         let agent = state.agents.get_mut(&id).unwrap();
+        if agent.status == "running" && !self.acknowledges_interrupt(agent, &id) {
+            return Err(format!(
+                "Cannot stop agent {id} because its active run cancellation was not acknowledged"
+            ));
+        }
         agent.queue.clear();
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);

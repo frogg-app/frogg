@@ -215,6 +215,12 @@ pub trait Provider: Send + Sync {
     fn start_error(&self, _record: &serde_json::Map<String, Value>) -> Option<String> {
         None
     }
+    /// False when the provider refused to interrupt the agent's running turn
+    /// (Node's `session.interrupt()` throwing). The manager then rejects the stop or
+    /// replacement that needed the cancel, as Node's `AgentRunCancellationError`.
+    fn acknowledges_interrupt(&self, _agent_id: &str) -> bool {
+        true
+    }
     /// True when [`Provider::steer`] can deliver a prompt into a running turn.
     fn supports_steer(&self) -> bool {
         false
