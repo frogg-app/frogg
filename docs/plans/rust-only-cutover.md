@@ -250,7 +250,7 @@ missing from the harness's `NATIVE_FLAGS`; add it.
   - In `createAgent`, a background initial prompt reports `idle` instead of `running`, and a
     failed initial turn resolves instead of rejecting.
   - An unacknowledged cancel resolves instead of rejecting (2 tests).
-  - `file.upload` times out.
+  - `file.upload` times out. Fixed by `ded65346b` (native uploads); passes with and without the worker.
   - `server_info` is missing `capabilities.voice`, `features.daemonSelfUpdate` and
     `desktopManaged`.
   - The native mock has no rewind.
