@@ -224,6 +224,8 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     // presence.report / presence.get / presence.update (session_presence.rs), set up at the
     // native hello this server_info answers.
     on("sessionPresence", true);
+    // presence.list_connections, from the same connections (session_presence.rs).
+    on("connectedClients", true);
     on("chats", n.agents);
     on("messageSender", n.agents);
     on("messageOnBehalfOf", n.agents);
