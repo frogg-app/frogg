@@ -90,7 +90,11 @@ pub fn assistant_text(prompt: &str, cwd: &str, marker: Option<&str>) -> String {
     if lower.contains("hello world") {
         return "hello world".into();
     }
-    "Done.".into()
+    if lower.contains("stop") {
+        return "Stopped.".into();
+    }
+    // Same fallback as the TS fake, so prompts like "Say 'hello'" read the same on both daemons.
+    "Hello world".into()
 }
 
 fn remembered_marker(prompt: &str) -> Option<String> {
@@ -966,6 +970,11 @@ mod tests {
             assistant_text("Say 'hello world' and nothing else", "/", None),
             "hello world"
         );
+        assert_eq!(
+            assistant_text("Say 'hello' and nothing else", "/", None),
+            "Hello world"
+        );
+        assert_eq!(assistant_text("stop now", "/", None), "Stopped.");
         assert_eq!(
             assistant_text("what was the marker?", "/", Some("m1")),
             "m1"
