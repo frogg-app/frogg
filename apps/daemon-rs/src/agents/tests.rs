@@ -1289,6 +1289,42 @@ async fn provider_catalog_and_import_answer_natively() {
     )
     .await;
     assert_eq!(unknown["payload"]["error"], "Unknown provider: nope");
+    let modes = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_modes_request", "requestId": "md", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(modes["type"], "list_provider_modes_response");
+    assert_eq!(modes["payload"]["error"], Value::Null, "{modes}");
+    assert!(modes["payload"]["modes"].is_array(), "{modes}");
+    let features = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_provider_features_request", "requestId": "f",
+            "draftConfig": { "provider": "claude", "cwd": cwd,
+                "featureValues": { "test_feature": true } } }),
+    )
+    .await;
+    assert_eq!(features["type"], "list_provider_features_response");
+    assert_eq!(
+        features["payload"]["features"][0]["id"], "test_feature",
+        "{features}"
+    );
+    assert_eq!(features["payload"]["features"][0]["value"], true);
+    let available = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_available_providers_request", "requestId": "a" }),
+    )
+    .await;
+    assert_eq!(available["type"], "list_available_providers_response");
+    let list = available["payload"]["providers"].as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|p| p["provider"] == "claude" && p["available"] == true),
+        "{available}"
+    );
     let snapshot = call(
         &hub,
         &conn(),
@@ -1301,6 +1337,56 @@ async fn provider_catalog_and_import_answer_natively() {
     assert_eq!(claude["status"], "ready", "{claude}");
     assert!(entries.iter().any(|e| e["provider"] == "codex"));
 
+    let frames = hub
+        .handle(
+            &json!({ "type": "refresh_providers_snapshot_request", "requestId": "r", "cwd": cwd }),
+            &conn(),
+        )
+        .await;
+    assert_eq!(frames.len(), 2);
+    let update = &frames[0]["message"];
+    assert_eq!(update["type"], "providers_snapshot_update");
+    assert!(update["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["provider"] == "claude"));
+    let ack = &frames[1]["message"];
+    assert_eq!(ack["type"], "refresh_providers_snapshot_response");
+    assert_eq!(ack["payload"]["acknowledged"], true);
+    assert_eq!(ack["payload"]["requestId"], "r");
+
+    let recent = json!({ "type": "fetch_recent_provider_sessions_request", "requestId": "rp",
+                         "cwd": cwd, "providers": ["claude"] });
+    let listed = call(&hub, &conn(), recent.clone()).await;
+    assert_eq!(
+        listed["type"], "fetch_recent_provider_sessions_response",
+        "{listed}"
+    );
+    let ids: Vec<_> = listed["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["providerHandleId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["sess-1", "sess-2"]);
+    assert_eq!(listed["payload"]["entries"][0]["providerId"], "claude");
+    assert_eq!(
+        listed["payload"]["entries"][0]["lastActivityAt"],
+        "1970-01-01T00:00:02.000Z"
+    );
+    assert!(listed["payload"]
+        .get("filteredAlreadyImportedCount")
+        .is_none());
+    let bad = call(
+        &hub,
+        &conn(),
+        json!({ "type": "fetch_recent_provider_sessions_request",
+                                           "requestId": "b", "since": "nope" }),
+    )
+    .await;
+    assert_eq!(bad["payload"]["code"], "invalid_since");
+
     let import = json!({ "type": "import_agent_request", "requestId": "i",
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;
@@ -1312,6 +1398,13 @@ async fn provider_catalog_and_import_answer_natively() {
         .as_str()
         .unwrap()
         .contains("already imported"));
+    let listed = call(&hub, &conn(), recent).await;
+    assert_eq!(
+        listed["payload"]["entries"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+    assert_eq!(listed["payload"]["filteredAlreadyImportedCount"], 1);
     // Archived: importing the same session brings the same agent back.
     hub.archive(&id).unwrap();
     let back = call(&hub, &conn(), import).await;
@@ -1462,7 +1555,7 @@ async fn fork_context_curates_the_chat_up_to_a_boundary() {
         "{text}"
     );
     assert!(
-        text.ends_with("[Assistant] Done.\n</chat-history-summary>"),
+        text.ends_with("[Assistant] Hello world\n</chat-history-summary>"),
         "{text}"
     );
 
@@ -1492,7 +1585,7 @@ async fn fork_context_curates_the_chat_up_to_a_boundary() {
     assert!(!cut["payload"]["attachment"]["text"]
         .as_str()
         .unwrap()
-        .contains("Done."));
+        .contains("[Assistant] Hello world"));
 
     let stale = call(
         &hub,
@@ -1771,4 +1864,79 @@ async fn history_search_covers_names_and_messages() {
 
     hub.delete(&id).unwrap();
     assert!(hub.text.search("walrus").is_empty());
+}
+
+#[tokio::test]
+async fn provider_diagnostic_answers_natively() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(mock::MockProvider::new("claude"))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "provider_diagnostic_request", "requestId": "d", "provider": "claude" }),
+    )
+    .await;
+    assert_eq!(reply["type"], "provider_diagnostic_response");
+    assert_eq!(reply["payload"]["requestId"], "d");
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    assert!(text.contains("  Models: "), "{text}");
+    assert!(text.contains("  Status: "), "{text}");
+    let unknown = call(
+        &hub,
+        &conn(),
+        json!({ "type": "provider_diagnostic_request", "requestId": "u", "provider": "nope" }),
+    )
+    .await;
+    assert_eq!(
+        unknown["payload"]["diagnostic"],
+        "nope\n  Error: Provider nope is not configured"
+    );
+}
+
+#[tokio::test]
+async fn workspace_clear_attention_clears_owned_agents_only() {
+    let home = temp_home();
+    std::fs::create_dir_all(home.join("projects")).unwrap();
+    std::fs::write(
+        home.join("projects").join("workspaces.json"),
+        json!([{ "workspaceId": "w1", "projectId": "p1", "cwd": home.to_str().unwrap(),
+                 "kind": "directory", "displayName": "w", "createdAt": "c", "updatedAt": "u",
+                 "archivedAt": null }])
+        .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::load(&home);
+    let a = create(&hub, home.to_str().unwrap()).await;
+    let b = create(&hub, home.to_str().unwrap()).await;
+    let c = create(&hub, home.to_str().unwrap()).await;
+    {
+        let mut state = hub.state.lock().unwrap();
+        for (id, ws, reason) in [
+            (&a, "w1", "finished"),
+            (&b, "w1", "permission"),
+            (&c, "w2", "finished"),
+        ] {
+            let r = &mut state.agents.get_mut(id).unwrap().record;
+            r.insert("workspaceId".into(), json!(ws));
+            r.insert("requiresAttention".into(), json!(true));
+            r.insert("attentionReason".into(), json!(reason));
+        }
+    }
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "workspace.clear_attention.request", "requestId": "r1",
+                "workspaceId": ["w1", "missing"] }),
+    )
+    .await;
+    assert_eq!(reply["type"], "workspace.clear_attention.response");
+    let p = &reply["payload"];
+    assert_eq!(p["clearedAgentIds"], json!([a]), "{reply}");
+    assert_eq!(p["success"], false);
+    assert_eq!(p["results"][0]["success"], true);
+    assert_eq!(p["error"], "Workspace not found: missing");
+    let state = hub.state.lock().unwrap();
+    assert_eq!(state.agents[&a].record["requiresAttention"], false);
+    assert_eq!(state.agents[&b].record["requiresAttention"], true);
+    assert_eq!(state.agents[&c].record["requiresAttention"], true);
 }

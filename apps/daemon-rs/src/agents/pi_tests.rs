@@ -632,7 +632,10 @@ async fn omp_commands_subagents_todos_and_notices() {
         .iter()
         .position(|a| a == "--append-system-prompt")
         .unwrap();
-    assert_eq!(argv[at + 1], "Be brief.");
+    assert_eq!(
+        argv[at + 1],
+        format!("Be brief.\n\n{}", crate::agents::PATH_LINK_PROMPT)
+    );
     assert!(!argv.iter().any(|a| a == "--extension"));
     provider.close("x1").await.unwrap();
 }

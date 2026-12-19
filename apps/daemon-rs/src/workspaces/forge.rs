@@ -19,6 +19,7 @@
 //! - Non-GitHub RPCs outside the `supports` lists in `gitlab.rs` / `gitea.rs`.
 
 mod ci;
+pub mod ci_watch;
 pub(super) mod gitea;
 pub(super) mod gitlab;
 mod jenkins;
@@ -1102,7 +1103,7 @@ pub fn parse_optional_time(value: Option<&str>) -> i64 {
     value.and_then(parse_iso_ms).unwrap_or(0)
 }
 
-fn parse_iso_ms(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
         let t = s.get(r)?;

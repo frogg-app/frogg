@@ -91,6 +91,7 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_thinking_request",
     "update_agent_request",
     "clear_agent_attention",
+    "workspace.clear_attention.request",
     "agent.rewind.request",
     "agent.clean_cut.request",
     "agent.cancel_auto_resume.request",
@@ -100,8 +101,14 @@ pub const CLAIMED: &[&str] = &[
     "agent.provider_subagents.timeline.get.request",
     "set_agent_feature_request",
     "list_provider_models_request",
+    "list_provider_modes_request",
+    "list_provider_features_request",
+    "list_available_providers_request",
     "get_providers_snapshot_request",
+    "refresh_providers_snapshot_request",
+    "provider_diagnostic_request",
     "import_agent_request",
+    "fetch_recent_provider_sessions_request",
     "refresh_agent_request",
     "agent.processes.list.request",
     "agent.processes.unload_idle.request",
@@ -1214,9 +1221,44 @@ impl Hub {
                 replies.into_iter().map(session_frame).collect()
             }));
         }
+        if kind == "refresh_providers_snapshot_request" {
+            // Node `handleRefreshProvidersSnapshotRequest`: snapshots are probed live
+            // here (no cache), so a refresh re-probes and pushes the fresh snapshot.
+            let hub = self.clone();
+            let message = message.clone();
+            let (compact, icons) = {
+                let c = conn.lock().unwrap();
+                (c.compact_snapshots, c.custom_mode_icons)
+            };
+            return Dispatch::Later(Box::pin(async move {
+                let mut request = json!({ "type": "get_providers_snapshot_request" });
+                if let Some(cwd) = message.get("cwd") {
+                    request["cwd"] = cwd.clone();
+                }
+                let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
+                if let Some(p) = snapshot["payload"].as_object_mut() {
+                    p.remove("requestId");
+                }
+                let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
+                vec![
+                    session_frame(json!({
+                        "type": "providers_snapshot_update",
+                        "payload": snapshot["payload"],
+                    })),
+                    session_frame(json!({
+                        "type": "refresh_providers_snapshot_response",
+                        "payload": { "acknowledged": true, "requestId": request_id },
+                    })),
+                ]
+            }));
+        }
         if matches!(
             kind,
-            "list_provider_models_request" | "get_providers_snapshot_request"
+            "list_provider_models_request"
+                | "list_provider_modes_request"
+                | "list_provider_features_request"
+                | "list_available_providers_request"
+                | "get_providers_snapshot_request"
         ) {
             let hub = self.clone();
             let message = message.clone();
@@ -1230,6 +1272,13 @@ impl Hub {
                 )]
             }));
         }
+        if kind == "provider_diagnostic_request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.provider_diagnostic(&message).await)]
+            }));
+        }
         if matches!(kind, "import_agent_request" | "refresh_agent_request") {
             let hub = self.clone();
             let message = message.clone();
@@ -1240,6 +1289,13 @@ impl Hub {
                     hub.refresh(&message).await
                 };
                 reply.into_iter().map(session_frame).collect()
+            }));
+        }
+        if kind == "fetch_recent_provider_sessions_request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.recent_provider_sessions(&message).await)]
             }));
         }
         if kind == "list_commands_request" {
@@ -1570,6 +1626,9 @@ impl Hub {
                     result,
                 ))
             }
+            "workspace.clear_attention.request" => {
+                reply(self.clear_workspace_attention(&request_id, message))
+            }
             "clear_agent_attention" => {
                 let ids: Vec<String> = match message.get("agentId") {
                     Some(Value::Array(a)) => a
@@ -1609,6 +1668,79 @@ impl Hub {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// `handleWorkspaceClearAttentionRequest`: clears attention on every
+    /// non-archived agent owned (by workspaceId) by each requested workspace,
+    /// except agents waiting on a permission.
+    fn clear_workspace_attention(&self, request_id: &str, message: &Value) -> Value {
+        let workspace_id = message.get("workspaceId").cloned().unwrap_or(Value::Null);
+        let requested: Vec<String> = match &workspace_id {
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        let registry = self.registry();
+        let mut results = Vec::new();
+        let mut all_cleared = Vec::new();
+        let mut errors = Vec::new();
+        for ws in &requested {
+            let live = registry
+                .workspaces
+                .iter()
+                .any(|w| &w.workspace_id == ws && w.archived_at.is_none());
+            if !live {
+                let error = format!("Workspace not found: {ws}");
+                errors.push(error.clone());
+                results.push(json!({ "workspaceId": ws, "clearedAgentIds": [],
+                    "success": false, "error": error }));
+                continue;
+            }
+            let clearable: Vec<String> = {
+                let state = self.state.lock().unwrap();
+                state
+                    .agents
+                    .iter()
+                    .filter(|(_, a)| a.record.get("archivedAt").is_none_or(Value::is_null))
+                    .filter(|(_, a)| a.str("workspaceId") == Some(ws.as_str()))
+                    .filter(|(_, a)| a.record.get("requiresAttention") == Some(&json!(true)))
+                    .filter(|(_, a)| a.permissions.is_empty())
+                    .filter(|(_, a)| a.str("attentionReason") != Some("permission"))
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            };
+            let mut cleared = Vec::new();
+            for id in clearable {
+                if self
+                    .mutate_with(&id, true, |agent| {
+                        agent
+                            .record
+                            .insert("requiresAttention".into(), json!(false));
+                        agent.record.insert("attentionReason".into(), Value::Null);
+                        agent
+                            .record
+                            .insert("attentionTimestamp".into(), Value::Null);
+                        Ok(())
+                    })
+                    .is_ok()
+                {
+                    cleared.push(id);
+                }
+            }
+            all_cleared.extend(cleared.iter().cloned());
+            results.push(json!({ "workspaceId": ws, "clearedAgentIds": cleared,
+                "success": true, "error": null }));
+        }
+        crate::workspaces::directory::nudge(requested.iter().cloned());
+        json!({ "type": "workspace.clear_attention.response", "payload": {
+            "requestId": request_id, "workspaceId": workspace_id,
+            "clearedAgentIds": all_cleared, "results": results,
+            "success": errors.is_empty(),
+            "error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) },
+        }})
     }
 
     /// Applies `change` to one agent, bumps `updatedAt`, persists and publishes.
@@ -3303,6 +3435,79 @@ impl Hub {
         futures_util::future::join_all(entries).await
     }
 
+    /// `handleProviderDiagnosticRequest` + `getProviderDiagnostic`: label, binary and
+    /// version, then the snapshot's model count and status, in TS's text layout.
+    async fn provider_diagnostic(&self, message: &Value) -> Value {
+        let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let entry = self
+            .provider_snapshot("", Some(&provider))
+            .await
+            .into_iter()
+            .next();
+        let diagnostic = match entry {
+            None => format_provider_diagnostic(
+                &provider,
+                &[("Error", format!("Provider {provider} is not configured"))],
+            ),
+            Some(e) => {
+                let label = e["label"].as_str().unwrap_or(&provider).to_string();
+                let mut lines = Vec::new();
+                match which_binary(&provider) {
+                    Some(bin) => {
+                        lines.push(("Binary", bin.display().to_string()));
+                        let version = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            tokio::process::Command::new(&bin)
+                                .arg("--version")
+                                .kill_on_drop(true)
+                                .output(),
+                        )
+                        .await;
+                        let v = match version {
+                            Ok(Ok(o)) => {
+                                let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                                if out.is_empty() {
+                                    "unknown".to_string()
+                                } else {
+                                    out.lines().next().unwrap_or("").to_string()
+                                }
+                            }
+                            Ok(Err(err)) => format!("error: {err}"),
+                            Err(_) => "timed out".to_string(),
+                        };
+                        lines.push(("Version", v));
+                    }
+                    None => lines.push(("Binary", "not found".to_string())),
+                }
+                let ready = e["status"] == "ready";
+                let models = if ready {
+                    e["models"].as_array().map_or(0, Vec::len).to_string()
+                } else {
+                    "—".to_string()
+                };
+                let status = match e["status"].as_str() {
+                    Some("ready") => "Ready".to_string(),
+                    Some("error") => {
+                        format!("Error: {}", e["error"].as_str().unwrap_or("Unknown error"))
+                    }
+                    Some("unavailable") => "Unavailable".to_string(),
+                    _ => "Loading".to_string(),
+                };
+                lines.push(("Models", models));
+                lines.push(("Status", status));
+                format_provider_diagnostic(&label, &lines)
+            }
+        };
+        json!({ "type": "provider_diagnostic_response", "payload": {
+            "provider": provider, "diagnostic": diagnostic, "requestId": request_id,
+        }})
+    }
+
     /// `list_provider_models_request` (selectable models of one provider) and
     /// `get_providers_snapshot_request` (full entries; the compact encoding is an
     /// optional COMPAT optimization clients fall back from).
@@ -3343,6 +3548,65 @@ impl Hub {
             }
             return json!({ "type": "get_providers_snapshot_response", "payload": payload });
         }
+        if message["type"] == "list_available_providers_request" {
+            let providers: Vec<Value> = self
+                .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
+                .await
+                .into_iter()
+                .filter(|e| e["enabled"] != false)
+                .map(|e| {
+                    let mut p = json!({
+                        "provider": e["provider"],
+                        "available": e["status"] == "ready",
+                        "error": Value::Null,
+                    });
+                    if e["status"] == "error" {
+                        p["error"] = e.get("error").cloned().unwrap_or(Value::Null);
+                    }
+                    p
+                })
+                .collect();
+            return json!({ "type": "list_available_providers_response", "payload": {
+                "providers": providers, "error": Value::Null, "fetchedAt": at, "requestId": request_id,
+            }});
+        }
+        if message["type"] == "list_provider_features_request" {
+            let draft = message.get("draftConfig").cloned().unwrap_or(json!({}));
+            let provider = draft
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let cwd = draft
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(|c| expand_home(c).to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut payload =
+                json!({ "provider": provider, "fetchedAt": at, "requestId": request_id });
+            if self.provider(&provider).is_none() {
+                payload["error"] = json!(format!("Unknown provider: {provider}"));
+            } else {
+                match self.draft_features(&provider, &cwd, &draft).await {
+                    Some(Ok(features)) => {
+                        payload["features"] = features;
+                        payload["error"] = Value::Null;
+                    }
+                    None => {
+                        payload["features"] = json!([]);
+                        payload["error"] = Value::Null;
+                    }
+                    Some(Err(e)) => payload["error"] = json!(e),
+                }
+            }
+            return json!({ "type": "list_provider_features_response", "payload": payload });
+        }
+        let modes = message["type"] == "list_provider_modes_request";
+        let (what, response) = if modes {
+            ("modes", "list_provider_modes_response")
+        } else {
+            ("models", "list_provider_models_response")
+        };
         let provider = message
             .get("provider")
             .and_then(Value::as_str)
@@ -3357,6 +3621,18 @@ impl Hub {
             None => payload["error"] = json!(format!("Unknown provider: {provider}")),
             Some(e) if e["enabled"] == false => {
                 payload["error"] = json!(format!("Provider {provider} is disabled"))
+            }
+            Some(e) if e["status"] == "ready" && modes => {
+                let e = self
+                    .client_entries(vec![e], icons)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                payload["modes"] = e.get("modes").cloned().unwrap_or(json!([]));
+                if let Some(f) = e.get("fetchedAt").filter(|f| !f.is_null()) {
+                    payload["fetchedAt"] = f.clone();
+                }
+                payload["error"] = Value::Null;
             }
             Some(e) if e["status"] == "ready" => {
                 let models: Vec<Value> = e["models"]
@@ -3373,11 +3649,11 @@ impl Hub {
                 payload["error"] = e
                     .get("error")
                     .cloned()
-                    .unwrap_or_else(|| json!(format!("Failed to list models for {provider}")))
+                    .unwrap_or_else(|| json!(format!("Failed to list {what} for {provider}")))
             }
             Some(_) => payload["error"] = json!(format!("Provider {provider} is not available")),
         }
-        json!({ "type": "list_provider_models_response", "payload": payload })
+        json!({ "type": response, "payload": payload })
     }
 
     /// `buildClientEntries`: sign-in accounts on each entry, and mode icons an
@@ -3408,6 +3684,150 @@ impl Hub {
                 entry
             })
             .collect()
+    }
+
+    /// `fetch_recent_provider_sessions_request` (`listImportableProviderSessions`):
+    /// recent native sessions across providers, less the ones an unarchived agent
+    /// already holds (counted in `filteredAlreadyImportedCount`).
+    async fn recent_provider_sessions(&self, message: &Value) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let error = |code: &str, error: String| {
+            json!({ "type": "rpc_error", "payload": {
+                "requestId": request_id, "requestType": "fetch_recent_provider_sessions_request",
+                "error": error, "code": code,
+            }})
+        };
+        let limit = message.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        let since = match message.get("since").and_then(Value::as_str) {
+            None | Some("") => None,
+            Some(text) => match crate::push::time::parse_iso_ms(text) {
+                Some(ms) => Some(ms),
+                None => {
+                    return error(
+                        "invalid_since",
+                        "Invalid recent provider sessions since".into(),
+                    )
+                }
+            },
+        };
+        let filter: Option<HashSet<String>> =
+            message.get("providers").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        let cwd = message
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let (handles, imported) = {
+            let state = self.state.lock().unwrap();
+            let mut handles = HashSet::new();
+            let mut sessions = HashSet::new();
+            for agent in state.agents.values() {
+                if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
+                    continue;
+                }
+                let provider = agent.str("provider").unwrap_or("").to_string();
+                if filter.as_ref().is_some_and(|f| !f.contains(&provider)) {
+                    continue;
+                }
+                let Some(p) = agent.record.get("persistence").filter(|p| p.is_object()) else {
+                    continue;
+                };
+                if let Some(id) = p.get("sessionId").and_then(Value::as_str) {
+                    sessions.insert((provider.clone(), id.to_string()));
+                    handles.insert((provider.clone(), id.to_string()));
+                }
+                if let Some(id) = p.get("nativeHandle").and_then(Value::as_str) {
+                    handles.insert((provider.clone(), id.to_string()));
+                }
+            }
+            (handles, sessions.len())
+        };
+        let labels: HashMap<String, String> = providers::listing(&self.home)
+            .into_iter()
+            .map(|l| (l.id.to_string(), l.label.to_string()))
+            .collect();
+        let mut providers: Vec<_> = self
+            .providers
+            .iter()
+            .filter(|(id, _)| filter.as_ref().is_none_or(|f| f.contains(*id)))
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        providers.sort_by(|a, b| a.0.cmp(&b.0));
+        let lists = futures_util::future::join_all(
+            providers
+                .iter()
+                .map(|(_, p)| p.importable_sessions(cwd.clone(), limit + imported)),
+        )
+        .await;
+        let wanted = cwd
+            .as_deref()
+            .map(|c| std::fs::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
+        let mut filtered = 0u64;
+        let mut candidates: Vec<(String, Value)> = Vec::new();
+        for ((id, _), list) in providers.iter().zip(lists) {
+            let Ok(Value::Array(list)) = list else {
+                continue;
+            };
+            for session in list {
+                let s = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or("");
+                if let Some(w) = &wanted {
+                    let c = s("cwd");
+                    if std::fs::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
+                        continue;
+                    }
+                }
+                let at = session
+                    .get("lastActivityMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if since.is_some_and(|since| at < since) {
+                    continue;
+                }
+                let first = s("firstPromptPreview").trim_start();
+                if first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
+                    || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
+                {
+                    continue;
+                }
+                if handles.contains(&(id.clone(), s("providerHandleId").to_string())) {
+                    filtered += 1;
+                    continue;
+                }
+                candidates.push((id.clone(), session));
+            }
+        }
+        let at = |v: &Value| v.get("lastActivityMs").and_then(Value::as_i64).unwrap_or(0);
+        candidates.sort_by_key(|(_, v)| std::cmp::Reverse(at(v)));
+        let entries: Vec<Value> = candidates
+            .into_iter()
+            .take(limit)
+            .map(|(id, v)| {
+                json!({
+                    "providerId": id,
+                    "providerLabel": labels.get(&id).cloned().unwrap_or_else(|| id.clone()),
+                    "providerHandleId": v["providerHandleId"],
+                    "cwd": v["cwd"],
+                    "title": v["title"],
+                    "firstPromptPreview": v["firstPromptPreview"],
+                    "lastPromptPreview": v["lastPromptPreview"],
+                    "lastActivityAt": crate::push::time::format_iso_ms(at(&v)),
+                })
+            })
+            .collect();
+        let mut payload = json!({ "requestId": request_id, "entries": entries });
+        if filtered > 0 {
+            payload["filteredAlreadyImportedCount"] = json!(filtered);
+        }
+        json!({ "type": "fetch_recent_provider_sessions_response", "payload": payload })
     }
 
     /// `import_agent_request` (`importProviderSession`): adopts a provider session
@@ -5031,3 +5451,25 @@ mod archived_cwd_missing_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// `formatProviderDiagnostic` from `diagnostic-utils.ts`.
+fn format_provider_diagnostic(name: &str, entries: &[(&str, String)]) -> String {
+    std::iter::once(name.to_string())
+        .chain(entries.iter().map(|(l, v)| format!("  {l}: {v}")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn which_binary(bin: &str) -> Option<PathBuf> {
+    if bin.is_empty() || bin.contains(['/', '\\']) {
+        return None;
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(bin))
+        .find(|p| p.is_file())
+}
+/// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
+const METADATA_GENERATION_PROMPT_PREFIX: &str =
+    "Generate metadata for a coding agent based on the user prompt.";
+/// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
+const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";

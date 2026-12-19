@@ -71,6 +71,8 @@ pub struct Native {
     pub hub: bool,
     /// The identity store (`identity/`) is open and the `device.*` RPCs are served.
     pub user_profiles: bool,
+    /// The device store is open: `auth.device.*`, pairing and `set_role` (device_rpc.rs).
+    pub devices: bool,
 }
 
 /// The paired device the connection is bound to (`serverInfoDevice`).
@@ -173,7 +175,10 @@ pub fn server_info(facts: &Facts) -> Value {
         }
     }
     payload.insert("chatProviders".into(), json!(["claude"]));
-    payload.insert("features".into(), Value::Object(features(&facts.native)));
+    payload.insert(
+        "features".into(),
+        Value::Object(features(&facts.native, facts.role)),
+    );
     json!({ "type": "session", "message": { "type": "status", "payload": payload } })
 }
 
@@ -181,7 +186,7 @@ pub fn server_info(facts: &Facts) -> Value {
 /// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
 pub const NOT_SERVED: &[&str] = &[];
 
-fn features(n: &Native) -> Map<String, Value> {
+fn features(n: &Native, role: Role) -> Map<String, Value> {
     let mut f = Map::new();
     let mut on = |key: &str, cond: bool| {
         if cond && !NOT_SERVED.contains(&key) {
@@ -189,6 +194,12 @@ fn features(n: &Native) -> Map<String, Value> {
         }
     };
     on("deviceRoles", true);
+    on("deviceAccess", n.devices);
+    // Only the owner can set roles, so only an owner is told it can.
+    on("deviceRoleManagement", n.devices && role == Role::Owner);
+    // daemon.skills.* (skills/mod.rs) and the legacy skill RPCs.
+    on("skillsManagement", true);
+    on("skillManagement", true);
     // The posture is computed here and acknowledgements are written to config.json.
     on("securityPosture", true);
     on("securityAcknowledge", true);
@@ -229,6 +240,20 @@ fn features(n: &Native) -> Map<String, Value> {
     on("projectMarketplace", n.agents);
     on("providersSnapshotCwd", n.agents);
     on("checkoutRefresh", n.workspaces);
+    // checkout.ci.list_runs and watch_runs/unwatch_runs (workspaces/forge/ci_watch.rs).
+    on("ciRuns", n.workspaces);
+    on("ciRunWatch", n.workspaces);
+    on("ciJobLogs", n.workspaces);
+    on("ciJobLogTail", n.workspaces);
+    // workspaces/forge.rs and streams.rs.
+    on("forgeSearch", n.workspaces);
+    on("forgeCheckDetails", n.workspaces);
+    on("githubCheckDetails", n.workspaces);
+    on("checkoutForgeSetAutoMerge", n.workspaces);
+    on("checkoutGithubSetAutoMerge", n.workspaces);
+    on("releaseStreams", n.workspaces);
+    // push/native.rs.
+    on("pushTokenRevocation", true);
     on("workspaceMultiplicity", n.workspaces);
     on("projectRemove", n.workspaces);
     on("projectAdd", n.workspaces);
@@ -253,6 +278,18 @@ fn features(n: &Native) -> Map<String, Value> {
     // agents/usage/); the client reads per-account usage only with both.
     on("providerAccounts", n.agents);
     on("providerUsageAccountScoped", n.agents);
+    on("providerUsageList", n.agents);
+    // provider.account.* rename/sign-out/export/import/set_enabled/preferences/allowed models
+    // and agent.provider_account.transfer (agents/provider_rpc.rs, agents/mod.rs).
+    on("providerAccountManagement", n.agents);
+    on("providerAccountAllowedModels", n.agents);
+    on("providerAccountSetEnabled", n.agents);
+    on("providerAccountPreferences", n.agents);
+    on("providerAccountLaunchArgs", n.agents);
+    on("agentProviderAccountTransfer", n.agents);
+    on("providerUpdates", n.agents);
+    on("claudePluginUpdates", n.agents);
+    on("claudeExtraArgs", n.agents);
     on("workspacePinning", n.workspaces);
     on("projectCreateDirectory", n.workspaces);
     on("commitsList", n.workspaces);
@@ -371,6 +408,17 @@ mod tests {
             assert_eq!(p["features"][key], true, "{key}");
         }
         assert!(p["features"].get("projectList").is_none());
+        for key in [
+            "providerAccountPreferences",
+            "agentProviderAccountTransfer",
+            "claudePluginUpdates",
+            "providerUsageList",
+            "skillManagement",
+        ] {
+            assert_eq!(p["features"][key], true, "{key}");
+        }
+        // A viewer is never offered role management.
+        assert!(p["features"].get("deviceRoleManagement").is_none());
         // The test binary is no versioned install, so the legacy RPC is offered too.
         assert_eq!(p["features"]["daemonUpdateRuns"], true);
         assert_eq!(p["features"]["daemonUpdateProgressBytes"], true);

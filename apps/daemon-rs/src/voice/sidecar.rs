@@ -213,8 +213,13 @@ impl Sidecar {
         process.request(method, params, Some(REQUEST_TIMEOUT)).await
     }
 
-    /// Whether the sherpa-onnx runtime is installed where the sidecar runs.
+    /// Whether the sherpa-onnx runtime is installed, resolved natively first (as Node's
+    /// `resolveSherpaLoaderEnv` does) so startup does not spawn Node just to probe. Falls
+    /// back to asking the sidecar when the package is not found next to the script.
     pub async fn probe(self: &Arc<Self>) -> bool {
+        if sherpa_runtime_dir(&self.launch.script).is_some() {
+            return true;
+        }
         self.request("probe", json!({}))
             .await
             .ok()
@@ -321,6 +326,37 @@ impl Sidecar {
     }
 }
 
+/// `sherpa-onnx-<platform>-<arch>` as `sherpaPlatformPackageName` names it.
+pub fn sherpa_package_name() -> Option<String> {
+    let platform = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        "windows" => "win",
+        _ => return None,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        "arm" => "arm",
+        _ => return None,
+    };
+    Some(format!("sherpa-onnx-{platform}-{arch}"))
+}
+
+/// Node's `require.resolve("<pkg>/package.json")` from the script: the first
+/// `node_modules/<pkg>` in the script's directory or an ancestor.
+pub fn sherpa_runtime_dir(script: &std::path::Path) -> Option<PathBuf> {
+    let pkg = sherpa_package_name()?;
+    script.parent()?.ancestors().find_map(|dir| {
+        let candidate = dir.join("node_modules").join(&pkg);
+        candidate
+            .join("package.json")
+            .is_file()
+            .then_some(candidate)
+    })
+}
+
 static SHARED: OnceLock<Option<Arc<Sidecar>>> = OnceLock::new();
 
 /// The daemon's one speech sidecar, when a launch is configured.
@@ -345,6 +381,39 @@ mod tests {
                 .map(|p| p.join(bin))
                 .find(|p| p.exists())
         })
+    }
+
+    #[test]
+    fn resolves_sherpa_runtime_like_node_require() {
+        let root = std::env::temp_dir().join(format!("frogg-sherpa-{}", uuid::Uuid::new_v4()));
+        let script = root.join("dist/server/speech/speech-sidecar.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        assert_eq!(sherpa_runtime_dir(&script), None);
+        let pkg = root
+            .join("node_modules")
+            .join(sherpa_package_name().unwrap());
+        std::fs::create_dir_all(&pkg).unwrap();
+        assert_eq!(sherpa_runtime_dir(&script), None, "needs package.json");
+        std::fs::write(pkg.join("package.json"), "{}").unwrap();
+        assert_eq!(sherpa_runtime_dir(&script), Some(pkg));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn native_probe_skips_spawning_node() {
+        let root = std::env::temp_dir().join(format!("frogg-sherpa-{}", uuid::Uuid::new_v4()));
+        let pkg = root
+            .join("node_modules")
+            .join(sherpa_package_name().unwrap());
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("package.json"), "{}").unwrap();
+        let sc = Sidecar::new(SidecarLaunch {
+            node: "/nonexistent/node".into(),
+            script: root.join("speech-sidecar.js"),
+        });
+        assert!(sc.probe().await);
+        assert_eq!(sc.starts(), 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -378,7 +447,11 @@ mod tests {
         // A crash fails open sessions and the next request restarts the process.
         let _ = sc.request("crash", json!({})).await;
         assert!(matches!(events.recv().await, Some(SessionEvent::Error(_))));
-        assert!(sc.probe().await);
+        // (probe may resolve natively now, so restart through the RPC itself.)
+        assert_eq!(
+            sc.request("probe", json!({})).await.unwrap()["localRuntimeAvailable"],
+            true
+        );
         assert_eq!(sc.starts(), 2);
         sc.shutdown().await;
     }

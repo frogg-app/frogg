@@ -3943,3 +3943,183 @@ mod label_tests {
         );
     }
 }
+
+// ---- importable sessions (`listImportableSessions`) ---------------------------------------------
+
+/// `extractClaudeUserText`: a user message's first non-noise text.
+fn importable_user_text(message: &Value) -> Option<String> {
+    let clean = |s: &str| {
+        let n = s.trim();
+        (!n.is_empty() && !is_noise_text(n))
+            .then(|| normalize_user_prompt(n))
+            .flatten()
+    };
+    if let Some(s) = message.get("content").and_then(Value::as_str) {
+        return clean(s);
+    }
+    if let Some(s) = message.get("text").and_then(Value::as_str) {
+        return clean(s);
+    }
+    message
+        .get("content")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .find_map(clean)
+}
+
+/// `normalizeImportablePromptPreview`: whitespace collapsed, 160 chars.
+fn importable_preview(text: &str) -> Option<String> {
+    let n = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!n.is_empty()).then(|| n.chars().take(160).collect())
+}
+
+/// `parseClaudeSessionDescriptor`: None when the file names no session or cwd.
+pub fn importable_descriptor(path: &Path, mtime_ms: u64) -> Option<Value> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let (mut session, mut cwd, mut title) = (None::<String>, None::<String>, None::<String>);
+    let (mut first, mut last) = (None::<String>, None::<String>);
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if !entry.is_object()
+            || entry
+                .get("isSidechain")
+                .is_some_and(|v| v.as_bool() == Some(true))
+        {
+            continue;
+        }
+        let is_user = entry.get("type").and_then(Value::as_str) == Some("user");
+        let truthy = |k: &str| {
+            entry
+                .get(k)
+                .is_some_and(|v| !v.is_null() && v != &json!(false) && v != &json!(""))
+        };
+        if is_user
+            && (entry.get("isSynthetic") == Some(&json!(true))
+                || entry.get("isMeta") == Some(&json!(true))
+                || truthy("toolUseResult"))
+        {
+            continue;
+        }
+        if session.is_none() {
+            session = entry
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        if cwd.is_none() {
+            cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_owned);
+        }
+        if is_user {
+            if let Some(text) = entry.get("message").and_then(importable_user_text) {
+                if title.is_none() {
+                    title = Some(text.clone());
+                }
+                let preview = importable_preview(&text);
+                if first.is_none() {
+                    first = preview.clone();
+                }
+                last = preview;
+            }
+        }
+        if session.is_some() && cwd.is_some() && title.is_some() {
+            break;
+        }
+    }
+    let (session, cwd) = (session?, cwd?);
+    let title = title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "Claude session {}",
+                session.chars().take(8).collect::<String>()
+            )
+        });
+    Some(json!({
+        "providerHandleId": session,
+        "cwd": cwd,
+        "title": title,
+        "firstPromptPreview": first,
+        "lastPromptPreview": last,
+        "lastActivityMs": mtime_ms,
+    }))
+}
+
+/// `ClaudeAgentClient.listImportableSessions`: the newest transcripts under
+/// `<configDir>/projects` (or the cwd's project dir), as descriptors.
+pub fn importable_sessions(config_dir: &Path, cwd: Option<&str>, limit: usize) -> Vec<Value> {
+    let jsonl = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let files: Vec<PathBuf> = match cwd {
+        Some(cwd) => jsonl(&project_dir(config_dir, cwd)),
+        None => std::fs::read_dir(config_dir.join("projects"))
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .flat_map(|p| jsonl(&p))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let mut stamped: Vec<(u64, PathBuf)> = files
+        .into_iter()
+        .filter_map(|p| {
+            let ms = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis() as u64;
+            Some((ms, p))
+        })
+        .collect();
+    stamped.sort_by(|a, b| b.0.cmp(&a.0));
+    stamped
+        .into_iter()
+        .take(limit * 3)
+        .filter_map(|(ms, p)| importable_descriptor(&p, ms))
+        .take(limit)
+        .collect()
+}
+
+#[cfg(test)]
+mod importable_tests {
+    use super::*;
+
+    #[test]
+    fn lists_recent_transcripts_with_title_and_previews() {
+        let root = std::env::temp_dir().join(format!("frogg-importable-{}", std::process::id()));
+        let project = root.join("projects").join("-tmp-x");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = [
+            json!({"type":"user","isMeta":true,"sessionId":"s1","cwd":"/tmp/x","message":{"content":"meta"}}),
+            json!({"type":"user","sessionId":"s1","cwd":"/tmp/x","message":{"content":[{"type":"text","text":"  Fix   the\nbug  "}]}}),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(project.join("s1.jsonl"), text.join("\n")).unwrap();
+        std::fs::write(project.join("bad.jsonl"), "{}\n").unwrap();
+        let found = importable_sessions(&root, None, 20);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["providerHandleId"], "s1");
+        assert_eq!(found[0]["cwd"], "/tmp/x");
+        assert_eq!(found[0]["title"], "Fix   the\nbug");
+        assert_eq!(found[0]["firstPromptPreview"], "Fix the bug");
+    }
+}

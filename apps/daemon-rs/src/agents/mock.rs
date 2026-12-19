@@ -90,7 +90,11 @@ pub fn assistant_text(prompt: &str, cwd: &str, marker: Option<&str>) -> String {
     if lower.contains("hello world") {
         return "hello world".into();
     }
-    "Done.".into()
+    if lower.contains("stop") {
+        return "Stopped.".into();
+    }
+    // Same fallback as the TS fake, so prompts like "Say 'hello'" read the same on both daemons.
+    "Hello world".into()
 }
 
 fn remembered_marker(prompt: &str) -> Option<String> {
@@ -525,6 +529,21 @@ pub fn slash_command_reply(provider: &str, prompt: &str) -> Option<String> {
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+    /// Two native sessions in the asked cwd: `sess-1` (newer) and `sess-2`.
+    fn importable_sessions(&self, cwd: Option<String>, _limit: usize) -> super::provider::BoxValue {
+        let cwd = cwd.unwrap_or_else(|| "/tmp".into());
+        Box::pin(async move {
+            Ok(json!([
+                { "providerHandleId": "sess-2", "cwd": cwd, "title": "older",
+                  "firstPromptPreview": "older", "lastPromptPreview": "older", "lastActivityMs": 1000 },
+                { "providerHandleId": "sess-1", "cwd": cwd, "title": "newer",
+                  "firstPromptPreview": "newer", "lastPromptPreview": "newer", "lastActivityMs": 2000 },
+                { "providerHandleId": "meta", "cwd": cwd, "title": "m",
+                  "firstPromptPreview": "Generate metadata for a coding agent based on the user prompt. x",
+                  "lastPromptPreview": null, "lastActivityMs": 3000 },
+            ]))
+        })
     }
     fn start_error(&self, record: &serde_json::Map<String, Value>) -> Option<String> {
         (record.get("title").and_then(Value::as_str) == Some("Start failure agent"))
@@ -966,6 +985,11 @@ mod tests {
             assistant_text("Say 'hello world' and nothing else", "/", None),
             "hello world"
         );
+        assert_eq!(
+            assistant_text("Say 'hello' and nothing else", "/", None),
+            "Hello world"
+        );
+        assert_eq!(assistant_text("stop now", "/", None), "Stopped.");
         assert_eq!(
             assistant_text("what was the marker?", "/", Some("m1")),
             "m1"
