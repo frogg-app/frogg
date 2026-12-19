@@ -124,6 +124,7 @@ import {
   PluginsDevSetEnabledRequestSchema,
   PluginsRpcCallRequestSchema,
   PluginsGetContributionsRequestSchema,
+  PluginsGetLogsRequestSchema,
   PluginsSettingsGetRequestSchema,
   PluginsSettingsSetRequestSchema,
   PluginsListResponseSchema,
@@ -142,6 +143,7 @@ import {
   PluginsDevSetEnabledResponseSchema,
   PluginsRpcCallResponseSchema,
   PluginsGetContributionsResponseSchema,
+  PluginsGetLogsResponseSchema,
   PluginsSettingsGetResponseSchema,
   PluginsSettingsSetResponseSchema,
   PluginsChangedMessageSchema,
@@ -1817,6 +1819,9 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // project name. Present only on history: agent subscriptions filter on
   // structure, not on relevance. Ranking replaces `sort` when it is set.
   search: z.string().optional(),
+  // Also match what was said in each session. Off unless asked for: a client that
+  // cannot show `textMatches` would list sessions with no visible reason.
+  searchText: z.boolean().optional(),
   sort: z
     .array(
       z.object({
@@ -4240,6 +4245,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PluginsDevSetEnabledRequestSchema,
   PluginsRpcCallRequestSchema,
   PluginsGetContributionsRequestSchema,
+  PluginsGetLogsRequestSchema,
   PluginsSettingsGetRequestSchema,
   PluginsSettingsSetRequestSchema,
   AuthDeviceListRequestSchema,
@@ -4955,6 +4961,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(pluginPolicy): added in v1.6.14, remove after 2027-12-12.
         // plugins.policy.set is available and PluginPolicy carries allowRemoteControl/autoUpdate.
         pluginPolicy: z.boolean().optional(),
+        // COMPAT(pluginLogs): added in v1.8.0, remove after 2027-12-19.
+        // plugins.get_logs is available.
+        pluginLogs: z.boolean().optional(),
         // COMPAT(agentCleanCut): added in v1.6.2, remove after 2027-09-27.
         // agent.clean_cut is available.
         agentCleanCut: z.boolean().optional(),
@@ -5615,6 +5624,15 @@ export const AgentSearchMatchSchema = z.object({
 
 export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
+// A message in the session that holds every word of the query.
+export const AgentTextMatchSchema = z.object({
+  role: z.string(),
+  at: z.string(),
+  // One line around the match; `ranges` are offsets into it.
+  snippet: z.string(),
+  ranges: AgentSearchMatchSchema.shape.ranges,
+});
+
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
   project: ProjectPlacementPayloadSchema,
@@ -5626,6 +5644,8 @@ const AgentDirectoryResponseEntrySchema = z.object({
   // anyway; sending it keeps the client from re-deriving a second opinion that
   // could disagree with the ranking it is explaining.
   searchMatches: z.array(AgentSearchMatchSchema).optional(),
+  // Matching messages, newest first (a few per session). Only with `searchText`.
+  textMatches: z.array(AgentTextMatchSchema).optional(),
   // COMPAT(directorySync): sequence of this latest directory projection.
   syncSeq: z.number().int().positive().optional(),
 });
@@ -9386,6 +9406,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginsDevSetEnabledResponseSchema,
   PluginsRpcCallResponseSchema,
   PluginsGetContributionsResponseSchema,
+  PluginsGetLogsResponseSchema,
   PluginsSettingsGetResponseSchema,
   PluginsSettingsSetResponseSchema,
   PluginsChangedMessageSchema,

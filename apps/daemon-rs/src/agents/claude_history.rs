@@ -82,6 +82,7 @@ pub fn find_transcript(config_dirs: &[PathBuf], cwd: &str, session_id: &str) -> 
 
 /// What a resumed Claude session's `streamHistory` yields: timeline items (each with its entry's
 /// `_ts`) followed by `provider_subagent` events. None when there is no transcript on disk.
+#[cfg(test)]
 pub fn load(config_dir: &Path, cwd: &str, session_id: &str) -> Option<Vec<Value>> {
     load_path(&find_transcript(
         &[config_dir.to_path_buf()],

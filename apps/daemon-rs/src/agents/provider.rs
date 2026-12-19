@@ -176,6 +176,11 @@ pub trait Provider: Send + Sync {
     fn load_history(&self, _persistence: Value) -> BoxHistory {
         Box::pin(async { Vec::new() })
     }
+    /// A stored conversation's items for the background text index. Must not leave a process
+    /// running: empty when reading it would (it is indexed once it is opened).
+    fn stored_history(&self, _persistence: Value) -> BoxHistory {
+        Box::pin(async { Vec::new() })
+    }
     /// Rewinds the conversation, files or both to just before the user message
     /// `message_id` (`supportsRewind*` capabilities). `agent` carries the
     /// agent's cwd, model, config and account (prompt fields empty), for
@@ -209,6 +214,17 @@ pub trait Provider: Send + Sync {
         _value: &Value,
     ) -> Result<(), String> {
         Ok(())
+    }
+    /// An error when a turn for the agent with this stored record cannot start
+    /// (`startTurn` throwing in Node); the prompt is then rejected, not queued.
+    fn start_error(&self, _record: &serde_json::Map<String, Value>) -> Option<String> {
+        None
+    }
+    /// False when the provider refused to interrupt the agent's running turn
+    /// (Node's `session.interrupt()` throwing). The manager then rejects the stop or
+    /// replacement that needed the cancel, as Node's `AgentRunCancellationError`.
+    fn acknowledges_interrupt(&self, _agent_id: &str) -> bool {
+        true
     }
     /// True when [`Provider::steer`] can deliver a prompt into a running turn.
     fn supports_steer(&self) -> bool {

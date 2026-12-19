@@ -2286,6 +2286,20 @@ impl Provider for CodexProvider {
         ])
     }
 
+    fn stored_history(&self, persistence: Value) -> super::provider::BoxHistory {
+        let launch = self.launch.clone();
+        let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        Box::pin(async move {
+            // v4 ids are the manager's own, for agents that never ran (see `history`).
+            if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
+                return Vec::new();
+            }
+            tokio::task::spawn_blocking(move || read_history(launch, thread))
+                .await
+                .unwrap_or_default()
+        })
+    }
+
     fn history(&self, session_id: &str) -> Vec<Value> {
         // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
         // thread ids are v7, so only those are worth an app-server round trip.

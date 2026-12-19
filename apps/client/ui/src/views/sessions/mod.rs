@@ -466,6 +466,15 @@ fn smart_rank(b: Bucket) -> u8 {
     }
 }
 
+/// "Recent activity" tiers: unread, then in progress, then everything else.
+fn recent_rank(b: Bucket) -> u8 {
+    match b {
+        Bucket::Review => 0,
+        Bucket::Working | Bucket::Needs => 1,
+        _ => 2,
+    }
+}
+
 fn sort_items(
     list: &mut [Item],
     prefs: &ListPrefs,
@@ -473,17 +482,41 @@ fn sort_items(
     order: &HashMap<String, OrderKey>,
 ) {
     use std::cmp::Ordering;
+    // Rank on the live state (what the row's icon shows), so a stale anchor never misplaces it;
+    // only a reviewed row that is still open keeps its Ready to review spot.
+    let live = |x: &Item, o: &OrderKey| {
+        let b = row_bucket(&x.s.agent);
+        if o.bucket == Bucket::Review && b == Bucket::Idle {
+            Bucket::Review
+        } else {
+            b
+        }
+    };
     list.sort_by(|a, b| {
         let (ka, kb) = (a.key(), b.key());
         let (oa, ob) = (&order[&ka], &order[&kb]);
+        let (ba, bb) = (live(a, oa), live(b, ob));
         let by_state = match prefs.sort.as_str() {
-            "smart" => smart_rank(oa.bucket).cmp(&smart_rank(ob.bucket)),
-            "state" => oa.bucket.rank().cmp(&ob.bucket.rank()),
+            "smart" => smart_rank(ba).cmp(&smart_rank(bb)),
+            "state" => ba.rank().cmp(&bb.rank()),
             // Grouped by attention, the groups are the tiers.
-            "recent" if prefs.group == "attention" => oa.bucket.rank().cmp(&ob.bucket.rank()),
+            "recent" if prefs.group == "attention" => ba.rank().cmp(&bb.rank()),
+            // Recent activity: unread first, then rows in progress (constantly "recent", kept in
+            // the order they started, new ones at the end), then the rest by recency.
+            "recent" => recent_rank(ba).cmp(&recent_rank(bb)),
             _ => Ordering::Equal,
         };
-        let tiered = prefs.sort != "recent" || prefs.group == "attention";
+        let (oa, ob) = (
+            &OrderKey {
+                bucket: ba,
+                ..oa.clone()
+            },
+            &OrderKey {
+                bucket: bb,
+                ..ob.clone()
+            },
+        );
+        let tiered = matches!(prefs.sort.as_str(), "smart" | "state" | "recent");
         pinned(&b.s)
             .cmp(&pinned(&a.s))
             .then(by_state)

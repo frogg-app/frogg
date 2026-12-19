@@ -1,5 +1,5 @@
 //! Search (ui-next `SearchPanel.tsx`): every session on the host, archived ones included, by
-//! title, branch or project, as you type.
+//! title, branch, project or what was said in it, as you type.
 
 use std::time::Duration;
 
@@ -16,6 +16,36 @@ use crate::state::{self, bucket_of, Session, Tool};
 struct Hit {
     session: Session,
     ranges: Vec<(usize, usize)>,
+    /// Matching messages, newest first.
+    lines: Vec<Line>,
+}
+
+#[derive(Clone)]
+struct Line {
+    who: &'static str,
+    snippet: String,
+    ranges: Vec<(usize, usize)>,
+}
+
+fn to_ranges(v: &Value) -> Vec<(usize, usize)> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                r["start"].as_u64()? as usize,
+                r["length"].as_u64()? as usize,
+            ))
+        })
+        .collect()
+}
+
+fn to_line(m: &Value) -> Option<Line> {
+    Some(Line {
+        who: if m["role"] == "user" { "You" } else { "Agent" },
+        snippet: m["snippet"].as_str()?.to_owned(),
+        ranges: to_ranges(&m["ranges"]),
+    })
 }
 
 fn to_hit(e: &Value) -> Option<Hit> {
@@ -23,19 +53,19 @@ fn to_hit(e: &Value) -> Option<Hit> {
     let ranges = e["searchMatches"]
         .as_array()
         .and_then(|m| m.iter().find(|m| m["field"] == "title"))
-        .and_then(|m| m["ranges"].as_array())
-        .map(|r| {
-            r.iter()
-                .filter_map(|r| {
-                    Some((
-                        r["start"].as_u64()? as usize,
-                        r["length"].as_u64()? as usize,
-                    ))
-                })
-                .collect()
-        })
+        .map(|m| to_ranges(&m["ranges"]))
         .unwrap_or_default();
-    Some(Hit { session, ranges })
+    let lines = e["textMatches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(to_line)
+        .collect();
+    Some(Hit {
+        session,
+        ranges,
+        lines,
+    })
 }
 
 #[component]
@@ -77,7 +107,7 @@ pub fn SearchPanel() -> impl IntoView {
                 };
                 spawn_local(async move {
                     let req = serde_json::from_value(json!({
-                        "requestId": "", "search": text, "page": { "limit": 50 }
+                        "requestId": "", "search": text, "searchText": true, "page": { "limit": 50 }
                     }));
                     let res = match req {
                         Ok(r) => c
@@ -117,7 +147,7 @@ pub fn SearchPanel() -> impl IntoView {
                 <input
                     node_ref=input
                     class="pn-search-input"
-                    placeholder="Sessions by title, branch or project"
+                    placeholder="Search titles, branches and messages"
                     prop:value=move || q.get()
                     on:input=move |e| q.set(event_target_value(&e))
                 />
@@ -161,7 +191,7 @@ fn HitRow(h: Hit) -> impl IntoView {
     .collect::<Vec<_>>()
     .join(" · ");
     let title = a.title_or_untitled();
-    let marked = marked(&title, &h.ranges);
+    let title = marked(&title, &h.ranges);
     let session = h.session.clone();
     let open = move |_| {
         let Some(host) = app.active_host() else {
@@ -184,15 +214,21 @@ fn HitRow(h: Hit) -> impl IntoView {
                 } else {
                     view! { <StatusGlyph bucket=bucket size=8.0 /> }.into_any()
                 }}
-                <span class="pn-hit-title">{marked}</span>
+                <span class="pn-hit-title">{title}</span>
                 <span class="t-mono pn-when">{ago(&a.updated_at)}</span>
             </div>
             <span class="t-mono pn-hit-sub">{sub}</span>
+            {h.lines.iter().map(|l| view! {
+                <div class="pn-hit-line">
+                    <span class="pn-hit-who">{l.who}</span>
+                    {marked(&l.snippet, &l.ranges)}
+                </div>
+            }).collect_view()}
         </div>
     }
 }
 
-/// The title with matched ranges (UTF-16 offsets from the daemon) highlighted.
+/// `text` with matched ranges (UTF-16 offsets from the daemon) highlighted.
 fn marked(text: &str, ranges: &[(usize, usize)]) -> AnyView {
     if ranges.is_empty() {
         return text.to_owned().into_any();

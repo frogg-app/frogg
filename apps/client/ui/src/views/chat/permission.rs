@@ -8,7 +8,7 @@ use frogg_render::Markdown;
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use super::item::{on_link, on_path};
+use super::item::{on_link, on_path, path_title};
 use super::{client_or_toast, toast_err};
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::shell::toast::ToastKind;
@@ -188,7 +188,7 @@ pub fn PermissionCard(
             </div>
             {match (plan_text, cmd) {
                 (Some(t), _) => view! {
-                    <div class="perm-plan"><Markdown text=t on_link=on_link() on_path=on_path() /></div>
+                    <div class="perm-plan"><Markdown text=t on_link=on_link() on_path=on_path() path_title=path_title() /></div>
                 }.into_any(),
                 (None, Some(c)) => view! {
                     <div class="perm-what">"Run "<span class="perm-cmd t-mono">{c}</span></div>

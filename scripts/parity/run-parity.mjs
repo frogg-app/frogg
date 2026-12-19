@@ -205,7 +205,10 @@ export const FLAG_SUITES = {
  * judged in that mode. Keyed by flag; each entry is `file > test title`.
  */
 export const IN_PROCESS_ONLY = {
-  agents: [],
+  agents: [
+    // Closes the agent through Node's agentManager, which does not own agents under the flag.
+    "src/server/agent/providers/opencode-agent-commands.e2e.test.ts > opencode agent commands E2E > listing commands resumes an explicitly closed agent",
+  ],
 };
 
 /**

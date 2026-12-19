@@ -155,6 +155,17 @@ export const PluginContributionSetSchema = z.object({
 });
 export type PluginContributionSet = z.infer<typeof PluginContributionSetSchema>;
 
+export const PluginLogEntrySchema = z.object({
+  seq: z.number(),
+  time: z.string(),
+  /** "debug" | "info" | "warn" | "error" */
+  level: z.string(),
+  message: z.string(),
+  /** Extra data the plugin logged, as text. */
+  detail: z.string().nullable(),
+});
+export type PluginLogEntry = z.infer<typeof PluginLogEntrySchema>;
+
 const req = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.object({ type: z.literal(type), requestId: z.string(), ...shape });
 const res = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
@@ -221,6 +232,14 @@ export const PluginsRpcCallRequestSchema = req("plugins.rpc.call.request", {
   params: z.unknown().optional(),
 });
 export const PluginsGetContributionsRequestSchema = req("plugins.get_contributions.request", {});
+/** A plugin's recent log lines. With `waitMs`, waits for the next line when there is none yet. */
+export const PluginsGetLogsRequestSchema = req("plugins.get_logs.request", {
+  id: z.string(),
+  /** Only lines after this sequence: the previous response's `next`. */
+  after: z.number().optional(),
+  /** Capped by the host at 20 seconds. */
+  waitMs: z.number().optional(),
+});
 export const PluginsSettingsGetRequestSchema = req("plugins.settings.get.request", {
   id: z.string(),
 });
@@ -283,6 +302,10 @@ export const PluginsRpcCallResponseSchema = res("plugins.rpc.call.response", {
 export const PluginsGetContributionsResponseSchema = res("plugins.get_contributions.response", {
   contributions: z.array(PluginContributionSetSchema),
 });
+export const PluginsGetLogsResponseSchema = res("plugins.get_logs.response", {
+  entries: z.array(PluginLogEntrySchema),
+  next: z.number(),
+});
 export const PluginsSettingsGetResponseSchema = res("plugins.settings.get.response", {
   fields: z.array(PluginSettingFieldSchema),
   /** Values for declared fields only. Secret fields come back as "" when set; unset keys are absent. */
@@ -341,6 +364,7 @@ export type PluginsDevUnlinkRequest = z.infer<typeof PluginsDevUnlinkRequestSche
 export type PluginsDevSetEnabledRequest = z.infer<typeof PluginsDevSetEnabledRequestSchema>;
 export type PluginsRpcCallRequest = z.infer<typeof PluginsRpcCallRequestSchema>;
 export type PluginsGetContributionsRequest = z.infer<typeof PluginsGetContributionsRequestSchema>;
+export type PluginsGetLogsRequest = z.infer<typeof PluginsGetLogsRequestSchema>;
 export type PluginsSettingsGetRequest = z.infer<typeof PluginsSettingsGetRequestSchema>;
 export type PluginsSettingsSetRequest = z.infer<typeof PluginsSettingsSetRequestSchema>;
 
@@ -360,6 +384,7 @@ export type PluginsDevUnlinkResponse = z.infer<typeof PluginsDevUnlinkResponseSc
 export type PluginsDevSetEnabledResponse = z.infer<typeof PluginsDevSetEnabledResponseSchema>;
 export type PluginsRpcCallResponse = z.infer<typeof PluginsRpcCallResponseSchema>;
 export type PluginsGetContributionsResponse = z.infer<typeof PluginsGetContributionsResponseSchema>;
+export type PluginsGetLogsResponse = z.infer<typeof PluginsGetLogsResponseSchema>;
 export type PluginsSettingsGetResponse = z.infer<typeof PluginsSettingsGetResponseSchema>;
 export type PluginsSettingsSetResponse = z.infer<typeof PluginsSettingsSetResponseSchema>;
 export type PluginsChangedMessage = z.infer<typeof PluginsChangedMessageSchema>;
@@ -383,6 +408,7 @@ export const PLUGINS_INBOUND_SCHEMAS = [
   PluginsDevSetEnabledRequestSchema,
   PluginsRpcCallRequestSchema,
   PluginsGetContributionsRequestSchema,
+  PluginsGetLogsRequestSchema,
   PluginsSettingsGetRequestSchema,
   PluginsSettingsSetRequestSchema,
 ] as const;

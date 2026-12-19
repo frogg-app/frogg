@@ -347,9 +347,17 @@ impl Toasts {
     }
 
     fn reap_later(&self) {
-        let list = self.list;
+        let (list, paused, timers) = (self.list, self.paused, self.timers);
         set_timeout(
-            move || list.update(|l| l.retain(|t| !t.leaving)),
+            move || {
+                list.update(|l| l.retain(|t| !t.leaving));
+                // An empty stack hides itself (`:empty`), so the pointer never "leaves" it:
+                // drop a hover hold that would otherwise freeze the next toasts.
+                if list.with_untracked(Vec::is_empty) {
+                    paused.set(false);
+                    timers.update_value(|m| m.clear());
+                }
+            },
             Duration::from_millis(TOAST_OUT_MS as u64 + 40),
         );
     }
@@ -408,7 +416,9 @@ pub fn ToastHost() -> impl IntoView {
         <div
             class="toasts"
             class:phone=move || app.viewport.phone()
-            on:pointerenter=move |_| toasts.pause()
+            // Only a mouse hover holds the countdowns: a tap fires enter without a reliable
+            // leave, which used to freeze every toast on screen for good.
+            on:pointerenter=move |e: web_sys::PointerEvent| if e.pointer_type() == "mouse" { toasts.pause() }
             on:pointerleave=move |_| toasts.resume()
         >
             <For

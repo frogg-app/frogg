@@ -220,6 +220,7 @@ const INBOUND_ROLE = {
   "plugins.dev.unlink.request": "owner",
   "plugins.get_catalog.request": "viewer",
   "plugins.get_contributions.request": "viewer",
+  "plugins.get_logs.request": "owner",
   "plugins.install.request": "owner",
   "plugins.list.request": "viewer",
   "plugins.policy.set.request": "owner",

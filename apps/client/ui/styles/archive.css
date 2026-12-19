@@ -484,10 +484,7 @@
   }
 }
 
-/* Archive › Chats (views/panels/archived_chats.rs): browse and search archived chats. */
-.av-tabs {
-  margin-left: 16px;
-}
+/* Archive's chat reader (views/panels/archived_chats.rs). */
 .ac {
   display: flex;
   flex-direction: column;
@@ -628,4 +625,11 @@
 }
 .ac-all {
   color: var(--cyan);
+}
+.ac-chat {
+  display: flex;
+  flex-direction: column;
+  max-width: 860px;
+  margin: 0 auto;
+  padding-bottom: 24px;
 }

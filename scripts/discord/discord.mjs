@@ -26,7 +26,7 @@
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
-//   discord.mjs close <msgId>              archive <msgId>'s thread
+//   discord.mjs close <msgId>              archive, lock and empty <msgId>'s thread
 //   discord.mjs ack [msgId]                close the caller's open posts (by hand: also move the cursor to msgId)
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs link [agentId]             https://frogg.app/open/h/<serverId>/agent/<id> for a session (default: the
@@ -102,14 +102,25 @@ function needHome() {
   if (!daemonHome) throw new Error("no Frogg daemon home: set FROGG_HOME or FROGG_CLI_DIST");
   return daemonHome;
 }
-const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
-const STATE_FILE = join(STATE_DIR, "state.json");
+// State lives under the daemon's own home (a white-label daemon keeps it out of ~/.frogg). An existing
+// ~/.frogg/discord-triage wins so installs from before this keep their state; set in main once the home is known.
+const LEGACY_STATE_DIR = join(homedir(), ".frogg/discord-triage");
+let STATE_DIR, STATE_FILE, TYPING_FILE, LOCK, RUN_LOCK;
+function setStateDir(daemonHome) {
+  STATE_DIR =
+    process.env.FROGG_DISCORD_STATE_DIR ||
+    (existsSync(LEGACY_STATE_DIR) || !daemonHome
+      ? LEGACY_STATE_DIR
+      : join(daemonHome, "discord-triage"));
+  STATE_FILE = join(STATE_DIR, "state.json");
+  TYPING_FILE = join(STATE_DIR, `typing-${ME ?? "cli"}.json`);
+  LOCK = join(STATE_DIR, "state.lock");
+  RUN_LOCK = join(STATE_DIR, "run.lock");
+}
 // Each Discord thread is owned by one agent, which keeps its context across messages. The daemon sets
 // FROGG_AGENT_ID, so pull, ack and typing scope themselves to the calling agent. Run by hand (no id), they
 // cover everything, as before.
 const ME = process.env.FROGG_AGENT_ID || null;
-const TYPING_FILE = join(STATE_DIR, `typing-${ME ?? "cli"}.json`);
-const LOCK = join(STATE_DIR, "state.lock");
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 let cfgFile;
@@ -998,7 +1009,34 @@ function ack(msgId) {
 async function close(msgId) {
   const state = loadState();
   const tid = state.ledger[msgId]?.threadId ?? msgId;
-  await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true } });
+  // Locked too, so a stray reply can't reopen it. Discord won't edit an archived thread, so an
+  // already-archived one is reopened locked first (a locked thread takes no user replies).
+  const t = await api(`/channels/${tid}`);
+  if (t.thread_metadata?.archived)
+    await api(`/channels/${tid}`, { method: "PATCH", body: { archived: false, locked: true } });
+  // Drop everyone else from the thread so it leaves their sidebar (only possible while it's open).
+  const me = (await api("/users/@me")).id;
+  // Listing thread members needs the privileged members intent; try it, then add everyone the
+  // thread touched: posters, mentions, button clickers and the root post's author (auto-joined).
+  const users = new Set();
+  const members = await api(`/channels/${tid}/thread-members?limit=100`).catch(() => null);
+  for (const m of Array.isArray(members) ? members : []) users.add(m.user_id);
+  const msgs = (await api(`/channels/${tid}/messages?limit=100`)) ?? [];
+  const root = t.parent_id
+    ? await api(`/channels/${t.parent_id}/messages/${tid}`).catch(() => null)
+    : null;
+  for (const m of root ? [...msgs, root] : msgs) {
+    users.add(m.author?.id);
+    for (const u of m.mentions ?? []) users.add(u.id);
+    users.add(m.interaction_metadata?.user?.id ?? m.interaction?.user?.id);
+  }
+  users.delete(me);
+  users.delete(undefined);
+  for (const id of users)
+    await api(`/channels/${tid}/thread-members/${id}`, { method: "DELETE" }).catch((e) =>
+      console.error(`remove ${id}: ${e.message}`),
+    );
+  await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true, locked: true } });
   mutate((s) => {
     s.ledger[msgId] = { ...s.ledger[msgId], closed: true };
   });
@@ -1111,7 +1149,6 @@ async function dispatch(args) {
 // Dispatch and the watch timer both act on the same agents and cards: one at a time. The lock is a
 // directory holding the owner's pid, so a crashed run never blocks the next. Returns false when the
 // lock was not taken within `waitMs`.
-const RUN_LOCK = join(STATE_DIR, "run.lock");
 async function runLocked(fn, waitMs) {
   mkdirSync(STATE_DIR, { recursive: true });
   const until = Date.now() + waitMs;
@@ -2259,6 +2296,7 @@ try {
   // Resolved once up front so the sync helpers can use it; a run with no daemon (DISCORD_BOT_TOKEN set
   // by hand) still works for the Discord-only commands.
   daemonHome = await froggHome().catch(() => null);
+  setStateDir(daemonHome);
   cfgFile = daemonHome && join(daemonHome, "plugins/data/frogg.discord/settings.json");
   await cmds[cmd]();
   process.exit(0);

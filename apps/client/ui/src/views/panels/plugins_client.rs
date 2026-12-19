@@ -8,9 +8,12 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
-use super::plugins::{capability_line, describe_capability, PluginPanel};
+use super::plugins::consent_perms;
+use super::plugins_hub::PlIcon;
 use super::util::Ask;
 use crate::components::{Button, ButtonKind, Ico, Icon};
+use crate::i18n::{t, t_with};
+use crate::plugins::index::compare_versions;
 use crate::plugins::runtime::{self, CatalogEntry, RunState};
 
 pub(crate) fn status_pill(st: Option<RunState>) -> Option<(String, bool)> {
@@ -22,234 +25,149 @@ pub(crate) fn status_pill(st: Option<RunState>) -> Option<(String, bool)> {
     }
 }
 
-/// What a row shows: the record minus its settings and entry source, plus its run state.
-#[derive(Clone, PartialEq)]
-struct RowInfo {
-    name: String,
-    description: Option<String>,
-    version: String,
-    source: String,
-    hybrid: bool,
-    enabled: bool,
-    granted: Vec<String>,
-    views: Vec<(String, String)>,
-    panels: Vec<(String, String)>,
-    state: Option<RunState>,
+/// This device's view of the signed catalogs: what Browse lists and which installed client
+/// plugins have a newer version.
+#[derive(Clone, Copy)]
+pub(crate) struct ClientCat {
+    data: RwSignal<Option<(Vec<CatalogEntry>, Vec<String>)>>,
+    pub loading: RwSignal<bool>,
+    pub busy: RwSignal<Option<String>>,
+    pub error: RwSignal<Option<String>>,
 }
 
-fn row_info(id: &str) -> Option<RowInfo> {
+impl ClientCat {
+    pub fn new() -> Self {
+        Self {
+            data: RwSignal::new(None),
+            loading: RwSignal::new(false),
+            busy: RwSignal::new(None),
+            error: RwSignal::new(None),
+        }
+    }
+
+    pub fn load(self) {
+        if self.loading.get_untracked() {
+            return;
+        }
+        self.loading.set(true);
+        spawn_local(async move {
+            let v = runtime::catalog().await;
+            let _ = self.data.try_set(Some(v));
+            let _ = self.loading.try_set(false);
+        });
+    }
+
+    pub fn load_once(self) {
+        if self.data.with_untracked(Option::is_none) {
+            self.load();
+        }
+    }
+
+    /// `done` runs once it is installed. The view that asked may be gone by then.
+    fn install(self, e: CatalogEntry, done: impl FnOnce() + 'static) {
+        self.busy.set(Some(e.id.clone()));
+        self.error.set(None);
+        spawn_local(async move {
+            let v = &e.latest;
+            match runtime::install(&e.repo, &e.id, Some(&v.version), &v.capabilities).await {
+                Ok(_) => done(),
+                Err(err) => {
+                    let _ = self
+                        .error
+                        .try_set(Some(format!("{}: {}", e.name, err.message)));
+                }
+            }
+            let _ = self.busy.try_set(None);
+        });
+    }
+}
+
+/// Catalog entries newer than the copy installed on this device.
+pub(crate) fn client_updates(cat: ClientCat) -> Vec<CatalogEntry> {
     runtime::store().with(|s| {
-        let r = s.record(id)?;
-        Some(RowInfo {
-            name: r.name(),
-            description: r.manifest["description"].as_str().map(str::to_owned),
-            version: r.version.clone(),
-            source: r.source.clone(),
-            hybrid: r.scope() == "hybrid",
-            enabled: r.enabled,
-            granted: r.granted_capabilities.clone(),
-            views: r.views(),
-            panels: r.panels(),
-            state: s.status.get(id).cloned(),
+        cat.data.with(|d| {
+            d.iter()
+                .flat_map(|(list, _)| list)
+                .filter(|e| {
+                    s.record(&e.id).is_some_and(|r| {
+                        r.scope() == "client"
+                            && r.repo_url.as_deref() == Some(e.repo.url.as_str())
+                            && compare_versions(&e.latest.version, &r.version).is_gt()
+                    })
+                })
+                .cloned()
+                .collect()
         })
     })
 }
 
-#[component]
-pub(crate) fn ClientRow(ask: RwSignal<Option<Ask>>, id: String) -> impl IntoView {
-    let id = StoredValue::new(id);
-    let info = Memo::new(move |_| row_info(&id.get_value()));
-    let active = Memo::new(move |_| {
-        info.with(|i| {
-            i.as_ref()
-                .is_some_and(|i| i.state == Some(RunState::Active))
-        })
+/// Updates a client plugin, asking first when the new version wants more than was granted.
+pub(crate) fn update_client(cat: ClientCat, ask: RwSignal<Option<Ask>>, e: &CatalogEntry) {
+    let granted = runtime::store().with_untracked(|s| {
+        s.record(&e.id)
+            .map(|r| r.granted_capabilities.clone())
+            .unwrap_or_default()
     });
-    let busy = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
-    let open_view = RwSignal::new(None::<(String, String)>);
-    let panels = RwSignal::new(false);
-    let card = move || {
-        let Some(r) = info.get() else {
-            return ().into_any();
-        };
-        let st = r.state.clone();
-        let is_active = st == Some(RunState::Active);
-        let run_error = match &st {
-            Some(RunState::Error(e)) => Some(e.clone()),
-            _ => None,
-        };
-        let enabled = r.enabled;
-        let name = r.name.clone();
-        let has_panels = !r.panels.is_empty();
-        let toggle = move |_| {
-            busy.set(true);
-            spawn_local(async move {
-                if let Err(e) = runtime::set_enabled(&id.get_value(), !enabled).await {
-                    error.set(Some(e.message));
-                }
-                busy.set(false);
-            });
-        };
-        let on_uninstall = {
-            let name = name.clone();
-            Callback::new(move |_| {
-                ask.set(Some(
-                    Ask::new(
-                        format!("Uninstall {name}?"),
-                        "Removes it and its settings from this device.",
-                        "Uninstall",
-                        move || {
-                            if let Err(e) = runtime::uninstall(&id.get_value()) {
-                                error.set(Some(e.message));
-                            }
-                        },
-                    )
-                    .danger(),
-                ))
-            })
-        };
-        let on_reload = Callback::new(move |_| {
-            spawn_local(async move { runtime::reload(&id.get_value()).await });
-        });
-        view! {
-            <div class="pn-ucard-head">
-                <Icon ico=Ico::Puzzle size=15.0 class=if is_active { "violet" } else { "faint" } />
-                <span class="pn-ucard-name pn-grow">{name.clone()}</span>
-                <button
-                    class="pn-toggle"
-                    class:on=enabled
-                    role="switch"
-                    aria-checked=enabled.to_string()
-                    aria-label=format!("{} {name}", if enabled { "Disable" } else { "Enable" })
-                    disabled=move || busy.get()
-                    on:click=toggle
-                >
-                    <span></span>
-                </button>
-            </div>
-            {r.description.clone().map(|d| view! { <span class="pn-card-desc pn-flush">{d}</span> })}
-            <div class="pn-plugin-pills">
-                <span class="t-mono pn-small">{format!("v{}", r.version)}</span>
-                <span class="pn-pill t-mono">{r.source.clone()}</span>
-                {r.hybrid.then(|| view! { <span class="pn-pill t-mono cyan2">"client half"</span> })}
-                {is_active.then(|| view! { <span class="pn-pill pn-pill-mint t-mono">"running"</span> })}
-                {status_pill(st.clone()).map(|(t, bad)| view! { <span class="pn-pill t-mono" class:coral=bad>{t}</span> })}
-            </div>
-            {(!r.granted.is_empty()).then(|| view! {
-                <div class="pn-caps">
-                    {r.granted.iter().map(|c| view! {
-                        <div class="pn-cap"><i class="pn-cap-dot"></i><span>{describe_capability(c)}</span></div>
-                    }).collect_view()}
-                </div>
-            })}
-            <div class="pn-sync">
-                {r.views.iter().cloned().map(|(vid, title)| {
-                    let label = title.clone();
-                    view! {
-                        <Button
-                            label=label
-                            icon=Ico::AppWindow
-                            disabled=!is_active
-                            on_press=Callback::new(move |_| open_view.set(Some((vid.clone(), title.clone()))))
-                        />
-                    }
-                }).collect_view()}
-                {has_panels.then(|| view! {
-                    <Button
-                        label=Signal::derive(move || if panels.get() { "Close panels".to_owned() } else { "Open panels".to_owned() })
-                        disabled=!is_active
-                        on_press=Callback::new(move |_| panels.update(|v| *v = !*v))
-                    />
-                })}
-                <Button label="Reload" disabled=!enabled on_press=on_reload />
-                <Button kind=ButtonKind::Danger label="Uninstall…" on_press=on_uninstall />
-            </div>
-            {run_error.map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
-        }
-        .into_any()
-    };
-    view! {
-        <div class="pn-ucard pn-plugin cut flip" style="--c:10px" data-testid=format!("plugins-client-row-{}", id.get_value())>
-            {card}
-            // Views and panels live outside `card` so a re-render of the card never reloads them;
-            // they close when the plugin stops.
-            {move || {
-                let v = open_view.get().filter(|_| active.get())?;
-                Some(view! {
-                    <PluginView plugin_id=id.get_value() view_id=v.0 title=v.1 on_close=Callback::new(move |_| open_view.set(None)) />
-                })
-            }}
-            {move || (panels.get() && active.get()).then(|| {
-                let list = info.with_untracked(|i| i.as_ref().map(|i| i.panels.clone()).unwrap_or_default());
-                view! {
-                    <div class="pn-plugin-panels">
-                        {list.into_iter().map(|(pid, title)| view! { <PluginPanel plugin_id=id.get_value() id=pid title=title /> }).collect_view()}
-                    </div>
-                }
-            })}
-            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
-        </div>
+    let added: Vec<String> = e
+        .latest
+        .capabilities
+        .iter()
+        .filter(|c| !granted.contains(c))
+        .cloned()
+        .collect();
+    let entry = e.clone();
+    let run = move || cat.install(entry.clone(), || ());
+    if added.is_empty() {
+        run();
+        return;
     }
-}
-
-/// The consent text for installing on this device.
-fn consent_body(repo: &str, version: &str, caps: &[String]) -> String {
-    format!(
-        "Source: {repo}\nVersion: {version}\n\nPermissions requested:\n{}\n\nClient plugins run sandboxed on this device. The download is checked against the source's signature before anything runs.",
-        if caps.is_empty() {
-            "No additional capabilities".to_owned()
-        } else {
-            caps.iter().map(|c| capability_line(c, false)).collect::<Vec<_>>().join("\n")
-        }
-    )
+    ask.set(Some(
+        Ask::new(
+            t_with("plg.update.title", &[("name", &e.name)]),
+            t_with("plg.update.more", &[("version", &e.latest.version)]),
+            t("plg.update.grant"),
+            run,
+        )
+        .detail(move || consent_perms(&added, 1.0, true)),
+    ));
 }
 
 #[component]
 pub(crate) fn ClientBrowse(
+    cat: ClientCat,
     ask: RwSignal<Option<Ask>>,
     query: RwSignal<String>,
-    on_installed: Callback<()>,
+    tab: RwSignal<String>,
 ) -> impl IntoView {
-    let catalog = LocalResource::new(runtime::catalog);
-    let busy = RwSignal::new(None::<String>);
-    let error = RwSignal::new(None::<String>);
     let install = move |e: CatalogEntry| {
-        let body = consent_body(&e.repo.name, &e.latest.version, &e.latest.capabilities);
-        ask.set(Some(Ask::new(
-            format!("Install {} on this client?", e.name),
-            body,
-            "Grant and install",
-            move || {
-                let e = e.clone();
-                busy.set(Some(e.id.clone()));
-                error.set(None);
-                spawn_local(async move {
-                    match runtime::install(
-                        &e.repo,
-                        &e.id,
-                        Some(&e.latest.version),
-                        &e.latest.capabilities,
-                    )
-                    .await
-                    {
-                        Ok(_) => on_installed.run(()),
-                        Err(err) => error.set(Some(format!("{}: {}", e.name, err.message))),
-                    }
-                    busy.set(None);
-                });
-            },
-        )));
+        let body = t_with(
+            "plg.consent.client_body",
+            &[("source", &e.repo.name), ("version", &e.latest.version)],
+        )
+        .replace("\\n", "\n");
+        let caps = e.latest.capabilities.clone();
+        ask.set(Some(
+            Ask::new(
+                t_with("plg.consent.title", &[("name", &e.name)]),
+                body,
+                t("plg.consent.grant"),
+                move || {
+                    cat.install(e.clone(), move || {
+                        // Show it, unless the user has already moved on.
+                        if tab.try_get_untracked().as_deref() == Some("browse") {
+                            tab.set("installed".into());
+                        }
+                    })
+                },
+            )
+            .detail(move || consent_perms(&caps, 1.0, true)),
+        ));
     };
     view! {
-        <div class="pn-search pn-search-pad">
-            <Icon ico=Ico::Search size=13.0 class="faint" />
-            <crate::components::TextInput value=query placeholder="Search client plugins" />
-        </div>
-        {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
+        {move || cat.error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
         {move || {
-            let Some((entries, failures)) = catalog.get() else {
-                return view! { <span class="t-label">"Checking signed catalogs…"</span> }.into_any();
+            let Some((entries, failures)) = cat.data.get() else {
+                return view! { <span class="t-label">{t("plg.loading_catalog")}</span> }.into_any();
             };
             let q = query.get().to_lowercase();
             let installed = runtime::store().with(|s| s.records.iter().map(|r| (r.id.clone(), r.version.clone())).collect::<Vec<_>>());
@@ -259,37 +177,40 @@ pub(crate) fn ClientBrowse(
                 .collect();
             view! {
                 {failures.into_iter().map(|f| view! { <span class="pn-error-inline t-mono">{f}</span> }).collect_view()}
-                {shown.is_empty().then(|| view! { <span class="faint">"No client plugins in your sources."</span> })}
-                {shown.into_iter().map(|e| {
-                    let have = installed.iter().find(|(id, _)| *id == e.id).map(|(_, v)| v.clone());
-                    let id = e.id.clone();
-                    let is_busy = Signal::derive(move || busy.get().as_deref() == Some(id.as_str()));
-                    let meta = [Some(e.repo.name.clone()), e.category.clone(), Some(e.repo.tier.clone()), Some(format!("v{}", e.latest.version))]
-                        .into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                    let caps = e.latest.capabilities.clone();
-                    let entry = e.clone();
-                    view! {
-                        <div class="pn-ucard" data-testid=format!("plugins-client-browse-{}", e.id)>
-                            <div class="pn-ucard-head">
-                                <span class="pn-ucard-name pn-grow">{e.name.clone()}</span>
-                                {match have {
-                                    Some(v) => view! { <span class="pn-pill pn-pill-mint t-mono">{format!("installed {v}")}</span> }.into_any(),
-                                    None => view! {
-                                        <Button
-                                            kind=ButtonKind::Primary
-                                            label=Signal::derive(move || if is_busy.get() { "Installing…".to_string() } else { "Install".to_string() })
-                                            disabled=is_busy
-                                            on_press=Callback::new(move |_| install(entry.clone()))
-                                        />
-                                    }.into_any(),
-                                }}
+                {shown.is_empty().then(|| view! { <span class="faint">{t(if q.is_empty() { "plg.none_found" } else { "plg.no_match" })}</span> })}
+                <div class="pl-grid">
+                    {shown.into_iter().map(|e| {
+                        let have = installed.iter().find(|(id, _)| *id == e.id).map(|(_, v)| v.clone());
+                        let id = e.id.clone();
+                        let is_busy = Signal::derive(move || cat.busy.get().as_deref() == Some(id.as_str()));
+                        let meta = [Some(format!("v{}", e.latest.version)), Some(e.repo.name.clone()), e.category.clone()]
+                            .into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let entry = e.clone();
+                        view! {
+                            <div class="pl-card cut flip pl-static" data-testid=format!("plugins-client-browse-{}", e.id)>
+                                <div class="pl-card-head">
+                                    <PlIcon id=e.id.clone() name=e.name.clone() />
+                                    <div class="pl-card-titles">
+                                        <span class="pl-card-name">{e.name.clone()}</span>
+                                        <span class="t-mono pl-ver">{meta}</span>
+                                    </div>
+                                    {match have {
+                                        Some(v) => view! { <span class="pl-chip t-mono ok">{t_with("plg.installed_v", &[("version", &v)])}</span> }.into_any(),
+                                        None => view! {
+                                            <Button
+                                                kind=ButtonKind::Primary
+                                                label=Signal::derive(move || t(if is_busy.get() { "plg.installing" } else { "plg.install" }).to_owned())
+                                                disabled=is_busy
+                                                on_press=Callback::new(move |_| install(entry.clone()))
+                                            />
+                                        }.into_any(),
+                                    }}
+                                </div>
+                                {e.description.clone().map(|d| view! { <span class="pl-desc">{d}</span> })}
                             </div>
-                            {e.description.clone().map(|d| view! { <span class="pn-card-desc pn-flush">{d}</span> })}
-                            <span class="t-mono pn-row-meta">{meta}</span>
-                            {(!caps.is_empty()).then(|| view! { <span class="t-mono pn-small amber">{format!("needs: {}", caps.join(", "))}</span> })}
-                        </div>
-                    }
-                }).collect_view()}
+                        }
+                    }).collect_view()}
+                </div>
             }
             .into_any()
         }}

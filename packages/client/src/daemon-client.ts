@@ -60,6 +60,7 @@ import type {
   PluginContributionSet,
   PluginError,
   PluginInstalled,
+  PluginLogEntry,
   PluginPolicy,
   PluginRepo,
   PluginsChangedMessage,
@@ -4771,6 +4772,20 @@ export class DaemonClient {
     return unwrapPluginPayload(
       await this.sendNamespacedCorrelatedSessionRequest<"plugins.set_remote_control.response">({
         message: { type: "plugins.set_remote_control.request", id, enabled },
+        timeout: 60_000,
+      }),
+    );
+  }
+
+  /** A plugin's log lines after `after`; `waitMs` long-polls for the next one. */
+  async pluginsGetLogs(input: {
+    id: string;
+    after?: number;
+    waitMs?: number;
+  }): Promise<{ entries: PluginLogEntry[]; next: number }> {
+    return unwrapPluginPayload(
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.get_logs.response">({
+        message: { type: "plugins.get_logs.request", ...input },
         timeout: 60_000,
       }),
     );

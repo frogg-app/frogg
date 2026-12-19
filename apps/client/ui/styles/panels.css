@@ -874,6 +874,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.pn-hit-line {
+  margin: 5px 0 0 17px;
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.pn-hit-who {
+  margin-right: 6px;
+  color: var(--faint);
+}
 .pn-mark-hit {
   color: var(--cyan2);
   background: color-mix(in srgb, var(--cyan2) 12%, transparent);

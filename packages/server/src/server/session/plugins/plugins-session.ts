@@ -90,6 +90,8 @@ export class PluginsSession {
         };
       case "plugins.get_contributions.request":
         return { contributions: service.getContributions() };
+      case "plugins.get_logs.request":
+        return service.getLogs(msg.id, msg.after, msg.waitMs);
       case "plugins.settings.get.request":
         return service.getSettings(msg.id);
       case "plugins.settings.set.request":
@@ -138,6 +140,8 @@ function emptyFields(type: PluginsRequest["type"]): Record<string, unknown> {
       };
     case "plugins.get_contributions.request":
       return { contributions: [] };
+    case "plugins.get_logs.request":
+      return { entries: [], next: 0 };
     case "plugins.settings.get.request":
       return { fields: [], values: {} };
     case "plugins.rpc.call.request":

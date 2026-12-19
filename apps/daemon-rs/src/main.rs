@@ -468,6 +468,11 @@ async fn main() -> anyhow::Result<()> {
             tracing::debug!("companion capability probe still running at listen");
         }
     }
+    // No worker: this front measures Frogg-owned storage and broadcasts the growing-storage
+    // alert (`storage-alerts.ts`). With one, Node does.
+    if home.is_some() && !state.expects_upstream {
+        workspaces::owned_storage::start_alert_monitor();
+    }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
         skills::install(home);
@@ -484,6 +489,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(hub) = state.agents.as_ref() {
         hub.spawn_idle_sweep();
+        hub.spawn_text_backfill();
         hub.spawn_process_lifecycle();
         // Turns a planned stop cut off continue now (`interruptedTurn`).
         if agents::lifecycle::resume_enabled() {
@@ -2476,6 +2482,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         }),
                                         security,
                                         permissions: None,
+                                        voice: Some(crate::voice::mode::capability(&crate::voice::service::shared())),
                                     })
                                     .to_string();
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
@@ -2875,6 +2882,48 @@ async fn handle_text(
                 if voice::conn::ConnVoice::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if dictation.claim(&message) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            // Storage and host resources (`hostResources`, `storageScan`, `storageListDir`): served
+            // here with no worker, or when native workspaces own the git work. Otherwise Node does.
+            if let Some(raw) = peeked.message {
+                let text = raw.get();
+                if (matches!(&*upstream, Link::Absent) || native.is_some())
+                    && (text.contains("\"daemon.storage.")
+                        || text.contains("\"daemon.host.get_metrics"))
+                {
+                    let tx = native
+                        .map(|(tx, _)| tx)
+                        .or(files_native.map(|(tx, _)| tx))
+                        .or(agents_native.map(|(tx, ..)| tx))
+                        .or(live_native.map(|(tx, ..)| tx));
+                    if let (Some(tx), Ok(message)) =
+                        (tx, serde_json::from_str::<serde_json::Value>(text))
+                    {
+                        if workspaces::storage::claims_any(&message) {
+                            let can_manage = session.allows(authz::Permission::DaemonManage);
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                // Progress frames, then the response, in order on one queue.
+                                let (push, mut rx) = mpsc::channel::<serde_json::Value>(64);
+                                let forward = tokio::spawn(async move {
+                                    while let Some(frame) = rx.recv().await {
+                                        if tx
+                                            .send(NativeOut::Client(frame.to_string()))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                });
+                                workspaces::storage::handle(&message, &push, can_manage).await;
+                                drop(push);
+                                let _ = forward.await;
+                            });
                             return true;
                         }
                     }

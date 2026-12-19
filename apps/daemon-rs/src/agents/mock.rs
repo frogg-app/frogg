@@ -12,14 +12,18 @@
 //! - "emit a usage limit": the turn fails on a usage limit (auto-resume).
 //! - "request permission": asks a tool permission and reports the answer.
 //! - "wait for interrupt": streams nothing until canceled (30 s cap).
+//! - "keep working": streams nothing and refuses to be interrupted
+//!   (30 s cap), as the TS stub with `interruptError`.
 //! - "emit timeline items: <json>": emits exactly the scripted timeline rows
 //!   (`[{ "count"?: n, "item": {...} }]`, "{i}" = 1-based index), as the TS fake.
+//! - an agent titled "Start failure agent": its turns fail to start (the TS
+//!   stub's `startError`), so `create_agent` with an initial prompt fails.
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
 //!
 //! Under the fake ids, tool calls, permission prompts per mode and file side
 //! effects follow the TS fake's tool table.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +36,8 @@ pub struct MockProvider {
     id: String,
     /// Per-session memory ("remember marker ...").
     markers: Arc<Mutex<HashMap<String, String>>>,
+    /// Agents whose running turn refuses interrupts ("keep working").
+    uninterruptible: Arc<Mutex<HashSet<String>>>,
 }
 
 impl MockProvider {
@@ -39,6 +45,7 @@ impl MockProvider {
         Self {
             id: id.to_string(),
             markers: Arc::default(),
+            uninterruptible: Arc::default(),
         }
     }
 }
@@ -440,9 +447,88 @@ fn tool_output(tool: &Tool, cwd: &str) -> Value {
     json!({ "ok": true })
 }
 
+fn command(name: &str, description: &str, hint: &str) -> Value {
+    json!({ "name": name, "description": description, "argumentHint": hint })
+}
+
+/// `listCommands` of the TS fake: codex lists `$CODEX_HOME` prompts and skills, the
+/// others a fixed set (claude adds `rewind`).
+pub fn fake_commands(provider: &str) -> Vec<Value> {
+    if provider == "codex" {
+        let home = std::env::var_os("CODEX_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or("/tmp".into()))
+                    .join(".codex")
+            });
+        let mut out = Vec::new();
+        let entries = |dir: &str| {
+            std::fs::read_dir(home.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        for e in entries("prompts") {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                if let Some(stem) = name.strip_suffix(".md") {
+                    out.push(command(&format!("prompts:{stem}"), "Prompt command", ""));
+                }
+            }
+        }
+        for e in entries("skills") {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                out.push(command(
+                    &e.file_name().to_string_lossy(),
+                    "Skill command",
+                    "",
+                ));
+            }
+        }
+        return out;
+    }
+    let mut out = vec![
+        command("help", "Help", ""),
+        command("context", "Context", ""),
+    ];
+    if provider == "claude" {
+        out.push(command(
+            "rewind",
+            "Rewind tracked files to a previous user message",
+            "[user_message_uuid]",
+        ));
+    }
+    out
+}
+
+/// A known slash command in the prompt (codex and opencode only, as the TS fake): its
+/// reply text.
+pub fn slash_command_reply(provider: &str, prompt: &str) -> Option<String> {
+    if provider != "codex" && provider != "opencode" {
+        return None;
+    }
+    let rest = prompt.trim().strip_prefix('/')?;
+    let name = rest.split_whitespace().next()?;
+    if name.contains('/') {
+        return None;
+    }
+    if !fake_commands(provider).iter().any(|c| c["name"] == name) {
+        return None;
+    }
+    Some(match name.strip_prefix("prompts:") {
+        Some(id) if provider == "codex" => format!("FROGG_OK {id}"),
+        _ => "FROGG_SKILL_OK".to_string(),
+    })
+}
+
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+    fn start_error(&self, record: &serde_json::Map<String, Value>) -> Option<String> {
+        (record.get("title").and_then(Value::as_str) == Some("Start failure agent"))
+            .then(|| "Initial turn failed to start".to_string())
     }
 
     fn capabilities(&self) -> Value {
@@ -453,10 +539,48 @@ impl Provider for MockProvider {
             "supportsMcpServers": false,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
-            "supportsRewindConversation": false,
-            "supportsRewindFiles": false,
-            "supportsRewindBoth": false,
+            // `mock-load-test-agent.ts`: only the `mock` provider rewinds.
+            "supportsRewindConversation": self.id == "mock",
+            "supportsRewindFiles": self.id == "mock",
+            "supportsRewindBoth": self.id == "mock",
         })
+    }
+
+    /// `MockLoadTestAgentSession.revert*`: the target must be a user message in
+    /// the session history; conversation rewinds keep only the first user message.
+    fn rewind(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        mode: &str,
+        _agent: &TurnInput,
+    ) -> super::provider::BoxResult {
+        let result = (|| {
+            if self.id != "mock" {
+                return Err("This provider cannot rewind.".to_string());
+            }
+            let history = self.history(session_id);
+            let is_user =
+                |i: &&Value| i.get("type").and_then(Value::as_str) == Some("user_message");
+            if !history
+                .iter()
+                .filter(is_user)
+                .any(|i| i.get("messageId").and_then(Value::as_str) == Some(message_id))
+            {
+                return Err(format!(
+                    "Mock rewind target {message_id} was not found in session history"
+                ));
+            }
+            if mode != "files" {
+                let path = history_path(&self.id, session_id);
+                let _ = std::fs::remove_file(&path);
+                if let Some(first) = history.iter().find(is_user) {
+                    record_history(&self.id, session_id, first);
+                }
+            }
+            Ok(())
+        })();
+        Box::pin(async move { result })
     }
 
     fn modes(&self) -> Value {
@@ -501,6 +625,11 @@ impl Provider for MockProvider {
         }))
     }
 
+    fn list_commands(&self, _agent_id: Option<&str>, _cwd: &str, _config: Value) -> BoxValue {
+        let commands = Value::Array(fake_commands(&self.id));
+        Box::pin(async move { Ok(commands) })
+    }
+
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
         let marker = self.markers.lock().unwrap().get(session_id).cloned()?;
         Some(json!({ "marker": marker }))
@@ -519,6 +648,10 @@ impl Provider for MockProvider {
         }
     }
 
+    fn acknowledges_interrupt(&self, agent_id: &str) -> bool {
+        !self.uninterruptible.lock().unwrap().contains(agent_id)
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -527,6 +660,7 @@ impl Provider for MockProvider {
     ) -> BoxFut {
         let provider = self.id.clone();
         let markers = self.markers.clone();
+        let uninterruptible = self.uninterruptible.clone();
         let history = self.history(&input.session_id);
         Box::pin(async move {
             let session = input.session_id.clone();
@@ -564,7 +698,10 @@ impl Provider for MockProvider {
             record_history(
                 &provider,
                 &input.session_id,
-                &json!({ "type": "user_message", "text": prompt }),
+                &match &input.message_id {
+                    Some(id) => json!({ "type": "user_message", "text": prompt, "messageId": id }),
+                    None => json!({ "type": "user_message", "text": prompt }),
+                },
             );
             send(json!({ "type": "thread_started", "provider": provider, "sessionId": input.session_id })).await;
             send(json!({ "type": "turn_started", "provider": provider })).await;
@@ -580,6 +717,15 @@ impl Provider for MockProvider {
                 return;
             }
 
+            if let Some(text) = slash_command_reply(&provider, &prompt) {
+                let item = json!({ "type": "assistant_message", "text": text });
+                send(json!({ "type": "timeline", "provider": provider, "item": item })).await;
+                send(json!({ "type": "turn_completed", "provider": provider,
+                             "usage": { "inputTokens": 1, "outputTokens": 1 } }))
+                .await;
+                return;
+            }
+
             if let Some(items) = scripted_timeline_items(&prompt) {
                 let count = items.len();
                 for item in items {
@@ -589,6 +735,15 @@ impl Provider for MockProvider {
                              "usage": { "inputTokens": 1, "outputTokens": count } }))
                 .await;
                 return;
+            }
+
+            if lower.contains("keep working") {
+                uninterruptible
+                    .lock()
+                    .unwrap()
+                    .insert(input.agent_id.clone());
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                uninterruptible.lock().unwrap().remove(&input.agent_id);
             }
 
             if lower.contains("wait for interrupt") {
@@ -739,6 +894,67 @@ impl Provider for MockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_and_runs_fake_slash_commands() {
+        let names = |p: &str| {
+            fake_commands(p)
+                .iter()
+                .map(|c| c["name"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(names("claude").contains(&"rewind".to_string()));
+        assert_eq!(names("opencode"), ["help", "context"]);
+        assert_eq!(
+            slash_command_reply("opencode", "/help").as_deref(),
+            Some("FROGG_SKILL_OK")
+        );
+        assert_eq!(slash_command_reply("opencode", "/nope hi"), None);
+        assert_eq!(slash_command_reply("claude", "/help"), None);
+    }
+
+    #[tokio::test]
+    async fn mock_rewind_validates_target_and_trims_history() {
+        let p = MockProvider::new("mock");
+        assert_eq!(p.capabilities()["supportsRewindBoth"], true);
+        assert_eq!(
+            MockProvider::new("claude").capabilities()["supportsRewindBoth"],
+            false
+        );
+        let session = format!("rewind-test-{}", uuid::Uuid::new_v4());
+        let _ = std::fs::remove_file(history_path("mock", &session));
+        for (id, text) in [("m1", "one"), ("m2", "two")] {
+            record_history(
+                "mock",
+                &session,
+                &json!({ "type": "user_message", "text": text, "messageId": id }),
+            );
+            record_history(
+                "mock",
+                &session,
+                &json!({ "type": "assistant_message", "text": "ok" }),
+            );
+        }
+        let input = TurnInput::default();
+        for mode in ["conversation", "files", "both"] {
+            assert_eq!(
+                p.rewind(&session, "unknown-message", mode, &input).await,
+                Err("Mock rewind target unknown-message was not found in session history".into())
+            );
+        }
+        assert_eq!(p.rewind(&session, "m2", "files", &input).await, Ok(()));
+        assert_eq!(p.history(&session).len(), 4);
+        assert_eq!(
+            p.rewind(&session, "m2", "conversation", &input).await,
+            Ok(())
+        );
+        assert_eq!(
+            p.history(&session),
+            [json!({ "type": "user_message", "text": "one", "messageId": "m1" })]
+        );
+        assert_eq!(p.rewind(&session, "m1", "both", &input).await, Ok(()));
+        let _ = std::fs::remove_file(history_path("mock", &session));
+    }
 
     #[test]
     fn replies_like_the_test_fake() {

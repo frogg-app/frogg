@@ -121,10 +121,6 @@ impl Hub {
             .is_some_and(|s| s.get("status").and_then(Value::as_str) != Some("closed"))
     }
 
-    pub fn has_provider(&self, id: &str) -> bool {
-        self.provider(id).is_some()
-    }
-
     /// `resolveInheritedProviderConfig`: the caller's `providerOptions` when it runs
     /// the same provider.
     pub fn inherited_provider_options(&self, caller: &str, provider: &str) -> Option<Value> {

@@ -3,8 +3,7 @@
 //! (websocket-server.ts). With a worker, Node answers `hello` and this is unused.
 //!
 //! Only what the native runtime serves is advertised. Node features gated on services
-//! the front does not run (device access RPCs, presence, host resources,
-//! storage, provider accounts, update/service control,
+//! the front does not run (device access RPCs, presence, provider accounts, update/service control,
 //! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
 
 use crate::auth::Role;
@@ -92,6 +91,8 @@ pub struct Facts<'a> {
     pub security: Option<Value>,
     /// A scoped grant (a Hub relationship) instead of the role's permissions.
     pub permissions: Option<&'a [String]>,
+    /// `capabilities.voice` (`voice::mode::capability`); absent when speech is not loaded.
+    pub voice: Option<Value>,
 }
 
 /// This daemon's identity and native modules, for sessions served away from a
@@ -153,12 +154,20 @@ pub fn server_info(facts: &Facts) -> Value {
         payload.insert("callerPrincipalId".into(), json!(device.principal_id));
     }
     payload.insert("callerClientKey".into(), json!(client_key(facts.client_id)));
-    payload.insert("desktopManaged".into(), json!(false));
-    // The Companion patch (companion/mod.rs) replaces this when it runs here.
     payload.insert(
-        "capabilities".into(),
-        json!({ "companion": { "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE } }),
+        "desktopManaged".into(),
+        json!(crate::daemon_update::desktop_managed()),
     );
+    // The Companion patch (companion/mod.rs) replaces `companion` when it runs here.
+    let mut capabilities = Map::new();
+    capabilities.insert(
+        "companion".into(),
+        json!({ "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE }),
+    );
+    if let Some(voice) = facts.voice.as_ref() {
+        capabilities.insert("voice".into(), voice.clone());
+    }
+    payload.insert("capabilities".into(), Value::Object(capabilities));
     if facts.role == Role::Owner {
         if let Some(security) = facts.security.as_ref() {
             payload.insert("security".into(), security.clone());
@@ -205,6 +214,7 @@ fn features(n: &Native) -> Map<String, Value> {
     on("agentMessageSender", n.agents);
     on("plugins", n.plugins);
     on("pluginPolicy", n.plugins);
+    on("pluginLogs", n.plugins);
     on("workspaceCreatedAt", n.workspaces);
     on("providersSnapshot", n.agents);
     // Claude Code's own MCP and plugin files (agents/account_mcp.rs, agents/marketplace.rs).
@@ -250,6 +260,14 @@ fn features(n: &Native) -> Map<String, Value> {
     on("agentProcessLifecycle", n.agents);
     on("workspaceLabels", n.workspaces);
     on("projectGithubClone", n.workspaces);
+    // Storage and host resources answer on any native session (main.rs, workspaces/storage.rs
+    // and owned_storage.rs): daemon.storage.*, daemon.host.get_metrics and the storage_alert
+    // status the no-worker front broadcasts.
+    let storage = n.workspaces || n.files || n.agents;
+    on("hostResources", storage);
+    on("storageAlerts", storage);
+    on("storageScan", storage);
+    on("storageListDir", storage);
     // Node advertises these as booleans even when off.
     // project.todo.* run on the native agents' to-do store (`mcp::todo_session`).
     f.insert("projectTodos".into(), json!(n.agents));
@@ -313,12 +331,16 @@ mod tests {
             }),
             security: Some(json!({ "findings": [] })),
             permissions: None,
+            voice: Some(json!({ "dictation": { "enabled": false, "reason": "d" } })),
         };
         let frame = server_info(&facts);
         let p = &frame["message"]["payload"];
         assert_eq!(p["status"], "server_info");
         assert_eq!(p["callerRole"], "viewer");
         assert_eq!(p["callerPrincipalId"], "prn_1");
+        assert_eq!(p["desktopManaged"], false);
+        assert_eq!(p["capabilities"]["voice"]["dictation"]["reason"], "d");
+        assert!(p["capabilities"]["companion"].is_object());
         assert_eq!(
             p["device"],
             json!({ "id": "crd_1", "name": "Phone", "role": "viewer" })
@@ -330,6 +352,10 @@ mod tests {
             "agentDetach",
             "agentTimelinePromptIndex",
             "providerAgentDefinitions",
+            "hostResources",
+            "storageAlerts",
+            "storageScan",
+            "storageListDir",
         ] {
             assert_eq!(p["features"][key], true, "{key}");
         }

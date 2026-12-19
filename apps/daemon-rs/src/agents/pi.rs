@@ -2201,6 +2201,7 @@ fn system_prompt(config: &Value) -> Option<String> {
     let parts: Vec<&str> = ["systemPrompt", "daemonAppendSystemPrompt"]
         .iter()
         .filter_map(|k| non_empty(config, k))
+        .chain([super::PATH_LINK_PROMPT])
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
@@ -3411,6 +3412,10 @@ impl Provider for PiProvider {
 
     fn async_history(&self) -> bool {
         true
+    }
+
+    fn stored_history(&self, persistence: Value) -> BoxHistory {
+        self.load_history(persistence)
     }
 
     fn load_history(&self, persistence: Value) -> BoxHistory {

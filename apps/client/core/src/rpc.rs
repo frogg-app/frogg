@@ -2874,6 +2874,20 @@ impl DaemonClient {
         self.plugin("plugins.get_contributions.request", json!({}), None)
             .await
     }
+    /// A plugin's log lines after `after`; `wait_ms` long-polls for the next one.
+    pub async fn plugins_get_logs(
+        &self,
+        id: &str,
+        after: f64,
+        wait_ms: u32,
+    ) -> Result<outbound::PluginsGetLogsResponsePayload> {
+        self.plugin(
+            "plugins.get_logs.request",
+            json!({ "id": id, "after": after, "waitMs": wait_ms }),
+            Some(60_000),
+        )
+        .await
+    }
     pub async fn plugins_settings_get(
         &self,
         id: &str,

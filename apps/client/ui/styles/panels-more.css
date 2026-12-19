@@ -967,7 +967,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 10px;
-  align-items: start;
 }
 .pl-card {
   display: flex;
@@ -1017,6 +1016,9 @@
   white-space: nowrap;
 }
 .pl-ver {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: calc(11px * var(--text-scale));
   color: var(--faint);
 }
@@ -1071,13 +1073,54 @@
   color: var(--coral);
   background: color-mix(in srgb, var(--coral) 12%, transparent);
 }
-.pl-upd {
+.pl-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  cursor: default;
+}
+.pl-acts:empty {
+  display: none;
+}
+.pl-refresh.busy svg {
+  animation: pl-turn 900ms linear infinite;
+}
+@keyframes pl-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pl-refresh.busy svg {
+    animation: none;
+  }
+}
+/* Grouped permissions in the install and update dialogs. */
+.pl-consent {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
+  max-height: 40vh;
+  overflow-y: auto;
 }
-.pl-upd > .btn {
-  align-self: flex-end;
+.pl-consent-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pl-consent-grp.acts > .t-label {
+  color: var(--amber);
+}
+.pl-consent-cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(12.5px * var(--text-scale));
+  color: var(--text);
+}
+.pl-consent-grp.acts .pl-dot {
+  background: var(--amber);
 }
 .pl-sec {
   display: flex;
@@ -1087,6 +1130,7 @@
 }
 .pl-detail {
   max-width: 880px;
+  padding-top: 14px;
 }
 .pl-crumb {
   font-size: calc(11px * var(--text-scale));
@@ -1103,8 +1147,10 @@
   color: var(--text);
 }
 .pl-tabs {
-  padding: 2px 0 4px;
-  border-bottom: var(--bw, 1px) solid var(--line);
+  flex: none;
+}
+.pl-tabs .seg {
+  width: fit-content;
 }
 .pl-banner {
   display: flex;
@@ -1182,4 +1228,96 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.pl-link {
+  color: var(--cyan2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pl-link:hover {
+  text-decoration: underline;
+}
+.pl-kv > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pl-reload {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.pl-log {
+  display: flex;
+  flex-direction: column;
+  min-height: 120px;
+  max-height: max(240px, calc(100vh - 360px));
+  overflow: auto;
+  padding: 8px 12px;
+  font-size: calc(11.5px * var(--text-scale));
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--wash);
+  border: var(--bw, 1px) solid var(--line);
+  user-select: text;
+}
+.pl-log-row {
+  display: grid;
+  grid-template-columns: auto 5ch 1fr;
+  gap: 10px;
+}
+.pl-log-time,
+.pl-log-level,
+.pl-log-detail {
+  color: var(--faint);
+}
+.pl-log-row.warn .pl-log-level {
+  color: var(--amber);
+}
+.pl-log-row.error .pl-log-level,
+.pl-log-row.error .pl-log-text {
+  color: var(--coral);
+}
+.pl-log-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-log-detail {
+  display: block;
+}
+/* Phone: search takes its own row, and tab strips scroll sideways instead of overflowing. */
+@media (max-width: 699px) {
+  .pl .panel-head {
+    flex-wrap: wrap;
+  }
+  .pl-search {
+    order: 1;
+    width: 100%;
+    margin-left: 0;
+  }
+  .pl-tabs,
+  .pl-bar > .seg {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .pl-head {
+    flex-wrap: wrap;
+  }
+  .pl-kv > :first-child {
+    width: 96px;
+  }
+  .pl-perm-id {
+    display: none;
+  }
+  .pl-log-row {
+    grid-template-columns: auto 1fr;
+    gap: 0 10px;
+    padding-bottom: 8px;
+  }
+  .pl-log-text {
+    grid-column: 1 / -1;
+  }
 }

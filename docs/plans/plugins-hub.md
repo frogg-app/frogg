@@ -56,8 +56,8 @@ Opens from a card, keyed by `(target, id, tab)`. It has these tabs:
   everything else is granted at install, so uninstalling is the only way to revoke it.
 - **Panels & commands**: the panels, commands and session actions the plugin contributes (from
   `plugins.get_contributions`), with "Enable the plugin to open its panels" when it is disabled.
-- **Logs**: status and the last error for now. A live log stream is future work, and until then
-  the tab says output goes to the host's daemon log.
+- **Logs**: status, the last error and the plugin's own output as it happens. Hosts too old to
+  stream it get a note that output goes to the daemon log.
 - **Danger zone**: Uninstall (removes the plugin, its settings and its tokens) or Unlink for dev
   links (the source folder stays).
 
@@ -82,8 +82,28 @@ Opens from a card, keyed by `(target, id, tab)`. It has these tabs:
 - The auto-update loop respects the mode and skips updates that need new permissions.
 - These must now land in `apps/daemon-rs` as well as `packages/server`, plus `crates/frogg-protocol`.
 
-## What frogg-next already has (2026-12-18)
+## What frogg-next has
 
-The panel has cards, a per-plugin remote-control switch, auto-update and plugin policy RPCs. It
-lacks the hub layout (tabs, target filter, chips), the detail page with its tabs, update consent
-for new permissions, and the Settings › Plugins policy/sources/default-target page.
+Built in `c5d2860a1`, then checked against a live Rust daemon.
+
+- **Hub**: Installed, Browse and Updates tabs, target filter, search, cards with chips and their
+  Update / Open panels / Review actions. Opening the hub reads the sources, since the host only
+  knows about updates after that. Browse keeps its own target, seeded from Settings.
+- **Plugin page**: every tab above, with Danger zone left out for plugins the build preinstalls.
+  Client plugins have Overview, Permissions, Panels & commands and Danger zone.
+- **Consent**: permissions grouped by risk with remote control marked, for installs and for
+  updates that ask for more, on the host and on this client.
+- **Settings › Plugins**: policy, sources and links to each plugin's page.
+- **Logs**: `plugins.get_logs` (`pluginLogs` in `server_info` features, owner only). The plugin
+  host keeps the last 500 lines per plugin in memory; a read with `waitMs` waits for the next one.
+  It carries `ctx.log` calls and the host's lines about the plugin, not raw `console` output.
+- **Live check**: `apps/client/e2e/plugins-live.mts` runs the whole flow on desktop and phone sizes
+  against a scratch daemon and a signed fixture repository.
+
+### Still open
+
+- Linking a local plugin folder has no UI here; use `frogg plugins` on the host. Linked plugins do
+  show, and can be unlinked.
+- Settings a client plugin declares have no form on its page.
+- The brand default `brand-repos` updates brand sources only, so the official repository needs
+  **All**. The option is labelled "Brand sources" to say so.
