@@ -54,6 +54,7 @@ mod scripts;
 mod sdnotify;
 mod search;
 mod session;
+mod session_presence;
 mod skills;
 mod store;
 mod suggestions;
@@ -2021,6 +2022,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
+    // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
+    let mut presence_conn: Option<session_presence::Conn> = None;
+    let mut presence_rx: Option<tokio::sync::broadcast::Receiver<String>> = None;
     // The paired device this connection is bound to: marked connected while it lives,
     // closed on revocation and re-roled live (`device_rpc.rs`).
     let mut device_guard: Option<device_rpc::Connected> = None;
@@ -2374,6 +2378,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
+            Some(key) = async { presence_rx.as_mut()?.recv().await.ok() }, if presence_rx.is_some() => {
+                if let Some(frame) = presence_conn.as_ref().and_then(|p| p.update(&key)) {
+                    if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             // Native agent updates and stream events this connection subscribed to.
             event = recv_agent_event(&mut agent_events), if agent_events.is_some() => {
                 let Some(event) = event else {
@@ -2538,6 +2549,21 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         conn.identity.device_id = Some(d.id.clone());
                                     }
                                     device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                                    presence_conn = Some(session_presence::Conn::new(
+                                        session_presence::Identity {
+                                            participant_id: uuid::Uuid::new_v4().to_string(),
+                                            device_id: device.as_ref().map(|d| d.id.clone()),
+                                            // Never the raw client id: it is a session-resume key.
+                                            device_name: device.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| {
+                                                hello["deviceName"].as_str().unwrap_or_default().to_string()
+                                            }),
+                                            client_type: hello["clientType"].as_str().map(str::to_string),
+                                            client_key: Some(hostsvc::hello::client_key(&client_id)),
+                                        },
+                                        device.is_some(),
+                                    ));
+                                    presence_rx = Some(session_presence::global().subscribe());
                                     let security = (role == auth::Role::Owner).then(|| {
                                         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
                                     });
@@ -2585,6 +2611,34 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 }
                             }
                             continue;
+                        }
+                        // close_items_request with no worker: archive native agents, kill native terminals.
+                        if matches!(link, Link::Absent) && text.contains("close_items_request") {
+                            if let Some(raw) = envelope::peek(&text).and_then(|e| e.message).map(|r| r.get().to_string()) {
+                                if session.admit(&raw) == session::Admission::Allowed {
+                                    if let Some(reply) = serde_json::from_str(&raw).ok().and_then(|m| {
+                                        close_items(&m, state.agents.as_deref(), state.terminal_registry.as_deref())
+                                    }) {
+                                        if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        if let (Some(p), Some(raw)) = (presence_conn.as_mut(), envelope::peek(&text).and_then(|e| e.message)) {
+                            let raw = raw.get();
+                            if (raw.contains("presence.") || raw.contains("send_agent_message_request") || raw.contains("terminal_input"))
+                                && session.admit(raw) == session::Admission::Allowed
+                            {
+                                if let Some(reply) = serde_json::from_str(raw).ok().and_then(|m| p.handle(&m)) {
+                                    if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            }
                         }
                         let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
@@ -3288,10 +3342,7 @@ async fn handle_text(
             }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
             if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
-                if raw.get().contains("agent")
-                    || raw.get().contains("provider")
-                    || raw.get().contains("project.marketplace.")
-                {
+                if agents::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
                             // Applied here, in arrival order; only waits finish later.
@@ -3416,6 +3467,55 @@ async fn recv_terminal_change(
             Err(_) => return None,
         }
     }
+}
+
+/// `handleCloseItemsRequest`: agents that fail to archive are left out, as Node logs and
+/// skips them; terminals report success whenever this front runs terminals.
+fn close_items(
+    message: &serde_json::Value,
+    hub: Option<&agents::Hub>,
+    terminals: Option<&terminals::Registry>,
+) -> Option<serde_json::Value> {
+    if message.get("type")?.as_str()? != "close_items_request" {
+        return None;
+    }
+    let request_id = message.get("requestId")?.as_str()?;
+    let ids = |k: &str| -> Vec<String> {
+        message
+            .get(k)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let agents: Vec<serde_json::Value> = ids("agentIds")
+        .iter()
+        .filter_map(|id| match hub.map(|h| h.archive_for_close(id)) {
+            Some(Ok((agent_id, at))) => Some(json!({ "agentId": agent_id, "archivedAt": at })),
+            Some(Err(error)) => {
+                tracing::warn!(agent_id = %id, %error, "Failed to archive agent during close_items batch");
+                None
+            }
+            None => None,
+        })
+        .collect();
+    let terminals: Vec<serde_json::Value> = ids("terminalIds")
+        .iter()
+        .map(|id| {
+            if let Some(registry) = terminals {
+                registry.kill(id);
+            }
+            json!({ "terminalId": id, "success": terminals.is_some() })
+        })
+        .collect();
+    Some(
+        json!({ "type": "session", "message": { "type": "close_items_response", "payload": {
+            "agents": agents, "terminals": terminals, "requestId": request_id,
+        }}}),
+    )
 }
 
 /// Output of a native handler task.
@@ -4091,6 +4191,20 @@ mod tests {
     async fn without_a_node_daemon_unknown_hosts_are_still_refused() {
         let (status, _) = via_front("evil.com", None).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn close_items_answers_without_hub_or_terminals() {
+        let m = json!({ "type": "close_items_request", "requestId": "r",
+            "agentIds": ["a"], "terminalIds": ["t"] });
+        let v = close_items(&m, None, None).unwrap();
+        assert_eq!(v["message"]["type"], "close_items_response");
+        assert_eq!(v["message"]["payload"]["agents"], json!([]));
+        assert_eq!(
+            v["message"]["payload"]["terminals"],
+            json!([{ "terminalId": "t", "success": false }])
+        );
+        assert!(close_items(&json!({ "type": "other", "requestId": "r" }), None, None).is_none());
     }
 
     #[test]

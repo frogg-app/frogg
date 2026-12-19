@@ -1967,3 +1967,11 @@ async fn daemon_diagnostics_answers_natively() {
         assert!(text.contains(heading), "{heading} missing: {text}");
     }
 }
+
+#[test]
+fn every_claimed_type_passes_the_raw_prefilter() {
+    for kind in CLAIMED {
+        let raw = json!({ "type": "session", "message": { "type": kind, "requestId": "r" } });
+        assert!(may_claim(&raw.to_string()), "{kind} never reaches the hub");
+    }
+}

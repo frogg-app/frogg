@@ -121,6 +121,16 @@ pub const CLAIMED: &[&str] = &[
     "agent.provider_definitions.list.request",
 ];
 
+/// Cheap substring prefilter on the raw frame before [`claims`] parses it. A claimed type
+/// whose payload carries no agent id (`workspace.clear_attention.request`,
+/// `diagnostics.request`) must still pass, or it falls through to `unsupported`.
+pub fn may_claim(raw: &str) -> bool {
+    raw.contains("agent")
+        || raw.contains("provider")
+        || raw.contains("project.marketplace.")
+        || CLAIMED.iter().any(|t| raw.contains(t))
+}
+
 pub fn claims(message: &Value) -> bool {
     message
         .get("type")
@@ -4928,6 +4938,11 @@ impl Hub {
             }}),
         );
         Ok(id)
+    }
+
+    /// `archiveForClose`, for `close_items_request`: `(agentId, archivedAt)`.
+    pub fn archive_for_close(&self, key: &str) -> Result<(String, String), String> {
+        self.archive(key)
     }
 
     fn archive(&self, key: &str) -> Result<(String, String), String> {
