@@ -3,7 +3,7 @@
 //! (websocket-server.ts). With a worker, Node answers `hello` and this is unused.
 //!
 //! Only what the native runtime serves is advertised. Node features gated on services
-//! the front does not run (device access RPCs, presence, provider accounts, update/service control,
+//! the front does not run (device access RPCs, presence, update/service control,
 //! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
 
 use crate::auth::Role;
@@ -243,6 +243,10 @@ fn features(n: &Native) -> Map<String, Value> {
     on("agentForkContext", n.agents);
     on("agentForkContextCursor", n.agents);
     on("providerSubagents", n.agents);
+    // provider.account.* and provider.usage.list are native (agents/provider_rpc.rs,
+    // agents/usage/); the client reads per-account usage only with both.
+    on("providerAccounts", n.agents);
+    on("providerUsageAccountScoped", n.agents);
     on("workspacePinning", n.workspaces);
     on("projectCreateDirectory", n.workspaces);
     on("commitsList", n.workspaces);
