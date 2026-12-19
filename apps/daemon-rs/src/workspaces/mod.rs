@@ -41,6 +41,7 @@ pub mod registry;
 pub mod runtime_env;
 pub mod setup;
 pub mod stash;
+pub mod storage;
 pub mod streams;
 pub mod watch;
 pub mod worktree_create;
@@ -231,6 +232,7 @@ pub fn claims(message: &Value) -> bool {
         || projects::claims(message)
         || project_import::claims(message)
         || archived_chats::claims(message)
+        || storage::claims(message)
 }
 
 /// Registry-writing handlers' dependencies; None when this front does not own the registry.
@@ -255,6 +257,11 @@ pub async fn handle(
         // Replies through `push`, ahead of the updates that follow it on the same queue.
         dir.fetch(message, conn.as_deref().unwrap_or(""), &push)
             .await;
+        return None;
+    }
+    if storage::claims(message) {
+        // Progress frames and the response share `push`, so they reach the client in order.
+        storage::handle(message, &push).await;
         return None;
     }
     if archive::claims(message) {
