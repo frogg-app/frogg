@@ -19,6 +19,7 @@ pub mod marketplace;
 pub mod mcp;
 pub mod mentions;
 pub mod metadata;
+pub mod people_usage;
 pub mod plugins;
 pub mod profile;
 pub mod project;
@@ -45,6 +46,7 @@ pub fn body(page: &Page) -> AnyView {
         "profile" => host_page(|| view! { <profile::Profile /> }.into_any()),
         "my-devices" => host_page(|| view! { <devices::Devices /> }.into_any()),
         "mentions" => host_page(|| view! { <mentions::Mentions /> }.into_any()),
+        "people-usage" => host_page(|| view! { <people_usage::PeopleUsage /> }.into_any()),
         "email" => host_page(|| view! { <email::Email /> }.into_any()),
         "appearance" => view! { <you::Appearance /> }.into_any(),
         "chat" => view! { <you::ChatComposer /> }.into_any(),

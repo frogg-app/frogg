@@ -290,6 +290,31 @@ fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> im
             move |_| on_change.run(()),
         );
     });
+    // Phase 4 handoff: send the open session to another live device of yours.
+    let handoff = config::feature_untracked("userProfilesV4") == Some(true)
+        && !current
+        && !local
+        && device.get("connected") == Some(&Value::Bool(true))
+        && (owner
+            || (me.user_id.is_some()
+                && device.get("userId").and_then(Value::as_str) == me.user_id.as_deref()));
+    let send_handoff = Callback::new(move |_| {
+        let Some(agent) = crate::state::get().ui.selected.get_untracked() else {
+            return;
+        };
+        act.run(
+            "handoff",
+            async move {
+                ns(
+                    &need()?,
+                    "handoff.send.request",
+                    json!({ "deviceId": id.get_value(), "agentId": agent }),
+                )
+                .await
+            },
+            |_| {},
+        );
+    });
     let title = if current {
         format!("{name} · this device")
     } else {
@@ -316,6 +341,9 @@ fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> im
             } else {
                 view! { <Pill text=level_label(&level).to_owned() tint=level_tint(&level).to_owned() /> }.into_any()
             }}
+            {handoff.then(|| view! {
+                <Button label=format!("Continue on {name}") on_press=send_handoff disabled=Signal::derive(move || act.busy() || crate::state::get().ui.selected.get().is_none()) />
+            })}
             {(!local && (owner || current)).then(|| view! {
                 <Confirm
                     label=if current { "Sign out" } else { "Revoke" }
