@@ -2287,6 +2287,16 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
+                    // Handoff goes only to the device it names.
+                    device_rpc::DeviceEvent::Handoff(device_id, handoff) => {
+                        if device_id == bound {
+                            let frame = json!({ "type": "session", "message": {
+                                "type": "handoff", "payload": handoff } });
+                            if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     device_rpc::DeviceEvent::Changed(device_id) => {
                         let frame = json!({ "type": "session", "message": {
                             "type": "device.changed", "payload": { "deviceId": device_id } } });
@@ -2924,6 +2934,10 @@ async fn handle_text(
                     || raw.get().contains("\"mention.")
                     || raw.get().contains("\"notify.prefs.")
                     || raw.get().contains("\"audit.")
+                    || raw.get().contains("\"usage.by_user")
+                    || raw.get().contains("\"user.policy.")
+                    || raw.get().contains("\"account.access.")
+                    || raw.get().contains("\"handoff.")
                     || raw.get().contains("\"profile.")
                     || raw.get().contains("\"identifier.")
                     || raw.get().contains("\"email.config.")
@@ -2945,6 +2959,7 @@ async fn handle_text(
                                 .or_else(|| identity::levels::handle(&ctx, &store, &message))
                                 .or_else(|| identity::mentions::handle(&ctx, &store, &message))
                                 .or_else(|| identity::audit_rpc(&ctx, &store, &message))
+                                .or_else(|| identity::usage::handle(&ctx, &store, &message))
                         }) {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();

@@ -16,6 +16,7 @@
 //! - [`levels`]: phase 3 signed level grants (`device.request_raise` / `device.raise`).
 //! - [`mentions`]: phase 3 `users.directory`, `mention.*`, `notify.prefs.*`.
 //! - [`audit`]: the hash-chained audit trail and `audit.list`.
+//! - [`usage`]: phase 4 per-user usage, quotas, default and restricted accounts, handoff.
 
 pub mod attest;
 pub mod audit;
@@ -27,6 +28,7 @@ pub mod model;
 pub mod profile_rpc;
 pub mod rpc;
 pub mod store;
+pub mod usage;
 
 pub use store::IdentityStore;
 
