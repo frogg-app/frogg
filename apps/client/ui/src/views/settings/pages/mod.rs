@@ -13,6 +13,8 @@ pub mod desktop;
 pub mod developer;
 pub mod host;
 pub mod labels;
+pub mod marketplace;
+pub mod mcp;
 pub mod metadata;
 pub mod plugins;
 pub mod project;
@@ -73,6 +75,8 @@ pub fn body(page: &Page) -> AnyView {
         "scripts" => view! { <scripts::Scripts /> }.into_any(),
         "ci" => view! { <ci::Ci /> }.into_any(),
         "metadata" => view! { <metadata::Metadata /> }.into_any(),
+        "marketplace" => view! { <marketplace::Marketplace /> }.into_any(),
+        "mcp" => host_page(|| view! { <mcp::Connectors /> }.into_any()),
         "plugins" => host_page(|| view! { <plugins::Plugins /> }.into_any()),
         "developer" => host_page(|| view! { <developer::Developer /> }.into_any()),
         _ => view! { <span class="t-label">"not built yet"</span> }.into_any(),

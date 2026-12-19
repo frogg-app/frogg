@@ -536,6 +536,18 @@ pub enum SessionMessage {
     ProviderUpdateSetPreferencesResponse(ProviderUpdateSetPreferencesResponse),
     #[serde(rename = "provider.claude_plugins.list.response")]
     ProviderClaudePluginsListResponse(ProviderClaudePluginsListResponse),
+    #[serde(rename = "provider.mcp.list.response")]
+    ProviderMcpListResponse(ProviderMcpListResponse),
+    #[serde(rename = "provider.mcp.add.response")]
+    ProviderMcpAddResponse(ProviderMcpAddResponse),
+    #[serde(rename = "provider.mcp.remove.response")]
+    ProviderMcpRemoveResponse(ProviderMcpRemoveResponse),
+    #[serde(rename = "project.marketplace.list.response")]
+    ProjectMarketplaceListResponse(ProjectMarketplaceListResponse),
+    #[serde(rename = "project.marketplace.add.response")]
+    ProjectMarketplaceAddResponse(ProjectMarketplaceAddResponse),
+    #[serde(rename = "project.marketplace.set_installed.response")]
+    ProjectMarketplaceSetInstalledResponse(ProjectMarketplaceSetInstalledResponse),
     #[serde(rename = "provider.account.list.response")]
     ProviderAccountListResponse(ProviderAccountListResponse),
     #[serde(rename = "provider.account.create.response")]
@@ -13298,6 +13310,207 @@ pub struct ProviderClaudePluginsListResponsePayloadSourcesItemMarketplacesItem {
     pub auto_update: bool,
     #[serde(rename = "lastUpdated")]
     pub last_updated: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpListResponse {
+    pub payload: ProviderMcpListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpListResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub accounts: Vec<ProviderMcpListResponsePayloadAccountsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpListResponsePayloadAccountsItem {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub provider: String,
+    pub name: String,
+    #[serde(rename = "configFile")]
+    pub config_file: String,
+    pub servers: Vec<ProviderMcpListResponsePayloadAccountsItemServersItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpListResponsePayloadAccountsItemServersItem {
+    pub name: String,
+    pub transport: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddResponse {
+    pub payload: ProviderMcpAddResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub accounts: Vec<ProviderMcpAddResponsePayloadAccountsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddResponsePayloadAccountsItem {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub provider: String,
+    pub name: String,
+    #[serde(rename = "configFile")]
+    pub config_file: String,
+    pub servers: Vec<ProviderMcpAddResponsePayloadAccountsItemServersItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddResponsePayloadAccountsItemServersItem {
+    pub name: String,
+    pub transport: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpRemoveResponse {
+    pub payload: ProviderMcpRemoveResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpRemoveResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub accounts: Vec<ProviderMcpRemoveResponsePayloadAccountsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpRemoveResponsePayloadAccountsItem {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub provider: String,
+    pub name: String,
+    #[serde(rename = "configFile")]
+    pub config_file: String,
+    pub servers: Vec<ProviderMcpRemoveResponsePayloadAccountsItemServersItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpRemoveResponsePayloadAccountsItemServersItem {
+    pub name: String,
+    pub transport: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceListResponse {
+    pub payload: ProjectMarketplaceListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceListResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub marketplaces: Vec<ProjectMarketplaceListResponsePayloadMarketplacesItem>,
+    pub plugins: Vec<ProjectMarketplaceListResponsePayloadPluginsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceListResponsePayloadMarketplacesItem {
+    pub name: String,
+    pub source: String,
+    pub origin: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceListResponsePayloadPluginsItem {
+    pub id: String,
+    pub name: String,
+    pub marketplace: String,
+    pub description: Option<String>,
+    pub version: Option<String>,
+    pub kind: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceAddResponse {
+    pub payload: ProjectMarketplaceAddResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceAddResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub marketplaces: Vec<ProjectMarketplaceAddResponsePayloadMarketplacesItem>,
+    pub plugins: Vec<ProjectMarketplaceAddResponsePayloadPluginsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceAddResponsePayloadMarketplacesItem {
+    pub name: String,
+    pub source: String,
+    pub origin: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceAddResponsePayloadPluginsItem {
+    pub id: String,
+    pub name: String,
+    pub marketplace: String,
+    pub description: Option<String>,
+    pub version: Option<String>,
+    pub kind: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceSetInstalledResponse {
+    pub payload: ProjectMarketplaceSetInstalledResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceSetInstalledResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub marketplaces: Vec<ProjectMarketplaceSetInstalledResponsePayloadMarketplacesItem>,
+    pub plugins: Vec<ProjectMarketplaceSetInstalledResponsePayloadPluginsItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceSetInstalledResponsePayloadMarketplacesItem {
+    pub name: String,
+    pub source: String,
+    pub origin: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceSetInstalledResponsePayloadPluginsItem {
+    pub id: String,
+    pub name: String,
+    pub marketplace: String,
+    pub description: Option<String>,
+    pub version: Option<String>,
+    pub kind: String,
+    pub installed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
