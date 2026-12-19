@@ -330,6 +330,7 @@ async fn main() -> anyhow::Result<()> {
             plugins: state.plugins.is_some(),
             connector: hub_installed,
             hub: hub_installed,
+            devices: state.devices.is_some(),
             user_profiles: state.devices.is_some()
                 && home
                     .as_deref()
