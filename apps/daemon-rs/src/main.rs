@@ -65,6 +65,7 @@ mod term_state;
 mod terminals;
 mod voice;
 mod web_ui;
+mod web_ui_server;
 #[cfg(windows)]
 mod winproc;
 mod workspaces;
@@ -338,6 +339,7 @@ async fn main() -> anyhow::Result<()> {
             hub: hub_installed,
             devices: state.devices.is_some(),
             dev_daemon: home.is_some(),
+            web_ui: home.is_some() && !state.expects_upstream && config.upstream.is_none(),
             user_profiles: state.devices.is_some()
                 && home
                     .as_deref()
@@ -568,6 +570,19 @@ async fn main() -> anyhow::Result<()> {
         if let Some(hub) = state.agents.as_ref() {
             hub.set_mcp(&inject.0, &inject.1);
         }
+    }
+    // The web client's own server (`web_ui_server.rs`) when no worker would run Node's.
+    if let (Some(home), false, None) = (home.as_deref(), state.expects_upstream, &config.upstream) {
+        let gate_state = state.clone();
+        let gate: web_ui_server::Gate = std::sync::Arc::new(move |peer, headers| {
+            let state = gate_state.clone();
+            Box::pin(async move { claim_gate(&state, peer, &headers).await })
+        });
+        let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(
+            web_ui_server::options_from(home, bound.port(), state.hostname.clone(), Some(gate)),
+        ));
+        web_ui_server::install(server.clone());
+        tokio::spawn(async move { server.start_on_launch().await });
     }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
@@ -1210,6 +1225,8 @@ async fn native_cors(
                     .allowed_origins
                     .iter()
                     .any(|a| a == "*" || *a == origin)
+                || web_ui_server::global()
+                    .is_some_and(|w| w.is_web_client_origin(Some(&origin), host.as_deref()))
         }
     };
     if allowed {
@@ -1891,7 +1908,9 @@ async fn ws_upgrade(
     let origin = header(&headers, "origin");
     let host = header(&headers, "host");
 
-    if !auth::origin_allowed(origin, host, &state.allowed_origins) {
+    if !auth::origin_allowed(origin, host, &state.allowed_origins)
+        && !web_ui_server::global().is_some_and(|w| w.is_web_client_origin(origin, host))
+    {
         tracing::warn!(?origin, %peer, "rejected connection from origin");
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
@@ -3091,6 +3110,21 @@ async fn handle_text(
             if let (Link::Absent, Some(raw), Some(home)) =
                 (&*upstream, peeked.message, app.home.as_deref())
             {
+                // daemon.web_ui.* (web_ui_server.rs): the web client's own server.
+                if let (true, Some(server)) = (
+                    raw.get().contains("daemon.web_ui."),
+                    web_ui_server::global(),
+                ) {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if web_ui_server::claims(kind) {
+                            if let Some(reply) = web_ui_server::handle(server, &message).await {
+                                let frame = json!({ "type": "session", "message": reply });
+                                return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                            }
+                        }
+                    }
+                }
                 // daemon.dev_daemon.* (dev_daemon.rs): the dev-build launcher manager.
                 if raw.get().contains("daemon.dev_daemon.") {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {

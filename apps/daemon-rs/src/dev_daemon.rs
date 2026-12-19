@@ -620,7 +620,7 @@ pub async fn handle(service: &DevDaemon, home: &Path, message: &Value) -> Option
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

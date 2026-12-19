@@ -1,0 +1,771 @@
+//! The web client's own HTTP server, on its own port beside the daemon's: a port of
+//! `server/web-ui-server.ts` and `handleWebUiRequest` (daemon-session.ts).
+//!
+//! It serves the bundled web app and nothing else: the page connects to the daemon's port for
+//! everything it does. Loopback by default; the owner picks an interface (or every interface)
+//! from the app. Settings persist in `config.json` under `features.webUi`.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
+
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+const ALL_INTERFACES: &str = "0.0.0.0";
+
+pub fn claims(kind: &str) -> bool {
+    kind.starts_with("daemon.web_ui.") && kind.ends_with(".request")
+}
+
+/// What runs ahead of the file: the first-run claim page, when the daemon is unclaimed.
+pub type Gate = Arc<
+    dyn Fn(SocketAddr, HeaderMap) -> Pin<Box<dyn Future<Output = Option<Response>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub start_on_launch: bool,
+    pub host: String,
+}
+
+pub struct Options {
+    pub home: PathBuf,
+    pub dist_dir: Option<PathBuf>,
+    pub port: u16,
+    pub daemon_port: u16,
+    pub label: String,
+    pub settings: Settings,
+    /// Set by the daemon's environment or command line, so the app cannot change it.
+    pub start_on_launch_pinned: bool,
+    pub gate: Option<Gate>,
+    /// Overrides the host's interfaces (tests).
+    pub interfaces: Option<Vec<(String, String)>>,
+}
+
+struct Running {
+    host: String,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+struct State {
+    settings: Settings,
+    running: Option<Running>,
+    last_error: Option<String>,
+}
+
+pub struct WebUiServer {
+    options: Options,
+    state: tokio::sync::Mutex<State>,
+    /// Bound host while running, for the synchronous origin check.
+    bound: Mutex<Option<String>>,
+}
+
+/// `listWebUiInterfaces`: loopback, each non-internal IPv4 address, then every interface.
+pub fn list_interfaces() -> Vec<(String, String)> {
+    let mut found = vec![(DEFAULT_HOST.to_string(), "loopback".to_string())];
+    found.extend(ipv4_interfaces());
+    found.push((ALL_INTERFACES.to_string(), "all".to_string()));
+    found
+}
+
+#[cfg(unix)]
+fn ipv4_interfaces() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list freed by freeifaddrs below.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return out;
+    }
+    let mut cursor = head;
+    while !cursor.is_null() {
+        // SAFETY: `cursor` walks the list getifaddrs returned.
+        let entry = unsafe { &*cursor };
+        cursor = entry.ifa_next;
+        if entry.ifa_addr.is_null() || entry.ifa_flags & libc::IFF_LOOPBACK as u32 != 0 {
+            continue;
+        }
+        // SAFETY: ifa_addr is non-null; its family says how to read it.
+        let addr = unsafe { &*entry.ifa_addr };
+        if addr.sa_family as i32 != libc::AF_INET {
+            continue;
+        }
+        // SAFETY: AF_INET addresses are sockaddr_in.
+        let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+        // SAFETY: ifa_name is a NUL-terminated C string.
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        out.push((ip.to_string(), name));
+    }
+    // SAFETY: frees the list from getifaddrs.
+    unsafe { libc::freeifaddrs(head) };
+    out
+}
+#[cfg(not(unix))]
+fn ipv4_interfaces() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// Hostname of a `Host` header or origin authority, without port or IPv6 brackets.
+fn hostname_of(authority: &str) -> String {
+    let trimmed = authority.trim().to_lowercase();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").to_string();
+    }
+    match trimmed.rfind(':') {
+        Some(i) => trimmed[..i].to_string(),
+        None => trimmed,
+    }
+}
+
+fn is_loopback_name(hostname: &str) -> bool {
+    hostname == "localhost" || hostname == "::1" || hostname.starts_with("127.")
+}
+
+fn listen_error(err: &std::io::Error, host: &str, port: u16) -> String {
+    match err.kind() {
+        std::io::ErrorKind::AddrInUse => format!("Port {port} on {host} is already in use."),
+        std::io::ErrorKind::AddrNotAvailable => {
+            format!("{host} is not an address of this machine.")
+        }
+        _ => err.to_string(),
+    }
+}
+
+/// `serializeInlineScriptJson`.
+fn inline_json(value: &Value) -> String {
+    value
+        .to_string()
+        .replace('<', "\\u003C")
+        .replace('>', "\\u003E")
+        .replace('&', "\\u0026")
+}
+
+/// `withDefaultPort`.
+fn with_default_port(host: &str, use_tls: bool) -> String {
+    if host.is_empty() {
+        return String::new();
+    }
+    let has_port = if host.starts_with('[') {
+        host.rsplit_once("]:")
+            .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    } else {
+        host.rsplit_once(':')
+            .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if has_port {
+        host.to_string()
+    } else {
+        format!("{host}:{}", if use_tls { 443 } else { 80 })
+    }
+}
+
+/// `injectConnectionHint`: points the page at the daemon's port.
+fn inject_hint(html: &str, host: &str, label: &str) -> String {
+    let hint = json!({ "listen": with_default_port(host, false), "useTls": false, "label": label });
+    let script = format!(
+        "<script>window.__FROGG_INITIAL_DAEMON_CONNECTION__={}</script>",
+        inline_json(&hint)
+    );
+    let lower = html.to_ascii_lowercase();
+    match lower.find("</head>") {
+        Some(i) => format!("{}{script}{}", &html[..i], &html[i..]),
+        None => format!("{script}{html}"),
+    }
+}
+
+async fn serve(
+    dist: Arc<PathBuf>,
+    label: Arc<String>,
+    daemon_port: u16,
+    gate: Option<Gate>,
+    peer: SocketAddr,
+    request: axum::extract::Request,
+) -> Response {
+    let mut headers = request.headers().clone();
+    // The page talks to the daemon, not to this server: point its connection hint (and the
+    // claim page's pairing link) at the daemon's port on the same host name.
+    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
+        let name = hostname_of(host);
+        let rewritten = if name.contains(':') {
+            format!("[{name}]:{daemon_port}")
+        } else {
+            format!("{name}:{daemon_port}")
+        };
+        if let Ok(value) = rewritten.parse() {
+            headers.insert("host", value);
+        }
+    }
+    let method = request.method();
+    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(gate) = gate {
+        if let Some(page) = gate(peer, headers.clone()).await {
+            return page;
+        }
+    }
+    let accept = headers.get("accept-encoding").and_then(|v| v.to_str().ok());
+    let Some(resolved) = crate::web_ui::resolve(&dist, request.uri().path(), accept) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut builder = Response::builder()
+        .header("Content-Type", resolved.content_type)
+        .header("Cache-Control", resolved.cache_control);
+    let body: Vec<u8> = if resolved.is_index_html && resolved.content_encoding.is_none() {
+        let Ok(html) = tokio::fs::read_to_string(&resolved.file).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let host = headers
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        inject_hint(&html, host, &label).into_bytes()
+    } else {
+        let Ok(bytes) = tokio::fs::read(&resolved.file).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        bytes
+    };
+    if let Some(encoding) = resolved.content_encoding {
+        builder = builder
+            .header("Content-Encoding", encoding)
+            .header("Vary", "Accept-Encoding");
+    }
+    if resolved.is_index_html {
+        builder = builder.header("Pragma", "no-cache").header("Expires", "0");
+    }
+    builder
+        .body(body.into())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+impl WebUiServer {
+    pub fn new(options: Options) -> Self {
+        let settings = options.settings.clone();
+        Self {
+            options,
+            state: tokio::sync::Mutex::new(State {
+                settings,
+                running: None,
+                last_error: None,
+            }),
+            bound: Mutex::new(None),
+        }
+    }
+
+    fn available(&self) -> bool {
+        self.options
+            .dist_dir
+            .as_ref()
+            .is_some_and(|d| d.join("index.html").is_file())
+    }
+
+    fn interfaces(&self) -> Vec<(String, String)> {
+        self.options
+            .interfaces
+            .clone()
+            .unwrap_or_else(list_interfaces)
+    }
+
+    fn status_of(&self, state: &State) -> Value {
+        json!({
+            "available": self.available(),
+            "running": state.running.is_some(),
+            "host": state.running.as_ref().map(|r| r.host.clone()).unwrap_or(state.settings.host.clone()),
+            "port": self.options.port,
+            "startOnLaunch": state.settings.start_on_launch,
+            "startOnLaunchPinned": self.options.start_on_launch_pinned,
+            "interfaces": self.interfaces().into_iter()
+                .map(|(address, name)| json!({ "address": address, "name": name }))
+                .collect::<Vec<_>>(),
+            "lastError": state.last_error,
+        })
+    }
+
+    pub async fn status(&self) -> Value {
+        let state = self.state.lock().await;
+        self.status_of(&state)
+    }
+
+    /// Starts on launch when configured to. Failures are logged and reported in the status.
+    pub async fn start_on_launch(&self) {
+        if !self.state.lock().await.settings.start_on_launch {
+            return;
+        }
+        if let Some(error) = self.start().await {
+            tracing::warn!(error, "Web client did not start");
+        }
+    }
+
+    /// Returns an error message, or None once it is listening.
+    pub async fn start(&self) -> Option<String> {
+        let mut state = self.state.lock().await;
+        self.start_locked(&mut state).await
+    }
+
+    async fn start_locked(&self, state: &mut State) -> Option<String> {
+        if state.running.is_some() {
+            return None;
+        }
+        let Some(dist) = self.options.dist_dir.clone().filter(|_| self.available()) else {
+            state.last_error = Some("This daemon has no web client build.".into());
+            return state.last_error.clone();
+        };
+        let host = state.settings.host.clone();
+        let port = self.options.port;
+        let addr = format!(
+            "{}:{port}",
+            if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            }
+        );
+        let listener = match tokio::net::TcpListener::bind(&addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                let error = listen_error(&e, &host, port);
+                state.last_error = Some(error.clone());
+                return Some(error);
+            }
+        };
+        state.last_error = None;
+        let dist = Arc::new(dist);
+        let label = Arc::new(self.options.label.clone());
+        let daemon_port = self.options.daemon_port;
+        let gate = self.options.gate.clone();
+        let app = axum::Router::new().fallback(
+            move |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+                  request: axum::extract::Request| {
+                serve(
+                    dist.clone(),
+                    label.clone(),
+                    daemon_port,
+                    gate.clone(),
+                    peer,
+                    request,
+                )
+            },
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+        });
+        *self.bound.lock().unwrap() = Some(host.clone());
+        state.running = Some(Running {
+            host: host.clone(),
+            shutdown: tx,
+            task,
+        });
+        tracing::info!(host, port, "Web client listening");
+        None
+    }
+
+    pub async fn stop(&self) {
+        let mut state = self.state.lock().await;
+        self.stop_locked(&mut state).await;
+    }
+
+    async fn stop_locked(&self, state: &mut State) {
+        let Some(running) = state.running.take() else {
+            return;
+        };
+        *self.bound.lock().unwrap() = None;
+        let _ = running.shutdown.send(());
+        // Open connections (keep-alive) would hold a graceful shutdown; drop them.
+        let abort = running.task.abort_handle();
+        if tokio::time::timeout(std::time::Duration::from_millis(500), running.task)
+            .await
+            .is_err()
+        {
+            abort.abort();
+        }
+        tracing::info!("Web client stopped");
+    }
+
+    /// Saves the settings; a running server moves to a new interface at once.
+    pub async fn update(
+        &self,
+        start_on_launch: Option<bool>,
+        host: Option<&str>,
+    ) -> Option<String> {
+        if start_on_launch.is_some() && self.options.start_on_launch_pinned {
+            return Some(
+                "Starting the web client with the daemon is set by the daemon's environment or command line."
+                    .into(),
+            );
+        }
+        if let Some(host) = host {
+            if !self.interfaces().iter().any(|(a, _)| a == host) {
+                return Some(format!("{host} is not an interface of this machine."));
+            }
+        }
+        let mut state = self.state.lock().await;
+        let previous = state.settings.host.clone();
+        state.settings = Settings {
+            start_on_launch: start_on_launch.unwrap_or(state.settings.start_on_launch),
+            host: host
+                .map(str::to_string)
+                .unwrap_or(state.settings.host.clone()),
+        };
+        self.save(&state.settings);
+        if state.running.is_some() && state.settings.host != previous {
+            self.stop_locked(&mut state).await;
+            return self.start_locked(&mut state).await;
+        }
+        None
+    }
+
+    fn save(&self, settings: &Settings) {
+        let path = self.options.home.join("config.json");
+        let mut persisted = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        if !persisted["features"].is_object() {
+            persisted["features"] = json!({});
+        }
+        if !persisted["features"]["webUi"].is_object() {
+            persisted["features"]["webUi"] = json!({});
+        }
+        let web = &mut persisted["features"]["webUi"];
+        if !self.options.start_on_launch_pinned {
+            web["enabled"] = json!(settings.start_on_launch);
+        }
+        web["host"] = json!(settings.host);
+        if let Err(e) = crate::store::atomic::write_json_atomic(&path, &persisted) {
+            tracing::warn!(error = %e, "could not save web client settings");
+        }
+    }
+
+    /// Whether `origin` is a page this web server served: its port, on the host name the
+    /// request reached the daemon by (or loopback, from this machine).
+    pub fn is_web_client_origin(&self, origin: Option<&str>, request_host: Option<&str>) -> bool {
+        if self.bound.lock().unwrap().is_none() {
+            return false;
+        }
+        let Some(origin) = origin else { return false };
+        let Some(rest) = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+        else {
+            return false;
+        };
+        let authority = rest.split('/').next().unwrap_or("");
+        let port = if authority.starts_with('[') {
+            authority.rsplit_once("]:").map(|(_, p)| p)
+        } else {
+            authority.rsplit_once(':').map(|(_, p)| p)
+        };
+        if port.and_then(|p| p.parse::<u16>().ok()) != Some(self.options.port) {
+            return false;
+        }
+        let origin_name = hostname_of(authority);
+        let Some(request_host) = request_host.filter(|h| !h.is_empty()) else {
+            return is_loopback_name(&origin_name);
+        };
+        let request_name = hostname_of(request_host);
+        origin_name == request_name
+            || (is_loopback_name(&origin_name) && is_loopback_name(&request_name))
+    }
+}
+
+/// `resolveWebUiConfig` over the environment and `config.json`.
+pub fn options_from(home: &Path, daemon_port: u16, label: String, gate: Option<Gate>) -> Options {
+    let persisted = std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let web = &persisted["features"]["webUi"];
+    let env = |key: &str| {
+        std::env::var(format!("{}_{key}", crate::branding::ENV_PREFIX))
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let parse_bool = |v: String| match v.to_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    };
+    // Installers and service units set WEB_UI_ENABLED; it is only the default, so the owner's
+    // choice from the app (config.json) holds across restarts.
+    let start_on_launch = web["enabled"]
+        .as_bool()
+        .or_else(|| env("WEB_UI_ENABLED").and_then(parse_bool))
+        .unwrap_or(false);
+    let dist_dir = env("WEB_UI_DIST_DIR")
+        .or_else(|| {
+            web["distDir"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .map(|d| home.join(d))
+        .or_else(|| {
+            std::env::var("FROGG_RS_WEB_UI_DIST")
+                .ok()
+                .map(PathBuf::from)
+        });
+    let host = env("WEB_UI_HOST")
+        .or_else(|| {
+            web["host"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let port = env("WEB_UI_PORT")
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .or_else(|| web["port"].as_u64().map(|p| p as u16).filter(|p| *p != 0))
+        .unwrap_or(crate::branding::WEB_PORT as u16);
+    Options {
+        home: home.to_path_buf(),
+        dist_dir,
+        port,
+        daemon_port,
+        label,
+        settings: Settings {
+            start_on_launch,
+            host,
+        },
+        start_on_launch_pinned: false,
+        gate,
+        interfaces: None,
+    }
+}
+
+static SERVER: std::sync::OnceLock<Arc<WebUiServer>> = std::sync::OnceLock::new();
+
+pub fn install(server: Arc<WebUiServer>) {
+    let _ = SERVER.set(server);
+}
+
+pub fn global() -> Option<&'static Arc<WebUiServer>> {
+    SERVER.get()
+}
+
+/// Answers one `daemon.web_ui.*` request the way `handleWebUiRequest` does.
+pub async fn handle(server: &WebUiServer, message: &Value) -> Option<Value> {
+    let kind = message.get("type")?.as_str()?;
+    let request_id = message.get("requestId")?.as_str()?;
+    let error = match kind {
+        "daemon.web_ui.update.request" => {
+            server
+                .update(
+                    message.get("startOnLaunch").and_then(Value::as_bool),
+                    message.get("host").and_then(Value::as_str),
+                )
+                .await
+        }
+        "daemon.web_ui.start.request" => server.start().await,
+        "daemon.web_ui.stop.request" => {
+            server.stop().await;
+            None
+        }
+        "daemon.web_ui.get_status.request" => None,
+        _ => return None,
+    };
+    let mut payload = server.status().await;
+    payload["requestId"] = json!(request_id);
+    payload["error"] = json!(error);
+    Some(json!({ "type": kind.replace(".request", ".response"), "payload": payload }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn server(home: &Path, dist: Option<PathBuf>, port: u16) -> WebUiServer {
+        WebUiServer::new(Options {
+            home: home.to_path_buf(),
+            dist_dir: dist,
+            port,
+            daemon_port: 4321,
+            label: "host-a".into(),
+            settings: Settings {
+                start_on_launch: false,
+                host: DEFAULT_HOST.into(),
+            },
+            start_on_launch_pinned: false,
+            gate: None,
+            interfaces: Some(vec![
+                ("127.0.0.1".into(), "loopback".into()),
+                ("0.0.0.0".into(), "all".into()),
+            ]),
+        })
+    }
+
+    async fn get(port: u16, path: &str) -> String {
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        sock.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    #[test]
+    fn helpers_match_node() {
+        assert_eq!(hostname_of("[::1]:80"), "::1");
+        assert_eq!(hostname_of("Box.lan:9"), "box.lan");
+        assert_eq!(with_default_port("box", false), "box:80");
+        assert_eq!(with_default_port("[::1]:5", false), "[::1]:5");
+        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", "<x>");
+        assert!(
+            html.contains("\\u003Cx\\u003E\"}</script></HEAD>"),
+            "{html}"
+        );
+        assert!(list_interfaces().first().unwrap().1 == "loopback");
+        assert_eq!(list_interfaces().last().unwrap().0, "0.0.0.0");
+    }
+
+    #[tokio::test]
+    async fn starts_serves_moves_and_stops() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        let dist = tmp.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(
+            dist.join("index.html"),
+            "<html><head></head><body>app</body></html>",
+        )
+        .unwrap();
+        let port = free_port();
+        let s = server(tmp.path(), Some(dist), port);
+
+        let status = s.status().await;
+        assert_eq!(status["available"], true);
+        assert_eq!(status["running"], false);
+        assert!(!s.is_web_client_origin(Some(&format!("http://localhost:{port}")), None));
+
+        assert_eq!(s.start().await, None);
+        let page = get(port, "/some/route").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert!(page.contains(r#""listen":"localhost:4321""#), "{page}");
+        assert!(page.contains("label\":\"host-a"));
+
+        assert!(s.is_web_client_origin(
+            Some(&format!("http://localhost:{port}")),
+            Some("127.0.0.1:4321")
+        ));
+        assert!(s.is_web_client_origin(Some(&format!("http://box:{port}")), Some("box:4321")));
+        assert!(!s.is_web_client_origin(Some(&format!("http://evil:{port}")), Some("box:4321")));
+        assert!(!s.is_web_client_origin(Some("http://localhost:1"), None));
+
+        // A second server cannot take the same port.
+        let other = server(tmp.path(), s.options.dist_dir.clone(), port);
+        assert_eq!(
+            other.start().await.as_deref(),
+            Some(format!("Port {port} on 127.0.0.1 is already in use.").as_str())
+        );
+        assert!(other.status().await["lastError"].is_string());
+
+        assert_eq!(s.update(Some(true), Some("0.0.0.0")).await, None);
+        assert_eq!(s.status().await["host"], "0.0.0.0");
+        assert!(get(port, "/").await.starts_with("HTTP/1.1 200"));
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(tmp.path().join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["features"]["webUi"],
+            json!({ "enabled": true, "host": "0.0.0.0" })
+        );
+        assert_eq!(
+            s.update(None, Some("10.9.9.9")).await.as_deref(),
+            Some("10.9.9.9 is not an interface of this machine.")
+        );
+
+        let reply = handle(
+            &s,
+            &json!({ "type": "daemon.web_ui.stop.request", "requestId": "r" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["type"], "daemon.web_ui.stop.response");
+        assert_eq!(reply["payload"]["running"], false);
+        assert_eq!(reply["payload"]["error"], Value::Null);
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn reports_a_missing_build_and_a_pinned_setting() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        let mut s = server(tmp.path(), None, free_port());
+        assert_eq!(
+            s.start().await.as_deref(),
+            Some("This daemon has no web client build.")
+        );
+        s.options.start_on_launch_pinned = true;
+        assert!(s
+            .update(Some(true), None)
+            .await
+            .unwrap()
+            .contains("environment or command line"));
+        let reply = handle(
+            &s,
+            &json!({ "type": "daemon.web_ui.get_status.request", "requestId": "r" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["payload"]["available"], false);
+        assert_eq!(
+            reply["payload"]["lastError"],
+            "This daemon has no web client build."
+        );
+        assert_eq!(reply["payload"]["startOnLaunchPinned"], true);
+    }
+
+    #[test]
+    fn reads_settings_from_config_json() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        std::fs::write(
+            tmp.path().join("config.json"),
+            r#"{"features":{"webUi":{"enabled":true,"host":"0.0.0.0","port":7777,"distDir":"web"}}}"#,
+        )
+        .unwrap();
+        let o = options_from(tmp.path(), 1, "l".into(), None);
+        assert_eq!(
+            o.settings,
+            Settings {
+                start_on_launch: true,
+                host: "0.0.0.0".into()
+            }
+        );
+        assert_eq!(o.port, 7777);
+        assert_eq!(o.dist_dir, Some(tmp.path().join("web")));
+    }
+}

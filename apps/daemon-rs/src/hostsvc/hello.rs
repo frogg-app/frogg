@@ -75,6 +75,8 @@ pub struct Native {
     pub devices: bool,
     /// `daemon.dev_daemon.*` are served (dev_daemon.rs): a home is set.
     pub dev_daemon: bool,
+    /// `daemon.web_ui.*` are served (web_ui_server.rs): a home and no worker.
+    pub web_ui: bool,
 }
 
 fn on_dev(f: &mut Map<String, Value>, served: bool) {
@@ -347,6 +349,10 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     // daemon.dev_daemon.* are served wherever a home is (dev_daemon.rs).
     // COMPAT(daemonChannelControl): added in v1.6.7, remove after 2027-09-29.
     on_dev(&mut f, n.dev_daemon);
+    // COMPAT(webUiControl): added in v1.6.7, remove after 2027-09-29.
+    if n.web_ui {
+        f.insert("webUiControl".into(), json!(true));
+    }
     f.insert("daemonUpdateProgressBytes".into(), json!(runs));
     f
 }

@@ -3,8 +3,7 @@
 //!
 //! - `daemon.service.*`: no `daemonRuntimeConfig.service` (`daemonService` stays `false`).
 //! - `daemon.dev_daemon.*`: only with no FROGG_HOME; otherwise `dev_daemon.rs` serves them.
-//! - `daemon.web_ui.*`: no `webUi` server (`webUiControl` is not advertised); the bundled web
-//!   client is served in-process (`FROGG_RS_WEB_UI_DIST`), not as a separately controlled one.
+//! - `daemon.web_ui.*`: only with no FROGG_HOME; otherwise `web_ui_server.rs` serves them.
 //! - `list_available_editors_request` / `open_in_editor_request`: the legacy editor RPCs,
 //!   which Node answers with a fixed "moved to the desktop app" error.
 
