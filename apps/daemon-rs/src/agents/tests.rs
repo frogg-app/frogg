@@ -1481,7 +1481,7 @@ async fn fork_context_curates_the_chat_up_to_a_boundary() {
         "{text}"
     );
     assert!(
-        text.ends_with("[Assistant] Done.\n</chat-history-summary>"),
+        text.ends_with("[Assistant] Hello world\n</chat-history-summary>"),
         "{text}"
     );
 
@@ -1511,7 +1511,7 @@ async fn fork_context_curates_the_chat_up_to_a_boundary() {
     assert!(!cut["payload"]["attachment"]["text"]
         .as_str()
         .unwrap()
-        .contains("Done."));
+        .contains("[Assistant] Hello world"));
 
     let stale = call(
         &hub,
