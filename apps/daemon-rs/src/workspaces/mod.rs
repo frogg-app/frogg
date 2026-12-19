@@ -29,6 +29,7 @@ pub mod icons;
 pub mod labels;
 pub mod merge_archive;
 pub mod metadata;
+pub mod owned_storage;
 pub mod placement;
 pub mod project_config;
 pub mod project_import;
@@ -232,7 +233,6 @@ pub fn claims(message: &Value) -> bool {
         || projects::claims(message)
         || project_import::claims(message)
         || archived_chats::claims(message)
-        || storage::claims(message)
 }
 
 /// Registry-writing handlers' dependencies; None when this front does not own the registry.
@@ -257,11 +257,6 @@ pub async fn handle(
         // Replies through `push`, ahead of the updates that follow it on the same queue.
         dir.fetch(message, conn.as_deref().unwrap_or(""), &push)
             .await;
-        return None;
-    }
-    if storage::claims(message) {
-        // Progress frames and the response share `push`, so they reach the client in order.
-        storage::handle(message, &push).await;
         return None;
     }
     if archive::claims(message) {

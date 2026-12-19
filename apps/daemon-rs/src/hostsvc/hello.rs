@@ -3,8 +3,7 @@
 //! (websocket-server.ts). With a worker, Node answers `hello` and this is unused.
 //!
 //! Only what the native runtime serves is advertised. Node features gated on services
-//! the front does not run (device access RPCs, presence, host metrics,
-//! owned-storage list/clean, provider accounts, update/service control,
+//! the front does not run (device access RPCs, presence, provider accounts, update/service control,
 //! dev channel, web UI control, spoken alerts, relay config RPCs) are left out.
 
 use crate::auth::Role;
@@ -247,9 +246,14 @@ fn features(n: &Native) -> Map<String, Value> {
     on("agentProcessLifecycle", n.agents);
     on("workspaceLabels", n.workspaces);
     on("projectGithubClone", n.workspaces);
-    // daemon.storage.get_status/scan/list_dir/preview_cleanup/run_cleanup (workspaces/storage.rs).
-    on("storageScan", n.workspaces);
-    on("storageListDir", n.workspaces);
+    // Storage and host resources answer on any native session (main.rs, workspaces/storage.rs
+    // and owned_storage.rs): daemon.storage.*, daemon.host.get_metrics and the storage_alert
+    // status the no-worker front broadcasts.
+    let storage = n.workspaces || n.files || n.agents;
+    on("hostResources", storage);
+    on("storageAlerts", storage);
+    on("storageScan", storage);
+    on("storageListDir", storage);
     // Node advertises these as booleans even when off.
     // project.todo.* run on the native agents' to-do store (`mcp::todo_session`).
     f.insert("projectTodos".into(), json!(n.agents));
@@ -330,6 +334,10 @@ mod tests {
             "agentDetach",
             "agentTimelinePromptIndex",
             "providerAgentDefinitions",
+            "hostResources",
+            "storageAlerts",
+            "storageScan",
+            "storageListDir",
         ] {
             assert_eq!(p["features"][key], true, "{key}");
         }

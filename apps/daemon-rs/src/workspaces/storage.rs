@@ -12,10 +12,7 @@
 //! Differences from TS:
 //! - "Live" agents are the non-archived agent records (TS: agents loaded in the manager). This
 //!   can only mark more trees in use, never fewer.
-//! - Provider account `worktrees` dirs are not searched for repositories; their worktrees still
-//!   appear when their repository is a registered project.
-//! - Sizes come from `du` only (no JS-walk fallback where `du` is missing).
-//! - `daemon.storage.list` / `.clean` (owned-storage categories) are not served here.
+//! - `daemon.storage.list` / `.clean` (owned-storage categories) live in `owned_storage.rs`.
 
 use super::git::{self, Opts};
 use super::Outcome;
@@ -91,7 +88,7 @@ pub fn claims(message: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|p| (1..=4096).contains(&p.len())),
         "daemon.storage.preview_cleanup.request" => {
-            message.get("targets").is_none_or(Value::is_null)
+            message.get("targets").map_or(true, Value::is_null)
                 || valid_targets(message.get("targets"), 0)
         }
         "daemon.storage.run_cleanup.request" => valid_targets(message.get("targets"), 1),
@@ -155,16 +152,16 @@ pub struct Deps {
     pub agents: Vec<AgentInfo>,
     pub live_ids: HashSet<String>,
     pub docker: bool,
+    /// Provider config dirs; their `worktrees/` is searched for repositories.
+    pub account_dirs: Vec<PathBuf>,
 }
 
 impl Deps {
     pub fn live() -> Self {
         let ctx = git::Ctx::load();
-        let registry = super::registry::global();
-        let projects = registry
-            .as_ref()
-            .map(|r| r.projects())
-            .unwrap_or_default()
+        // The registry files, whether this front or a Node worker owns them.
+        let layout = crate::store::Layout::new(&ctx.home);
+        let projects = crate::store::registry::load_projects(&layout.projects_file())
             .into_iter()
             .filter(|p| p.archived_at.is_none())
             .map(|p| Project {
@@ -173,10 +170,7 @@ impl Deps {
                 name: p.display_name,
             })
             .collect();
-        let workspaces = registry
-            .as_ref()
-            .map(|r| r.workspaces())
-            .unwrap_or_default()
+        let workspaces = crate::store::registry::load_workspaces(&layout.workspaces_file())
             .into_iter()
             .map(|w| Workspace {
                 workspace_id: w.workspace_id,
@@ -209,6 +203,7 @@ impl Deps {
             .filter(|a| !a.archived)
             .map(|a| a.id.clone())
             .collect();
+        let account_dirs = crate::agents::accounts::account_config_dirs(&ctx.home, &user_home());
         Self {
             home: ctx.home.clone(),
             worktrees_base: ctx.worktrees_root.clone(),
@@ -218,10 +213,11 @@ impl Deps {
             agents,
             live_ids,
             docker: true,
+            account_dirs,
         }
     }
 
-    fn live_cwds(&self) -> Vec<PathBuf> {
+    pub(super) fn live_cwds(&self) -> Vec<PathBuf> {
         self.agents
             .iter()
             .filter(|a| self.live_ids.contains(&a.id))
@@ -230,7 +226,7 @@ impl Deps {
     }
 
     /// Registered project roots and live agents' cwds (`listReferencedPaths`).
-    fn referenced(&self) -> Vec<PathBuf> {
+    pub(super) fn referenced(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self.projects.iter().map(|p| resolve(&p.root)).collect();
         out.extend(self.live_cwds());
         out
@@ -239,9 +235,23 @@ impl Deps {
 
 // ---- handler ----------------------------------------------------------------
 
+/// Every storage and host-resources RPC this daemon answers (`storage.rs` and
+/// `owned_storage.rs`).
+pub fn claims_any(message: &Value) -> bool {
+    claims(message) || super::owned_storage::claims(message)
+}
+
 /// Answers one claimed request. Progress frames and the response go through `push`, in order.
-pub async fn handle(message: &Value, push: &mpsc::Sender<Value>) {
+/// `can_manage`: the session holds `daemon.manage` (`daemon.storage.clean` of logs/tts_cache).
+pub async fn handle(message: &Value, push: &mpsc::Sender<Value>, can_manage: bool) {
     let deps = Deps::live();
+    if super::owned_storage::claims(message) {
+        let reply = super::owned_storage::handle(message, &deps, can_manage).await;
+        let _ = push
+            .send(json!({ "type": "session", "message": reply }))
+            .await;
+        return;
+    }
     let reply = handle_with(message, &deps, push).await;
     let _ = push.send(reply.reply).await;
 }
@@ -371,7 +381,7 @@ impl Sink {
 // ---- paths -----------------------------------------------------------------
 
 /// `path.resolve` for an absolute path: lexical, no symlinks.
-fn resolve(p: &str) -> PathBuf {
+pub(super) fn resolve(p: &str) -> PathBuf {
     let mut out = PathBuf::new();
     for c in Path::new(p).components() {
         match c {
@@ -386,29 +396,35 @@ fn resolve(p: &str) -> PathBuf {
 }
 
 /// `isPathInsideRoot`: `candidate` is `root` or below it.
-fn inside(root: &Path, candidate: &Path) -> bool {
+pub(super) fn inside(root: &Path, candidate: &Path) -> bool {
     candidate.starts_with(root)
 }
 
-fn s(p: &Path) -> String {
+pub(super) fn s(p: &Path) -> String {
     p.display().to_string()
 }
 
-fn basename(p: &Path) -> String {
+pub(super) fn basename(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     crate::push::time::now_ms()
 }
 
-fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+pub(super) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+pub(super) fn user_home() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 // ---- status ----------------------------------------------------------------
@@ -417,7 +433,7 @@ pub fn low_space_threshold(total: u64) -> u64 {
     (5 * GIB).max(total / 10)
 }
 
-fn read_disk(target: &Path) -> Option<Value> {
+pub(super) fn read_disk(target: &Path) -> Option<Value> {
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -485,25 +501,44 @@ fn forget_size(target: &Path) {
         .retain(|k, _| !(inside(target, k) || inside(k, target)));
 }
 
-/// `du -sk`; 0 when unavailable.
-async fn du_bytes(target: &Path) -> u64 {
+/// `du -sk`; None when `du` is unavailable.
+pub(super) async fn du_bytes(target: &Path) -> Option<u64> {
+    if cfg!(windows) {
+        return None;
+    }
     let mut cmd = tokio::process::Command::new("du");
     cmd.arg("-sk")
         .arg(target)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(300), cmd.output()).await else {
-        return 0;
-    };
-    String::from_utf8_lossy(&out.stdout)
+    let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    // du exits non-zero on unreadable subdirs but still prints a total.
+    match String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .next()
         .and_then(|k| k.parse::<u64>().ok())
-        .map_or(0, |k| k * 1024)
+    {
+        Some(k) => Some(k * 1024),
+        None => (out.status.success()).then_some(0),
+    }
 }
 
-async fn size_of(target: &Path, refresh: bool) -> u64 {
+/// `du`, else the bounded walk (`measureDirectory`).
+pub(super) async fn measure_bytes(target: &Path) -> u64 {
+    if let Some(b) = du_bytes(target).await {
+        return b;
+    }
+    let t = target.to_path_buf();
+    tokio::task::spawn_blocking(move || super::owned_storage::measure_directory(&t, None).bytes)
+        .await
+        .unwrap_or(0)
+}
+
+pub(super) async fn size_of(target: &Path, refresh: bool) -> u64 {
     let mtime = std::fs::metadata(target).map_or(-1, |m| mtime_ms(&m));
     if !refresh {
         let map = sizes().lock().unwrap();
@@ -513,7 +548,7 @@ async fn size_of(target: &Path, refresh: bool) -> u64 {
             }
         }
     }
-    let bytes = du_bytes(target).await;
+    let bytes = measure_bytes(target).await;
     let mut map = sizes().lock().unwrap();
     if map.len() > 10_000 {
         map.clear();
@@ -570,14 +605,14 @@ pub fn parse_worktree_list(stdout: &str) -> Vec<RawWorktree> {
 }
 
 /// Linked worktrees of `repo_root`, without the main one.
-async fn list_linked(repo_root: &Path) -> Vec<RawWorktree> {
+pub(super) async fn list_linked(repo_root: &Path) -> Vec<RawWorktree> {
     match git::run(&s(repo_root), &["worktree", "list", "--porcelain"], GIT).await {
         Ok(o) => parse_worktree_list(&o.stdout).into_iter().skip(1).collect(),
         Err(_) => Vec::new(),
     }
 }
 
-fn read_git_dir(worktree: &Path) -> Option<PathBuf> {
+pub(super) fn read_git_dir(worktree: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
     let line = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?;
     let p = Path::new(line.trim());
@@ -620,7 +655,7 @@ fn find_worktree_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 }
 
 /// Registered projects plus the repositories behind worktrees under the worktrees root.
-fn discover_repo_roots(deps: &Deps) -> Vec<PathBuf> {
+pub(super) fn discover_repo_roots(deps: &Deps) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push = |p: PathBuf| {
         if !roots.contains(&p) {
@@ -632,6 +667,9 @@ fn discover_repo_roots(deps: &Deps) -> Vec<PathBuf> {
     }
     let mut found = Vec::new();
     find_worktree_dirs(&deps.worktrees_base, 2, &mut found);
+    for dir in &deps.account_dirs {
+        find_worktree_dirs(&dir.join("worktrees"), 2, &mut found);
+    }
     for dir in found {
         if let Some(root) = main_repo_root_of(&dir) {
             push(root);
@@ -651,7 +689,7 @@ async fn verify_ref(repo: &str, r: &str) -> bool {
     .is_ok_and(|o| o.code == 0)
 }
 
-async fn default_branch_refs(repo: &str) -> Vec<String> {
+pub(super) async fn default_branch_refs(repo: &str) -> Vec<String> {
     let mut refs = Vec::new();
     if let Ok(o) = git::run(
         repo,
@@ -712,7 +750,7 @@ async fn base_refs(repo_root: &Path, workspaces: &[Workspace]) -> Vec<String> {
     out
 }
 
-async fn last_activity(worktree: &Path) -> i64 {
+pub(super) async fn last_activity(worktree: &Path) -> i64 {
     let mut candidates = vec![worktree.to_path_buf()];
     if let Some(g) = read_git_dir(worktree) {
         candidates.push(g.join("HEAD"));
@@ -833,7 +871,11 @@ async fn is_squash_or_rebase_merged(repo: &str, head: &str, r: &str) -> bool {
         .contains(&branch_id)
 }
 
-async fn find_merged_into(repo: &str, head: Option<&str>, bases: &[String]) -> Option<String> {
+pub(super) async fn find_merged_into(
+    repo: &str,
+    head: Option<&str>,
+    bases: &[String],
+) -> Option<String> {
     let head = head?;
     for r in bases {
         if git::run(repo, &["merge-base", "--is-ancestor", head, r], GIT_PROBE)
@@ -1593,9 +1635,8 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
     let mut bases: HashMap<PathBuf, Vec<String>> = HashMap::new();
     for &i in &present {
         let repo = worktrees[i].repo_root.clone();
-        if !bases.contains_key(&repo) {
-            let b = base_refs(&repo, &deps.workspaces).await;
-            bases.insert(repo, b);
+        if let std::collections::hash_map::Entry::Vacant(slot) = bases.entry(repo.clone()) {
+            slot.insert(base_refs(&repo, &deps.workspaces).await);
         }
     }
     let states: Vec<GitState> = bounded(
@@ -1780,7 +1821,7 @@ pub async fn list_dir(deps: &Deps, dir: &str) -> anyhow::Result<(String, Vec<Val
         None => HashSet::new(),
     };
     let mut rows = rows;
-    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
     let entries = rows
         .into_iter()
         .map(|(p, bytes, modified, is_dir)| {
@@ -1795,7 +1836,7 @@ pub async fn list_dir(deps: &Deps, dir: &str) -> anyhow::Result<(String, Vec<Val
 
 enum Removal {
     Docker,
-    Worktree(Described),
+    Worktree(Box<Described>),
     Dir { path: PathBuf, require_dir: bool },
 }
 
@@ -1855,7 +1896,7 @@ async fn validate(deps: &Deps, t: &Target, for_removal: bool) -> Validated {
             }
             Validated {
                 item: item(&t.kind, &tp, bytes, None),
-                removal: Some(Removal::Worktree(w)),
+                removal: Some(Removal::Worktree(Box::new(w))),
             }
         }
         "path" => validate_path(deps, t, &target).await,
@@ -2131,6 +2172,7 @@ mod tests {
             agents: Vec::new(),
             live_ids: HashSet::new(),
             docker: false,
+            account_dirs: Vec::new(),
         }
     }
 

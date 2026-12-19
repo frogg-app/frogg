@@ -15,7 +15,7 @@
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
 mod account_aliases;
-mod accounts;
+pub(crate) mod accounts;
 pub mod acp;
 pub mod claude_history;
 pub mod claude_native;
