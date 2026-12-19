@@ -57,11 +57,15 @@ pub fn claims(message: &Value) -> bool {
                 _ => false,
             }
         }
-        // Only workspaces this front set up; Node keeps the snapshots of its own runs.
+        // Workspaces this front set up; Node keeps the snapshots of its own runs.
+        // With no Node linked, answer `snapshot: null` for any id, as Node does.
         Some("workspace_setup_status_request") => message
             .get("workspaceId")
             .and_then(Value::as_str)
-            .is_some_and(|id| setup::snapshot(id).is_some()),
+            .is_some_and(|id| {
+                setup::snapshot(id).is_some()
+                    || super::registry::global().is_some_and(|r| !r.has_node())
+            }),
         _ => false,
     }
 }
