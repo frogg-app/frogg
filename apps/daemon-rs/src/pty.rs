@@ -332,6 +332,26 @@ impl PtySession {
 
 #[cfg(test)]
 mod tests {
+
+    /// The pty reader waits on this parser (`PARSE_QUEUE`), so parse speed caps
+    /// terminal throughput. Unoptimized vt100 managed ~4 MB/s and starved the
+    /// slow-client snapshot path under load (#258); Cargo.toml optimizes it in dev.
+    #[test]
+    fn headless_parser_keeps_up_with_bulk_output() {
+        let mut parser =
+            vt100::Parser::new_with_callbacks(24, 80, SCROLLBACK_LINES, Events::default());
+        let chunk = vec![b'A'; 8192];
+        let started = std::time::Instant::now();
+        for _ in 0..(8 * 1024 * 1024 / chunk.len()) {
+            parser.process(&chunk);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "8 MiB took {elapsed:?} to parse"
+        );
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
 

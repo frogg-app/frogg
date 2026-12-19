@@ -98,3 +98,20 @@ panic = "unwind"
 [dev-dependencies]
 # `ServiceExt::oneshot`, so router-level tests drive the real middleware stack.
 tower = { version = "0.5", features = ["util"] }
+
+# The headless screen parses every byte of terminal output, and the pty reader
+# waits on it (as Node waits on xterm's parser). Unoptimized, vt100 parses ~4 MB/s,
+# which throttled debug-build terminals far below Node's speed and made the
+# slow-client snapshot e2e test flaky under load (#258).
+[profile.dev.package.vt100]
+opt-level = 3
+[profile.dev.package.vte]
+opt-level = 3
+[profile.dev.package.unicode-width]
+opt-level = 3
+[profile.dev.package.arrayvec]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+[profile.dev.package.itoa]
+opt-level = 3
