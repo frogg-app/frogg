@@ -470,6 +470,7 @@ const CARDS = {
   progress: { color: 0xf0b232, icon: "🛠️" },
   needs: { color: 0x5865f2, icon: "❓" },
   error: { color: 0xed4245, icon: "❌" },
+  stopped: { color: 0xe67e22, icon: "⚠️" },
 };
 
 const REPO_URL = "https://github.com/frogg-app/frogg";
@@ -493,6 +494,7 @@ function card(kind, body, fields, ask, sessions = []) {
     progress: "In progress",
     needs: "Needs you",
     error: "Failed",
+    stopped: "Stopped unexpectedly",
   }[kind];
   const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
   const parts = [
@@ -1274,8 +1276,22 @@ async function watchChecks() {
       await api(`/channels/${tid}/messages`, {
         method: "POST",
         body: {
-          content:
-            "⏸ This has stopped: the agent ended its turn and nothing is running. Reply here to restart it.",
+          flags: 1 << 15, // IS_COMPONENTS_V2
+          components: [
+            card(
+              "stopped",
+              "The agent stopped without replying\nIt ended its turn with nothing running and no outcome posted.\n---\nReply here to restart it.",
+              [],
+              null,
+              (() => {
+                try {
+                  return [{ label: "Open in Frogg", url: sessionLink(e.agentId) }];
+                } catch {
+                  return [];
+                }
+              })(),
+            ),
+          ],
           allowed_mentions: { parse: [] },
         },
       }).catch((x) => console.error(`watch post ${tid}: ${x.message}`));
@@ -1297,8 +1313,12 @@ async function cardStates(states) {
     const m = await api(`/channels/${tid}/messages/${cardId}`).catch(() => null);
     const head = isCard(m) ? m.components[0].components?.[0] : null;
     const next = head?.type === 10 ? statusLine(head.content, st, since) : null;
-    if (next && next !== head.content) {
+    // A stopped card turns orange (warning); it goes back to amber once work resumes.
+    const accent = st === "stopped" ? CARDS.stopped.color : CARDS.progress.color;
+    const box = isCard(m) ? m.components[0] : null;
+    if (next && (next !== head.content || box.accent_color !== accent)) {
       head.content = next;
+      box.accent_color = accent;
       const ok = await api(`/channels/${tid}/messages/${cardId}`, {
         method: "PATCH",
         body: { flags: m.flags, components: m.components },
