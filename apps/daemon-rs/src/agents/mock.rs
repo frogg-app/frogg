@@ -12,6 +12,8 @@
 //! - "emit a usage limit": the turn fails on a usage limit (auto-resume).
 //! - "request permission": asks a tool permission and reports the answer.
 //! - "wait for interrupt": streams nothing until canceled (30 s cap).
+//! - "keep working": streams nothing and refuses to be interrupted
+//!   (30 s cap), as the TS stub with `interruptError`.
 //! - "emit timeline items: <json>": emits exactly the scripted timeline rows
 //!   (`[{ "count"?: n, "item": {...} }]`, "{i}" = 1-based index), as the TS fake.
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
@@ -19,7 +21,7 @@
 //! Under the fake ids, tool calls, permission prompts per mode and file side
 //! effects follow the TS fake's tool table.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +34,8 @@ pub struct MockProvider {
     id: String,
     /// Per-session memory ("remember marker ...").
     markers: Arc<Mutex<HashMap<String, String>>>,
+    /// Agents whose running turn refuses interrupts ("keep working").
+    uninterruptible: Arc<Mutex<HashSet<String>>>,
 }
 
 impl MockProvider {
@@ -39,6 +43,7 @@ impl MockProvider {
         Self {
             id: id.to_string(),
             markers: Arc::default(),
+            uninterruptible: Arc::default(),
         }
     }
 }
@@ -519,6 +524,10 @@ impl Provider for MockProvider {
         }
     }
 
+    fn acknowledges_interrupt(&self, agent_id: &str) -> bool {
+        !self.uninterruptible.lock().unwrap().contains(agent_id)
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -527,6 +536,7 @@ impl Provider for MockProvider {
     ) -> BoxFut {
         let provider = self.id.clone();
         let markers = self.markers.clone();
+        let uninterruptible = self.uninterruptible.clone();
         let history = self.history(&input.session_id);
         Box::pin(async move {
             let session = input.session_id.clone();
@@ -589,6 +599,15 @@ impl Provider for MockProvider {
                              "usage": { "inputTokens": 1, "outputTokens": count } }))
                 .await;
                 return;
+            }
+
+            if lower.contains("keep working") {
+                uninterruptible
+                    .lock()
+                    .unwrap()
+                    .insert(input.agent_id.clone());
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                uninterruptible.lock().unwrap().remove(&input.agent_id);
             }
 
             if lower.contains("wait for interrupt") {
