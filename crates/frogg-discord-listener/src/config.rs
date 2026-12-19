@@ -26,6 +26,9 @@ pub struct Config {
     pub max_wait: Duration,
     pub command_timeout: Duration,
     pub exit_on_stdin_eof: bool,
+    /// The Frogg home the settings came from (`<home>/plugins/data/frogg.discord/…`), where
+    /// identity attestations go. None: attestations are off.
+    pub home: Option<PathBuf>,
 }
 
 /// Splits a comma/space/semicolon/newline list and keeps valid snowflakes (also unwraps <@id>, <#id>).
@@ -171,6 +174,7 @@ pub fn build(settings: &Value, args: Args, env_token: Option<String>) -> Result<
         max_wait,
         command_timeout: DEFAULT_COMMAND_TIMEOUT,
         exit_on_stdin_eof: args.exit_on_stdin_eof,
+        home: None,
     })
 }
 
@@ -207,7 +211,15 @@ pub fn load(args: Args) -> Result<Config, String> {
         }
         None => Value::Object(Default::default()),
     };
-    build(&settings, args, std::env::var("DISCORD_BOT_TOKEN").ok())
+    let mut cfg = build(&settings, args, std::env::var("DISCORD_BOT_TOKEN").ok())?;
+    // <home>/plugins/data/frogg.discord/settings.json → <home>; else FROGG_HOME.
+    cfg.home = path
+        .as_deref()
+        .filter(|p| p.ends_with("plugins/data/frogg.discord/settings.json"))
+        .and_then(|p| p.ancestors().nth(4))
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("FROGG_HOME").map(PathBuf::from));
+    Ok(cfg)
 }
 
 #[cfg(test)]

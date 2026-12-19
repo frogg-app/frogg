@@ -4,6 +4,7 @@
 // click, acked here, or a react on a bot message). Posts and replies are debounced; mentions and answer clicks run at once. One command runs at a time; hits during a run queue one more run. Messages triage
 // will see get a 👀 react on receipt, before the debounce.
 
+mod attest;
 mod config;
 mod debounce;
 mod filter;
@@ -55,6 +56,7 @@ async fn main() -> ExitCode {
         log!("allowedUserIds is empty: nothing will fire");
     }
 
+    attest::init(cfg.home.clone());
     let (hit_tx, mut hit_rx) = mpsc::unbounded_channel();
     let mut gw = tokio::spawn(gateway::run(
         cfg.token.clone(),

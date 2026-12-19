@@ -71,6 +71,25 @@ impl Filter {
         }
     }
 
+    /// `!frogg link CODE` from a human in our guild: (author id, username, code). Anyone may
+    /// link, not only allowed users; the daemon checks the code against a pending link.
+    pub fn link_request(&self, t: &str, m: &Value) -> Option<(String, String, String)> {
+        if t != "MESSAGE_CREATE" || !self.our_guild(m) {
+            return None;
+        }
+        let author = m.get("author")?;
+        let id = s(author, "id")?;
+        if self.is_bot(Some(id))
+            || author.get("bot").and_then(Value::as_bool) == Some(true)
+            || m.get("webhook_id").is_some_and(|w| !w.is_null())
+        {
+            return None;
+        }
+        let code = crate::attest::link_code(s(m, "content")?)?;
+        let name = s(author, "username").unwrap_or(id).to_owned();
+        Some((id.to_owned(), name, code))
+    }
+
     #[cfg(test)]
     pub fn joined_count(&self) -> usize {
         self.joined.len()
@@ -328,6 +347,7 @@ mod tests {
             channels: [CHAN.to_string()].into(),
             allowed: [ALICE.to_string()].into(),
             command: vec![],
+            home: None,
             cwd: None,
             debounce: Duration::ZERO,
             max_wait: Duration::ZERO,
@@ -358,6 +378,23 @@ mod tests {
                 .triaged
         );
         assert_eq!(trig(&mut f, &msg(OTHER, ALICE)), None);
+    }
+
+    #[test]
+    fn link_requests_from_anyone_human_in_our_guild() {
+        let f = filter();
+        let mut m = msg(CHAN, "stranger");
+        m["content"] = json!("!frogg link abcd2345");
+        m["author"]["username"] = json!("ada");
+        assert_eq!(
+            f.link_request("MESSAGE_CREATE", &m),
+            Some(("stranger".into(), "ada".into(), "ABCD2345".into()))
+        );
+        m["author"]["bot"] = json!(true);
+        assert_eq!(f.link_request("MESSAGE_CREATE", &m), None);
+        let mut other = msg(CHAN, "stranger");
+        other["content"] = json!("hello");
+        assert_eq!(f.link_request("MESSAGE_CREATE", &other), None);
     }
 
     #[test]

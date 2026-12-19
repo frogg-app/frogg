@@ -225,6 +225,9 @@ async fn connect_once(
                                 }
                             }
                         }
+                        if let Some((id, name, code)) = filter.link_request(t, d) {
+                            crate::attest::submit(&id, &name, &code);
+                        }
                         if let Some(hit) = filter.on_dispatch(t, d) {
                             if tx.send(hit).is_err() {
                                 return Next::Fatal("listener stopped".into());
