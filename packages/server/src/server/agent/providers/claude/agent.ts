@@ -2300,7 +2300,15 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     // Chats always run in the default mode; their tool gate decides everything.
-    this.currentMode = !config.chat && isPermissionMode(config.modeId) ? config.modeId : "default";
+    // A session started without a mode (sub-agents, to-do starts) takes the provider default (Auto),
+    // not Always Ask.
+    if (config.chat) {
+      this.currentMode = "default";
+    } else if (isPermissionMode(config.modeId)) {
+      this.currentMode = config.modeId;
+    } else {
+      this.currentMode = claudeModeCatalog(this.buildSdkEnv()).defaultModeId;
+    }
     if (this.currentMode !== "plan") {
       this.planResumeMode = this.currentMode;
     }
