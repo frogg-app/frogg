@@ -1587,6 +1587,7 @@ name = "frogg-client-core"
 version = "1.8.0-next.8"
 dependencies = [
  "base64 0.22.1",
+ "ed25519-dalek",
  "frogg-protocol",
  "futures",
  "getrandom 0.2.17",

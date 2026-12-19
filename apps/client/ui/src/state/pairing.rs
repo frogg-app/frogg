@@ -116,7 +116,11 @@ async fn claim(
     as_owner: bool,
 ) -> Result<Claimed, String> {
     let base = daemon_http_base(endpoint, tls)?;
-    let body = claim_request_body(token, pairing_code, as_owner, &device_label());
+    let mut body = claim_request_body(token, pairing_code, as_owner, &device_label());
+    // The device signing key rides along; daemons without user profiles ignore it.
+    if let Some(key) = super::connection::signing_key() {
+        body["signPublicKey"] = key.public_key_b64().into();
+    }
     let reply = http(&format!("{base}/api/setup/claim"), Some(&body))
         .await
         .map_err(|_| format!("{endpoint} did not answer"))?;

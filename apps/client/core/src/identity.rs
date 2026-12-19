@@ -17,6 +17,9 @@ use crate::storage::Storage;
 
 pub const CLIENT_ID_KEY: &str = "frogg-next-rs.client-id.v1";
 pub const DEVICE_KEY_KEY: &str = "frogg-next-rs.device-key.v1";
+/// The Ed25519 device signing key (user-profiles plan): its public half goes to every
+/// daemon in the hello's `signPublicKey`; later phases sign level grants with it.
+pub const SIGN_KEY_KEY: &str = "frogg-next-rs.sign-key.v1";
 pub const DEFAULT_IDENTITY_PROOF_TIMEOUT_MS: u64 = 8_000;
 
 #[derive(Debug, Clone)]
@@ -24,6 +27,56 @@ pub struct DeviceIdentity {
     /// `cid_<32 hex>`, like ui-next's `client-id.ts`.
     pub client_id: String,
     pub keypair: KeyPair,
+    pub signing: SigningKey,
+}
+
+/// This install's Ed25519 signing key, created and saved on first use. One key per
+/// install, shared by every daemon it pairs with; each daemon pins it on first sight.
+#[derive(Clone)]
+pub struct SigningKey(ed25519_dalek::SigningKey);
+
+impl std::fmt::Debug for SigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SigningKey")
+            .field(&self.public_key_b64())
+            .finish()
+    }
+}
+
+impl SigningKey {
+    pub fn load_or_create(storage: &dyn Storage) -> Result<Self, crypto::CryptoError> {
+        let saved = storage
+            .get(SIGN_KEY_KEY)
+            .and_then(|s| STANDARD.decode(s.trim()).ok())
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+        let seed = match saved {
+            Some(seed) => seed,
+            None => {
+                let seed = crypto::random_bytes::<32>()?;
+                storage.set(SIGN_KEY_KEY, &STANDARD.encode(seed));
+                seed
+            }
+        };
+        Ok(Self(ed25519_dalek::SigningKey::from_bytes(&seed)))
+    }
+
+    /// Base64 of the 32-byte public key, as the hello's `signPublicKey` carries it.
+    pub fn public_key_b64(&self) -> String {
+        STANDARD.encode(self.0.verifying_key().to_bytes())
+    }
+
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer;
+        self.0.sign(message).to_bytes()
+    }
+
+    /// `ed25519:<16 hex>`, the same short fingerprint the daemon lists in `device.list`.
+    pub fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.0.verifying_key().to_bytes());
+        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("ed25519:{hex}")
+    }
 }
 
 pub fn new_client_id() -> String {
@@ -56,7 +109,12 @@ impl DeviceIdentity {
                 kp
             }
         };
-        Ok(Self { client_id, keypair })
+        let signing = SigningKey::load_or_create(storage)?;
+        Ok(Self {
+            client_id,
+            keypair,
+            signing,
+        })
     }
 
     pub fn public_key_b64(&self) -> String {
@@ -242,6 +300,26 @@ mod tests {
         assert_eq!(a.keypair.public_key, b.keypair.public_key);
         assert!(a.client_id.starts_with("cid_") && a.client_id.len() == 36);
         assert!(a.fingerprint().starts_with("sha256:"));
+        assert_eq!(a.signing.public_key_b64(), b.signing.public_key_b64());
+        assert_eq!(
+            STANDARD.decode(a.signing.public_key_b64()).unwrap().len(),
+            32
+        );
+        assert!(a.signing.fingerprint().starts_with("ed25519:"));
+    }
+
+    #[test]
+    fn signing_key_signs_verifiably() {
+        use ed25519_dalek::Verifier;
+        let key = SigningKey::load_or_create(&MemoryStorage::new()).unwrap();
+        let public: [u8; 32] = STANDARD
+            .decode(key.public_key_b64())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let verifying = ed25519_dalek::VerifyingKey::from_bytes(&public).unwrap();
+        let sig = ed25519_dalek::Signature::from_bytes(&key.sign(b"grant"));
+        assert!(verifying.verify(b"grant", &sig).is_ok());
     }
 
     /// Plays the daemon side of `/api/identity/proof`.

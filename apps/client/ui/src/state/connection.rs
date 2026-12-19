@@ -276,6 +276,23 @@ fn client_config() -> ClientConfig {
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         device_name: Some(crate::native::device_label()),
         platform: Some(crate::native::platform().wire().to_owned()),
+        sign_public_key: signing_key().map(|k| k.public_key_b64()),
+    }
+}
+
+/// This install's device signing key (`core/identity.rs`), sent in every hello so each
+/// daemon registers it without a pairing step.
+pub fn signing_key() -> Option<frogg_client_core::identity::SigningKey> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        frogg_client_core::identity::SigningKey::load_or_create(
+            &frogg_client_core::storage::LocalStorage,
+        )
+        .ok()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
     }
 }
 

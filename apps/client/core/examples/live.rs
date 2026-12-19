@@ -187,6 +187,7 @@ fn main() {
             app_version: Some(env!("CARGO_PKG_VERSION").into()),
             device_name: Some("frogg-client-core live example".into()),
             platform: None,
+            sign_public_key: None,
         },
         ClientOptions {
             scheduler: Rc::new(clock.clone()),

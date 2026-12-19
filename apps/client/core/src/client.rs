@@ -79,6 +79,10 @@ pub struct ClientConfig {
     pub device_name: Option<String>,
     /// What the app runs on ("desktop", "android", "ios", "web"); the hello's `platform`.
     pub platform: Option<String>,
+    /// Base64 Ed25519 device signing key ([`crate::identity::SigningKey`]); the daemon
+    /// registers it silently on first sight. Optional: daemons that predate user profiles
+    /// ignore it.
+    pub sign_public_key: Option<String>,
 }
 
 /// Tuning beside [`ClientConfig`]; `Default` matches the TS client.
@@ -1399,6 +1403,9 @@ impl DaemonClient {
         });
         if let Some(platform) = &config.platform {
             hello["platform"] = Value::String(platform.clone());
+        }
+        if let Some(key) = &config.sign_public_key {
+            hello["signPublicKey"] = Value::String(key.clone());
         }
         // A relay socket reaches the daemon through a tunnel, so the bearer a direct
         // connection puts in the handshake travels in the hello.

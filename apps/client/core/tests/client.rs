@@ -58,6 +58,7 @@ fn config() -> ClientConfig {
         app_version: Some("1.0.0".into()),
         device_name: None,
         platform: Some("desktop".into()),
+        sign_public_key: None,
     }
 }
 

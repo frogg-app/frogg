@@ -53,6 +53,10 @@ pub const fn t(
 
 #[rustfmt::skip]
 pub const ENTRIES: &[Entry] = &[
+    // You · Profile & Devices
+    e("profile", "Display name", "Shown on your messages and in @mentions. Editing arrives with profiles; until then your device name is used", "user name identity"),
+    e("profile", "Email", "Optional. Verification arrives with profiles", "identity verify"),
+    e("my-devices", "Revoke all other devices", "Signs out every other device you may manage and rotates their keys", "sign out revoke keys level developer viewer owner"),
     // You · Appearance
     e("appearance", "Density", "Row height and padding in lists and panels", "compact comfortable spacing"),
     e("appearance", "Motion", "Rail indicator, bracket and panel transitions", "animation reduced motion"),

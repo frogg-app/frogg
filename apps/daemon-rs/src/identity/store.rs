@@ -97,6 +97,7 @@ impl IdentityStore {
         Ok(store)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // owner assignment lands with phase 2 profile RPCs
     pub fn open_in_memory() -> anyhow::Result<Self> {
         Self::with_connection(Connection::open_in_memory()?)
     }
@@ -249,6 +250,7 @@ impl IdentityStore {
             .unwrap_or(false)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // owner assignment lands with phase 2 profile RPCs
     pub fn create_user(&self, display_name: &str) -> rusqlite::Result<User> {
         let user = User {
             id: format!("usr_{}", uuid::Uuid::new_v4().simple()),
@@ -282,6 +284,7 @@ impl IdentityStore {
             .flatten()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // owner assignment lands with phase 2 profile RPCs
     pub fn assign(&self, device_id: &str, user_id: Option<&str>) -> bool {
         self.conn()
             .execute(
