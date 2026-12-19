@@ -11,18 +11,29 @@ function tmpDir(prefix: string): string {
 
 describe("codex agent commands E2E", () => {
   let ctx: DaemonTestContext;
+  let codexHome: string;
+  let prevCodexHome: string | undefined;
 
+  // Set CODEX_HOME before the daemon starts: a daemon in its own process (the Rust front)
+  // only sees the environment it was spawned with.
   beforeEach(async () => {
+    prevCodexHome = process.env.CODEX_HOME;
+    codexHome = tmpDir("codex-home-");
+    process.env.CODEX_HOME = codexHome;
     ctx = await createDaemonTestContext();
   });
 
   afterEach(async () => {
     await ctx.cleanup();
+    if (prevCodexHome === undefined) {
+      delete process.env.CODEX_HOME;
+    } else {
+      process.env.CODEX_HOME = prevCodexHome;
+    }
+    rmSync(codexHome, { recursive: true, force: true });
   }, 60000);
 
   test("lists available slash commands for a codex agent", async () => {
-    const prevCodexHome = process.env.CODEX_HOME;
-    const codexHome = tmpDir("codex-home-");
     const promptsDir = path.join(codexHome, "prompts");
     const skillsDir = path.join(codexHome, "skills");
     mkdirSync(promptsDir, { recursive: true });
@@ -55,8 +66,6 @@ describe("codex agent commands E2E", () => {
       ].join("\n"),
       "utf8",
     );
-    process.env.CODEX_HOME = codexHome;
-
     const agent = await ctx.client.createAgent({
       ...getFullAccessConfig("codex"),
       cwd: "/tmp",
@@ -82,18 +91,9 @@ describe("codex agent commands E2E", () => {
     const names = result.commands.map((c) => c.name);
     expect(names).toContain("my-skill");
     expect(names).toContain("prompts:hello");
-
-    if (prevCodexHome === undefined) {
-      delete process.env.CODEX_HOME;
-    } else {
-      process.env.CODEX_HOME = prevCodexHome;
-    }
-    rmSync(codexHome, { recursive: true, force: true });
   }, 30_000);
 
   test("executes a custom prompt via normal sendMessage path (prompts:*)", async () => {
-    const codexHome = process.env.CODEX_HOME ?? path.join(process.env.HOME ?? "/tmp", ".codex");
-
     const promptsDir = path.join(codexHome, "prompts");
     mkdirSync(promptsDir, { recursive: true });
     const promptPath = path.join(promptsDir, "frogg-test-sayok.md");
@@ -127,8 +127,6 @@ describe("codex agent commands E2E", () => {
   }, 30_000);
 
   test("sendMessage routes known slash commands through standard run/stream", async () => {
-    const prevCodexHome = process.env.CODEX_HOME;
-    const codexHome = tmpDir("codex-home-send-command-");
     const promptsDir = path.join(codexHome, "prompts");
     mkdirSync(promptsDir, { recursive: true });
     writeFileSync(
@@ -136,28 +134,17 @@ describe("codex agent commands E2E", () => {
       ["---", "description: Say OK", "---", "", "Output exactly: FROGG_OK", ""].join("\n"),
       "utf8",
     );
-    process.env.CODEX_HOME = codexHome;
+    const agent = await ctx.client.createAgent({
+      ...getFullAccessConfig("codex"),
+      cwd: "/tmp",
+      title: "Codex Command Route Test",
+    });
 
-    try {
-      const agent = await ctx.client.createAgent({
-        ...getFullAccessConfig("codex"),
-        cwd: "/tmp",
-        title: "Codex Command Route Test",
-      });
+    await ctx.client.sendMessage(agent.id, "/prompts:frogg-test-sayok NAME=world");
+    const state = await ctx.client.waitForFinish(agent.id, 30_000);
 
-      await ctx.client.sendMessage(agent.id, "/prompts:frogg-test-sayok NAME=world");
-      const state = await ctx.client.waitForFinish(agent.id, 30_000);
-
-      expect(state.status).toBe("idle");
-      expect(state.lastMessage).toContain("FROGG_OK frogg-test-sayok");
-    } finally {
-      if (prevCodexHome === undefined) {
-        delete process.env.CODEX_HOME;
-      } else {
-        process.env.CODEX_HOME = prevCodexHome;
-      }
-      rmSync(codexHome, { recursive: true, force: true });
-    }
+    expect(state.status).toBe("idle");
+    expect(state.lastMessage).toContain("FROGG_OK frogg-test-sayok");
   }, 30_000);
 
   test("sendMessage keeps unknown slash input as plain prompt text", async () => {
@@ -177,7 +164,9 @@ describe("codex agent commands E2E", () => {
   }, 30_000);
 
   test("returns error for non-existent agent", async () => {
-    const result = await ctx.client.listCommands({ agentId: "non-existent-agent-id" });
+    const result = await ctx.client.listCommands({
+      agentId: "non-existent-agent-id",
+    });
 
     expect(result.error).toBeTruthy();
     expect(result.error).toContain("Agent not found");
