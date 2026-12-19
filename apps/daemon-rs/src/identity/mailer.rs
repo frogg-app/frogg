@@ -82,8 +82,19 @@ impl SmtpConfig {
         if !clean(&self.username) || !clean(&self.password) {
             return Err("Invalid characters in the credentials".into());
         }
+        if self.security == "none" && !self.username.is_empty() && !loopback(&self.host) {
+            return Err("Use TLS or STARTTLS to sign in to a remote mail server".into());
+        }
         Ok(())
     }
+}
+
+/// True for hosts on this machine, where unencrypted AUTH never leaves the box.
+fn loopback(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -325,6 +336,11 @@ mod tests {
             from: "frogg@example.com".into(),
             ..Default::default()
         };
+        assert!(c.validate().is_ok());
+        c.security = "none".into();
+        c.username = "u".into();
+        assert!(c.validate().is_err());
+        c.host = "127.0.0.1".into();
         assert!(c.validate().is_ok());
         c.from = "x\r\nBcc: y@z.co".into();
         assert!(c.validate().is_err());

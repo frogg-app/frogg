@@ -60,7 +60,7 @@ impl Profile {
     }
 
     fn fetch(&self, c: DaemonClient) {
-        if !c.has_feature("userProfiles") {
+        if !c.has_feature("userProfilesV2") {
             self.data.set(None);
             return;
         }

@@ -1042,11 +1042,17 @@ impl Hub {
     /// identifier verifies (user-profiles phase 2). Returns the rows changed.
     pub fn restamp_sender(&self, principal: &str, user_id: &str, user_name: &str) -> usize {
         let mut state = self.state.lock().unwrap();
-        state
-            .agents
-            .values_mut()
-            .map(|agent| sender::restamp(&mut agent.timeline.rows, principal, user_id, user_name))
-            .sum()
+        let mut total = 0;
+        for (id, agent) in state.agents.iter_mut() {
+            let n = sender::restamp(&mut agent.timeline.rows, principal, user_id, user_name);
+            if n > 0 {
+                // A new epoch makes open viewers refetch the re-stamped rows.
+                agent.timeline.epoch = uuid::Uuid::new_v4().to_string();
+                self.emit_replacement(agent, id, None);
+                total += n;
+            }
+        }
+        total
     }
 
     pub fn provider_ids(&self) -> Vec<String> {

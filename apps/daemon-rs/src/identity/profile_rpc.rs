@@ -217,6 +217,10 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             let name = field("displayName").map(clean_name).transpose()?;
             let device_name = field("deviceName").map(clean_name).transpose()?;
             let email = field("email");
+            // Validate everything before writing anything, so a bad email never half-applies.
+            if let Some(e) = email.filter(|e| !e.trim().is_empty()) {
+                normalize("email", e).ok_or("Enter a valid email address")?;
+            }
             let mut outcome = None;
             if name.as_deref().is_some_and(|n| !n.is_empty())
                 || email.is_some_and(|e| !e.trim().is_empty())
@@ -257,6 +261,8 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             let raw = field("value").unwrap_or("");
             let user = caller.ensure_user(store, None)?;
             if id_kind == "email" {
+                // An empty value here must not fall through to set_email's "clear" path.
+                normalize("email", raw).ok_or("Enter a valid email address")?;
                 let sent = set_email(store, &user, raw)?;
                 let identifier = store.email_of(&user).ok_or("Enter a valid email address")?;
                 changed(&user);
@@ -286,7 +292,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             changed(&user);
             let instruction = code.as_ref().map(|c| match id_kind.as_str() {
                 "discord" => {
-                    format!("Send `!frogg link {c}` to the Frogg bot in Discord within 15 minutes.")
+                    format!("Send `!frogg link {c}` in a channel of the Frogg Discord server (not a DM) within 15 minutes.")
                 }
                 _ => format!(
                     "Finish linking with the {} plugin using code {c} within 15 minutes.",

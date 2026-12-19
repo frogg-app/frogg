@@ -142,7 +142,7 @@ pub fn Profile() -> impl IntoView {
     let key = crate::state::connection::signing_key()
         .map(|k| k.fingerprint())
         .unwrap_or_else(|| "—".to_owned());
-    let supported = config::feature_untracked("userProfiles") == Some(true);
+    let supported = config::feature_untracked("userProfilesV2") == Some(true);
     if !supported {
         return Fallback(key).into_any();
     }
@@ -150,11 +150,12 @@ pub fn Profile() -> impl IntoView {
     store.refresh();
     let data = store.data;
     let devices = list_rpc();
+    let form = FormState::new();
     view! {
         <Lede>"Sent to this host when you save. Each host gets it from your app; hosts never share it with each other. Everything here is optional."</Lede>
         {move || match data.get() {
             None => view! { <Section title="You"><Block><span class="set-row-hint">"Loading your profile…"</span></Block></Section> }.into_any(),
-            Some(d) => view! { <ProfileForm data=d /> }.into_any(),
+            Some(d) => view! { <ProfileForm data=d form=form /> }.into_any(),
         }}
         <Section title="This device">
             <Item ico=Ico::KeyRound title="Signing key" sub="Created on this device; each host pins it the first time you connect" mono=true>
@@ -206,17 +207,61 @@ fn Fallback(key: String) -> impl IntoView {
     }
 }
 
+/// Form state that outlives `ProfileForm` remounts.
+#[derive(Clone, Copy)]
+struct FormState {
+    name: RwSignal<String>,
+    mail: RwSignal<String>,
+    device: RwSignal<String>,
+    note: RwSignal<Option<String>>,
+    base: StoredValue<Option<Value>>,
+}
+
+impl FormState {
+    fn new() -> Self {
+        FormState {
+            name: RwSignal::new(String::new()),
+            mail: RwSignal::new(String::new()),
+            device: RwSignal::new(String::new()),
+            note: RwSignal::new(None),
+            base: StoredValue::new(None),
+        }
+    }
+}
+
 #[component]
-fn ProfileForm(data: Value) -> impl IntoView {
+fn ProfileForm(data: Value, form: FormState) -> impl IntoView {
     let store = profile::get();
     let saved = StoredValue::new(data.clone());
     let can_edit = s(&data, "level") != "viewer";
     let email = email_ident(&data);
-    let name = RwSignal::new(s(&data, "displayName"));
-    let mail = RwSignal::new(email.as_ref().map(|e| e.value.clone()).unwrap_or_default());
-    let device = RwSignal::new(s(&data, "deviceName"));
+    let FormState {
+        name,
+        mail,
+        device,
+        note,
+        base,
+    } = form;
+    // The form is remounted on every profile push; keep the user's unsaved edits and the
+    // last note, and only take the new values when nothing was being edited.
+    let editing = base.with_value(|b| {
+        b.as_ref().is_some_and(|b| {
+            !changed_fields(
+                b,
+                &name.get_untracked(),
+                &mail.get_untracked(),
+                &device.get_untracked(),
+            )
+            .is_empty()
+        })
+    });
+    if !editing {
+        name.set(s(&data, "displayName"));
+        mail.set(email.as_ref().map(|e| e.value.clone()).unwrap_or_default());
+        device.set(s(&data, "deviceName"));
+    }
+    base.set_value(Some(data.clone()));
     let act = Action::new();
-    let note = RwSignal::new(None::<String>);
     let dirty = Memo::new(move |_| {
         !saved
             .with_value(|d| changed_fields(d, &name.get(), &mail.get(), &device.get()))
@@ -435,7 +480,7 @@ fn IdentLine(ident: Ident, can_edit: bool, instruction: RwSignal<Option<String>>
     let pending = ident.link_code.clone().filter(|_| !ident.verified());
     let sub = match &pending {
         Some(code) => instruction.get_untracked().unwrap_or_else(|| {
-            format!("Send !frogg link {code} to the Frogg bot in Discord to finish linking")
+            format!("Send !frogg link {code} in a channel of the Frogg Discord server (not a DM) to finish linking")
         }),
         None => kind_label(&ident.kind),
     };

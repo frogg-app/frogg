@@ -195,6 +195,9 @@ fn features(n: &Native) -> Map<String, Value> {
     on("hubRelationship", n.hub);
     // COMPAT(userProfiles): added in v1.8.0-next.9; gates device.* and the Profile page.
     on("userProfiles", n.user_profiles);
+    // COMPAT(userProfilesV2): phase 2 (profile.*, identifier.*, email.config.*); next.9 hosts
+    // advertise userProfiles without these handlers.
+    on("userProfilesV2", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.

@@ -40,7 +40,7 @@ pub fn set_fields(
 
 /// Owners on a host with profiles.
 pub fn available() -> bool {
-    config::feature_untracked("userProfiles") == Some(true) && config::is_owner()
+    config::feature_untracked("userProfilesV2") == Some(true) && config::is_owner()
 }
 
 #[component]
