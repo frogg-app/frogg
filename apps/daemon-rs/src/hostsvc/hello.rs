@@ -221,6 +221,9 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     on("daemonStatusRpc", true);
     on("relayConfig", true);
     on("relayEndpointConfig", true);
+    // presence.report / presence.get / presence.update (session_presence.rs), set up at the
+    // native hello this server_info answers.
+    on("sessionPresence", true);
     on("chats", n.agents);
     on("messageSender", n.agents);
     on("messageOnBehalfOf", n.agents);

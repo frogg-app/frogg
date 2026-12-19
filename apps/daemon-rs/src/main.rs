@@ -54,6 +54,7 @@ mod scripts;
 mod sdnotify;
 mod search;
 mod session;
+mod session_presence;
 mod skills;
 mod store;
 mod suggestions;
@@ -2021,6 +2022,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
+    // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
+    let mut presence_conn: Option<session_presence::Conn> = None;
+    let mut presence_rx: Option<tokio::sync::broadcast::Receiver<String>> = None;
     // The paired device this connection is bound to: marked connected while it lives,
     // closed on revocation and re-roled live (`device_rpc.rs`).
     let mut device_guard: Option<device_rpc::Connected> = None;
@@ -2374,6 +2378,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
+            Some(key) = async { presence_rx.as_mut()?.recv().await.ok() }, if presence_rx.is_some() => {
+                if let Some(frame) = presence_conn.as_ref().and_then(|p| p.update(&key)) {
+                    if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             // Native agent updates and stream events this connection subscribed to.
             event = recv_agent_event(&mut agent_events), if agent_events.is_some() => {
                 let Some(event) = event else {
@@ -2538,6 +2549,21 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         conn.identity.device_id = Some(d.id.clone());
                                     }
                                     device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                                    presence_conn = Some(session_presence::Conn::new(
+                                        session_presence::Identity {
+                                            participant_id: uuid::Uuid::new_v4().to_string(),
+                                            device_id: device.as_ref().map(|d| d.id.clone()),
+                                            // Never the raw client id: it is a session-resume key.
+                                            device_name: device.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| {
+                                                hello["deviceName"].as_str().unwrap_or_default().to_string()
+                                            }),
+                                            client_type: hello["clientType"].as_str().map(str::to_string),
+                                            client_key: Some(hostsvc::hello::client_key(&client_id)),
+                                        },
+                                        device.is_some(),
+                                    ));
+                                    presence_rx = Some(session_presence::global().subscribe());
                                     let security = (role == auth::Role::Owner).then(|| {
                                         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
                                     });
@@ -2585,6 +2611,19 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 }
                             }
                             continue;
+                        }
+                        if let (Some(p), Some(raw)) = (presence_conn.as_mut(), envelope::peek(&text).and_then(|e| e.message)) {
+                            let raw = raw.get();
+                            if (raw.contains("presence.") || raw.contains("send_agent_message_request") || raw.contains("terminal_input"))
+                                && session.admit(raw) == session::Admission::Allowed
+                            {
+                                if let Some(reply) = serde_json::from_str(raw).ok().and_then(|m| p.handle(&m)) {
+                                    if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            }
                         }
                         let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
