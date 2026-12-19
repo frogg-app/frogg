@@ -67,6 +67,13 @@ impl SessionState {
         }
     }
 
+    /// Whether the session holds `permission` (false before the handshake).
+    pub fn allows(&self, permission: authz::Permission) -> bool {
+        self.authorization
+            .as_ref()
+            .is_some_and(|a| a.allows_permission(permission))
+    }
+
     pub fn role(&self) -> Option<Role> {
         self.authorization.as_ref().map(SessionAuthorization::role)
     }

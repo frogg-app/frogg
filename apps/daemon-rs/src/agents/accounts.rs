@@ -95,6 +95,49 @@ pub fn snapshot_accounts(frogg_home: &Path, user_home: &Path, provider: &str) ->
     Some(json!({ "accounts": accounts, "defaultAccountId": active }))
 }
 
+/// Config dirs of every provider account (`ProviderAccountStore.list` with the implicit
+/// default, `.configDir`): stored accounts plus each enabled provider's primary dir.
+pub fn account_config_dirs(frogg_home: &Path, user_home: &Path) -> Vec<PathBuf> {
+    let config = std::fs::read_to_string(frogg_home.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let configured = config
+        .get("providerAccounts")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |d: PathBuf| {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    };
+    for entry in configured.values() {
+        for a in entry
+            .get("accounts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(dir) = a.get("configDir").and_then(Value::as_str) {
+                push(PathBuf::from(dir));
+            }
+        }
+    }
+    for &(provider, primary, _, enabled) in CAPABILITIES {
+        let entry = configured.get(provider).cloned().unwrap_or(Value::Null);
+        let enabled = entry
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(enabled);
+        if enabled && entry.get("defaultRemoved") != Some(&Value::Bool(true)) {
+            push(user_home.join(primary));
+        }
+    }
+    dirs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
