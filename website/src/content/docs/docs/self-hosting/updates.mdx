@@ -43,6 +43,19 @@ How it works:
    `/api/identity` to report the new version and `/api/health` to answer.
 4. If that fails, switches back to the previous version, restarts, and exits with code 2.
 
+The check probes the address the restarted daemon records in its pid lock under the daemon
+home, falling back to the service's configured address. If the service unit (or launchd
+agent) is inactive while a daemon you started by hand is running, the updater hands that
+daemon to the unit only when the unit uses the same listen address and home. Otherwise it
+restarts the daemon outside the unit with its current address and home, for the update and
+for any rollback, and logs `restarting outside the unit to keep its address`. To move the
+daemon under the unit, align the unit's `FROGG_LISTEN` with the running daemon (reinstall the
+service) and run `frogg restart`. A unix-socket listen has no HTTP check; the updater assumes
+the new version is up once the restart succeeds.
+
+The update is driven by the CLI of the version you are updating *from*. A fix to the updater
+applies from the update after the one that installs it.
+
 If the address answers with a different daemon (another product, such as a leftover FDE
 service, or another install), the updater stops and disables a legacy `fde-daemon` service
 that uses the same port, logs `stopping and disabling legacy service fde-daemon.service`, and

@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { brand } from "@frogg/branding";
 import {
+  createLaunchdServiceManager,
+  createSystemdServiceManager,
+  readServiceHome,
+  readServiceListen,
+  type ServiceManager,
   detectServiceManager,
   reconcileDaemonOwnership,
   retireLegacyServices,
@@ -160,5 +166,182 @@ describe("SUPERVISOR_ENV_KEYS", () => {
   test("names each key once, so systemd-run accepts the environment block", () => {
     expect(new Set(SUPERVISOR_ENV_KEYS).size).toBe(SUPERVISOR_ENV_KEYS.length);
     expect(SUPERVISOR_ENV_KEYS).toContain("FROGG_INSTALL_DIR");
+  });
+});
+
+describe("service listen and home parsing (#241)", () => {
+  const key = `${brand.envPrefix}_LISTEN`;
+  test.each([
+    [`[Service]\nEnvironment=${key}=127.0.0.1:41649\n`, "127.0.0.1:41649"],
+    [`[Service]\nEnvironment="${key}=0.0.0.0:9969"\n`, "0.0.0.0:9969"],
+    ["[Service]\nEnvironment=FROGG_LISTEN=[::]:7000\n", "[::]:7000"],
+    [`[Service]\nEnvironment=${key}=unix:///run/frogg.sock\n`, "unix:///run/frogg.sock"],
+    [
+      "[Service]\nExecStart=/x/current/bin/frogg daemon start --listen 0.0.0.0:6000\n",
+      "0.0.0.0:6000",
+    ],
+    [`<dict><key>${key}</key>\n  <string>127.0.0.1:5000</string></dict>`, "127.0.0.1:5000"],
+    [`[Service]\nEnvironment=${brand.envPrefix}_PUBLIC_LISTEN=0.0.0.0:1\n`, null],
+    ["[Service]\nExecStart=/x/current/bin/frogg daemon start\n", null],
+  ])("reads the listen address from %j", (contents, expected) => {
+    expect(readServiceListen(contents)).toBe(expected);
+  });
+
+  test("reads a custom home", () => {
+    expect(
+      readServiceHome(`[Service]\nEnvironment=${brand.envPrefix}_HOME=/srv/frogg home\n`),
+    ).toBe("/srv/frogg home");
+    expect(readServiceHome(`<key>${brand.envPrefix}_HOME</key><string>/Users/me/.f</string>`)).toBe(
+      "/Users/me/.f",
+    );
+    expect(readServiceHome("[Service]\nExecStart=frogg\n")).toBeNull();
+  });
+});
+
+describe("ownership with a drifted unit (#241)", () => {
+  function base(overrides: Partial<OwnershipDeps>) {
+    const state = { stops: 0 };
+    const deps: OwnershipDeps = {
+      isUnitActive: async () => false,
+      isDaemonRunning: () => true,
+      stopDaemon: async () => {
+        state.stops += 1;
+      },
+      log: () => {},
+      ...overrides,
+    };
+    return { deps, state };
+  }
+  test.each([
+    [
+      "different listen",
+      { unitListen: "127.0.0.1:41649", daemonListen: "0.0.0.0:9969" },
+      "kept_outside_unit",
+    ],
+    [
+      "unix socket unit vs TCP daemon",
+      { unitListen: "unix:///s", daemonListen: "0.0.0.0:9969" },
+      "kept_outside_unit",
+    ],
+    ["different home", { unitHome: "/a", daemonHome: "/b" }, "kept_outside_unit"],
+    [
+      "same listen and home",
+      {
+        unitListen: "0.0.0.0:9969",
+        daemonListen: "0.0.0.0:9969",
+        unitHome: "/a",
+        daemonHome: "/a/",
+      },
+      "stopped_unowned_daemon",
+    ],
+    [
+      "unit without a listen setting",
+      { unitListen: null, daemonListen: "0.0.0.0:9969" },
+      "stopped_unowned_daemon",
+    ],
+  ] as const)("%s", async (_name, fields, expected) => {
+    const { deps, state } = base(fields);
+    expect(await reconcileDaemonOwnership(deps)).toBe(expected);
+    expect(state.stops).toBe(expected === "kept_outside_unit" ? 0 : 1);
+  });
+
+  test("an active unit is never displaced, whatever its address", async () => {
+    const { deps } = base({
+      isUnitActive: async () => true,
+      unitListen: "a:1",
+      daemonListen: "b:2",
+    });
+    expect(await reconcileDaemonOwnership(deps)).toBe("unit_active");
+  });
+});
+
+describe("managed restart keeps a hand-started daemon's address (#241)", () => {
+  function fakeOutside() {
+    const calls = { restarts: 0 };
+    const manager: ServiceManager = {
+      kind: "unmanaged",
+      async restart() {
+        calls.restarts += 1;
+      },
+      isRunning: async () => true,
+    };
+    return { manager, calls };
+  }
+
+  for (const [name, create, contents] of [
+    [
+      "systemd",
+      createSystemdServiceManager,
+      `[Service]\nEnvironment=${brand.envPrefix}_LISTEN=127.0.0.1:41649\n`,
+    ],
+    [
+      "launchd",
+      createLaunchdServiceManager,
+      `<dict><key>${brand.envPrefix}_LISTEN</key><string>127.0.0.1:41649</string></dict>`,
+    ],
+  ] as const) {
+    test(`${name}: update and rollback both restart outside the inactive unit`, async () => {
+      const dir = makeDir();
+      const unitFile = path.join(dir, "unit");
+      writeFileSync(unitFile, contents);
+      const outside = fakeOutside();
+      let daemonRunning = true;
+      let unitRestarts = 0;
+      const manager = create(
+        {
+          installDir: dir,
+          home: dir,
+          listen: "0.0.0.0:9969",
+          platform: "linux",
+        },
+        {
+          unitFile,
+          outside: () => outside.manager,
+          restartUnit: () => {
+            unitRestarts += 1;
+          },
+          isUnitActive: async () => false,
+          isDaemonRunning: () => daemonRunning,
+          stopDaemon: async () => {},
+          log: () => {},
+        },
+      );
+      await manager.restart();
+      expect(manager.restartedListen?.()).toBe("0.0.0.0:9969");
+      // The new version died: the rollback must not fall through to the unit.
+      daemonRunning = false;
+      await manager.restart();
+      expect(outside.calls.restarts).toBe(2);
+      expect(unitRestarts).toBe(0);
+      expect(manager.restartedListen?.()).toBe("0.0.0.0:9969");
+    });
+  }
+
+  test("a matching unit takes over and verification follows the unit's address", async () => {
+    const dir = makeDir();
+    const unitFile = path.join(dir, "unit");
+    writeFileSync(unitFile, `[Service]\nEnvironment=${brand.envPrefix}_LISTEN=0.0.0.0:9969\n`);
+    const outside = fakeOutside();
+    let unitRestarts = 0;
+    let stops = 0;
+    const manager = createSystemdServiceManager(
+      { installDir: dir, home: dir, listen: "0.0.0.0:9969", platform: "linux" },
+      {
+        unitFile,
+        outside: () => outside.manager,
+        restartUnit: () => {
+          unitRestarts += 1;
+        },
+        isUnitActive: async () => false,
+        isDaemonRunning: () => true,
+        stopDaemon: async () => {
+          stops += 1;
+        },
+        log: () => {},
+      },
+    );
+    await manager.restart();
+    expect([unitRestarts, stops, outside.calls.restarts]).toEqual([1, 1, 0]);
+    expect(manager.restartedListen?.()).toBe("0.0.0.0:9969");
   });
 });

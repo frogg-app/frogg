@@ -28,6 +28,12 @@ const FOREIGN_POLLS_BEFORE_FAIL = 15;
 
 export interface VerifyDaemonOptions {
   httpBase: string;
+  /**
+   * Re-read before each poll: the address the restarted daemon reports for itself
+   * (its pid lock). Wins over `httpBase` once it names one, so config drift between
+   * the service definition and the running daemon cannot point the probe elsewhere.
+   */
+  resolveHttpBase?: () => string | null;
   expectedVersion: string;
   timeoutMs?: number;
   /** Optional liveness probe; false after the grace period ends the wait early. */
@@ -72,7 +78,10 @@ function describeForeign(identity: IdentityShape): DaemonProbeResult["foreign"] 
   // pre-rename daemon says "fde". A missing product predates the field.
   const productMatches = product === "" || product === IDENTITY_PRODUCT;
   if (productMatches && matchesBrand(brand, identity.brand)) return undefined;
-  return { product: product || "unknown", brand: brandId || product || "unknown" };
+  return {
+    product: product || "unknown",
+    brand: brandId || product || "unknown",
+  };
 }
 
 export async function probeDaemon(httpBase: string): Promise<DaemonProbeResult> {
@@ -110,15 +119,14 @@ export async function waitForDaemonVersion(
   let deadPolls = 0;
   let foreignPolls = 0;
   while (now() < deadline) {
+    const httpBase = options.resolveHttpBase?.() ?? options.httpBase;
     try {
-      const result = await probe(options.httpBase);
+      const result = await probe(httpBase);
       if (result.foreign) {
         foreignPolls += 1;
-        lastReason = `${options.httpBase} is answered by another daemon (${
-          result.foreign.brand
-        } ${result.version || "unknown version"}), not this install; stop that service so ${
-          brand.name
-        } can bind the port`;
+        lastReason = `${httpBase} is answered by another daemon (${result.foreign.brand} ${
+          result.version || "unknown version"
+        }), not this install; stop that service so ${brand.name} can bind the port`;
         if (foreignPolls >= FOREIGN_POLLS_BEFORE_FAIL) {
           return { ok: false, kind: "foreign_listener", reason: lastReason };
         }
@@ -136,7 +144,7 @@ export async function waitForDaemonVersion(
             }`
           : "daemon health check did not report ok";
     } catch (error) {
-      lastReason = error instanceof Error ? error.message : String(error);
+      lastReason = `${httpBase}: ${error instanceof Error ? error.message : String(error)}`;
     }
     if (options.isRunning && now() > gracePeriodEnd) {
       deadPolls = (await options.isRunning()) ? 0 : deadPolls + 1;

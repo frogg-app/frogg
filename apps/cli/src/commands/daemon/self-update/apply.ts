@@ -6,6 +6,7 @@ import {
   writePreviousVersion,
   type LastUpdateRecord,
 } from "./layout.js";
+import { resolveLoopbackHttpBase } from "../daemon-http.js";
 import type { ServiceManager } from "./service.js";
 import { waitForDaemonVersion, type DaemonProbe, type VerifyResult } from "./verify.js";
 
@@ -25,6 +26,11 @@ export interface ApplyPlan {
 
 export interface ApplyDependencies {
   service: ServiceManager;
+  /**
+   * The listen address the live daemon reports for itself (its pid lock under the
+   * daemon home), or null while no daemon has written one. Verification prefers it.
+   */
+  reportedListen?: () => string | null;
   probe?: DaemonProbe;
   log?: (line: string) => void;
   now?: () => Date;
@@ -48,13 +54,24 @@ async function restartAndVerify(
       reason: `restart failed: ${error instanceof Error ? error.message : error}`,
     };
   }
-  if (!plan.httpBase) {
+  // The service may bring the daemon up on its own configured address.
+  const listen = deps.service.restartedListen?.() ?? null;
+  const httpBase = (listen ? resolveLoopbackHttpBase(listen) : null) ?? plan.httpBase;
+  if (httpBase !== plan.httpBase)
+    log(`verifying ${version} at ${httpBase} (the service's address)`);
+  if (!httpBase && !deps.reportedListen?.()) {
     log(`no TCP listen address to verify; assuming ${version} is up`);
     return { ok: true, elapsedMs: 0 };
   }
   return waitForDaemonVersion(
     {
-      httpBase: plan.httpBase,
+      httpBase: httpBase ?? "",
+      resolveHttpBase: deps.reportedListen
+        ? () => {
+            const reported = deps.reportedListen?.();
+            return reported ? resolveLoopbackHttpBase(reported) : null;
+          }
+        : undefined,
       expectedVersion: version,
       timeoutMs: plan.verifyTimeoutMs,
       isRunning: () => deps.service.isRunning(),

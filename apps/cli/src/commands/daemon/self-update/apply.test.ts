@@ -203,7 +203,11 @@ describe("applyUpdate", () => {
     };
     const probe = async () =>
       legacyActive
-        ? { version: "0.6.13", healthy: false, foreign: { product: "fde", brand: "fde" } }
+        ? {
+            version: "0.6.13",
+            healthy: false,
+            foreign: { product: "fde", brand: "fde" },
+          }
         : { version: readCurrentVersion(installDir) ?? "", healthy: true };
 
     const outcome = await applyUpdate(
@@ -295,7 +299,11 @@ describe("applyUpdate", () => {
     };
     const probe = async () => {
       if (legacyActive) {
-        return { version: "0.6.13", healthy: false, foreign: { product: "fde", brand: "fde" } };
+        return {
+          version: "0.6.13",
+          healthy: false,
+          foreign: { product: "fde", brand: "fde" },
+        };
       }
       const version = readCurrentVersion(installDir) ?? "";
       if (version === "1.5.7") throw new Error("connection refused");
@@ -380,5 +388,107 @@ describe("waitForDaemonVersion", () => {
     expect(dead).toMatchObject({ ok: false });
     expect((dead as { reason: string }).reason).toMatch(/not running/);
     expect(clock).toBeLessThan(90_000);
+  });
+});
+
+describe("verification follows the restarted daemon's address (#241)", () => {
+  function service(installDir: string, broken: string[], restartedListen: string | null) {
+    const restarts: string[] = [];
+    const manager: ServiceManager = {
+      kind: "systemd",
+      async restart() {
+        restarts.push(readCurrentVersion(installDir) ?? "none");
+      },
+      isRunning: async () => true,
+      restartedListen: () => restartedListen,
+    };
+    return { manager, restarts };
+  }
+  function probeAt(installDir: string, liveBase: string, broken: string[], seen: string[]) {
+    return async (httpBase: string) => {
+      seen.push(httpBase);
+      const version = readCurrentVersion(installDir) ?? "";
+      if (httpBase !== liveBase || broken.includes(version)) throw new Error("fetch failed");
+      return { version, healthy: true };
+    };
+  }
+
+  test("probes the service's address, not the pre-update daemon's", async () => {
+    const installDir = makeInstallDir();
+    installFakeVersion(installDir, "1.0.0");
+    installFakeVersion(installDir, "1.1.0");
+    setCurrentVersion(installDir, "1.0.0");
+    const seen: string[] = [];
+    const fake = service(installDir, [], "127.0.0.1:41649");
+    const outcome = await applyUpdate(
+      {
+        installDir,
+        version: "1.1.0",
+        previous: "1.0.0",
+        httpBase: "http://127.0.0.1:9969",
+        verifyTimeoutMs: 3000,
+      },
+      {
+        service: fake.manager,
+        probe: probeAt(installDir, "http://127.0.0.1:41649", [], seen),
+        log: () => {},
+        sleep: immediate,
+      },
+    );
+    expect(outcome.status).toBe("applied");
+    expect(new Set(seen)).toEqual(new Set(["http://127.0.0.1:41649"]));
+  });
+
+  test("the daemon's self-reported address wins, for the update and the rollback", async () => {
+    const installDir = makeInstallDir();
+    installFakeVersion(installDir, "1.0.0");
+    installFakeVersion(installDir, "1.1.0");
+    setCurrentVersion(installDir, "1.0.0");
+    const seen: string[] = [];
+    // The unit file drifted: it claims 41649, the daemon really bound 9969.
+    const fake = service(installDir, ["1.1.0"], "127.0.0.1:41649");
+    let now = 0;
+    const outcome = await applyUpdate(
+      {
+        installDir,
+        version: "1.1.0",
+        previous: "1.0.0",
+        httpBase: "http://127.0.0.1:1",
+        verifyTimeoutMs: 3000,
+      },
+      {
+        service: fake.manager,
+        reportedListen: () => "0.0.0.0:9969",
+        probe: probeAt(installDir, "http://127.0.0.1:9969", ["1.1.0"], seen),
+        log: () => {},
+        sleep: async (ms) => {
+          now += ms;
+        },
+        now: () => new Date(now),
+      },
+    );
+    expect(outcome.status).toBe("rolled_back");
+    expect(fake.restarts).toEqual(["1.1.0", "1.0.0"]);
+    expect(new Set(seen)).toEqual(new Set(["http://127.0.0.1:9969"]));
+  });
+
+  test("a unix socket listen without a reported TCP address is not probed", async () => {
+    const installDir = makeInstallDir();
+    installFakeVersion(installDir, "1.0.0");
+    installFakeVersion(installDir, "1.1.0");
+    setCurrentVersion(installDir, "1.0.0");
+    const seen: string[] = [];
+    const fake = service(installDir, [], "unix:///run/frogg.sock");
+    const outcome = await applyUpdate(
+      { installDir, version: "1.1.0", previous: "1.0.0", httpBase: null },
+      {
+        service: fake.manager,
+        probe: probeAt(installDir, "", [], seen),
+        log: () => {},
+        sleep: immediate,
+      },
+    );
+    expect(outcome.status).toBe("applied");
+    expect(seen).toEqual([]);
   });
 });

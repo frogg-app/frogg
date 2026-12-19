@@ -31,6 +31,12 @@ export interface ServiceManager {
    * foreign daemon on the port). Returns what was retired.
    */
   retireConflictingServices?(options?: { force?: boolean }): Promise<string[]>;
+  /**
+   * The listen address the daemon comes up on after the last `restart()`, when the
+   * service decides it (a unit with its own listen env). Null means the caller's
+   * address applies. The verifier probes this, not the pre-update daemon's address.
+   */
+  restartedListen?(): string | null;
 }
 
 // COMPAT(fdeRename): before 0.8 the product was FDE and installed its own
@@ -154,10 +160,52 @@ export interface OwnershipDeps {
   isDaemonRunning(): boolean;
   /** Graceful stop through the pid lock (RPC, then signal). */
   stopDaemon(): Promise<void>;
+  /** The listen address the unit configures, or null when it sets none. */
+  unitListen?: string | null;
+  /** The running daemon's listen address, or null when unknown. */
+  daemonListen?: string | null;
+  /** The daemon home the unit configures, or null when it sets none. */
+  unitHome?: string | null;
+  /** The running daemon's home, or null when unknown. */
+  daemonHome?: string | null;
   log(line: string): void;
 }
 
-export type OwnershipOutcome = "unit_active" | "no_daemon" | "stopped_unowned_daemon";
+export type OwnershipOutcome =
+  | "unit_active"
+  | "no_daemon"
+  | "stopped_unowned_daemon"
+  | "kept_outside_unit";
+
+/**
+ * The listen address a unit file or launchd plist configures: a `*_LISTEN` environment
+ * entry (systemd `Environment=`, launchd `EnvironmentVariables`) or a `--listen` flag on
+ * the start command. Null when the definition does not set one.
+ */
+export function readServiceListen(contents: string): string | null {
+  const keys = [...new Set([`${brand.envPrefix}_LISTEN`, "FROGG_LISTEN"])].join("|");
+  const env = new RegExp(`(?:^|[\\s"=])(?:${keys})=("?)([^"\\s<]+)\\1`, "m").exec(contents)?.[2];
+  if (env) return env;
+  const plist = new RegExp(`<key>(?:${keys})</key>\\s*<string>([^<]+)</string>`).exec(
+    contents,
+  )?.[1];
+  if (plist) return plist.trim();
+  const flag = /^ExecStart=.*?\s--listen[=\s]+"?([^"\s]+)"?/m.exec(contents)?.[1];
+  return flag ?? null;
+}
+
+/** The daemon home a unit file or launchd plist configures, or null. */
+export function readServiceHome(contents: string): string | null {
+  const keys = [...new Set([`${brand.envPrefix}_HOME`, "FROGG_HOME"])].join("|");
+  const env = new RegExp(`(?:^|[\\s"=])(?:${keys})=("?)([^"\\n<]+?)\\1\\s*$`, "m").exec(
+    contents,
+  )?.[2];
+  if (env) return env.trim();
+  const plist = new RegExp(`<key>(?:${keys})</key>\\s*<string>([^<]+)</string>`).exec(
+    contents,
+  )?.[1];
+  return plist?.trim() ?? null;
+}
 
 /**
  * An installed unit that targets this install is not proof that the unit is
@@ -170,6 +218,25 @@ export type OwnershipOutcome = "unit_active" | "no_daemon" | "stopped_unowned_da
 export async function reconcileDaemonOwnership(deps: OwnershipDeps): Promise<OwnershipOutcome> {
   if (await deps.isUnitActive()) return "unit_active";
   if (!deps.isDaemonRunning()) return "no_daemon";
+  // Taking over would move the daemon to the unit's address: clients, the relay and
+  // the verifier all still point at the running one. Keep the daemon where it is.
+  if (deps.unitListen && deps.daemonListen && deps.unitListen !== deps.daemonListen) {
+    deps.log(
+      `service unit is inactive and listens on ${deps.unitListen}, but the running daemon listens on ${deps.daemonListen}; restarting outside the unit to keep its address`,
+    );
+    return "kept_outside_unit";
+  }
+  // A unit on another home would bring up a different daemon (other agents, config, auth).
+  if (
+    deps.unitHome &&
+    deps.daemonHome &&
+    path.resolve(deps.unitHome) !== path.resolve(deps.daemonHome)
+  ) {
+    deps.log(
+      `service unit is inactive and uses home ${deps.unitHome}, but the running daemon uses ${deps.daemonHome}; restarting outside the unit to keep it`,
+    );
+    return "kept_outside_unit";
+  }
   deps.log(
     "service unit is inactive while a daemon is running outside it; stopping that daemon so the unit can take ownership",
   );
@@ -181,9 +248,29 @@ function ownershipDeps(
   options: ServiceOptions | undefined,
   isUnitActive: () => Promise<boolean>,
   overrides: Partial<OwnershipDeps> | undefined,
+  unitFile: string,
 ): OwnershipDeps {
+  let unitListen: string | null = null;
+  let unitHome: string | null = null;
+  try {
+    const contents = readFileSync(unitFile, "utf8");
+    unitListen = readServiceListen(contents);
+    unitHome = readServiceHome(contents);
+  } catch {
+    // No readable unit file: nothing to compare.
+  }
+  let daemonHome: string | null = null;
+  try {
+    daemonHome = resolveLocalDaemonState({ home: options?.home }).home;
+  } catch {
+    daemonHome = options?.home ?? null;
+  }
   return {
     isUnitActive,
+    unitListen,
+    daemonListen: options?.listen ?? null,
+    unitHome,
+    daemonHome,
     isDaemonRunning: () => resolveLocalDaemonState({ home: options?.home }).running,
     stopDaemon: async () => {
       // `stopService` stays off: the unit is inactive, and the daemon to
@@ -215,48 +302,104 @@ export function launchdPlistPath(): string {
   return path.join(os.homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 }
 
-export function createSystemdServiceManager(
-  options?: ServiceOptions,
-  overrides?: Partial<OwnershipDeps>,
+/**
+ * Restart through a service manager, unless the unit would move a hand-started daemon
+ * to another address: then restart outside the unit. The choice is made on the first
+ * restart and kept, so a rollback (whose new daemon may already be dead) goes the same
+ * way and the verifier probes the same address.
+ */
+function createManagedServiceManager(
+  kind: "systemd" | "launchd",
+  options: ServiceOptions | undefined,
+  overrides: ManagedOverrides | undefined,
+  unitFile: string,
+  unitRunning: () => Promise<boolean>,
+  restartUnit: () => void,
+  outside: () => ServiceManager,
 ): ServiceManager {
-  const isRunning = async () =>
-    run("systemctl", ["--user", "is-active", "--quiet", SYSTEMD_UNIT]).status === 0;
-  const deps = ownershipDeps(options, isRunning, overrides);
+  const deps = ownershipDeps(options, unitRunning, overrides, unitFile);
+  let mode: "unit" | "outside" | null = null;
   return {
-    kind: "systemd",
+    kind,
     async restart() {
-      await reconcileDaemonOwnership(deps);
-      const result = run("systemctl", ["--user", "restart", SYSTEMD_UNIT]);
-      if (result.status !== 0) {
-        throw new Error(`systemctl --user restart ${SYSTEMD_UNIT} failed: ${result.stderr.trim()}`);
+      if (mode === null) {
+        mode = (await reconcileDaemonOwnership(deps)) === "kept_outside_unit" ? "outside" : "unit";
+      } else if (mode === "unit") {
+        await reconcileDaemonOwnership(deps);
       }
+      if (mode === "outside") return outside().restart();
+      (overrides?.restartUnit ?? restartUnit)();
     },
-    isRunning,
+    isRunning: () => (mode === "outside" ? outside().isRunning() : unitRunning()),
+    restartedListen: () =>
+      mode === "outside" ? (options?.listen ?? null) : (deps.unitListen ?? null),
     retireConflictingServices: (retire) =>
       retireLegacyServices(defaultLegacyServiceDeps(options), retire),
   };
 }
 
+/** Test seams for the managed service managers. */
+export type ManagedOverrides = Partial<OwnershipDeps> & {
+  unitFile?: string;
+  outside?: () => ServiceManager;
+  restartUnit?: () => void;
+};
+
+function outsideManager(options: ServiceOptions | undefined): () => ServiceManager {
+  return () => {
+    if (!options) throw new Error("cannot restart outside the service without an install dir");
+    return createUnmanagedServiceManager(options);
+  };
+}
+
+export function createSystemdServiceManager(
+  options?: ServiceOptions,
+  overrides?: Partial<OwnershipDeps> & {
+    unitFile?: string;
+    outside?: () => ServiceManager;
+  },
+): ServiceManager {
+  const isRunning = async () =>
+    run("systemctl", ["--user", "is-active", "--quiet", SYSTEMD_UNIT]).status === 0;
+  return createManagedServiceManager(
+    "systemd",
+    options,
+    overrides,
+    overrides?.unitFile ?? systemdUnitPath(),
+    isRunning,
+    () => {
+      const result = run("systemctl", ["--user", "restart", SYSTEMD_UNIT]);
+      if (result.status !== 0) {
+        throw new Error(`systemctl --user restart ${SYSTEMD_UNIT} failed: ${result.stderr.trim()}`);
+      }
+    },
+    overrides?.outside ?? outsideManager(options),
+  );
+}
+
 export function createLaunchdServiceManager(
   options?: ServiceOptions,
-  overrides?: Partial<OwnershipDeps>,
+  overrides?: Partial<OwnershipDeps> & {
+    unitFile?: string;
+    outside?: () => ServiceManager;
+  },
 ): ServiceManager {
   const target = `gui/${process.getuid?.() ?? 501}/${LAUNCHD_LABEL}`;
   const isRunning = async () => run("launchctl", ["print", target]).status === 0;
-  const deps = ownershipDeps(options, isRunning, overrides);
-  return {
-    kind: "launchd",
-    async restart() {
-      await reconcileDaemonOwnership(deps);
+  return createManagedServiceManager(
+    "launchd",
+    options,
+    overrides,
+    overrides?.unitFile ?? launchdPlistPath(),
+    isRunning,
+    () => {
       const result = run("launchctl", ["kickstart", "-k", target]);
       if (result.status !== 0) {
         throw new Error(`launchctl kickstart -k ${target} failed: ${result.stderr.trim()}`);
       }
     },
-    isRunning,
-    retireConflictingServices: (retire) =>
-      retireLegacyServices(defaultLegacyServiceDeps(options), retire),
-  };
+    overrides?.outside ?? outsideManager(options),
+  );
 }
 
 /**

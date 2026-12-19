@@ -4,6 +4,7 @@ import chalk from "chalk";
 import { resolveCliVersion } from "../../../version.js";
 import { getErrorMessage } from "../../../utils/errors.js";
 import { applyUpdate } from "./apply.js";
+import { resolveLocalDaemonState } from "../local-daemon.js";
 import { resolveInstallDir } from "./layout.js";
 import { isStableVersion } from "./semver.js";
 import type { UpdateChannel } from "./releases.js";
@@ -116,7 +117,18 @@ async function runApply(options: SelfUpdateCommandOptions): Promise<number> {
       httpBase: options.httpBase ?? null,
       verifyTimeoutMs: options.verifyTimeout ? Number(options.verifyTimeout) : undefined,
     },
-    { service },
+    {
+      service,
+      // The restarted daemon records its real listen address in its pid lock.
+      reportedListen: () => {
+        try {
+          const state = resolveLocalDaemonState({ home: options.home });
+          return state.running && state.pidInfo?.listen ? state.pidInfo.listen : null;
+        } catch {
+          return null;
+        }
+      },
+    },
   );
   console.log(JSON.stringify(outcome));
   return exitCodeFor(outcome.status);
