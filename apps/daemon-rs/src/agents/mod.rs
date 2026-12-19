@@ -15,6 +15,7 @@
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
 mod account_aliases;
+pub mod account_mcp;
 mod accounts;
 pub mod acp;
 pub mod claude_history;
@@ -23,6 +24,7 @@ pub mod codex;
 mod idle;
 mod legacy;
 pub mod lifecycle;
+pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
@@ -108,7 +110,12 @@ pub fn claims(message: &Value) -> bool {
     message
         .get("type")
         .and_then(Value::as_str)
-        .is_some_and(|t| CLAIMED.contains(&t) || provider_rpc::claims(t))
+        .is_some_and(|t| {
+            CLAIMED.contains(&t)
+                || provider_rpc::claims(t)
+                || account_mcp::claims(t)
+                || marketplace::claims(t)
+        })
 }
 
 /// A frame for every connection, filtered per connection by [`Conn::accepts`].
@@ -1055,6 +1062,20 @@ impl Hub {
             let front = conn.lock().unwrap().front.clone();
             return Dispatch::Later(Box::pin(async move {
                 vec![session_frame(hub.create_in_workspace(message, front).await)]
+            }));
+        }
+        if account_mcp::claims(kind) || marketplace::claims(kind) {
+            let hub = self.clone();
+            let message = message.clone();
+            let mcp = account_mcp::claims(kind);
+            return Dispatch::Later(Box::pin(async move {
+                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let reply = if mcp {
+                    account_mcp::handle(&hub.home, &user_home, &message)
+                } else {
+                    marketplace::handle(&hub.home, &user_home, &message).await
+                };
+                vec![session_frame(reply)]
             }));
         }
         if provider_rpc::claims(kind) {

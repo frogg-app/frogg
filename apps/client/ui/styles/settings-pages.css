@@ -611,3 +611,65 @@
   color: var(--text);
   user-select: all;
 }
+
+/* Connectors and Marketplace (pages/mcp.rs, pages/marketplace.rs). */
+.mk-tabs {
+  margin: 0 0 14px;
+}
+.mk-tabs .choice {
+  padding: 3px 8px;
+  font-size: calc(11px * var(--text-scale));
+}
+.mk-tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: var(--wash);
+  border-radius: var(--r-row);
+  color: var(--ink, inherit);
+  font-size: calc(11px * var(--text-scale));
+  font-weight: 600;
+}
+.mk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+.mk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-row);
+}
+.mk-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mk-card-t {
+  flex: 1;
+  font-weight: 500;
+}
+.mk-card-d {
+  color: var(--faint);
+  font-size: calc(12.5px * var(--text-scale));
+  min-height: 1.2em;
+}
+.mk-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

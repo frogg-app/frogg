@@ -207,6 +207,9 @@ fn features(n: &Native) -> Map<String, Value> {
     on("pluginPolicy", n.plugins);
     on("workspaceCreatedAt", n.workspaces);
     on("providersSnapshot", n.agents);
+    // Claude Code's own MCP and plugin files (agents/account_mcp.rs, agents/marketplace.rs).
+    on("providerMcpServers", n.agents);
+    on("projectMarketplace", n.agents);
     on("providersSnapshotCwd", n.agents);
     on("checkoutRefresh", n.workspaces);
     on("workspaceMultiplicity", n.workspaces);
