@@ -429,3 +429,20 @@ fn policy_reads_repos_and_preinstall_ranges() {
     assert_eq!(p.preinstalled, vec!["a.b".to_string(), "c.d".to_string()]);
     assert!(Policy::default().official_repo);
 }
+
+#[test]
+fn connector_summary_matches_node() {
+    let connectors = vec![
+        json!({ "id": "a.one", "name": "One", "status": "active",
+                "tools": [{ "name": "send" }, { "name": "read" }] }),
+        json!({ "id": "b.two", "name": "Two", "status": "active", "tools": [] }),
+        json!({ "id": "c.off", "name": "Off", "status": "error", "tools": [] }),
+    ];
+    assert_eq!(
+        agent_connector_summary(&connectors),
+        "Frogg connectors running on this host: One (a.one; tools: send, read); Two (b.two; no agent tools). \
+Call connector tools with the Frogg MCP tool call_connector_tool; list_connectors shows their input schemas. \
+Do not read plugin settings or data files for credentials; use the connector tools instead."
+    );
+    assert_eq!(agent_connector_summary(&connectors[2..]), "");
+}
