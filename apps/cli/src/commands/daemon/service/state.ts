@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertServiceCommandAllowed } from "./unit-guard.js";
 
 /**
  * Who is supposed to be running the daemon on this host, and who actually is.
@@ -55,11 +56,13 @@ export function defaultServiceStateDeps(
   return {
     platform: process.platform,
     fileExists: (filePath) => existsSync(filePath),
-    run: (command, args) =>
-      spawnSync(command, args, {
+    run: (command, args) => {
+      assertServiceCommandAllowed(command, args);
+      return spawnSync(command, args, {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
-      }),
+      });
+    },
     homeDir: os.homedir(),
     configHome: process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"),
     uid: process.getuid?.() ?? 501,
@@ -180,6 +183,7 @@ export function defaultRestartServiceDeps(
     platform: process.platform,
     insideUnit: (unit) => isInsideSystemdUnit(unit),
     run: (command, args) => {
+      assertServiceCommandAllowed(command, args);
       const result = spawnSync(command, args, {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],

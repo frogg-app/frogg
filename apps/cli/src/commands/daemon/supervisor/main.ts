@@ -7,6 +7,7 @@ import path from "node:path";
 import { resolveCliVersion } from "../../../version.js";
 import { createCollector, defaultDeps } from "./collect.js";
 import { createSupervisorServer, type SupervisorAction } from "./server.js";
+import { assertServiceCommandAllowed } from "../service/unit-guard.js";
 
 /**
  * `frogg supervisor`: the status/admin page that outlives the daemon. Runs in
@@ -76,6 +77,7 @@ function daemonBase(daemonListen: string): string | null {
 }
 
 function run(program: string, args: string[]): Promise<string | null> {
+  assertServiceCommandAllowed(program, args);
   return new Promise((resolve) => {
     const child = spawn(program, args, { stdio: "ignore" });
     child.on("error", (error) => resolve(error.message));

@@ -16,7 +16,10 @@ export default defineConfig({
     hookTimeout: 60000,
     globals: true,
     environment: "node",
-    setupFiles: [path.resolve(__dirname, "./src/test-utils/vitest-setup.ts")],
+    setupFiles: [
+      path.resolve(__dirname, "./src/test-utils/isolate-service-env.ts"),
+      path.resolve(__dirname, "./src/test-utils/vitest-setup.ts"),
+    ],
     pool: "forks",
     fileParallelism: false,
     // Windows runners intermittently starve subprocess-heavy Git tests at the

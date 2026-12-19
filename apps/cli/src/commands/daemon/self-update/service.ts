@@ -8,6 +8,7 @@ import { bundleLauncherPath } from "./bundle.js";
 import { appendSelfUpdateLog, currentLinkPath } from "./layout.js";
 import { isInsideSystemdUnit } from "../service/state.js";
 import { upgradeWindowsRunKey } from "../service/windows-run-key.js";
+import { assertServiceCommandAllowed } from "../service/unit-guard.js";
 
 /**
  * How the daemon gets restarted after `current` is flipped. The installer
@@ -307,6 +308,7 @@ function ownershipDeps(
 }
 
 function run(command: string, args: string[]): { status: number | null; stderr: string } {
+  assertServiceCommandAllowed(command, args);
   const result = spawnSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -564,6 +566,7 @@ export function spawnDetachedSupervisor(input: {
     const setenv = SUPERVISOR_ENV_KEYS.filter((key) => env[key] !== undefined).map(
       (key) => `--setenv=${key}=${env[key]}`,
     );
+    assertServiceCommandAllowed("systemd-run", ["--user"]);
     const result = spawnSync(
       "systemd-run",
       [

@@ -13,6 +13,11 @@ import {
   systemdUnitPath,
 } from "./service.js";
 import { isInsideSystemdUnit } from "../service/state.js";
+import {
+  assertServiceCommandAllowed,
+  assertServiceFileAllowed,
+  unsafeServiceListenReason,
+} from "../service/unit-guard.js";
 
 /**
  * COMPAT(#241): updaters up to 1.8.0-next.3 stop a hand-started daemon and restart
@@ -160,12 +165,19 @@ function readBaselineListen(home: string | undefined): string {
 
 /** Points the unit (or agent) at `listen` so its next restart keeps the address. */
 function persistUnitListen(unitFile: string, listen: string, log: (line: string) => void): void {
+  assertServiceFileAllowed(unitFile);
+  const unsafe = unsafeServiceListenReason(listen);
+  if (unsafe) {
+    log(`left ${unitFile} unchanged: ${unsafe}`);
+    return;
+  }
   const contents = readFileSync(unitFile, "utf8");
   if (readServiceListen(contents) === listen) return;
   const next = rewriteServiceListen(contents, listen);
   if (!next.changed) return;
   writeFileSync(unitFile, next.contents);
   if (process.platform === "linux") {
+    assertServiceCommandAllowed("systemctl", ["--user", "daemon-reload"]);
     spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
   }
   log(`updated ${unitFile} to listen on ${listen}`);

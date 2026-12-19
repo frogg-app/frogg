@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertServiceCommandAllowed } from "../service/unit-guard.js";
 
 /**
  * Everything the status page shows, gathered without the daemon's help so it
@@ -111,6 +112,7 @@ export function defaultDeps(): CollectDeps {
   return {
     exec: (program, args, timeoutMs = 5000) =>
       new Promise((resolve) => {
+        assertServiceCommandAllowed(program, args);
         execFile(
           program,
           args,

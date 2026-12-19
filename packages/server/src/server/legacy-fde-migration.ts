@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
+import { assertServiceCommandAllowed } from "./test-run-guard.js";
 
 // COMPAT(fdeRename): the product was called FDE before 0.8. Its home was ~/.fde and its
 // environment variables used the FDE_ prefix. This module moves an FDE home into place for
@@ -269,6 +270,7 @@ const defaultLegacyServiceProbe: LegacyServiceProbe = (file) => {
 };
 
 function runSilently(command: string, args: string[]): boolean {
+  assertServiceCommandAllowed(command, args);
   try {
     execFileSync(command, args, { stdio: "ignore" });
     return true;

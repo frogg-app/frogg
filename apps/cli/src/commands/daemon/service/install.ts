@@ -5,6 +5,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  assertSafeServiceListen,
+  assertServiceFileAllowed,
+  publicListenFromEnv,
+  unsafeServiceListenReason,
+} from "./unit-guard.js";
 
 import {
   DEFAULT_SERVICE_LISTEN,
@@ -14,6 +20,7 @@ import {
   type ServicePlanInput,
   type ServicePlatform,
 } from "./plan.js";
+import { assertServiceCommandAllowed } from "./unit-guard.js";
 
 /**
  * Installs and removes the "start Frogg when I log in" service: a systemd user
@@ -84,12 +91,19 @@ function buildPlanInput(
   const configuredHome =
     options.home ?? brandEnv(brand, env, "HOME") ?? path.join(homeDir, brand.homeDir);
   const froggHome = resolveFroggHome({ ...env, [`${brand.envPrefix}_HOME`]: configuredHome });
-  const explicitListen = options.listen?.trim() || env.FROGG_LISTEN?.trim() || undefined;
+  // Behind the Rust front this process's LISTEN is the worker's loopback port (#241):
+  // the public address wins, and an env LISTEN that is a worker or ephemeral port is ignored.
+  const envListen = env.FROGG_LISTEN?.trim() || undefined;
+  const explicitListen =
+    options.listen?.trim() ||
+    publicListenFromEnv(env) ||
+    (envListen && !unsafeServiceListenReason(envListen, env) ? envListen : undefined);
   const configControlsListen = action === "install" && explicitListen === undefined;
   const configuredListen = configControlsListen
     ? loadConfig(froggHome, { env: { ...env, FROGG_LISTEN: undefined } }).listen
     : DEFAULT_SERVICE_LISTEN;
   const listen = explicitListen ?? configuredListen;
+  if (action === "install") assertSafeServiceListen(listen, env);
   const persistListen = explicitListen !== undefined;
   const cli = resolveCliCommand(env);
   // Windows has no service manager to keep a foreground process: the login
@@ -116,6 +130,7 @@ function buildPlanInput(
 }
 
 function runCommand(command: ServiceCommand): string | null {
+  assertServiceCommandAllowed(command.program, command.args);
   const result = spawnSync(command.program, command.args, {
     stdio: "ignore",
     windowsHide: true,
@@ -141,6 +156,7 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
 
   for (const file of [plan.file, ...(plan.extraFiles ?? [])]) {
     if (!file) continue;
+    assertServiceFileAllowed(file.path);
     mkdirSync(path.dirname(file.path), { recursive: true });
     writeFileSync(file.path, file.contents);
   }
@@ -182,6 +198,9 @@ export function uninstallLoginService(options: ServiceActionOptions = {}): Servi
   for (const command of plan.uninstall) {
     // On Windows a Run value or legacy task without a launcher still counts.
     if (run(command) === null && plan.platform === "win32") existed = true;
+  }
+  for (const file of [plan.file, ...(plan.extraFiles ?? [])]) {
+    if (file) assertServiceFileAllowed(file.path);
   }
   if (plan.file && existed) rmSync(plan.file.path, { force: true });
   for (const file of plan.extraFiles ?? []) rmSync(file.path, { force: true });

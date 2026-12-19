@@ -98,7 +98,8 @@ describe("login service files", () => {
       expect(existsSync(plistPath)).toBe(false);
 
       expect(
-        uninstallLoginService({ platform: "darwin", homeDir, env: { PATH: "/usr/bin" } }).action,
+        uninstallLoginService({ platform: "darwin", homeDir, env: { PATH: "/usr/bin" }, run: ok })
+          .action,
       ).toBe("not_installed");
     } finally {
       rmSync(homeDir, { recursive: true, force: true });

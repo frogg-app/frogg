@@ -1,6 +1,7 @@
 import { brand } from "@frogg/branding";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { assertServiceCommandAllowed } from "./unit-guard.js";
 
 interface ServiceCommandResult {
   status: number | null;
@@ -26,6 +27,7 @@ const runtime: StopServiceRuntime = {
     }
   },
   run(command, args, timeoutMs = 2000) {
+    assertServiceCommandAllowed(command, args);
     const result = spawnSync(command, args, {
       encoding: "utf8",
       timeout: timeoutMs,

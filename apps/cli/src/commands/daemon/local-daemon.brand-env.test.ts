@@ -94,6 +94,8 @@ test("daemon start overrides travel under the brand's env prefix, not FROGG_", a
   const upstreamKeys = Object.keys(runtime.env ?? {}).filter(
     (key) =>
       key.startsWith("FROGG_") &&
+      // Inherited unchanged from the test process (its isolated temp home), not an override.
+      runtime.env?.[key] !== process.env[key] &&
       ["LISTEN", "HOSTNAMES", "RELAY_USE_TLS", "WEB_UI_ENABLED", "HOME"].some((suffix) =>
         key.endsWith(suffix),
       ),

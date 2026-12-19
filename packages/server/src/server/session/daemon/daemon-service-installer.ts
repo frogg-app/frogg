@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type pino from "pino";
 import type { DaemonServiceStatus } from "@frogg/protocol/messages";
+import { assertServiceCommandAllowed, assertServiceHandoffAllowed } from "../../test-run-guard.js";
 
 /**
  * Bumped whenever `frogg daemon install-service` writes a materially different systemd unit
@@ -71,6 +72,7 @@ export function defaultServiceInstallerDeps(
       }
     },
     lingerFromLoginctl: (user) => {
+      assertServiceCommandAllowed("loginctl", ["show-user", user]);
       const result = spawnSync("loginctl", ["show-user", user, "--property=Linger"], {
         encoding: "utf8",
         timeout: 3000,
@@ -79,6 +81,7 @@ export function defaultServiceInstallerDeps(
       return /Linger=yes/.test(result.stdout ?? "");
     },
     spawnDetached: (program, args, options) => {
+      assertServiceHandoffAllowed(program);
       const child = spawn(program, args, { ...options, detached: true, stdio: "ignore" });
       child.on("error", () => {});
       child.unref();
@@ -327,7 +330,17 @@ export class DaemonServiceInstaller {
     }
     if (this.deps.platform === "linux" && inside) {
       const setenv = new Map<string, string>();
-      for (const key of ["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "FROGG_LISTEN"]) {
+      // PUBLIC_LISTEN names the daemon's real address; behind the Rust front LISTEN is the
+      // worker's loopback port and must never reach the unit (#241).
+      for (const key of [
+        "PATH",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+        "FROGG_LISTEN",
+        "FROGG_PUBLIC_LISTEN",
+        `${brand.envPrefix}_PUBLIC_LISTEN`,
+      ]) {
         const value = env[key];
         if (value) setenv.set(key, value);
       }

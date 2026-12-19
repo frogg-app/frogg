@@ -57,6 +57,8 @@ export default defineConfig({
     ],
   },
   test: {
+    // Temp HOME, unit dirs and daemon home per worker; service code refuses the real ones.
+    setupFiles: [path.resolve(__dirname, "packages/server/src/test-utils/isolate-service-env.ts")],
     // Fake-timer suites freeze p-throttle's clock, so a real per-second cap deadlocks them.
     env: {
       FROGG_GIT_MAX_PROCESSES_PER_SECOND: "10000",
