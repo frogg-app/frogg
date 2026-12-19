@@ -440,6 +440,81 @@ fn tool_output(tool: &Tool, cwd: &str) -> Value {
     json!({ "ok": true })
 }
 
+fn command(name: &str, description: &str, hint: &str) -> Value {
+    json!({ "name": name, "description": description, "argumentHint": hint })
+}
+
+/// `listCommands` of the TS fake: codex lists `$CODEX_HOME` prompts and skills, the
+/// others a fixed set (claude adds `rewind`).
+pub fn fake_commands(provider: &str) -> Vec<Value> {
+    if provider == "codex" {
+        let home = std::env::var_os("CODEX_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or("/tmp".into()))
+                    .join(".codex")
+            });
+        let mut out = Vec::new();
+        let entries = |dir: &str| {
+            std::fs::read_dir(home.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        for e in entries("prompts") {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                if let Some(stem) = name.strip_suffix(".md") {
+                    out.push(command(&format!("prompts:{stem}"), "Prompt command", ""));
+                }
+            }
+        }
+        for e in entries("skills") {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                out.push(command(
+                    &e.file_name().to_string_lossy(),
+                    "Skill command",
+                    "",
+                ));
+            }
+        }
+        return out;
+    }
+    let mut out = vec![
+        command("help", "Help", ""),
+        command("context", "Context", ""),
+    ];
+    if provider == "claude" {
+        out.push(command(
+            "rewind",
+            "Rewind tracked files to a previous user message",
+            "[user_message_uuid]",
+        ));
+    }
+    out
+}
+
+/// A known slash command in the prompt (codex and opencode only, as the TS fake): its
+/// reply text.
+pub fn slash_command_reply(provider: &str, prompt: &str) -> Option<String> {
+    if provider != "codex" && provider != "opencode" {
+        return None;
+    }
+    let rest = prompt.trim().strip_prefix('/')?;
+    let name = rest.split_whitespace().next()?;
+    if name.contains('/') {
+        return None;
+    }
+    if !fake_commands(provider).iter().any(|c| c["name"] == name) {
+        return None;
+    }
+    Some(match name.strip_prefix("prompts:") {
+        Some(id) if provider == "codex" => format!("FROGG_OK {id}"),
+        _ => "FROGG_SKILL_OK".to_string(),
+    })
+}
+
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
@@ -499,6 +574,11 @@ impl Provider for MockProvider {
                 "value": on,
             }]))
         }))
+    }
+
+    fn list_commands(&self, _agent_id: Option<&str>, _cwd: &str, _config: Value) -> BoxValue {
+        let commands = Value::Array(fake_commands(&self.id));
+        Box::pin(async move { Ok(commands) })
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
@@ -577,6 +657,15 @@ impl Provider for MockProvider {
             }
             if lower.contains("emit a turn failure") {
                 send(json!({ "type": "turn_failed", "provider": provider, "error": "Requested fake provider failure" })).await;
+                return;
+            }
+
+            if let Some(text) = slash_command_reply(&provider, &prompt) {
+                let item = json!({ "type": "assistant_message", "text": text });
+                send(json!({ "type": "timeline", "provider": provider, "item": item })).await;
+                send(json!({ "type": "turn_completed", "provider": provider,
+                             "usage": { "inputTokens": 1, "outputTokens": 1 } }))
+                .await;
                 return;
             }
 
@@ -739,6 +828,24 @@ impl Provider for MockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_and_runs_fake_slash_commands() {
+        let names = |p: &str| {
+            fake_commands(p)
+                .iter()
+                .map(|c| c["name"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(names("claude").contains(&"rewind".to_string()));
+        assert_eq!(names("opencode"), ["help", "context"]);
+        assert_eq!(
+            slash_command_reply("opencode", "/help").as_deref(),
+            Some("FROGG_SKILL_OK")
+        );
+        assert_eq!(slash_command_reply("opencode", "/nope hi"), None);
+        assert_eq!(slash_command_reply("claude", "/help"), None);
+    }
 
     #[test]
     fn replies_like_the_test_fake() {
