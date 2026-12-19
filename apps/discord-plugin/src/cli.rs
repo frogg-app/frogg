@@ -39,7 +39,7 @@ frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message t
   link [agentId]                          https://frogg.app/open/h/<serverId>/agent/<id> for a session
   config                                  the resolved settings (token redacted)
 
-Env: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, FROGG_DISCORD_STATE_DIR (default ~/.frogg/discord-triage),
+Env: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, FROGG_DISCORD_STATE_DIR (default $FROGG_HOME/discord-triage),
 FROGG_DISCORD_CONFIG (default <state dir>/plugin.json), FROGG_DISCORD_SETTINGS (plugin settings),
 FROGG_DISCORD_REPO, FROGG_LISTEN, FROGG_PASSWORD, FROGG_HOME, FROGG_SERVER_ID, FROGG_AGENT_ID.";
 

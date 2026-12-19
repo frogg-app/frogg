@@ -102,14 +102,25 @@ function needHome() {
   if (!daemonHome) throw new Error("no Frogg daemon home: set FROGG_HOME or FROGG_CLI_DIST");
   return daemonHome;
 }
-const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
-const STATE_FILE = join(STATE_DIR, "state.json");
+// State lives under the daemon's own home (a white-label daemon keeps it out of ~/.frogg). An existing
+// ~/.frogg/discord-triage wins so installs from before this keep their state; set in main once the home is known.
+const LEGACY_STATE_DIR = join(homedir(), ".frogg/discord-triage");
+let STATE_DIR, STATE_FILE, TYPING_FILE, LOCK, RUN_LOCK;
+function setStateDir(daemonHome) {
+  STATE_DIR =
+    process.env.FROGG_DISCORD_STATE_DIR ||
+    (existsSync(LEGACY_STATE_DIR) || !daemonHome
+      ? LEGACY_STATE_DIR
+      : join(daemonHome, "discord-triage"));
+  STATE_FILE = join(STATE_DIR, "state.json");
+  TYPING_FILE = join(STATE_DIR, `typing-${ME ?? "cli"}.json`);
+  LOCK = join(STATE_DIR, "state.lock");
+  RUN_LOCK = join(STATE_DIR, "run.lock");
+}
 // Each Discord thread is owned by one agent, which keeps its context across messages. The daemon sets
 // FROGG_AGENT_ID, so pull, ack and typing scope themselves to the calling agent. Run by hand (no id), they
 // cover everything, as before.
 const ME = process.env.FROGG_AGENT_ID || null;
-const TYPING_FILE = join(STATE_DIR, `typing-${ME ?? "cli"}.json`);
-const LOCK = join(STATE_DIR, "state.lock");
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 let cfgFile;
@@ -1111,7 +1122,6 @@ async function dispatch(args) {
 // Dispatch and the watch timer both act on the same agents and cards: one at a time. The lock is a
 // directory holding the owner's pid, so a crashed run never blocks the next. Returns false when the
 // lock was not taken within `waitMs`.
-const RUN_LOCK = join(STATE_DIR, "run.lock");
 async function runLocked(fn, waitMs) {
   mkdirSync(STATE_DIR, { recursive: true });
   const until = Date.now() + waitMs;
@@ -2259,6 +2269,7 @@ try {
   // Resolved once up front so the sync helpers can use it; a run with no daemon (DISCORD_BOT_TOKEN set
   // by hand) still works for the Discord-only commands.
   daemonHome = await froggHome().catch(() => null);
+  setStateDir(daemonHome);
   cfgFile = daemonHome && join(daemonHome, "plugins/data/frogg.discord/settings.json");
   await cmds[cmd]();
   process.exit(0);

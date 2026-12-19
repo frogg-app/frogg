@@ -41,11 +41,18 @@ pub fn frogg_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".frogg"))
 }
 
-/// `FROGG_DISCORD_STATE_DIR`, else `~/.frogg/discord-triage` (where discord.mjs keeps it).
+/// `FROGG_DISCORD_STATE_DIR`, else an existing `~/.frogg/discord-triage` (installs from before this),
+/// else `<daemon home>/discord-triage`, so a white-label daemon keeps it under its own home.
+/// discord.mjs resolves it the same way.
 pub fn default_state_dir() -> PathBuf {
-    env("FROGG_DISCORD_STATE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".frogg/discord-triage"))
+    if let Some(dir) = env("FROGG_DISCORD_STATE_DIR") {
+        return PathBuf::from(dir);
+    }
+    let legacy = home().join(".frogg/discord-triage");
+    if legacy.exists() {
+        return legacy;
+    }
+    frogg_home().join("discord-triage")
 }
 
 /// `FROGG_DISCORD_CONFIG`, else `<state dir>/plugin.json`. A `sidecar.json` left by the
