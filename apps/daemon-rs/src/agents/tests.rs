@@ -306,10 +306,35 @@ fn selective_delivery_follows_hello() {
         agent_id: "a".into(),
         kind: EventKind::Stream,
         frame: String::new(),
+        exclude: None,
     };
     assert!(!conn.accepts(&event));
     conn.viewed.insert("a".into());
     assert!(conn.accepts(&event));
+}
+
+#[test]
+fn rewind_replacement_skips_initiator_and_unviewed() {
+    let mut conn = Conn {
+        front: "me".into(),
+        ..Conn::default()
+    };
+    conn.observe_hello(
+        r#"{"type":"hello","capabilities":{"selective_agent_timeline":true,"timeline_replacement_invalidation":true}}"#,
+    );
+    let event = |kind, exclude: Option<&str>| Event {
+        agent_id: "a".into(),
+        kind,
+        frame: String::new(),
+        exclude: exclude.map(Into::into),
+    };
+    assert!(!conn.accepts(&event(EventKind::Replacement, None)));
+    conn.viewed.insert("a".into());
+    assert!(conn.accepts(&event(EventKind::Replacement, None)));
+    assert!(!conn.accepts(&event(EventKind::Replacement, Some("me"))));
+    assert!(!conn.accepts(&event(EventKind::ReplacementRows, None)));
+    assert!(Conn::default().accepts(&event(EventKind::ReplacementRows, None)));
+    assert!(!Conn::default().accepts(&event(EventKind::Replacement, None)));
 }
 
 #[tokio::test]
@@ -777,6 +802,7 @@ async fn provider_subagents_are_stored_listed_and_streamed() {
         agent_id: id.clone(),
         kind: EventKind::Subagents,
         frame: String::new(),
+        exclude: None,
     };
     assert!(!c.accepts(&event));
     c.observe_hello(r#"{"type":"hello","capabilities":{"provider_subagents":true}}"#);
