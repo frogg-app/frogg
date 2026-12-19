@@ -210,6 +210,11 @@ pub trait Provider: Send + Sync {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// An error when a turn for the agent with this stored record cannot start
+    /// (`startTurn` throwing in Node); the prompt is then rejected, not queued.
+    fn start_error(&self, _record: &serde_json::Map<String, Value>) -> Option<String> {
+        None
+    }
     /// True when [`Provider::steer`] can deliver a prompt into a running turn.
     fn supports_steer(&self) -> bool {
         false

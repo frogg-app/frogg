@@ -1648,14 +1648,12 @@ impl Hub {
             self.hydrate(&mut agent);
         }
         let timeline_size = agent.timeline.rows.len();
-        let snapshot = {
+        {
             let mut state = self.state.lock().unwrap();
             self.persist(&agent);
-            let snapshot = self.snapshot(&agent);
             state.agents.insert(id.clone(), agent);
             self.publish(&mut state, &id);
-            snapshot
-        };
+        }
         if let Some(prompt) = message
             .get("initialPrompt")
             .and_then(Value::as_str)
@@ -1672,8 +1670,16 @@ impl Hub {
             if let Some(sender) = message.get(sender::KEY) {
                 send[sender::KEY] = sender.clone();
             }
-            let _ = self.send(&id, &send);
+            // Node awaits the initial turn's start: a turn that cannot start fails the create.
+            if let Err(error) = self.send(&id, &send) {
+                return failed(error);
+            }
         }
+        // Taken after the initial prompt, so a background turn reports `running`.
+        let snapshot = {
+            let state = self.state.lock().unwrap();
+            self.snapshot(&state.agents[&id])
+        };
         if resume.is_some() {
             return json!({ "type": "status", "payload": {
                 "status": "agent_resumed", "agentId": id, "requestId": request_id,
@@ -2091,6 +2097,12 @@ impl Hub {
                 "Provider {} is not available",
                 agent.str("provider").unwrap_or("")
             ));
+        }
+        if let Some(error) = self
+            .provider(agent.str("provider").unwrap_or(""))
+            .and_then(|p| p.start_error(&agent.record))
+        {
+            return Err(error);
         }
         self.hydrate(agent);
         let at = now();
