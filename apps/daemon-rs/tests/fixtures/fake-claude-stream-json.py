@@ -22,7 +22,9 @@ for i, a in enumerate(argv):
         state["model"] = argv[i + 1]
     elif a.startswith("--resume="):
         state["resume"] = a.split("=", 1)[1]
-session = state["resume"] or "sess-1"
+    elif a.startswith("--session-id="):
+        state["session_id"] = a.split("=", 1)[1]
+session = state["resume"] or state.get("session_id") or "sess-1"
 lock = threading.Lock()
 pending = {}
 hooks = []
