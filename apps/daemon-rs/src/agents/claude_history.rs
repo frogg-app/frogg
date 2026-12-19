@@ -1464,7 +1464,7 @@ fn content_blocks(entry: &Value) -> Option<&Vec<Value>> {
     entry.pointer("/message/content").and_then(Value::as_array)
 }
 
-fn is_tool_result_user_entry(entry: &Value) -> bool {
+pub(super) fn is_tool_result_user_entry(entry: &Value) -> bool {
     content_blocks(entry).is_some_and(|blocks| {
         blocks
             .iter()
@@ -1473,7 +1473,7 @@ fn is_tool_result_user_entry(entry: &Value) -> bool {
 }
 
 /// `isSyntheticHistoryUserEntry`.
-fn is_synthetic_history_user_entry(entry: &Value) -> bool {
+pub(super) fn is_synthetic_history_user_entry(entry: &Value) -> bool {
     let synthetic = entry.get("isSynthetic") == Some(&Value::Bool(true))
         || entry.get("isMeta") == Some(&Value::Bool(true))
         || truthy(entry.get("toolUseResult"));

@@ -12,6 +12,9 @@
 //!   `rewind_files`.
 //! - Mode and model changes between turns go through control requests; a change of thinking
 //!   effort, MCP servers, account or settings restarts the process with `--resume`.
+//! - Conversation rewind forks the transcript JSONL up to the previous turn's reply, as the
+//!   SDK's `forkSession` does, or starts a fresh `--session-id` when the first turn is the
+//!   target (`providers/claude/rewind.ts`).
 //! - Frames are mapped to timeline items by the transcript mapper (`claude_history`), with
 //!   text and reasoning streamed from `stream_event` partials.
 //!
@@ -178,15 +181,17 @@ pub struct ClaudeNativeProvider {
     models: Arc<Mutex<Option<Value>>>,
     capabilities: Value,
     modes: Value,
+    /// Rewound session id -> the session that replaces it (`session_after_rewind`).
+    rewound: Arc<Mutex<HashMap<String, String>>>,
+    /// Session ids minted by a rewind to the first turn: started with `--session-id`
+    /// until the CLI has written their transcript.
+    fresh: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl ClaudeNativeProvider {
     pub fn from_spec(spec: &ProviderSpec) -> Self {
         let modes = super::sidecar::claude_modes();
-        let mut capabilities = super::sidecar::claude_capabilities();
-        // Conversation rewind needs `--resume-session-at`, not ported yet; files rewind is.
-        capabilities["supportsRewindConversation"] = json!(false);
-        capabilities["supportsRewindBoth"] = json!(false);
+        let capabilities = super::sidecar::claude_capabilities();
         Self {
             spec: spec.clone(),
             sessions: Arc::default(),
@@ -195,6 +200,8 @@ impl ClaudeNativeProvider {
             models: Arc::default(),
             capabilities,
             modes,
+            rewound: Arc::default(),
+            fresh: Arc::default(),
         }
     }
 
@@ -438,6 +445,7 @@ impl ClaudeNativeProvider {
 fn spawn_session(
     plan: &LaunchPlan,
     resume: Option<&str>,
+    fresh: bool,
     mode: Option<&str>,
     model: Option<&str>,
 ) -> std::io::Result<Arc<Session>> {
@@ -449,8 +457,14 @@ fn spawn_session(
     if let Some(model) = model {
         command.args(["--model", model]);
     }
-    if let Some(id) = resume {
-        command.arg(format!("--resume={id}"));
+    match resume {
+        Some(id) if fresh => {
+            command.arg(format!("--session-id={id}"));
+        }
+        Some(id) => {
+            command.arg(format!("--resume={id}"));
+        }
+        None => {}
     }
     let cwd = if std::path::Path::new(&plan.cwd).is_dir() {
         PathBuf::from(&plan.cwd)
@@ -1009,6 +1023,216 @@ impl TurnMapper {
     }
 }
 
+/// Where the account's transcripts live: its config dir, the provider's
+/// `CLAUDE_CONFIG_DIR`, then the default one.
+fn transcript_dirs(spec: &ProviderSpec, account: &Option<Option<String>>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = account_config_dir(account)
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    let spec_dir = spec
+        .env
+        .get("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    for dir in spec_dir
+        .into_iter()
+        .chain([super::claude_history::config_dir()])
+    {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// `ClaudeConversationRewindTarget`.
+#[derive(Debug, PartialEq)]
+enum RewindTarget {
+    /// The first turn: start over in a new, empty session.
+    Fresh,
+    /// Keep everything up to this assistant entry (the previous turn's reply).
+    Fork(String),
+}
+
+/// `resolveConversationRewindTarget` over the transcript's turn anchors: each visible
+/// user entry opens a turn, and the last assistant entry after it closes it.
+fn rewind_target(transcript: &str, message_id: &str) -> Result<RewindTarget, String> {
+    let mut anchors: Vec<(String, Option<String>)> = Vec::new();
+    for entry in transcript
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e.get("isSidechain") != Some(&Value::Bool(true)))
+    {
+        let Some(uuid) = str_of(&entry, "uuid") else {
+            continue;
+        };
+        match str_of(&entry, "type") {
+            Some("user")
+                if !super::claude_history::is_synthetic_history_user_entry(&entry)
+                    && !super::claude_history::is_tool_result_user_entry(&entry) =>
+            {
+                if !anchors.iter().any(|(u, _)| u == uuid) {
+                    anchors.push((uuid.to_string(), None));
+                }
+            }
+            Some("assistant") => {
+                if let Some(last) = anchors.last_mut() {
+                    last.1 = Some(uuid.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let index = anchors
+        .iter()
+        .position(|(u, _)| u == message_id)
+        .ok_or_else(|| {
+            format!("Claude rewind target {message_id} is not in the tracked conversation")
+        })?;
+    if index == 0 {
+        return Ok(RewindTarget::Fresh);
+    }
+    anchors[index - 1].1.clone().map(RewindTarget::Fork).ok_or_else(|| {
+        format!(
+            "Claude rewind cannot preserve turn {index} because its assistant response id was not observed"
+        )
+    })
+}
+
+/// The SDK's `forkSession(sessionId, { upToMessageId })`: the main-thread entries up to
+/// and including `up_to`, re-keyed to fresh uuids under a new session id. Returns the
+/// new session id and its JSONL.
+fn fork_transcript(
+    transcript: &str,
+    session_id: &str,
+    up_to: &str,
+) -> Result<(String, String), String> {
+    const KINDS: [&str; 5] = ["user", "assistant", "attachment", "system", "progress"];
+    let mut entries: Vec<Value> = Vec::new();
+    let (mut replacements, mut relocated, mut atis, mut title) = (Vec::new(), None, None, None);
+    for entry in transcript
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let kind = str_of(&entry, "type").unwrap_or("");
+        let own = str_of(&entry, "sessionId") == Some(session_id);
+        if KINDS.contains(&kind) && str_of(&entry, "uuid").is_some() {
+            if entry.get("isSidechain") != Some(&Value::Bool(true)) {
+                entries.push(entry);
+            }
+        } else if kind == "content-replacement" && own {
+            if let Some(list) = entry.get("replacements").and_then(Value::as_array) {
+                replacements.extend(list.iter().cloned());
+            }
+        } else if kind == "relocated" && own {
+            relocated = str_of(&entry, "relocatedCwd")
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+        } else if kind == "atis-latch" && own {
+            atis = str_of(&entry, "atis").map(str::to_owned);
+        } else if kind == "custom-title" || kind == "summary" {
+            if let Some(t) = str_of(&entry, "customTitle").or(str_of(&entry, "aiTitle")) {
+                title = Some(t.to_string());
+            }
+        }
+    }
+    let end = entries
+        .iter()
+        .position(|e| str_of(e, "uuid") == Some(up_to))
+        .ok_or_else(|| format!("Message {up_to} not found in session {session_id}"))?;
+    entries.truncate(end + 1);
+    let ids: HashMap<String, String> = entries
+        .iter()
+        .filter_map(|e| str_of(e, "uuid"))
+        .map(|u| (u.to_string(), uuid::Uuid::new_v4().to_string()))
+        .collect();
+    let by_uuid: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|e| Some((str_of(e, "uuid")?, e)))
+        .collect();
+    let kept: Vec<&Value> = entries
+        .iter()
+        .filter(|e| str_of(e, "type") != Some("progress"))
+        .collect();
+    if kept.is_empty() {
+        return Err(format!("Session {session_id} has no messages to fork"));
+    }
+    let forked = uuid::Uuid::new_v4().to_string();
+    let now = crate::now_iso8601();
+    let mut out = String::new();
+    let mut push = |v: Value| {
+        out.push_str(&v.to_string());
+        out.push('\n');
+    };
+    for (i, entry) in kept.iter().enumerate() {
+        let original = str_of(entry, "uuid").unwrap_or("").to_string();
+        // Parent: the nearest non-progress ancestor.
+        let mut parent = Value::Null;
+        let mut cursor = str_of(entry, "parentUuid").map(str::to_owned);
+        while let Some(id) = cursor {
+            let Some(p) = by_uuid.get(id.as_str()) else {
+                break;
+            };
+            if str_of(p, "type") != Some("progress") {
+                parent = ids.get(&id).map(|n| json!(n)).unwrap_or(Value::Null);
+                break;
+            }
+            cursor = str_of(p, "parentUuid").map(str::to_owned);
+        }
+        let mut next = (*entry).clone();
+        let obj = next.as_object_mut().unwrap();
+        if let Some(logical) = entry.get("logicalParentUuid") {
+            let mapped = logical
+                .as_str()
+                .map(|l| ids.get(l).map(|n| json!(n)).unwrap_or(Value::Null))
+                .unwrap_or(logical.clone());
+            obj.insert("logicalParentUuid".into(), mapped);
+        }
+        obj.insert("uuid".into(), json!(ids[&original]));
+        obj.insert("parentUuid".into(), parent);
+        obj.insert("sessionId".into(), json!(forked));
+        obj.insert("isSidechain".into(), json!(false));
+        if i == kept.len() - 1 {
+            obj.insert("timestamp".into(), json!(now));
+        }
+        for key in [
+            "teamName",
+            "agentName",
+            "sessionKind",
+            "slug",
+            "sourceToolAssistantUUID",
+        ] {
+            obj.remove(key);
+        }
+        obj.insert(
+            "forkedFrom".into(),
+            json!({ "sessionId": session_id, "messageUuid": original }),
+        );
+        push(next);
+    }
+    if !replacements.is_empty() {
+        push(json!({ "type": "content-replacement", "sessionId": forked,
+                     "replacements": replacements, "uuid": uuid::Uuid::new_v4().to_string(),
+                     "timestamp": now }));
+    }
+    if let Some(atis) = atis {
+        push(json!({ "type": "atis-latch", "sessionId": forked, "atis": atis }));
+    }
+    if let Some(cwd) = relocated {
+        push(json!({ "type": "relocated", "sessionId": forked, "relocatedCwd": cwd }));
+    }
+    let title = format!(
+        "{} (fork)",
+        title.unwrap_or_else(|| "Forked session".into())
+    );
+    push(
+        json!({ "type": "custom-title", "sessionId": forked, "customTitle": title,
+                 "uuid": uuid::Uuid::new_v4().to_string(), "timestamp": now }),
+    );
+    Ok((forked, out))
+}
+
 impl ClaudeNativeProvider {
     /// The agent's session, started (or restarted when its launch settings changed).
     async fn session(&self, input: &TurnInput) -> Result<Arc<Session>, String> {
@@ -1037,8 +1261,26 @@ impl ClaudeNativeProvider {
             .clone()
             .or_else(|| str_of(&input.config, "model").map(str::to_owned))
             .filter(|m| m != "default");
-        let session = spawn_session(&plan, resume.as_deref(), mode.as_deref(), model.as_deref())
-            .map_err(|e| format!("could not start claude ({}): {e}", plan.command))?;
+        let fresh = resume.as_ref().is_some_and(|id| {
+            let mut fresh = self.fresh.lock().unwrap();
+            if !fresh.contains(id) {
+                return false;
+            }
+            let dirs = transcript_dirs(&self.spec, &input.provider_account_id);
+            if super::claude_history::find_transcript(&dirs, &input.cwd, id).is_some() {
+                fresh.remove(id);
+                return false;
+            }
+            true
+        });
+        let session = spawn_session(
+            &plan,
+            resume.as_deref(),
+            fresh,
+            mode.as_deref(),
+            model.as_deref(),
+        )
+        .map_err(|e| format!("could not start claude ({}): {e}", plan.command))?;
         if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref()).await {
             session.kill().await;
             return Err(format!("claude did not initialize: {e}"));
@@ -1216,7 +1458,7 @@ impl Provider for ClaudeNativeProvider {
                 return Ok(cached);
             }
             // A short-lived process just for `initialize`, as the SDK's catalog fetch does.
-            let session = spawn_session(&plan, None, None, None)
+            let session = spawn_session(&plan, None, false, None, None)
                 .map_err(|e| format!("could not start claude: {e}"))?;
             let reply = initialize(&session, None).await;
             session.kill().await;
@@ -1226,36 +1468,101 @@ impl Provider for ClaudeNativeProvider {
             Ok(list)
         })
     }
+    /// `revertFiles` / `revertConversation` / `revertBoth` (claude/rewind.ts): files go
+    /// through the CLI's `rewind_files`; the conversation forks the transcript up to the
+    /// previous turn's reply like the SDK's `forkSession`, or starts a fresh session
+    /// when the first turn is the target.
     fn rewind(
         &self,
         session_id: &str,
         message_id: &str,
         mode: &str,
-        _agent: &TurnInput,
+        agent: &TurnInput,
     ) -> BoxResult {
-        let session = self
+        let live = self
             .sessions
             .lock()
             .unwrap()
-            .values()
-            .find(|s| s.session_id.lock().unwrap().as_deref() == Some(session_id))
-            .cloned();
-        let (message_id, mode) = (message_id.to_string(), mode.to_string());
+            .iter()
+            .find(|(_, s)| s.session_id.lock().unwrap().as_deref() == Some(session_id))
+            .map(|(k, s)| (k.clone(), s.clone()));
+        let (sessions, rewound, fresh) = (
+            self.sessions.clone(),
+            self.rewound.clone(),
+            self.fresh.clone(),
+        );
+        let (session_id, message_id, mode) = (
+            session_id.to_string(),
+            message_id.to_string(),
+            mode.to_string(),
+        );
+        let spec = self.spec.clone();
+        let (cwd, account, agent_id) = (
+            agent.cwd.clone(),
+            agent.provider_account_id.clone(),
+            agent.agent_id.clone(),
+        );
         Box::pin(async move {
-            if mode != "files" {
-                return Err("Native Claude rewinds files only for now.".into());
+            if !matches!(mode.as_str(), "files" | "conversation" | "both") {
+                return Err(format!("Unknown rewind mode {mode}"));
             }
-            let session = session.ok_or("Send a message first; the session is not open.")?;
-            let reply = session
-                .control(json!({ "subtype": "rewind_files", "user_message_id": message_id }))
-                .await?;
-            if reply.get("canRewind") == Some(&json!(false)) {
-                return Err(str_of(&reply, "error")
-                    .unwrap_or("Claude cannot rewind these files.")
-                    .to_string());
+            if mode != "files" && session_id.is_empty() {
+                return Err("Claude session is not ready for rewind".into());
             }
+            // Validate the conversation target before touching files.
+            let fork = if mode == "files" {
+                None
+            } else {
+                let dirs = transcript_dirs(&spec, &account);
+                let path = super::claude_history::find_transcript(&dirs, &cwd, &session_id)
+                    .ok_or_else(|| format!("Claude session {session_id} has no transcript"))?;
+                let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                Some((path, content.clone(), rewind_target(&content, &message_id)?))
+            };
+            if mode != "conversation" {
+                let (_, session) = live
+                    .as_ref()
+                    .ok_or("Send a message first; the session is not open.")?;
+                let reply = session
+                    .control(json!({ "subtype": "rewind_files", "user_message_id": message_id }))
+                    .await?;
+                if reply.get("canRewind") == Some(&json!(false)) {
+                    return Err(str_of(&reply, "error")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!("No file checkpoint found for message {message_id}")
+                        }));
+                }
+            }
+            let Some((path, content, target)) = fork else {
+                return Ok(());
+            };
+            let next = match target {
+                RewindTarget::Fresh => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    fresh.lock().unwrap().insert(id.clone());
+                    id
+                }
+                RewindTarget::Fork(up_to) => {
+                    let (id, lines) = fork_transcript(&content, &session_id, &up_to)?;
+                    let dest = path.with_file_name(format!("{id}.jsonl"));
+                    std::fs::write(&dest, lines).map_err(|e| e.to_string())?;
+                    id
+                }
+            };
+            // The live process holds the old conversation; the next turn starts on `next`.
+            let key = live.map(|(k, _)| k).unwrap_or(agent_id);
+            let old = sessions.lock().unwrap().remove(&key);
+            if let Some(old) = old {
+                old.kill().await;
+            }
+            rewound.lock().unwrap().insert(session_id, next);
             Ok(())
         })
+    }
+
+    fn session_after_rewind(&self, session_id: &str) -> Option<String> {
+        self.rewound.lock().unwrap().remove(session_id)
     }
 
     fn run_turn(
@@ -1273,6 +1580,8 @@ impl Provider for ClaudeNativeProvider {
             models: self.models.clone(),
             capabilities: Value::Null,
             modes: Value::Null,
+            rewound: self.rewound.clone(),
+            fresh: self.fresh.clone(),
         };
         Box::pin(async move {
             let fail = |error: String| {
@@ -1823,5 +2132,183 @@ mod tests {
         let models = p.models("/tmp").await.unwrap();
         assert_eq!(models[0]["id"], "default");
         assert_eq!(models[1]["label"], "Opus");
+    }
+
+    /// Two turns: u1 -> a1 (tool use) -> tool result -> a1b, then u2 -> a2; a sidechain,
+    /// a meta user entry and a progress entry stay out of the anchors.
+    fn transcript(session: &str) -> String {
+        let line = |v: Value| format!("{v}\n");
+        [
+            json!({ "type": "summary", "summary": "x", "leafUuid": "a2" }),
+            json!({ "type": "user", "uuid": "u1", "parentUuid": null, "sessionId": session,
+                    "message": { "role": "user", "content": "first" }, "timestamp": "t1" }),
+            json!({ "type": "user", "uuid": "meta", "parentUuid": "u1", "isMeta": true, "sessionId": session,
+                    "message": { "role": "user", "content": "caveat" } }),
+            json!({ "type": "progress", "uuid": "p1", "parentUuid": "meta", "sessionId": session }),
+            json!({ "type": "assistant", "uuid": "a1", "parentUuid": "p1", "sessionId": session,
+                    "message": { "role": "assistant", "content": [] } }),
+            json!({ "type": "user", "uuid": "tr", "parentUuid": "a1", "sessionId": session,
+                    "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t" }] } }),
+            json!({ "type": "assistant", "uuid": "side", "parentUuid": "tr", "isSidechain": true, "sessionId": session }),
+            json!({ "type": "assistant", "uuid": "a1b", "parentUuid": "tr", "sessionId": session,
+                    "logicalParentUuid": "a1", "slug": "s", "timestamp": "t2",
+                    "message": { "role": "assistant", "content": [] } }),
+            json!({ "type": "custom-title", "sessionId": session, "customTitle": "My chat" }),
+            json!({ "type": "user", "uuid": "u2", "parentUuid": "a1b", "sessionId": session,
+                    "message": { "role": "user", "content": "second" } }),
+            json!({ "type": "assistant", "uuid": "a2", "parentUuid": "u2", "sessionId": session,
+                    "message": { "role": "assistant", "content": [] } }),
+        ]
+        .into_iter()
+        .map(line)
+        .collect()
+    }
+
+    #[test]
+    fn rewind_target_follows_turn_anchors() {
+        let t = transcript("s");
+        assert_eq!(rewind_target(&t, "u1"), Ok(RewindTarget::Fresh));
+        assert_eq!(
+            rewind_target(&t, "u2"),
+            Ok(RewindTarget::Fork("a1b".into()))
+        );
+        assert!(rewind_target(&t, "tr")
+            .unwrap_err()
+            .contains("not in the tracked conversation"));
+        assert!(rewind_target(&t, "meta").is_err());
+        let open = "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":\"a\"}}\n\
+                    {\"type\":\"user\",\"uuid\":\"u2\",\"message\":{\"content\":\"b\"}}\n";
+        assert!(rewind_target(open, "u2")
+            .unwrap_err()
+            .contains("was not observed"));
+    }
+
+    #[test]
+    fn fork_transcript_rekeys_entries_like_fork_session() {
+        let (id, out) = fork_transcript(&transcript("s"), "s", "a1b").unwrap();
+        let rows: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let kinds: Vec<&str> = rows.iter().map(|r| r["type"].as_str().unwrap()).collect();
+        // Progress and sidechain entries dropped; stops at a1b; a title is appended.
+        assert_eq!(
+            kinds,
+            [
+                "user",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "custom-title"
+            ]
+        );
+        let froms: Vec<&str> = rows[..5]
+            .iter()
+            .map(|r| r["forkedFrom"]["messageUuid"].as_str().unwrap())
+            .collect();
+        assert_eq!(froms, ["u1", "meta", "a1", "tr", "a1b"]);
+        assert!(rows.iter().all(|r| r["sessionId"] == json!(id)));
+        assert!(rows[..5]
+            .iter()
+            .all(|r| r["forkedFrom"]["sessionId"] == "s"));
+        // Fresh uuids, parents re-linked through the dropped progress entry.
+        assert_ne!(rows[0]["uuid"], "u1");
+        assert_eq!(rows[0]["parentUuid"], Value::Null);
+        assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
+        assert_eq!(rows[2]["parentUuid"], rows[1]["uuid"]);
+        assert_eq!(rows[4]["parentUuid"], rows[3]["uuid"]);
+        assert_eq!(rows[4]["logicalParentUuid"], rows[2]["uuid"]);
+        assert!(rows[4].get("slug").is_none());
+        assert_eq!(rows[5]["customTitle"], "My chat (fork)");
+        assert!(fork_transcript(&transcript("s"), "s", "nope").is_err());
+    }
+
+    fn fake_with_config(scenario: &str, dir: &std::path::Path) -> Option<ClaudeNativeProvider> {
+        let mut p = fake(scenario)?;
+        p.spec.env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            dir.to_string_lossy().into_owned(),
+        );
+        Some(p)
+    }
+
+    #[tokio::test]
+    async fn conversation_rewind_forks_the_transcript_and_resumes_the_fork() {
+        let root = std::env::temp_dir().join(format!("claude-rewind-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let mut turn = input("a1", "echo state");
+        turn.cwd = cwd.to_string_lossy().into_owned();
+        let events = run(&p, turn.clone(), None, Value::Null).await;
+        assert!(texts(&events).starts_with("resume=None"));
+        let project = super::super::claude_history::project_dir(&root, &turn.cwd);
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("sess-1.jsonl"), transcript("sess-1")).unwrap();
+
+        // Unknown target: rejected before anything changes.
+        let err = p.rewind("sess-1", "zz", "both", &turn).await.unwrap_err();
+        assert!(err.contains("not in the tracked conversation"), "{err}");
+        assert!(p.sessions.lock().unwrap().contains_key("a1"));
+
+        p.rewind("sess-1", "u2", "both", &turn).await.unwrap();
+        let next = p.session_after_rewind("sess-1").expect("moved session");
+        assert!(project.join(format!("{next}.jsonl")).is_file());
+        assert!(p.sessions.lock().unwrap().get("a1").is_none());
+        // History loads from the fork, without the rewound turn.
+        let history =
+            super::super::claude_history::load_path(&project.join(format!("{next}.jsonl")))
+                .unwrap();
+        let text = serde_json::to_string(&history).unwrap();
+        assert!(text.contains("first") && !text.contains("second"), "{text}");
+
+        turn.persistence = Some(json!({ "provider": "claude", "sessionId": next }));
+        let events = run(&p, turn, None, Value::Null).await;
+        assert!(texts(&events).starts_with(&format!("resume={next}")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn rewinding_the_first_turn_starts_a_fresh_session() {
+        let root = std::env::temp_dir().join(format!("claude-rewind-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let mut turn = input("a1", "echo args");
+        turn.cwd = cwd.to_string_lossy().into_owned();
+        let project = super::super::claude_history::project_dir(&root, &turn.cwd);
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("old.jsonl"), transcript("old")).unwrap();
+
+        p.rewind("old", "u1", "conversation", &turn).await.unwrap();
+        let next = p.session_after_rewind("old").expect("moved session");
+        assert!(!project.join(format!("{next}.jsonl")).exists());
+        // No transcript yet: the CLI is told the new id rather than asked to resume it.
+        turn.persistence = Some(json!({ "provider": "claude", "sessionId": next }));
+        let events = run(&p, turn, None, Value::Null).await;
+        let text = texts(&events);
+        assert!(text.contains(&format!("--session-id={next}")), "{text}");
+        assert!(!text.contains("--resume"), "{text}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn native_claude_advertises_every_rewind_mode() {
+        let p = ClaudeNativeProvider::from_spec(&ProviderSpec {
+            id: "claude".into(),
+            ..Default::default()
+        });
+        for key in [
+            "supportsRewindConversation",
+            "supportsRewindFiles",
+            "supportsRewindBoth",
+        ] {
+            assert_eq!(p.capabilities()[key], true, "{key}");
+        }
     }
 }
