@@ -55,6 +55,8 @@ scrypt = { version = "0.11", default-features = false }
 portable-pty = "0.8"
 vt100 = "0.16"
 libc = "0.2"
+# Native local speech: the sherpa-onnx C API from the npm package (voice/sherpa_sys.rs).
+libloading = "0.8"
 # GitHub Actions workflow files (checkout.ci.list_runs needs).
 yaml-rust2 = { version = "0.10", default-features = false }
 unicode-normalization = "0.1"
@@ -81,6 +83,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 notify = "8"
 # Identity store (identity/): users and device keys in $FROGG_HOME/identity/identity.db.
 rusqlite = { version = "0.38", features = ["bundled"] }
+
+[build-dependencies]
+# The C++ exception guard for native speech (src/voice/sherpa_guard.cc).
+cc = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
