@@ -14,11 +14,12 @@ use std::collections::HashSet;
 
 use leptos::ev::KeyboardEvent;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 
-use super::archived_chats::ArchivedChats;
-use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Seg, Sheet as Dialog};
+use super::archived_chats::{ArchivedChat, Open};
+use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Sheet as Dialog};
 use crate::shell::panel_head::PanelHead;
-use crate::state::archive::{online, store, Action, Entry, RowOp};
+use crate::state::archive::{online, store, Action, Archive, Entry, RowOp};
 use crate::state::config::{ago, fmt_bytes};
 use crate::state::{self};
 
@@ -102,11 +103,68 @@ pub fn ArchivePanel() -> impl IntoView {
     let anchor = RwSignal::new(None::<usize>);
     let guard_sheet = RwSignal::new(None::<Vec<Row>>);
     let search_ref = NodeRef::<leptos::html::Input>::new();
-    // "workspaces" (disk and restore) or "chats" (browse and search archived chats).
-    let tab = RwSignal::new("workspaces".to_string());
-    let chats = Memo::new(move |_| tab.get() == "chats");
-    // Workspace whose chats the Chats tab should show (set by clicking a workspace row).
-    let chat_ws = RwSignal::new(None::<String>);
+    // The archived session whose chat is open (clicking a row opens it).
+    let reading = RwSignal::new(None::<Open>);
+    let chats = Memo::new(move |_| reading.with(Option::is_some));
+    // Workspaces whose archived chat text matches the search, by host.
+    let text_hits = RwSignal::new(HashSet::<(String, String)>::new());
+    let hit_seq = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let q = search.get();
+        let n = hit_seq.get_value() + 1;
+        hit_seq.set_value(n);
+        if q.trim().len() < 2 {
+            text_hits.set(HashSet::new());
+            return;
+        }
+        let hosts: Vec<String> = app
+            .hosts
+            .hosts
+            .get_untracked()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        spawn_local(async move {
+            crate::plugins::sandbox::sleep(200).await;
+            let mut hits = HashSet::new();
+            for h in hosts {
+                let Some(c) = app
+                    .conn
+                    .client_of(&h)
+                    .filter(|c| c.has_feature("archivedChats"))
+                else {
+                    continue;
+                };
+                if hit_seq.get_value() != n {
+                    return;
+                }
+                if let Ok(rows) = c.archive_chats_search(&q, 500).await {
+                    hits.extend(
+                        rows.iter().filter_map(|r| {
+                            Some((h.clone(), r["workspaceId"].as_str()?.to_owned()))
+                        }),
+                    );
+                }
+            }
+            if hit_seq.get_value() == n {
+                text_hits.set(hits);
+            }
+        });
+    });
+    // Sizes still being measured: poll until they are all in.
+    Effect::new(move |_| {
+        let measuring = all_rows_measuring(a);
+        if measuring && !chats.get() {
+            spawn_local(async move {
+                crate::plugins::sandbox::sleep(3000).await;
+                if all_rows_measuring(a)
+                    && !a.by_host.with_untracked(|m| m.values().any(|x| x.loading))
+                {
+                    a.load_all(false);
+                }
+            });
+        }
+    });
 
     let hosts = Memo::new(move |_| {
         app.hosts
@@ -143,6 +201,7 @@ pub fn ArchivePanel() -> impl IntoView {
         let f = filters.get();
         let hf = host_filter.get();
         let q = search.get().to_lowercase();
+        let hits = text_hits.get();
         all_rows
             .get()
             .into_iter()
@@ -159,6 +218,7 @@ pub fn ArchivePanel() -> impl IntoView {
                         .contains(&q)
                     || r.entry.cwd.to_lowercase().contains(&q)
                     || r.host_name.to_lowercase().contains(&q)
+                    || hits.contains(&(r.host.clone(), r.entry.workspace_id.clone()))
             })
             .collect::<Vec<_>>()
     });
@@ -278,6 +338,9 @@ pub fn ArchivePanel() -> impl IntoView {
 
     let on_key = move |ev: KeyboardEvent| {
         if chats.get_untracked() {
+            if ev.key() == "Escape" {
+                reading.set(None);
+            }
             return;
         }
         let typing = ev
@@ -528,7 +591,7 @@ pub fn ArchivePanel() -> impl IntoView {
                 <input
                     node_ref=search_ref
                     class="input av-search"
-                    placeholder="Search title, branch, path  /"
+                    placeholder="Search titles, branches and chats  /"
                     prop:value=move || search.get()
                     on:input=move |ev| search.set(event_target_value(&ev))
                 />
@@ -541,7 +604,6 @@ pub fn ArchivePanel() -> impl IntoView {
         let key2 = key.clone();
         let host = r.host.clone();
         let wid = r.entry.workspace_id.clone();
-        let wid_open = wid.clone();
         let e = r.entry.clone();
         let up = online(&r.host);
         let r_restore = r.clone();
@@ -591,6 +653,12 @@ pub fn ArchivePanel() -> impl IntoView {
             e.branch.clone().unwrap_or_else(|| "no branch".into()),
             ago(&e.archived_at)
         );
+        let open_row = Open {
+            host: r.host.clone(),
+            workspace_id: e.workspace_id.clone(),
+            title: e.title.clone(),
+            sub: meta.clone(),
+        };
         view! {
             <div
                 class="av-row"
@@ -598,7 +666,7 @@ pub fn ArchivePanel() -> impl IntoView {
                 class:focus=move || focus.get() == i
                 class:offline=!up
                 class:pending=move || matches!(op.get(), Some(RowOp::Pending(_) | RowOp::Running(_)))
-                title="Click to read its chats · ctrl/shift-click to select"
+                title="Click to read its chat · ctrl/shift-click to select"
                 on:mouseenter=move |_| focus.set(i)
                 on:click=move |ev| {
                     // Buttons inside the row (actions) handle their own clicks.
@@ -612,8 +680,7 @@ pub fn ArchivePanel() -> impl IntoView {
                     if ev.shift_key() || ev.ctrl_key() || ev.meta_key() {
                         toggle(i, ev.shift_key());
                     } else {
-                        chat_ws.set(Some(wid_open.clone()));
-                        tab.set("chats".into());
+                        reading.set(Some(open_row.clone()));
                     }
                 }
             >
@@ -784,18 +851,6 @@ pub fn ArchivePanel() -> impl IntoView {
     view! {
         <div class="panel av-panel" tabindex="0" on:keydown=on_key>
             <PanelHead title="Archive".to_string()>
-                <Seg
-                    class="av-tabs"
-                    options=vec![
-                        ("workspaces".to_string(), "Workspaces".to_string()),
-                        ("chats".to_string(), "Chats".to_string()),
-                    ]
-                    value=tab
-                    on_change=Callback::new(move |v: String| {
-                        chat_ws.set(None);
-                        tab.set(v)
-                    })
-                />
                 <Show when=move || !chats.get()>
                     <button class="av-refresh" title="Refresh sizes" on:click=move |_| a.load_all(true)>
                         <Icon ico=Ico::RotateCw size=14.0 />
@@ -804,7 +859,11 @@ pub fn ArchivePanel() -> impl IntoView {
             </PanelHead>
             <Show
                 when=move || !chats.get()
-                fallback=move || view! { <ArchivedChats workspace=chat_ws /> }
+                fallback=move || {
+                    reading
+                        .get()
+                        .map(|o| view! { <ArchivedChat open=o on_back=Callback::new(move |_| reading.set(None)) /> })
+                }
             >
                 {header}
                 <Show when=move || !all_rows.get().is_empty()>
@@ -920,6 +979,13 @@ fn GuardSheet(
             </div>
         </Dialog>
     }
+}
+
+fn all_rows_measuring(a: Archive) -> bool {
+    a.by_host.with_untracked(|m| {
+        m.values()
+            .any(|x| x.entries.iter().any(|e| e.on_disk() && e.bytes.is_none()))
+    })
 }
 
 #[cfg(debug_assertions)]

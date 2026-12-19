@@ -2,11 +2,14 @@
 //! (`searchMinimalTranscripts` and `readArchivedChat` in `workspace-archive-bundle.ts`): browse
 //! and search archived chats from each archive's minimal `transcript.json`.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
-use super::archive_bundle::{bundle_dir, MINIMAL_TRANSCRIPT_FILE};
+use super::archive_bundle::{bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
 use super::{envelope, has_str, Outcome};
 
 pub fn claims(message: &Value) -> bool {
@@ -29,11 +32,89 @@ pub fn claims(message: &Value) -> bool {
     }
 }
 
+/// Parsed transcripts by path, kept while the file's mtime holds, so search and the
+/// list don't re-read and re-parse every archive on each keystroke.
+type Cache = Mutex<HashMap<PathBuf, (SystemTime, Value)>>;
+fn cache() -> &'static Cache {
+    static C: OnceLock<Cache> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
 fn read(dir: &Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(dir.join(MINIMAL_TRANSCRIPT_FILE)).ok()?;
-    serde_json::from_str::<Value>(&raw)
+    let path = dir.join(MINIMAL_TRANSCRIPT_FILE);
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    if let Some((at, v)) = cache().lock().unwrap().get(&path) {
+        if *at == mtime {
+            return Some(v.clone());
+        }
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let v = serde_json::from_str::<Value>(&raw)
         .ok()
-        .filter(Value::is_object)
+        .filter(Value::is_object)?;
+    cache().lock().unwrap().insert(path, (mtime, v.clone()));
+    Some(v)
+}
+
+/// Writes the minimal `transcript.json` for archived workspaces that have none (archived
+/// before bundles existed), from the agents the hub still holds. Runs in the background.
+pub fn backfill(
+    deps: &super::archive::Deps,
+    workspaces: &[crate::store::registry::WorkspaceRecord],
+) {
+    let Some(hub) = deps.hub.clone() else { return };
+    let home = deps.ctx.home.clone();
+    let missing: Vec<(String, Value, String)> = workspaces
+        .iter()
+        .filter(|w| {
+            !bundle_dir(&home, &w.workspace_id)
+                .join(MINIMAL_TRANSCRIPT_FILE)
+                .exists()
+        })
+        .map(|w| {
+            (
+                w.workspace_id.clone(),
+                json!({ "cwd": w.cwd, "branch": w.branch,
+                    "title": w.title.clone().unwrap_or_else(|| w.display_name.clone()) }),
+                w.archived_at
+                    .clone()
+                    .unwrap_or_else(|| w.updated_at.clone()),
+            )
+        })
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    static RUNNING: OnceLock<Mutex<bool>> = OnceLock::new();
+    {
+        let mut r = RUNNING.get_or_init(Default::default).lock().unwrap();
+        if *r {
+            return;
+        }
+        *r = true;
+    }
+    tokio::task::spawn_blocking(move || {
+        for (id, workspace, archived_at) in missing {
+            let sessions: Vec<Value> = hub
+                .workspace_archive_agents(&id)
+                .iter()
+                .map(minimal_session)
+                .filter(|s| s["messages"].as_array().is_some_and(|m| !m.is_empty()))
+                .collect();
+            if sessions.is_empty() {
+                continue;
+            }
+            let dir = bundle_dir(&home, &id);
+            let minimal = json!({ "version": 1, "workspaceId": id, "archivedAt": archived_at,
+                "workspace": workspace, "sessions": sessions });
+            if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| {
+                std::fs::write(dir.join(MINIMAL_TRANSCRIPT_FILE), minimal.to_string())
+            }) {
+                tracing::warn!(workspace = %id, %error, "failed to backfill archived chat");
+            }
+        }
+        *RUNNING.get().unwrap().lock().unwrap() = false;
+    });
 }
 
 /// `listMinimalTranscripts`: newest first.

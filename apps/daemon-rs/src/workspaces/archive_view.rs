@@ -123,14 +123,13 @@ async fn du_bytes(target: &Path) -> Option<u64> {
     }
 }
 
-async fn measure(root: &str, refresh: bool) -> (Option<u64>, Option<u64>) {
-    if !refresh {
-        if let Some((at, b, bb)) = sizes().lock().unwrap().get(root) {
-            if at.elapsed() < SIZE_TTL {
-                return (*b, *bb);
-            }
-        }
-    }
+/// Roots with a `du` running, so a burst of list calls measures each once.
+fn measuring() -> &'static Mutex<std::collections::HashSet<String>> {
+    static M: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+async fn measure_now(root: &str) -> (Option<u64>, Option<u64>) {
     let bytes = du_bytes(Path::new(root)).await;
     let mut build = Some(0u64);
     for dir in archive_disk::find_build_output_dirs(Path::new(root)) {
@@ -147,6 +146,32 @@ async fn measure(root: &str, refresh: bool) -> (Option<u64>, Option<u64>) {
         .unwrap()
         .insert(root.to_string(), (Instant::now(), bytes, build));
     (bytes, build)
+}
+
+/// Never waits on `du`: answers from the cache (even a stale one) and measures in the
+/// background when the cache is missing, stale or `refresh` asks. None means "measuring";
+/// the client polls until every size is in.
+async fn measure(root: &str, refresh: bool) -> (Option<u64>, Option<u64>) {
+    let cached = sizes().lock().unwrap().get(root).cloned();
+    let fresh = cached
+        .as_ref()
+        .is_some_and(|(at, _, _)| at.elapsed() < SIZE_TTL);
+    if refresh || !fresh {
+        if refresh {
+            sizes().lock().unwrap().remove(root);
+        }
+        if measuring().lock().unwrap().insert(root.to_string()) {
+            let root = root.to_string();
+            tokio::spawn(async move {
+                measure_now(&root).await;
+                measuring().lock().unwrap().remove(&root);
+            });
+        }
+    }
+    match cached {
+        Some((_, b, bb)) if !refresh => (b, bb),
+        _ => (None, None),
+    }
 }
 
 /// (unpushedCommits, hasSnapshot, merged).
@@ -214,7 +239,7 @@ async fn describe(w: &WorkspaceRecord, refresh: bool) -> Value {
     let (unpushed, has_snapshot, merged) = git_facts(w).await;
     let state = if !on_disk {
         "shelved"
-    } else if build.is_some_and(|b| b > 0) {
+    } else if build.is_none_or(|b| b > 0) {
         "full"
     } else {
         "pruned"
@@ -247,10 +272,10 @@ fn archived(deps: &Deps) -> Vec<WorkspaceRecord> {
 }
 
 async fn list(deps: &Deps, refresh: bool) -> Vec<Value> {
-    let mut entries = Vec::new();
-    for w in archived(deps) {
-        entries.push(describe(&w, refresh).await);
-    }
+    let workspaces = archived(deps);
+    super::archived_chats::backfill(deps, &workspaces);
+    let mut entries: Vec<Value> =
+        futures_util::future::join_all(workspaces.iter().map(|w| describe(w, refresh))).await;
     entries.sort_by_key(|e| std::cmp::Reverse(e["bytes"].as_u64().unwrap_or(0)));
     entries
 }
