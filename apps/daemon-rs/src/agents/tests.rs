@@ -1301,6 +1301,25 @@ async fn provider_catalog_and_import_answer_natively() {
     assert_eq!(claude["status"], "ready", "{claude}");
     assert!(entries.iter().any(|e| e["provider"] == "codex"));
 
+    let frames = hub
+        .handle(
+            &json!({ "type": "refresh_providers_snapshot_request", "requestId": "r", "cwd": cwd }),
+            &conn(),
+        )
+        .await;
+    assert_eq!(frames.len(), 2);
+    let update = &frames[0]["message"];
+    assert_eq!(update["type"], "providers_snapshot_update");
+    assert!(update["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["provider"] == "claude"));
+    let ack = &frames[1]["message"];
+    assert_eq!(ack["type"], "refresh_providers_snapshot_response");
+    assert_eq!(ack["payload"]["acknowledged"], true);
+    assert_eq!(ack["payload"]["requestId"], "r");
+
     let import = json!({ "type": "import_agent_request", "requestId": "i",
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;
