@@ -1,7 +1,5 @@
 //! App › Plugins (ui-next `Plugins.tsx`, `ClaudePlugins.tsx`): a pointer to the Plugins tool,
-//! each installed plugin's settings form, and the host's Claude Code plugins with updates due.
-
-use std::collections::HashMap;
+//! the owner's plugin policy, sources, links to each installed plugin's page, and the host's Claude Code plugins with updates due.
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -13,10 +11,6 @@ use crate::state::config::{self, ago, need, ns, s, Action};
 use crate::views::panels::plugins_hub::{open_plugin, TARGET_PREF};
 use crate::views::settings::kit::*;
 
-/// Per-plugin settings revisions, bumped by `plugins.changed` (reason `settings`).
-#[derive(Clone, Copy)]
-struct Revs(RwSignal<HashMap<String, u64>>);
-
 #[component]
 pub fn Plugins() -> impl IntoView {
     let app = crate::state::get();
@@ -26,8 +20,7 @@ pub fn Plugins() -> impl IntoView {
         Signal::derive(move || supported == Some(true)),
         None,
     );
-    let revs = Revs(RwSignal::new(HashMap::new()));
-    // Installs, updates and settings saved elsewhere show here at once.
+    // Installs and updates made elsewhere show here at once.
     if let Some(c) = app.conn.client().filter(|_| supported == Some(true)) {
         let id = c.subscribe(move |e| {
             if let frogg_client_core::Event::Session(f) = e {
@@ -35,14 +28,9 @@ pub fn Plugins() -> impl IntoView {
                     return;
                 }
                 let p = f.json()["payload"].clone();
-                match p["reason"].as_str().unwrap_or_default() {
-                    "contributions" | "repos" => {}
-                    "settings" => {
-                        if let Some(id) = p["pluginId"].as_str() {
-                            revs.0.update(|r| *r.entry(id.to_owned()).or_default() += 1);
-                        }
-                    }
-                    _ => installed.reload(),
+                let reason = p["reason"].as_str().unwrap_or_default();
+                if !matches!(reason, "contributions" | "repos" | "settings") {
+                    installed.reload();
                 }
             }
         });
@@ -66,7 +54,15 @@ pub fn Plugins() -> impl IntoView {
     view! {
         <PolicySection policy=policy reload=Callback::new(move |_| installed.reload()) />
         <SourcesSection />
-        <InstalledLinks list=Signal::derive(list) />
+        {if supported == Some(false) {
+            view! { <span class="set-muted">"Update this daemon to manage plugins."</span> }.into_any()
+        } else {
+            view! {
+                <RpcStatus rpc=installed what="plugins">
+                    <InstalledLinks list=Signal::derive(list) />
+                </RpcStatus>
+            }.into_any()
+        }}
         <Section title="Frogg Development (mock)">
             <Row
                 label="Live dev servers"
@@ -79,59 +75,7 @@ pub fn Plugins() -> impl IntoView {
                 />
             </Row>
         </Section>
-        {if supported == Some(false) {
-            view! { <span class="set-muted">"Update this daemon to manage plugins."</span> }.into_any()
-        } else {
-            view! {
-                <RpcStatus rpc=installed what="plugins">
-                    {move || {
-                        let l = list();
-                        if l.is_empty() {
-                            view! {
-                                <Section title="Installed plugins">
-                                    <Block><span class="set-muted">"No plugins installed on this host."</span></Block>
-                                </Section>
-                            }.into_any()
-                        } else {
-                            l.into_iter()
-                                .map(|p| view! { <PluginSettings id=s(&p, "id") name=s(&p, "name") revs=revs /> })
-                                .collect_view()
-                                .into_any()
-                        }
-                    }}
-                </RpcStatus>
-            }.into_any()
-        }}
         <ClaudePlugins />
-    }
-}
-
-#[component]
-fn PluginSettings(id: String, name: String, revs: Revs) -> impl IntoView {
-    let pid = id.clone();
-    let rpc = config::use_rpc(
-        move |c: DaemonClient| {
-            let id = pid.clone();
-            async move { ns(&c, "plugins.settings.get.request", json!({ "id": id })).await }
-        },
-        Signal::derive(|| true),
-        None,
-    );
-    let rid = id.clone();
-    Effect::new(move |prev: Option<u64>| {
-        let rev = revs.0.with(|r| r.get(&rid).copied().unwrap_or(0));
-        if prev.is_some_and(|p| p != rev) {
-            rpc.reload();
-        }
-        rev
-    });
-    let id = StoredValue::new(id);
-    view! {
-        <Section title=name.clone()>
-            <RpcStatus rpc=rpc what=format!("{name} settings")>
-                {move || rpc.data.get().map(|d| view! { <PluginForm id=id.get_value() data=d reload=Callback::new(move |_| rpc.reload()) /> })}
-            </RpcStatus>
-        </Section>
     }
 }
 
@@ -409,7 +353,7 @@ fn PolicySection(policy: Signal<Value>, reload: Callback<()>) -> impl IntoView {
                     />
                 }}
             </Row>
-            <Block><ErrorLine text=act.error /></Block>
+            {move || act.error.get().is_some().then(|| view! { <Block><ErrorLine text=act.error /></Block> })}
         </Section>
     }
 }
@@ -483,6 +427,21 @@ pub fn PluginSettingsBody(id: String) -> impl IntoView {
         None,
     );
     let id = StoredValue::new(id);
+    // Saved from another client: show it here too.
+    if let Some(c) = crate::state::get().conn.client() {
+        let sub = c.subscribe(move |e| {
+            if let frogg_client_core::Event::Session(f) = e {
+                if f.kind == "plugins.changed" {
+                    let p = &f.json()["payload"];
+                    if p["reason"] == "settings" && p["pluginId"] == id.get_value().as_str() {
+                        rpc.reload();
+                    }
+                }
+            }
+        });
+        let c = leptos::__reexports::send_wrapper::SendWrapper::new(c);
+        on_cleanup(move || c.unsubscribe(sub));
+    }
     view! {
         <div class="set-card">
             <RpcStatus rpc=rpc what="settings">

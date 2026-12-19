@@ -841,6 +841,9 @@
 .set-card,
 .pn-card,
 .pn-ucard,
+.pl-card,
+.pl-banner,
+.pl-log,
 .pn-pr,
 .pn-viewer,
 .pn-editor,
@@ -896,6 +899,8 @@
 .slist-filter,
 .set-search,
 .pn-search-box,
+.pl-search,
+.pl .set-input,
 .pn-file-search {
   --cut-r: var(--r-field);
   border-radius: var(--r-field);
@@ -908,6 +913,7 @@
 .tl-user-chip,
 .pn-mode-chip,
 .pn-badge,
+.pl-chip,
 .hrow-badge,
 .skel-chip,
 .seg-pill,

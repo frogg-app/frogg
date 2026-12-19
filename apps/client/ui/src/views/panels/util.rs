@@ -10,6 +10,8 @@ use crate::components::{Button, ButtonKind, TextInput};
 pub struct Ask {
     pub title: String,
     pub body: String,
+    /// Extra content under the body (the grouped permissions of an install).
+    pub detail: Option<Callback<(), AnyView>>,
     pub action: String,
     pub danger: bool,
     pub run: Callback<()>,
@@ -25,10 +27,16 @@ impl Ask {
         Self {
             title: title.into(),
             body: body.into(),
+            detail: None,
             action: action.into(),
             danger: false,
             run: Callback::new(move |_| run()),
         }
+    }
+
+    pub fn detail(mut self, f: impl Fn() -> AnyView + Send + Sync + 'static) -> Self {
+        self.detail = Some(Callback::new(move |_| f()));
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -53,6 +61,7 @@ pub fn Confirm(ask: RwSignal<Option<Ask>>) -> impl IntoView {
                             <div class="pn-confirm">
                                 <span class="t-display pn-confirm-title">{a.title}</span>
                                 <span class="pn-confirm-body">{a.body}</span>
+                                {a.detail.map(|d| d.run(()))}
                                 <div class="pn-confirm-row">
                                     <Button label="Cancel" kind=ButtonKind::Ghost on_press=close />
                                     <Button

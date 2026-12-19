@@ -194,11 +194,11 @@
   border: var(--bw) solid var(--line);
   border-radius: var(--r-card);
 }
-:root[data-card="raised"] :is(.kcard, .set-card, .pn-card, .pn-ucard) {
+:root[data-card="raised"] :is(.kcard, .set-card, .pn-card, .pn-ucard, .pl-card) {
   border-color: transparent;
   box-shadow: var(--elev-1, 0 1px 3px rgb(0 0 0 / 18%));
 }
-:root[data-card="flat"] :is(.kcard, .set-card, .pn-card, .pn-ucard) {
+:root[data-card="flat"] :is(.kcard, .set-card, .pn-card, .pn-ucard, .pl-card) {
   border-color: transparent;
   box-shadow: none;
   background: var(--wash);

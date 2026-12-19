@@ -54,6 +54,8 @@ pub enum SessionMessage {
     PluginsRpcCallResponse(PluginsRpcCallResponse),
     #[serde(rename = "plugins.get_contributions.response")]
     PluginsGetContributionsResponse(PluginsGetContributionsResponse),
+    #[serde(rename = "plugins.get_logs.response")]
+    PluginsGetLogsResponse(PluginsGetLogsResponse),
     #[serde(rename = "plugins.settings.get.response")]
     PluginsSettingsGetResponse(PluginsSettingsGetResponse),
     #[serde(rename = "plugins.settings.set.response")]
@@ -1176,6 +1178,29 @@ pub enum PluginsGetContributionsResponsePayloadContributionsItemThemesItemDensit
     Comfortable,
     #[serde(rename = "airy")]
     Airy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetLogsResponse {
+    pub payload: PluginsGetLogsResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetLogsResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: serde_json::Value,
+    pub entries: Vec<PluginsGetLogsResponsePayloadEntriesItem>,
+    pub next: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetLogsResponsePayloadEntriesItem {
+    pub seq: f64,
+    pub time: String,
+    pub level: String,
+    pub message: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

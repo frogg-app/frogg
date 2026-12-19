@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::util::Ask;
 use crate::components::{Button, ButtonKind, Ico, Icon, Select, SelectOption, TextInput};
+use crate::i18n::t;
 use crate::state::{self};
 
 pub(crate) fn val<T: Serialize>(r: frogg_client_core::Result<T>) -> Result<Value, String> {
@@ -31,6 +32,10 @@ pub(crate) struct Lists {
     pub policy: RwSignal<Value>,
     pub catalog: RwSignal<Option<Vec<Value>>>,
     pub repos: RwSignal<Option<Vec<Value>>>,
+    /// The sources behind `catalog`, with each one's fetch error.
+    pub sources: RwSignal<Vec<Value>>,
+    /// A catalog read is running.
+    pub checking: RwSignal<bool>,
     pub error: RwSignal<Option<String>>,
     pub busy: RwSignal<Option<String>>,
 }
@@ -42,6 +47,8 @@ impl Lists {
             policy: RwSignal::new(Value::Null),
             catalog: RwSignal::new(None),
             repos: RwSignal::new(None),
+            sources: RwSignal::new(Vec::new()),
+            checking: RwSignal::new(false),
             error: RwSignal::new(None),
             busy: RwSignal::new(None),
         }
@@ -54,11 +61,19 @@ impl Lists {
         spawn_local(async move {
             match val(c.plugins_list().await) {
                 Ok(v) => {
-                    self.installed
-                        .set(Some(v["plugins"].as_array().cloned().unwrap_or_default()));
-                    self.policy.set(v["policy"].clone());
+                    // Only real changes redraw: a page keeps its tab's unsaved edits.
+                    let next = Some(v["plugins"].as_array().cloned().unwrap_or_default());
+                    // `try_`: the panel may have closed while the host answered.
+                    if self.installed.try_with_untracked(|i| *i != next) == Some(true) {
+                        self.installed.set(next);
+                    }
+                    if self.policy.try_with_untracked(|p| *p != v["policy"]) == Some(true) {
+                        self.policy.set(v["policy"].clone());
+                    }
                 }
-                Err(e) => self.error.set(Some(e)),
+                Err(e) => {
+                    let _ = self.error.try_set(Some(e));
+                }
             }
         });
     }
@@ -67,11 +82,21 @@ impl Lists {
         let Some(c) = state::get().conn.client() else {
             return;
         };
+        self.checking.set(true);
         spawn_local(async move {
-            match val(c.plugins_get_catalog(refresh).await) {
-                Ok(v) => self
-                    .catalog
-                    .set(Some(v["plugins"].as_array().cloned().unwrap_or_default())),
+            let r = val(c.plugins_get_catalog(refresh).await);
+            if self.checking.try_set(false).is_some() {
+                return; // the panel closed meanwhile
+            }
+            match r {
+                Ok(v) => {
+                    self.catalog
+                        .set(Some(v["plugins"].as_array().cloned().unwrap_or_default()));
+                    self.sources
+                        .set(v["repos"].as_array().cloned().unwrap_or_default());
+                    // The host only knows about updates once it has read the sources.
+                    self.load_installed();
+                }
                 Err(e) => {
                     self.catalog.set(Some(Vec::new()));
                     self.error.set(Some(e));
@@ -86,10 +111,14 @@ impl Lists {
         };
         spawn_local(async move {
             match val(c.plugins_repos_list().await) {
-                Ok(v) => self
-                    .repos
-                    .set(Some(v["repos"].as_array().cloned().unwrap_or_default())),
-                Err(e) => self.error.set(Some(e)),
+                Ok(v) => {
+                    let _ = self
+                        .repos
+                        .try_set(Some(v["repos"].as_array().cloned().unwrap_or_default()));
+                }
+                Err(e) => {
+                    let _ = self.error.try_set(Some(e));
+                }
             }
         });
     }
@@ -106,13 +135,17 @@ impl Lists {
         self.busy.set(Some(id));
         self.error.set(None);
         spawn_local(async move {
-            if let Err(e) = f(c).await {
+            let r = f(c).await;
+            if self.busy.try_set(None).is_some() {
+                return; // the panel closed meanwhile
+            }
+            if let Err(e) = r {
                 self.error.set(Some(e));
             }
-            self.busy.set(None);
-            self.load_installed();
             if self.catalog.with_untracked(|c| c.is_some()) {
                 self.load_catalog(false);
+            } else {
+                self.load_installed();
             }
         });
     }
@@ -127,8 +160,10 @@ pub(crate) fn s(v: &Value, k: &str) -> String {
 pub(crate) const REMOTE_CONTROL_CAPS: [&str; 3] =
     ["agent.manage", "agent.permissions", "todos.write"];
 
-pub(crate) fn is_remote_control(c: &str) -> bool {
-    REMOTE_CONTROL_CAPS.contains(&c)
+/// Whether `c` only works with remote control on, for a plugin built on plugin API `api`:
+/// from v2, messaging agents counts too.
+pub(crate) fn is_remote_control(c: &str, api: f64) -> bool {
+    REMOTE_CONTROL_CAPS.contains(&c) || (api >= 2.0 && c == "agent.write")
 }
 
 /// Plain-English capability names (ui-next `daemon/plugins.ts`).
@@ -158,17 +193,53 @@ pub(crate) fn describe_capability(c: &str) -> String {
     .to_owned()
 }
 
-/// A consent line: the capability, flagged when it only works with remote control on.
-pub(crate) fn capability_line(c: &str, forbidden: bool) -> String {
-    if !is_remote_control(c) {
-        return format!("· {}", describe_capability(c));
+/// Capability groups by risk: 0 always granted, 1 reads, 2 acts on the user's behalf.
+pub(crate) fn group_of(c: &str) -> u8 {
+    match c {
+        "network" | "settings.store" | "ui.contribute" | "rpc" | "ui.view" | "ui.external"
+        | "composer" | "media.audio" => 0,
+        "agent.read" | "workspaces.read" | "todos.read" | "media.microphone" | "speech" => 1,
+        _ => 2,
     }
-    let note = if forbidden {
-        "remote control is off for this build"
-    } else {
-        "off until you turn on remote control"
+}
+
+/// The permissions a consent dialog asks for, riskiest first, with the ones that stay off until
+/// remote control is on called out. `rc` is whether the build and the owner allow it.
+pub(crate) fn consent_perms(caps: &[String], api: f64, rc: bool) -> AnyView {
+    if caps.is_empty() {
+        return view! { <span class="faint pn-small">{t("plg.consent.none")}</span> }.into_any();
+    }
+    let group = |g: u8, title: &'static str| {
+        let list: Vec<String> = caps.iter().filter(|c| group_of(c) == g).cloned().collect();
+        (!list.is_empty()).then(|| {
+            view! {
+                <div class="pl-consent-grp" class:acts=g == 2>
+                    <span class="t-label">{t(title)}</span>
+                    {list.into_iter().map(|c| view! {
+                        <div class="pl-consent-cap">
+                            <i class="pl-dot"></i>
+                            <span>{describe_capability(&c)}</span>
+                            {is_remote_control(&c, api).then(|| view! {
+                                <span class="pl-chip t-mono warn">{t("plg.rc")}</span>
+                            })}
+                        </div>
+                    }).collect_view()}
+                </div>
+            }
+        })
     };
-    format!("· {} ({note})", describe_capability(c))
+    let remote = caps.iter().any(|c| is_remote_control(c, api));
+    view! {
+        <div class="pl-consent">
+            {group(2, "plg.perm.acts")}
+            {group(1, "plg.perm.reads")}
+            {group(0, "plg.perm.always")}
+            {remote.then(|| view! {
+                <span class="pn-small amber">{t(if rc { "plg.consent.rc" } else { "plg.consent.rc_off" })}</span>
+            })}
+        </div>
+    }
+    .into_any()
 }
 
 pub(crate) fn strings(v: &Value) -> Vec<String> {
@@ -329,7 +400,7 @@ pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl 
     }
 }
 
-fn http_url(u: &str) -> bool {
+pub(crate) fn http_url(u: &str) -> bool {
     let l = u.to_ascii_lowercase();
     l.starts_with("http://") || l.starts_with("https://")
 }

@@ -104,6 +104,26 @@ takes effect immediately, and the brand can forbid it. Every action a plugin tak
 logged to `plugins/audit.jsonl` in the host's Frogg home, with the outside identity that caused it
 (for example `discord:1234` or `google:alice@example.com`).
 
+### Plugins in Frogg Next
+
+Frogg Next's **Plugins** tool shows plugins as cards under **Installed**, **Browse** and
+**Updates**, with a filter for host and client plugins. Opening it checks your sources for updates;
+the refresh button checks again. Select a card to open the plugin's page:
+
+- **Overview**: version, source, status, install date and any pending update.
+- **Settings**: the settings a host plugin declares.
+- **Permissions**: what you granted, grouped by risk, with the **Remote control** switch.
+- **Panels & commands**: what the plugin adds to the app.
+- **Logs**: what a host plugin logs, as it happens, with its status and last error. Only host
+  owners can read it. The host keeps the last 500 lines of each plugin until it restarts; the daemon
+  log has the rest.
+- **Danger zone**: uninstall, or unlink a linked folder.
+
+**Settings → Plugins** holds the host owner's policy: a switch that turns remote control off for
+every plugin whatever its own switch says, and whether plugins update themselves (**Off**, **Brand
+sources** or **All**). Updates that ask for new permissions always wait for you. The same page lists
+your sources and picks the target **Browse** opens on.
+
 ## Browse and install
 
 **Browse** lists every plugin from the host's repositories, grouped by category, with a search

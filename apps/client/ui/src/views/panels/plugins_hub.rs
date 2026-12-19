@@ -1,6 +1,5 @@
 //! The Plugins hub: a compact card grid of installed plugins (host and this client), the catalog
-//! and pending updates, filtered by target and search; and each plugin's detail page with
-//! Overview / Settings / Permissions / Panels & commands / Logs tabs.
+//! and pending updates, filtered by target and search. Each plugin's page is `plugins_detail.rs`.
 
 use std::sync::OnceLock;
 
@@ -8,13 +7,11 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
-use super::plugins::{
-    capability_line, describe_capability, incompatible, is_remote_control, s, strings, val, Lists,
-    PluginPanels,
-};
-use super::plugins_client::{status_pill, ClientBrowse, ClientRow, HybridClient};
+use super::plugins::{consent_perms, incompatible, is_remote_control, s, strings, val, Lists};
+use super::plugins_client::{client_updates, status_pill, update_client, ClientBrowse, ClientCat};
+use super::plugins_detail::Detail;
 use super::util::{Ask, Confirm};
-use crate::components::{Button, ButtonKind, Ico, Icon, Seg, TextInput};
+use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Switch, TextInput};
 use crate::i18n::{t, t_with};
 use crate::plugins::runtime;
 use crate::shell::panel_head::PanelHead;
@@ -29,9 +26,15 @@ pub struct Open {
     pub tab: String,
 }
 
-fn open_sig() -> RwSignal<Option<Open>> {
+/// Owned by the app root: the first caller is a panel, whose own signals go with it.
+pub(super) fn open_sig() -> RwSignal<Option<Open>> {
     static OPEN: OnceLock<RwSignal<Option<Open>>> = OnceLock::new();
-    *OPEN.get_or_init(|| RwSignal::new(None))
+    *OPEN.get_or_init(|| {
+        let owner = state::app_root();
+        let sig = owner.with(|| RwSignal::new(None));
+        std::mem::forget(owner);
+        sig
+    })
 }
 
 /// Opens a plugin's page in the Plugins tool, on `tab`.
@@ -72,7 +75,7 @@ fn letter(name: &str) -> String {
 }
 
 #[component]
-fn PlIcon(
+pub(super) fn PlIcon(
     #[prop(into)] id: String,
     #[prop(into)] name: String,
     #[prop(optional)] big: bool,
@@ -85,34 +88,30 @@ fn PlIcon(
 }
 
 #[component]
-fn PlToggle(
+pub(super) fn PlToggle(
     #[prop(into)] on: Signal<bool>,
     #[prop(into)] disabled: Signal<bool>,
     #[prop(into)] label: String,
     on_toggle: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <button
-            class="pn-toggle"
-            class:on=move || on.get()
-            role="switch"
-            aria-checked=move || on.get().to_string()
-            aria-label=label
-            disabled=move || disabled.get()
-            on:click=move |ev| {
-                ev.stop_propagation();
-                on_toggle.run(())
-            }
-        >
-            <span></span>
-        </button>
+        <Switch value=on disabled=disabled aria_label=label on_change=Callback::new(move |_| on_toggle.run(())) />
+    }
+}
+
+/// "1 panel" / "{n} panels".
+fn panels_label(n: usize) -> String {
+    if n == 1 {
+        t("plg.chip.panel").to_owned()
+    } else {
+        t_with("plg.chip.panels", &[("n", &n.to_string())])
     }
 }
 
 /// `(text, tint)` chips; tint is `""`, `warn`, `ok` or `bad`.
-type Chips = Vec<(String, &'static str)>;
+pub(super) type Chips = Vec<(String, &'static str)>;
 
-fn chips_view(chips: Chips) -> impl IntoView {
+pub(super) fn chips_view(chips: Chips) -> impl IntoView {
     view! {
         <div class="pl-chips">
             {chips.into_iter().map(|(c, k)| view! { <span class=format!("pl-chip t-mono {k}")>{c}</span> }).collect_view()}
@@ -122,7 +121,7 @@ fn chips_view(chips: Chips) -> impl IntoView {
 
 /// Per-plugin counts of declared panels and commands, from `plugins.get_contributions`.
 #[derive(Clone, Copy)]
-struct Contrib(RwSignal<Value>);
+pub(crate) struct Contrib(pub(super) RwSignal<Value>);
 
 impl Contrib {
     fn load(self) {
@@ -131,11 +130,14 @@ impl Contrib {
         };
         spawn_local(async move {
             if let Ok(v) = val(c.plugins_get_contributions().await) {
-                let _ = self.0.try_set(v);
+                // Unchanged answers must not redraw the cards.
+                if self.0.try_with_untracked(|old| *old != v) == Some(true) {
+                    self.0.set(v);
+                }
             }
         });
     }
-    fn of(self, id: &str) -> Value {
+    pub(super) fn of(self, id: &str) -> Value {
         self.0.with(|v| {
             v["contributions"]
                 .as_array()
@@ -159,24 +161,45 @@ fn host_chips(p: &Value, panels: usize, rc_allowed: bool) -> Chips {
     }
     if p["remoteControl"] == true && rc_allowed {
         out.push((t("plg.chip.remote_on").into(), "warn"));
+    } else if remote_capable(p) {
+        out.push((t("plg.chip.remote_capable").into(), ""));
+    }
+    if p["scope"] == "hybrid" {
+        out.push((t("plg.chip.hybrid").into(), ""));
     }
     if let Some(u) = p["updateAvailable"].as_str() {
         out.push((t_with("plg.chip.update", &[("version", u)]), "ok"));
     }
-    if p["source"] == "dev" || p["devPath"].is_string() {
+    if is_dev(p) {
         out.push((t("plg.chip.dev").into(), "warn"));
     }
     if p["preinstalled"] == true {
         out.push((t("plg.chip.builtin").into(), ""));
     }
     if panels > 0 {
-        out.push((t_with("plg.chip.panels", &[("n", &panels.to_string())]), ""));
+        out.push((panels_label(panels), ""));
     }
     out
 }
 
+/// Whether an installed plugin holds a permission that needs remote control.
+pub(super) fn remote_capable(p: &Value) -> bool {
+    let api = api_of(p);
+    strings(&p["grantedCapabilities"])
+        .iter()
+        .any(|c| is_remote_control(c, api))
+}
+
+pub(super) fn api_of(p: &Value) -> f64 {
+    p["apiVersion"].as_f64().unwrap_or(1.0)
+}
+
+pub(super) fn is_dev(p: &Value) -> bool {
+    p["source"] == "dev" || p["devPath"].is_string()
+}
+
 /// Remote control works only while the build and the owner both allow it.
-fn rc_allowed(policy: &Value) -> bool {
+pub(super) fn rc_allowed(policy: &Value) -> bool {
     policy["remoteControl"] != "forbidden" && policy["allowRemoteControl"] != false
 }
 
@@ -186,6 +209,13 @@ pub fn PluginsPanel() -> impl IntoView {
     let contrib = Contrib(RwSignal::new(Value::Null));
     let tab = RwSignal::new("installed".to_owned());
     let filter = RwSignal::new("all".to_owned());
+    // Browse keeps its own target, seeded from Settings › Plugins, so opening it never hides
+    // anything on the other tabs.
+    let target = RwSignal::new(match default_target().as_str() {
+        "ask" => "all".to_owned(),
+        d => d.to_owned(),
+    });
+    let cat = ClientCat::new();
     let query = RwSignal::new(String::new());
     let ask = RwSignal::new(None::<Ask>);
     let open = open_sig();
@@ -196,11 +226,16 @@ pub fn PluginsPanel() -> impl IntoView {
         if online() && !mock_mode() {
             l.load_installed();
             contrib.load();
+            // Updates are only known once the sources have been read.
+            l.load_catalog(false);
+            if runtime::store().with_untracked(|s| !s.records.is_empty()) {
+                cat.load();
+            }
         }
     });
     Effect::new(move |_| {
-        if tab.get() == "browse" && l.catalog.with_untracked(|c| c.is_none()) {
-            l.load_catalog(false);
+        if (tab.get() != "installed" || target.get() == "client") && !mock_mode() {
+            cat.load_once();
         }
     });
     if let Some(c) = state::get().conn.client() {
@@ -218,8 +253,8 @@ pub fn PluginsPanel() -> impl IntoView {
     view! {
         <div class="panel pn pl">
             {move || match open.get() {
-                Some(o) => view! { <Detail l=l contrib=contrib ask=ask open=o /> }.into_any(),
-                None => view! { <Hub l=l contrib=contrib ask=ask tab=tab filter=filter query=query /> }.into_any(),
+                Some(o) => view! { <Detail l=l contrib=contrib ask=ask cat=cat open=o /> }.into_any(),
+                None => view! { <Hub l=l contrib=contrib ask=ask tab=tab filter=filter target=target cat=cat query=query /> }.into_any(),
             }}
             <Confirm ask=ask />
         </div>
@@ -326,16 +361,17 @@ fn Hub(
     ask: RwSignal<Option<Ask>>,
     tab: RwSignal<String>,
     filter: RwSignal<String>,
+    target: RwSignal<String>,
+    cat: ClientCat,
     query: RwSignal<String>,
 ) -> impl IntoView {
     let refresh = move |_| {
         l.error.set(None);
-        l.load_installed();
         contrib.load();
-        if tab.get_untracked() == "browse" {
-            l.load_catalog(true);
-        }
+        l.load_catalog(true);
+        cat.load();
     };
+    let checking = move || l.checking.get() || cat.loading.get();
     let tabs = move || {
         let host = l.installed.with(|i| i.as_ref().map(Vec::len).unwrap_or(0));
         let n = host
@@ -348,7 +384,7 @@ fn Hub(
                         .count()
                 })
                 .unwrap_or(0)
-        });
+        }) + client_updates(cat).len();
         vec![
             (
                 "installed".to_owned(),
@@ -384,22 +420,32 @@ fn Hub(
                 label=Signal::derive(|| t("plg.add_source").to_owned())
                 on_press=Callback::new(|_| crate::views::settings::index::jump("plugins", None))
             />
-            <button class="icon-btn" aria-label=move || t("plg.refresh") on:click=refresh>
+            <button
+                class="icon-btn pl-refresh"
+                class:busy=checking
+                aria-label=move || t("plg.refresh")
+                title=move || t("plg.refresh")
+                disabled=checking
+                on:click=refresh
+            >
                 <Icon ico=Ico::RefreshCw size=14.0 class="faint" />
             </button>
         </PanelHead>
         <div class="pl-bar">
             {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| tab.set(v)) /> }}
             <span class="pn-grow"></span>
-            {move || view! { <Seg options=filters() value=filter on_change=Callback::new(move |v| filter.set(v)) /> }}
+            {move || {
+                let sig = if tab.get() == "browse" { target } else { filter };
+                view! { <Seg options=filters() value=sig on_change=Callback::new(move |v| sig.set(v)) /> }
+            }}
         </div>
         <div class="panel-scroll pl-body">
             {move || l.error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
             {move || off().then(|| view! { <span class="faint">{t("plg.off_build")}</span> })}
             {move || match tab.get().as_str() {
-                "browse" => view! { <Browse l=l ask=ask query=query filter=filter tab=tab /> }.into_any(),
-                "updates" => view! { <Updates l=l contrib=contrib ask=ask query=query /> }.into_any(),
-                _ => view! { <Installed l=l contrib=contrib query=query filter=filter /> }.into_any(),
+                "browse" => view! { <Browse l=l ask=ask cat=cat query=query target=target tab=tab /> }.into_any(),
+                "updates" => view! { <Updates l=l contrib=contrib ask=ask cat=cat query=query filter=filter /> }.into_any(),
+                _ => view! { <Installed l=l contrib=contrib ask=ask cat=cat query=query filter=filter /> }.into_any(),
             }}
         </div>
     }
@@ -419,9 +465,15 @@ fn Card(
     #[prop(into)] enabled: Signal<bool>,
     #[prop(into)] busy: Signal<bool>,
     chips: Chips,
+    /// Buttons under the chips.
+    actions: AnyView,
+    /// Whether the switch works: dev links have none, they run until unlinked.
+    #[prop(default = true)]
+    can_toggle: bool,
     on_toggle: Callback<()>,
 ) -> impl IntoView {
     let (t2, i2) = (target.clone(), id.clone());
+    let (t3, i3) = (target, id.clone());
     let label = name.clone();
     view! {
         <div
@@ -430,6 +482,14 @@ fn Card(
             role="button"
             tabindex="0"
             on:click=move |_| open_plugin(&t2, &i2, "overview")
+            on:keydown=move |ev| {
+                // Only the card itself: its buttons handle their own keys.
+                let own = ev.target() == ev.current_target();
+                if own && matches!(ev.key().as_str(), "Enter" | " ") {
+                    ev.prevent_default();
+                    open_plugin(&t3, &i3, "overview");
+                }
+            }
         >
             <div class="pl-card-head">
                 <PlIcon id=id.clone() name=name.clone() />
@@ -437,19 +497,30 @@ fn Card(
                     <span class="pl-card-name">{name}</span>
                     <span class="t-mono pl-ver">{meta}</span>
                 </div>
-                <PlToggle on=enabled disabled=busy label=label on_toggle=on_toggle />
+                {can_toggle.then(|| view! { <PlToggle on=enabled disabled=busy label=label on_toggle=on_toggle /> })}
             </div>
             {(!desc.is_empty()).then(|| view! { <span class="pl-desc">{desc}</span> })}
             {chips_view(chips)}
+            <div class="pl-acts" on:click=|ev| ev.stop_propagation()>{actions}</div>
         </div>
     }
+}
+
+fn open_button(key: &'static str, target: &'static str, id: String, tab: &'static str) -> AnyView {
+    view! {
+        <Button
+            label=Signal::derive(move || t(key).to_owned())
+            on_press=Callback::new(move |_| open_plugin(target, &id, tab))
+        />
+    }
+    .into_any()
 }
 
 fn host_meta(p: &Value) -> String {
     format!("v{} · {}", s(p, "version"), t("plg.target.host"))
 }
 
-fn host_card(l: Lists, contrib: Contrib, p: Value) -> impl IntoView {
+fn host_card(l: Lists, contrib: Contrib, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView {
     let id = s(&p, "id");
     let enabled = p["enabled"].as_bool().unwrap_or(false);
     let panels = contrib.of(&id)["panels"]
@@ -462,6 +533,21 @@ fn host_card(l: Lists, contrib: Contrib, p: Value) -> impl IntoView {
         Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()))
     };
     let tid = id.clone();
+    let dev = is_dev(&p);
+    let p2 = p.clone();
+    let actions = view! {
+        {(p["updateAvailable"].is_string() && !dev).then(|| view! {
+            <Button
+                kind=ButtonKind::Primary
+                label=Signal::derive(move || t(if busy.get() { "plg.updating" } else { "plg.update" }).to_owned())
+                disabled=busy
+                on_press=Callback::new(move |_| update_plugin(l, ask, &p2))
+            />
+        })}
+        {(enabled && panels > 0).then(|| open_button("plg.open_panels", "host", id.clone(), "panels"))}
+        {(p["remoteControl"] == true && rc).then(|| open_button("plg.review", "host", id.clone(), "permissions"))}
+    }
+    .into_any();
     view! {
         <Card
             target="host".to_owned()
@@ -472,6 +558,8 @@ fn host_card(l: Lists, contrib: Contrib, p: Value) -> impl IntoView {
             enabled=enabled
             busy=busy
             chips=host_chips(&p, panels, rc)
+            actions=actions
+            can_toggle=!dev
             on_toggle=Callback::new(move |_| {
                 let id = tid.clone();
                 l.act(id.clone(), move |c| async move { val(c.plugins_set_enabled(&id, !enabled).await) })
@@ -480,7 +568,7 @@ fn host_card(l: Lists, contrib: Contrib, p: Value) -> impl IntoView {
     }
 }
 
-fn client_card(r: runtime::Record) -> impl IntoView {
+fn client_card(cat: ClientCat, ask: RwSignal<Option<Ask>>, r: runtime::Record) -> impl IntoView {
     let id = r.id.clone();
     let enabled = r.enabled;
     let st = runtime::store().with_untracked(|s| s.status.get(&id).cloned());
@@ -492,8 +580,31 @@ fn client_card(r: runtime::Record) -> impl IntoView {
     }
     let panels = r.panels().len() + r.views().len();
     if panels > 0 {
-        chips.push((t_with("plg.chip.panels", &[("n", &panels.to_string())]), ""));
+        chips.push((panels_label(panels), ""));
     }
+    let update = client_updates(cat).into_iter().find(|e| e.id == id);
+    if let Some(u) = &update {
+        chips.push((
+            t_with("plg.chip.update", &[("version", &u.latest.version)]),
+            "ok",
+        ));
+    }
+    let busy = {
+        let id = id.clone();
+        Signal::derive(move || cat.busy.get().as_deref() == Some(id.as_str()))
+    };
+    let actions = view! {
+        {update.map(|u| view! {
+            <Button
+                kind=ButtonKind::Primary
+                label=Signal::derive(move || t(if busy.get() { "plg.updating" } else { "plg.update" }).to_owned())
+                disabled=busy
+                on_press=Callback::new(move |_| update_client(cat, ask, &u))
+            />
+        })}
+        {(enabled && panels > 0).then(|| open_button("plg.open_panels", "client", id.clone(), "panels"))}
+    }
+    .into_any();
     let tid = id.clone();
     view! {
         <Card
@@ -503,8 +614,9 @@ fn client_card(r: runtime::Record) -> impl IntoView {
             meta=format!("v{} · {}", r.version, t("plg.target.client"))
             desc=r.manifest["description"].as_str().unwrap_or_default().to_owned()
             enabled=enabled
-            busy=false
+            busy=busy
             chips=chips
+            actions=actions
             on_toggle=Callback::new(move |_| {
                 let id = tid.clone();
                 spawn_local(async move {
@@ -519,6 +631,8 @@ fn client_card(r: runtime::Record) -> impl IntoView {
 fn Installed(
     l: Lists,
     contrib: Contrib,
+    ask: RwSignal<Option<Ask>>,
+    cat: ClientCat,
     query: RwSignal<String>,
     filter: RwSignal<String>,
 ) -> impl IntoView {
@@ -558,12 +672,17 @@ fn Installed(
             })
             .collect();
         if host.is_empty() && client.is_empty() {
-            return view! { <span class="faint">{t("plg.none_installed")}</span> }.into_any();
+            let key = if q.is_empty() {
+                "plg.none_installed"
+            } else {
+                "plg.no_match"
+            };
+            return view! { <span class="faint">{t(key)}</span> }.into_any();
         }
         view! {
             <div class="pl-grid">
-                {host.into_iter().map(|p| host_card(l, contrib, p)).collect_view()}
-                {client.into_iter().map(client_card).collect_view()}
+                {host.into_iter().map(|p| host_card(l, contrib, ask, p)).collect_view()}
+                {client.into_iter().map(|r| client_card(cat, ask, r)).collect_view()}
             </div>
         }
         .into_any()
@@ -572,7 +691,7 @@ fn Installed(
 
 /// Updates a host plugin; an update that asks for more than was granted goes back through
 /// consent with the new capabilities from the catalog's latest version.
-fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
+pub(super) fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
     let (id, name, granted, version) = (
         s(p, "id"),
         s(p, "name"),
@@ -588,7 +707,9 @@ fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
     spawn_local(async move {
         let r = c.plugins_update(&id, None, None).await;
         let consent = matches!(&r, Err(frogg_client_core::Error::Rpc { code: Some(code), .. }) if code == "consent_required");
-        l.busy.set(None);
+        if l.busy.try_set(None).is_some() {
+            return; // the panel closed meanwhile
+        }
         if !consent {
             if let Err(e) = val(r) {
                 l.error.set(Some(e));
@@ -603,35 +724,32 @@ fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
                     .as_array()?
                     .iter()
                     .find(|x| x["id"] == id.as_str())
-                    .map(|x| strings(&x["latest"]["capabilities"]))
+                    .map(|x| {
+                        let v = &x["latest"];
+                        (strings(&v["capabilities"]), api_of(v))
+                    })
             })
             .unwrap_or_default();
+        let (latest, api) = latest;
         let added: Vec<String> = latest
             .into_iter()
             .filter(|c| !granted.contains(c))
             .collect();
+        let unlisted = added.is_empty();
+        let version = version.clone().unwrap_or_else(|| "latest".into());
         let body = format!(
-            "{}\n{}",
-            t_with(
-                "plg.update.more",
-                &[(
-                    "version",
-                    &version.clone().unwrap_or_else(|| "latest".into())
-                )]
-            ),
-            if added.is_empty() {
-                format!("· {}", t("plg.update.unlisted"))
+            "{}{}",
+            t_with("plg.update.more", &[("version", &version)]),
+            if unlisted {
+                format!("\n{}", t("plg.update.unlisted"))
             } else {
-                added
-                    .iter()
-                    .map(|c| capability_line(c, forbidden))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                String::new()
             }
         );
+        let shown = added.clone();
         let mut all = granted.clone();
         all.extend(added);
-        ask.set(Some(Ask::new(
+        let next = Ask::new(
             t_with("plg.update.title", &[("name", &name)]),
             body,
             t("plg.update.grant"),
@@ -641,7 +759,12 @@ fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
                     val(c.plugins_update(&id, None, Some(&all)).await)
                 })
             },
-        )));
+        );
+        let _ = ask.try_set(Some(if unlisted {
+            next
+        } else {
+            next.detail(move || consent_perms(&shown, api, !forbidden))
+        }));
     });
 }
 
@@ -650,41 +773,42 @@ fn Updates(
     l: Lists,
     contrib: Contrib,
     ask: RwSignal<Option<Ask>>,
+    cat: ClientCat,
     query: RwSignal<String>,
+    filter: RwSignal<String>,
 ) -> impl IntoView {
     move || {
         let q = query.get().to_lowercase();
-        let list: Vec<Value> = l
+        let f = filter.get();
+        contrib.0.track();
+        let host: Vec<Value> = l
             .installed
             .get()
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| p["updateAvailable"].is_string() && matches(&q, &[&s(p, "name")]))
+            .filter(|p| f != "client" && p["updateAvailable"].is_string())
+            .filter(|p| matches(&q, &[&s(p, "name"), &s(p, "description")]))
             .collect();
-        if list.is_empty() {
-            return view! { <span class="faint">{t("plg.no_updates")}</span> }.into_any();
+        let due = client_updates(cat);
+        let client: Vec<runtime::Record> = client_records()
+            .into_iter()
+            .filter(|r| f != "host" && due.iter().any(|e| e.id == r.id))
+            .filter(|r| matches(&q, &[&r.name()]))
+            .collect();
+        if host.is_empty() && client.is_empty() {
+            let key = if l.checking.get() || cat.loading.get() {
+                "plg.checking"
+            } else if q.is_empty() {
+                "plg.no_updates"
+            } else {
+                "plg.no_match"
+            };
+            return view! { <span class="faint">{t(key)}</span> }.into_any();
         }
         view! {
             <div class="pl-grid">
-                {list.into_iter().map(|p| {
-                    let p2 = p.clone();
-                    let id = s(&p, "id");
-                    let busy = Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()));
-                    let dev = p["source"] == "dev" || p["devPath"].is_string();
-                    view! {
-                        <div class="pl-upd">
-                            {host_card(l, contrib, p)}
-                            {(!dev).then(|| view! {
-                                <Button
-                                    kind=ButtonKind::Primary
-                                    label=Signal::derive(|| t("plg.update").to_owned())
-                                    disabled=busy
-                                    on_press=Callback::new(move |_| update_plugin(l, ask, &p2))
-                                />
-                            })}
-                        </div>
-                    }
-                }).collect_view()}
+                {host.into_iter().map(|p| host_card(l, contrib, ask, p)).collect_view()}
+                {client.into_iter().map(|r| client_card(cat, ask, r)).collect_view()}
             </div>
         }
         .into_any()
@@ -695,27 +819,23 @@ fn Updates(
 fn Browse(
     l: Lists,
     ask: RwSignal<Option<Ask>>,
+    cat: ClientCat,
     query: RwSignal<String>,
-    filter: RwSignal<String>,
+    target: RwSignal<String>,
     tab: RwSignal<String>,
 ) -> impl IntoView {
-    // The install target is chosen here: the Host/Client filter, seeded from Settings › Plugins.
-    if filter.get_untracked() == "all" {
-        let d = default_target();
-        if d == "host" || d == "client" {
-            filter.set(d);
-        }
-    }
     move || {
-        let f = filter.get();
+        let f = target.get();
         let host =
-            (f != "client").then(|| view! { <HostBrowse l=l ask=ask query=query filter=filter /> });
-        let client = (f != "host").then(|| view! {
-            <div class="pl-sec">
-                <span class="t-label">{t("plg.browse.client")}</span>
-                <span class="faint pn-small">{t("plg.client_hint")}</span>
-                <ClientBrowse ask=ask query=query on_installed=Callback::new(move |_| tab.set("installed".into())) />
-            </div>
+            (f != "client").then(|| view! { <HostBrowse l=l ask=ask query=query target=target /> });
+        let client = (f != "host").then(|| {
+            view! {
+                <div class="pl-sec">
+                    <span class="t-label">{t("plg.browse.client")}</span>
+                    <span class="faint pn-small">{t("plg.client_hint")}</span>
+                    <ClientBrowse cat=cat ask=ask query=query tab=tab />
+                </div>
+            }
         });
         view! { {host} {client} }
     }
@@ -726,31 +846,54 @@ fn HostBrowse(
     l: Lists,
     ask: RwSignal<Option<Ask>>,
     query: RwSignal<String>,
-    filter: RwSignal<String>,
+    target: RwSignal<String>,
 ) -> impl IntoView {
     move || {
         let forbidden = !l.policy.with(rc_allowed);
         let Some(list) = l.catalog.get() else {
             return view! { <span class="t-label">{t("plg.loading_catalog")}</span> }.into_any();
         };
-        if list.is_empty() {
-            return view! { <span class="faint">{t("plg.no_sources")}</span> }.into_any();
-        }
+        let sources = l.sources.get();
+        let failed = sources
+            .iter()
+            .filter_map(|r| Some(format!("{}: {}", s(r, "name"), r["error"].as_str()?)))
+            .map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })
+            .collect_view();
         let q = query.get().to_lowercase();
+        let list: Vec<Value> = list
+            .into_iter()
+            .filter(|p| {
+                matches(
+                    &q,
+                    &[&s(p, "name"), &s(p, "description"), &s(p, "category")],
+                )
+            })
+            .collect();
+        if list.is_empty() {
+            let key = if !q.is_empty() {
+                "plg.no_match"
+            } else if sources.is_empty() {
+                "plg.no_sources"
+            } else {
+                "plg.none_found"
+            };
+            return view! { {failed} <span class="faint">{t(key)}</span> }.into_any();
+        }
         let host_name = state::get()
             .conn
             .client()
             .map(|_| t("plg.target.this_host").to_owned())
             .unwrap_or_default();
         view! {
+            {failed}
             <div class="pl-grid">
                 {list.into_iter()
-                    .filter(|p| matches(&q, &[&s(p, "name"), &s(p, "description"), &s(p, "category")]))
                     .map(|p| {
                         let id = s(&p, "id");
                         let name = s(&p, "name");
                         let latest = p["latest"].clone();
                         let caps = strings(&latest["capabilities"]);
+                        let api = api_of(&latest);
                         let compatible = latest["compatible"].as_bool().unwrap_or(!latest.is_null());
                         let version = latest["version"].as_str().map(str::to_owned);
                         let installed = p["installedVersion"].as_str().map(str::to_owned);
@@ -771,7 +914,7 @@ fn HostBrowse(
                         .collect::<Vec<_>>()
                         .join(" · ");
                         let mut chips: Chips = Vec::new();
-                        if caps.iter().any(|c| is_remote_control(c)) {
+                        if caps.iter().any(|c| is_remote_control(c, api)) {
                             chips.push((t("plg.chip.remote_capable").into(), "warn"));
                         }
                         if scope == "hybrid" {
@@ -781,7 +924,7 @@ fn HostBrowse(
                         let action = match installed {
                             Some(v) => view! { <span class="pl-chip t-mono ok">{t_with("plg.installed_v", &[("version", &v)])}</span> }.into_any(),
                             None if client_only => view! {
-                                <Button label=Signal::derive(|| t("plg.install_client").to_owned()) on_press=Callback::new(move |_| filter.set("client".into())) />
+                                <Button label=Signal::derive(|| t("plg.install_client").to_owned()) on_press=Callback::new(move |_| target.set("client".into())) />
                             }.into_any(),
                             None => view! {
                                 <Button
@@ -790,17 +933,12 @@ fn HostBrowse(
                                     disabled=Signal::derive(move || !compatible || busy.get())
                                     on_press=Callback::new(move |_| {
                                         let (id, repo, version, caps) = (id.clone(), repo.clone(), version.clone(), caps.clone());
-                                        let perms = if caps.is_empty() {
-                                            t("plg.consent.none").to_owned()
-                                        } else {
-                                            caps.iter().map(|c| capability_line(c, forbidden)).collect::<Vec<_>>().join("\n")
-                                        };
                                         let body = t_with("plg.consent.body", &[
                                             ("target", &host_name),
                                             ("source", &repo_name),
                                             ("version", version.as_deref().unwrap_or("?")),
-                                            ("perms", &perms),
                                         ]).replace("\\n", "\n");
+                                        let shown = caps.clone();
                                         ask.set(Some(Ask::new(
                                             t_with("plg.consent.title", &[("name", &name)]),
                                             body,
@@ -811,7 +949,7 @@ fn HostBrowse(
                                                     val(c.plugins_install(&id, &repo, &caps, version.as_deref()).await)
                                                 })
                                             },
-                                        )))
+                                        ).detail(move || consent_perms(&shown, api, !forbidden))))
                                     })
                                 />
                             }.into_any(),
@@ -835,357 +973,5 @@ fn HostBrowse(
             </div>
         }
         .into_any()
-    }
-}
-
-// ----- Detail -------------------------------------------------------------------------------------
-
-#[component]
-fn Detail(l: Lists, contrib: Contrib, ask: RwSignal<Option<Ask>>, open: Open) -> impl IntoView {
-    let back = move |_| open_sig().set(None);
-    let crumb = move |name: String| {
-        view! {
-            <div class="pl-crumb t-mono">
-                <button class="pl-crumb-back" on:click=back>{move || t("tool.plugins")}</button>
-                <span class="faint">" › "</span>
-                <span>{name}</span>
-            </div>
-        }
-    };
-    if open.target == "client" {
-        let id = open.id.clone();
-        let rec = runtime::store().with_untracked(|s| s.record(&id).cloned());
-        let name = rec.as_ref().map(|r| r.name()).unwrap_or_else(|| id.clone());
-        return view! {
-            <div class="panel-scroll pl-body pl-detail">
-                {crumb(name.clone())}
-                <div class="pl-head">
-                    <PlIcon id=id.clone() name=name.clone() big=true />
-                    <div class="pl-card-titles">
-                        <span class="pl-title t-display">{name}</span>
-                        <span class="t-mono pl-ver">
-                            {rec.as_ref().map(|r| format!("v{} · {}", r.version, t("plg.target.client"))).unwrap_or_default()}
-                        </span>
-                    </div>
-                </div>
-                <span class="faint pn-small">{t("plg.client_hint")}</span>
-                <ClientRow ask=ask id=id />
-            </div>
-        }
-        .into_any();
-    }
-    let id = open.id.clone();
-    let tab = RwSignal::new(open.tab.clone());
-    let plugin = Memo::new({
-        let id = id.clone();
-        move |_| {
-            l.installed.with(|i| {
-                i.as_ref()
-                    .and_then(|i| i.iter().find(|p| p["id"] == id.as_str()).cloned())
-            })
-        }
-    });
-    let tabs = move || {
-        vec![
-            ("overview".to_owned(), t("plg.d.overview").to_owned()),
-            ("settings".to_owned(), t("plg.d.settings").to_owned()),
-            ("permissions".to_owned(), t("plg.d.permissions").to_owned()),
-            ("panels".to_owned(), t("plg.d.panels").to_owned()),
-            ("logs".to_owned(), t("plg.d.logs").to_owned()),
-        ]
-    };
-    view! {
-        <div class="panel-scroll pl-body pl-detail">
-            {move || match plugin.get() {
-                None => view! {
-                    {crumb(id.clone())}
-                    <span class="faint">{move || if l.installed.with(Option::is_none) { t("plg.loading") } else { t("plg.gone") }}</span>
-                }.into_any(),
-                Some(p) => {
-                    let pid = s(&p, "id");
-                    let name = s(&p, "name");
-                    let enabled = p["enabled"].as_bool().unwrap_or(false);
-                    let api = p["apiVersion"].as_f64().unwrap_or(1.0);
-                    let rc_ok = l.policy.with(rc_allowed);
-                    let remote_on = p["remoteControl"] == true && rc_ok;
-                    let busy = {
-                        let id = pid.clone();
-                        Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()))
-                    };
-                    let tid = pid.clone();
-                    let meta = format!("v{} · api v{api} · {}", s(&p, "version"), t("plg.installed_on_host"));
-                    view! {
-                        {crumb(name.clone())}
-                        <div class="pl-head">
-                            <PlIcon id=pid.clone() name=name.clone() big=true />
-                            <div class="pl-card-titles">
-                                <span class="pl-title t-display">{name.clone()}</span>
-                                <span class="t-mono pl-ver">{meta}</span>
-                            </div>
-                            <Button
-                                label=Signal::derive(|| t("plg.open_panels").to_owned())
-                                disabled=!enabled
-                                on_press=Callback::new(move |_| tab.set("panels".into()))
-                            />
-                            <PlToggle
-                                on=enabled
-                                disabled=busy
-                                label=name.clone()
-                                on_toggle=Callback::new(move |_| {
-                                    let id = tid.clone();
-                                    l.act(id.clone(), move |c| async move { val(c.plugins_set_enabled(&id, !enabled).await) })
-                                })
-                            />
-                        </div>
-                        <div class="pl-tabs">
-                            {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| tab.set(v)) /> }}
-                        </div>
-                        {remote_on.then(|| view! {
-                            <div class="pl-banner">
-                                <Icon ico=Ico::Radio size=14.0 class="amber" />
-                                <span><b>{t("plg.rc.on")}</b>" "{t("plg.rc.on_body")}</span>
-                                <span class="pn-grow"></span>
-                                <Button label=Signal::derive(|| t("plg.review").to_owned()) on_press=Callback::new(move |_| tab.set("permissions".into())) />
-                            </div>
-                        })}
-                        {move || {
-                            let p = p.clone();
-                            match tab.get().as_str() {
-                                "settings" => view! { <SettingsTab l=l ask=ask p=p /> }.into_any(),
-                                "permissions" => view! { <PermissionsTab l=l p=p /> }.into_any(),
-                                "panels" => view! { <PanelsTab contrib=contrib p=p /> }.into_any(),
-                                "logs" => logs_tab(&p).into_any(),
-                                _ => view! { <OverviewTab l=l ask=ask p=p /> }.into_any(),
-                            }
-                        }}
-                    }.into_any()
-                }
-            }}
-        </div>
-    }
-    .into_any()
-}
-
-fn kv(k: &'static str, v: String) -> impl IntoView {
-    view! {
-        <div class="pl-kv">
-            <span class="faint">{move || t(k)}</span>
-            <span class="t-mono">{v}</span>
-        </div>
-    }
-}
-
-#[component]
-fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView {
-    let update = p["updateAvailable"].as_str().map(str::to_owned);
-    let dev = p["source"] == "dev" || p["devPath"].is_string();
-    let id = s(&p, "id");
-    let busy = Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()));
-    let features = strings(&p["features"]);
-    let p2 = p.clone();
-    view! {
-        {p["description"].as_str().map(|d| view! { <p class="pl-lead">{d.to_owned()}</p> })}
-        {update.filter(|_| !dev).map(|u| view! {
-            <div class="pl-banner ok">
-                <span>{t_with("plg.update_ready", &[("version", &u)])}</span>
-                <span class="pn-grow"></span>
-                <Button kind=ButtonKind::Primary label=Signal::derive(|| t("plg.update").to_owned()) disabled=busy on_press=Callback::new(move |_| update_plugin(l, ask, &p2)) />
-            </div>
-        })}
-        <div class="pl-grp t-label">{move || t("plg.d.about")}</div>
-        <div class="pl-kvs">
-            {kv("plg.k.version", s(&p, "version"))}
-            {kv("plg.k.source", if dev { s(&p, "devPath") } else { s(&p, "source") })}
-            {kv("plg.k.status", s(&p, "status"))}
-            {p["installedAt"].as_str().map(|a| kv("plg.k.installed", a.to_owned()))}
-            {(!features.is_empty()).then(|| kv("plg.k.features", features.join(", ")))}
-        </div>
-        {p["error"].as_str().map(|e| view! { <span class="pn-error-inline t-mono">{e.to_owned()}</span> })}
-        {(p["scope"] == "hybrid").then(|| view! {
-            <div class="pl-grp t-label">{move || t("plg.d.client_half")}</div>
-            <HybridClient p=p.clone() />
-        })}
-    }
-}
-
-#[component]
-fn SettingsTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView {
-    let id = s(&p, "id");
-    let name = s(&p, "name");
-    let dev = p["source"] == "dev" || p["devPath"].is_string();
-    let preinstalled = p["preinstalled"] == true;
-    let busy = {
-        let id = id.clone();
-        Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()))
-    };
-    let uid = id.clone();
-    let on_uninstall = Callback::new(move |_| {
-        let id = uid.clone();
-        ask.set(Some(
-            Ask::new(
-                t_with("plg.uninstall.title", &[("name", &name)]),
-                t_with("plg.uninstall.body", &[("name", &name)]),
-                t("plg.uninstall"),
-                move || {
-                    let id = id.clone();
-                    l.act(id.clone(), move |c| async move {
-                        val(c.plugins_uninstall(&id).await)
-                    });
-                    open_sig().set(None);
-                },
-            )
-            .danger(),
-        ))
-    });
-    let did = id.clone();
-    let on_unlink = Callback::new(move |_| {
-        let id = did.clone();
-        l.act(id.clone(), move |c| async move {
-            val(c.plugins_dev_unlink(&id).await)
-        })
-    });
-    view! {
-        <div class="pl-settings">
-            <crate::views::settings::pages::plugins::PluginSettingsBody id=id />
-        </div>
-        {(!preinstalled).then(|| view! {
-            <div class="pl-grp t-label coral">{move || t("plg.danger")}</div>
-            <div class="pl-field">
-                <div class="pl-field-l">
-                    <span>{move || t(if dev { "plg.unlink" } else { "plg.uninstall" })}</span>
-                    <span class="faint pn-small">{move || t(if dev { "plg.unlink_hint" } else { "plg.uninstall_hint" })}</span>
-                </div>
-                {if dev {
-                    view! { <Button label=Signal::derive(|| t("plg.unlink").to_owned()) disabled=busy on_press=on_unlink /> }.into_any()
-                } else {
-                    view! { <Button kind=ButtonKind::Danger label=Signal::derive(|| format!("{}…", t("plg.uninstall"))) disabled=busy on_press=on_uninstall /> }.into_any()
-                }}
-            </div>
-        })}
-    }
-}
-
-/// Capability groups by risk.
-fn group_of(c: &str) -> u8 {
-    match c {
-        "network" | "settings.store" | "ui.contribute" | "rpc" | "ui.view" | "ui.external"
-        | "composer" | "media.audio" => 0,
-        "agent.read" | "workspaces.read" | "todos.read" | "media.microphone" | "speech" => 1,
-        _ => 2,
-    }
-}
-
-#[component]
-fn PermissionsTab(l: Lists, p: Value) -> impl IntoView {
-    let granted = strings(&p["grantedCapabilities"]);
-    let id = s(&p, "id");
-    let policy = l.policy.get_untracked();
-    let build_forbids = policy["remoteControl"] == "forbidden";
-    let owner_off = policy["allowRemoteControl"] == false;
-    let remote = p["remoteControl"] == true;
-    let has_rc = p["remoteControl"].is_boolean() && granted.iter().any(|c| is_remote_control(c));
-    let busy = {
-        let id = id.clone();
-        Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()))
-    };
-    let group = |g: u8| {
-        granted
-            .iter()
-            .filter(|c| group_of(c) == g)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let (always, reads, acts) = (group(0), group(1), group(2));
-    let row = move |c: String, live: bool| {
-        view! {
-            <div class="pl-perm" class:off=!live>
-                <span>{describe_capability(&c)}</span>
-                <span class="t-mono pn-small faint">{c.clone()}</span>
-                <i class="pl-dot" class:on=live></i>
-            </div>
-        }
-    };
-    let rid = id.clone();
-    view! {
-        {granted.is_empty().then(|| view! { <span class="faint">{move || t("plg.perm.none")}</span> })}
-        {(!always.is_empty()).then(|| view! {
-            <div class="pl-grp t-label">{move || t("plg.perm.always")}</div>
-            <div class="pl-perms">
-                <div class="pl-perm"><span>{always.iter().map(|c| describe_capability(c)).collect::<Vec<_>>().join(" · ")}</span></div>
-            </div>
-        })}
-        {(!reads.is_empty()).then(|| view! {
-            <div class="pl-grp t-label">{move || t("plg.perm.reads")}</div>
-            <div class="pl-perms">{reads.into_iter().map(|c| row(c, true)).collect_view()}</div>
-        })}
-        {(!acts.is_empty()).then(|| view! {
-            <div class="pl-grp t-label amber">{move || t("plg.perm.acts")}</div>
-            <div class="pl-perms">
-                {has_rc.then(|| view! {
-                    <div class="pl-perm pl-perm-head">
-                        <div class="pl-field-l">
-                            <span>{move || t("plg.rc")}</span>
-                            <span class="faint pn-small">{move || t(if build_forbids { "plg.rc.forbidden" } else if owner_off { "plg.rc.owner_off" } else { "plg.rc.hint" })}</span>
-                        </div>
-                        <PlToggle
-                            on=remote
-                            disabled=Signal::derive(move || busy.get() || build_forbids || owner_off)
-                            label=t("plg.rc").to_owned()
-                            on_toggle=Callback::new(move |_| {
-                                let id = rid.clone();
-                                l.act(id.clone(), move |c| async move { val(c.plugins_set_remote_control(&id, !remote).await) })
-                            })
-                        />
-                    </div>
-                })}
-                {acts.into_iter().map(|c| {
-                    let live = !is_remote_control(&c) || (remote && !build_forbids && !owner_off);
-                    row(c, live)
-                }).collect_view()}
-            </div>
-        })}
-        <p class="faint pn-small pl-note">{move || t("plg.perm.note")}</p>
-    }
-}
-
-#[component]
-fn PanelsTab(contrib: Contrib, p: Value) -> impl IntoView {
-    let id = s(&p, "id");
-    let enabled = p["enabled"] == true;
-    let c = contrib.of(&id);
-    let list = |k: &str| c[k].as_array().cloned().unwrap_or_default();
-    let commands = list("commands");
-    let actions = list("sessionActions");
-    view! {
-        {(!commands.is_empty() || !actions.is_empty()).then(|| view! {
-            <div class="pl-grp t-label">{move || t("plg.d.commands")}</div>
-            <div class="pl-perms">
-                {commands.into_iter().chain(actions).map(|x| view! {
-                    <div class="pl-perm">
-                        <span>{s(&x, "title")}</span>
-                        <span class="t-mono pn-small faint">{s(&x, "id")}</span>
-                    </div>
-                }).collect_view()}
-            </div>
-        })}
-        <div class="pl-grp t-label">{move || t("plg.d.panels_h")}</div>
-        {if enabled {
-            view! { <PluginPanels plugin_id=id /> }.into_any()
-        } else {
-            view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }.into_any()
-        }}
-    }
-}
-
-/// No per-plugin log stream exists yet: shows status and the last error, and says where the
-/// plugin's output goes.
-fn logs_tab(p: &Value) -> impl IntoView {
-    let err = p["error"].as_str().map(str::to_owned);
-    view! {
-        <div class="pl-kvs">
-            {kv("plg.k.status", s(p, "status"))}
-            {kv("plg.k.last_error", err.clone().unwrap_or_else(|| "—".into()))}
-        </div>
-        <p class="faint pn-small pl-note">{move || t("plg.logs.note")}</p>
     }
 }

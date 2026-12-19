@@ -55,6 +55,7 @@ import {
   type PluginSpeechBridge,
 } from "./runtime.js";
 import type { PluginAgentSummary, PluginAttentionEvent } from "@frogg/protocol/plugins/api-v1";
+import { PluginLogs, type PluginLogEntry } from "./plugin-logs.js";
 import { PluginSettingsFile } from "./settings-store.js";
 import { PluginStateStore, type InstalledPluginRecord } from "./state-store.js";
 import { isValidPublicKey } from "./signing.js";
@@ -185,6 +186,7 @@ export class PluginService {
     { watcher: FSWatcher; timer: NodeJS.Timeout | null }
   >();
   private readonly settingsFiles = new Map<string, PluginSettingsFile>();
+  private readonly logs = new PluginLogs();
   private readonly fetchImpl: FetchLike;
   private readonly logger: pino.Logger;
   private readonly attentionListeners = new Set<(event: PluginAttentionEvent) => void>();
@@ -240,6 +242,7 @@ export class PluginService {
     this.autoUpdateTimer = null;
     for (const id of Array.from(this.watchers.keys())) this.unwatch(id);
     await Promise.all([...this.plugins.values()].map((p) => p.runtime?.deactivate()));
+    this.logs.close();
     this.plugins.clear();
     this.started = false;
   }
@@ -665,7 +668,10 @@ export class PluginService {
   }
 
   private async startRuntime(p: LoadedPlugin, granted: readonly string[]): Promise<void> {
-    await p.runtime?.deactivate();
+    if (p.runtime) {
+      await p.runtime.deactivate();
+      this.logs.append(p.manifest.id, "info", "stopped");
+    }
     p.runtime = null;
     if (!isSupportedPluginApiVersion(p.manifest.apiVersion)) {
       p.status = "incompatible";
@@ -703,6 +709,7 @@ export class PluginService {
       host: this.hostServices(),
       remoteControl: () => this.isRemoteControlEnabled(p.manifest.id),
       logger: this.logger,
+      onLog: (level, message, detail) => this.logs.append(p.manifest.id, level, message, detail),
       hooks: {
         notify: (pluginId, message, level: PluginNotifyLevel) =>
           this.emit({ type: "plugins.notify", payload: { pluginId, message, level } }),
@@ -716,6 +723,8 @@ export class PluginService {
     await runtime.activate();
     p.status = runtime.status;
     p.error = runtime.error;
+    if (runtime.status === "active")
+      this.logs.append(p.manifest.id, "info", `started v${p.manifest.version}`);
   }
 
   private async loadInstalled(record: InstalledPluginRecord): Promise<void> {
@@ -961,6 +970,7 @@ export class PluginService {
       await fs.rm(path.join(this.pluginsDir, id), { recursive: true, force: true });
       await fs.rm(this.dataDir(id), { recursive: true, force: true });
       this.settingsFiles.delete(id);
+      this.logs.drop(id);
       this.changed(id, "uninstalled");
     });
   }
@@ -1299,6 +1309,17 @@ export class PluginService {
       });
     }
     return out.sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+  }
+
+  /** Recent log lines of one plugin; see `PluginLogs.read`. */
+  async getLogs(
+    id: string,
+    after?: number,
+    waitMs?: number,
+  ): Promise<{ entries: PluginLogEntry[]; next: number }> {
+    this.requireEnabled();
+    this.require(id);
+    return this.logs.read(id, after, waitMs);
   }
 
   async getSettings(id: string) {
