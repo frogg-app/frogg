@@ -224,6 +224,7 @@ pub fn claims(message: &Value) -> bool {
         || streams::claims(message)
         || worktrees::claims(message)
         || forge::claims(message)
+        || forge::ci_watch::claims(message)
         || metadata::claims(message)
         || create::claims(message)
         || recovery::claims(message)
@@ -334,6 +335,9 @@ pub async fn handle(
     if metadata::claims(message) {
         let registry = registry::global()?;
         return metadata::handle(message, &registry).await;
+    }
+    if forge::ci_watch::claims(message) {
+        return forge::ci_watch::handle(message, &diffs, push, forge::gh_bin()).await;
     }
     if forge::claims(message) {
         return forge::handle(message, &git::Ctx::load(), &forge::gh_bin()).await;

@@ -34,7 +34,7 @@ pub fn has_git_dir(cwd: &Path) -> bool {
 }
 
 /// `frogg.json` → `ci`, `{}` when missing, unreadable or invalid (`readCiConfig`).
-fn ci_config(repo_root: &Path) -> Value {
+pub(super) fn ci_config(repo_root: &Path) -> Value {
     let ci = std::fs::read_to_string(repo_root.join("frogg.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -199,8 +199,16 @@ fn valid_runs(v: &Value) -> Result<Vec<Value>, String> {
 }
 
 /// `listGitHubActionsRuns` (unfiltered: the whole project).
-async fn list_actions_runs(gh: &str, cwd: &str) -> Result<Vec<Value>, String> {
-    let all = valid_runs(&api(gh, cwd, "repos/{owner}/{repo}/actions/runs?per_page=100").await?)?;
+pub(super) async fn list_actions_runs(
+    gh: &str,
+    cwd: &str,
+    head_sha: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let path = match head_sha {
+        Some(sha) => format!("repos/{{owner}}/{{repo}}/actions/runs?per_page=100&head_sha={sha}"),
+        None => "repos/{owner}/{repo}/actions/runs?per_page=100".to_string(),
+    };
+    let all = valid_runs(&api(gh, cwd, &path).await?)?;
     let mut seen = std::collections::HashSet::new();
     let latest: Vec<Value> = all
         .iter()
@@ -622,7 +630,7 @@ pub async fn list_runs(gh: Option<&str>, cwd: &str, reply_cwd: &str, request_id:
     }
     let github_task = async {
         match github {
-            Some(gh) => Some(list_actions_runs(gh, cwd).await),
+            Some(gh) => Some(list_actions_runs(gh, cwd, None).await),
             None => None,
         }
     };
