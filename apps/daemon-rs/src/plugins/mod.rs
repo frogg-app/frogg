@@ -16,6 +16,7 @@ pub mod settings;
 pub mod signing;
 pub mod state;
 pub mod tar;
+pub mod updates;
 
 /// `FROGG_RS_NATIVE_PLUGINS`: the front spawns the plugin host and answers `plugins.*`.
 pub fn enabled() -> bool {

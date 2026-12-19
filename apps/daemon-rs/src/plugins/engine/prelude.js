@@ -429,6 +429,30 @@ function wireRow(e) {
   return turnId ? Object.assign(row, { turnId }) : row;
 }
 
+/**
+ * Attention pushed by the front, completed with the agent's summary as Node's plugin host does
+ * (`relayAttention`); events for agents the front no longer knows are dropped.
+ */
+function subscribeAttention(agents, listener) {
+  return onFront("attention", (params) => {
+    const agentId = String(params.agentId);
+    void agents
+      .get(agentId)
+      .then((agent) => {
+        if (!agent) return null;
+        listener({
+          agentId,
+          reason: params.reason,
+          agent,
+          message: typeof params.message === "string" ? params.message : null,
+          clientActive: params.clientActive === true,
+        });
+        return null;
+      })
+      .catch((err) => hostLog("warn", "Failed to publish plugin attention", err));
+  });
+}
+
 function createAgentBridge() {
   const dispatch = (type, fields) =>
     call("agents.dispatch", { message: { type, requestId: crypto.randomUUID(), ...fields } });
@@ -1213,7 +1237,7 @@ class Runtime {
       audit: (entry) => this.audit(entry),
       host: { version: this.spec.hostVersion, apiVersions: [1, 2], features: this.spec.features },
       agents: this.agents,
-      subscribeAttention: a.agents ? (listener) => onFront("attention", listener) : null,
+      subscribeAttention: a.agents ? (listener) => subscribeAttention(this.agents, listener) : null,
       workspaces: a.workspaces ? createWorkspacesBridge() : null,
       todos: a.todos ? createTodosBridge() : null,
     };

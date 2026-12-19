@@ -199,10 +199,54 @@ pub async fn call(
             script_tool(name, &Args(args)).await?
         }
         n if n.starts_with("todo_") => return todo_tool(services, node, caller, name, args).await,
+        "list_connectors" | "call_connector_tool" => {
+            return connector_tool(caller, name, &Args(args)).await
+        }
         _ => return None,
     };
     tracing::debug!(tool = name, "agent MCP tool served natively");
     Some(to_result(outcome))
+}
+
+/// `connector-tools.ts` `errorResult`.
+fn connector_error(code: &str, message: &str) -> Value {
+    let payload = json!({ "error": { "code": code, "message": message } });
+    json!({ "content": [{ "type": "text", "text": payload.to_string() }],
+        "structuredContent": payload, "isError": true })
+}
+
+/// `list_connectors` / `call_connector_tool` against the native plugin service; None (Node's
+/// own plugin service answers) when plugins are not native.
+async fn connector_tool(caller: Option<&str>, name: &str, args: &Args<'_>) -> Option<Value> {
+    let service = crate::plugins::service::PluginService::global()?;
+    if name == "list_connectors" {
+        let connectors = service.list_agent_connectors().await;
+        return Some(json!({ "content": [],
+            "structuredContent": { "connectors": connectors } }));
+    }
+    let connector = args.required_string("connectorId")?;
+    let tool = args.required_string("tool")?;
+    let arguments = match args.0.get("arguments") {
+        None => json!({}),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => return None,
+    };
+    let Some(caller) = caller else {
+        return Some(connector_error(
+            "invalid_request",
+            "Connector tools are only available to agents running on a Frogg host",
+        ));
+    };
+    tracing::debug!(tool = name, "agent MCP tool served natively");
+    Some(
+        match service
+            .call_agent_tool(connector, tool, arguments, caller)
+            .await
+        {
+            Ok(result) => json!({ "content": [], "structuredContent": { "result": result } }),
+            Err((code, message)) => connector_error(&code, &message),
+        },
+    )
 }
 
 /// Changes committed natively, waiting to be relayed to Node's to-do listeners.
