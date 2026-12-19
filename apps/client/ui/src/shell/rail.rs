@@ -148,7 +148,9 @@ pub fn Rail() -> impl IntoView {
         let tool = app.ui.tool.get();
         groups.track();
         request_animation_frame(move || {
-            let Some(root) = rail.get_untracked() else {
+            // The rail may have unmounted (e.g. resized to phone width) before
+            // this frame runs; its NodeRef and signals are then disposed.
+            let Some(root) = rail.try_get_untracked().flatten() else {
                 return;
             };
             let el = root
@@ -156,7 +158,7 @@ pub fn Rail() -> impl IntoView {
                 .ok()
                 .flatten();
             use wasm_bindgen::JsCast;
-            glide_y.set(
+            let _ = glide_y.try_set(
                 el.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
                     .map(|e| e.offset_top() as f64),
             );
