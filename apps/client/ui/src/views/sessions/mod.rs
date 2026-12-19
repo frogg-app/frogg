@@ -345,8 +345,8 @@ impl OrderAnchors {
     /// - rows in progress are equals: they keep the order they started in, and one that starts
     ///   later joins behind them;
     /// - finishing a turn (or failing) moves a row to that moment;
-    /// - opening a row leaves it in place, and a reviewed one stays under Ready to review until
-    ///   its next turn.
+    /// - opening a row leaves it in place: a reviewed one stays under Ready to review while it is
+    ///   `open`, then drops to its recency spot among the idle rows.
     ///
     /// `behind` is the time of the last row in progress a brand-new row must not jump ahead of.
     fn advance(
@@ -356,6 +356,7 @@ impl OrderAnchors {
         updated_at: &str,
         running: bool,
         behind: Option<&str>,
+        open: bool,
     ) -> OrderKey {
         let prev = self.rows.get(key).cloned();
         let mut next_seq = || {
@@ -380,7 +381,7 @@ impl OrderAnchors {
                 at: p.at,
             },
             Some(p) if live == Bucket::Idle => OrderKey {
-                bucket: if p.bucket == Bucket::Review {
+                bucket: if open && p.bucket == Bucket::Review {
                     Bucket::Review
                 } else {
                     Bucket::Idle
@@ -406,8 +407,8 @@ impl OrderAnchors {
 }
 
 /// Every row's anchor. A session first seen on a host whose list was already up is new: it goes
-/// behind its project's rows in progress.
-fn order_keys(pool: &[Item]) -> HashMap<String, OrderKey> {
+/// behind its project's rows in progress. `open` is the key of the session on screen.
+fn order_keys(pool: &[Item], open: Option<&str>) -> HashMap<String, OrderKey> {
     ORDER_ANCHORS.with(|m| {
         let mut m = m.borrow_mut();
         let known: HashSet<&str> = pool
@@ -436,6 +437,7 @@ fn order_keys(pool: &[Item]) -> HashMap<String, OrderKey> {
                     &a.updated_at,
                     a.status == "running",
                     behind.as_deref(),
+                    open == Some(key.as_str()),
                 );
                 (key, k)
             })
@@ -582,7 +584,11 @@ fn model(needle: &str) -> Model {
         cur
     };
     let roots: Vec<usize> = (0..pool.len()).map(root_of).collect();
-    let order = order_keys(&pool);
+    let open = active
+        .as_ref()
+        .zip(app.ui.selected.get())
+        .map(|(h, id)| format!("{h}:{id}"));
+    let order = order_keys(&pool, open.as_deref());
     let in_scope_root = |r: usize| {
         let s = &pool[r].s;
         if pool[r].host.is_some() {
@@ -1930,11 +1936,11 @@ mod tests {
         use Bucket::*;
         let mut m = OrderAnchors::default();
         // "b" was active more recently, but "a" starts first.
-        m.advance("a", Idle, "08:00", false, None);
-        m.advance("b", Idle, "08:30", false, None);
+        m.advance("a", Idle, "08:00", false, None, false);
+        m.advance("b", Idle, "08:30", false, None, false);
         assert_eq!(ordered(&m, false), ["b", "a"]);
-        m.advance("a", Working, "09:00", true, None);
-        m.advance("b", Working, "09:01", true, None);
+        m.advance("a", Working, "09:00", true, None, false);
+        m.advance("b", Working, "09:01", true, None, false);
         assert_eq!(ordered(&m, true), ["a", "b"], "b joins behind a");
         assert_eq!(
             ordered(&m, false),
@@ -1942,36 +1948,47 @@ mod tests {
             "recent: starting moves nothing"
         );
         // Tool calls and a permission prompt don't reorder them.
-        m.advance("b", Working, "09:05", true, None);
-        m.advance("a", Needs, "09:06", true, None);
-        m.advance("a", Working, "09:07", true, None);
+        m.advance("b", Working, "09:05", true, None, false);
+        m.advance("a", Needs, "09:06", true, None, false);
+        m.advance("a", Working, "09:07", true, None, false);
         assert_eq!(ordered(&m, true), ["a", "b"]);
         assert_eq!(ordered(&m, false), ["b", "a"]);
         // Finishing takes a row to the top of recent.
-        m.advance("a", Idle, "09:10", false, None);
+        m.advance("a", Idle, "09:10", false, None, false);
         assert_eq!(ordered(&m, false), ["a", "b"]);
     }
 
     #[test]
     fn a_new_session_goes_behind_the_rows_in_progress() {
         let mut m = OrderAnchors::default();
-        m.advance("a", Bucket::Working, "08:00", true, None);
-        m.advance("new", Bucket::Working, "09:00", true, Some("08:00"));
+        m.advance("a", Bucket::Working, "08:00", true, None, false);
+        m.advance("new", Bucket::Working, "09:00", true, Some("08:00"), false);
         assert_eq!(ordered(&m, true), ["a", "new"]);
         assert_eq!(ordered(&m, false), ["a", "new"]);
     }
 
     #[test]
-    fn opening_a_session_does_not_move_it() {
+    fn opening_a_session_does_not_move_it_until_you_leave() {
+        use Bucket::*;
         let mut m = OrderAnchors::default();
-        m.advance("a", Bucket::Review, "08:00", false, None);
-        // Reviewed on open, then resumed without running a turn.
-        let seen = m.advance("a", Bucket::Idle, "09:00", false, None);
-        assert_eq!((seen.bucket, seen.at.as_str()), (Bucket::Review, "08:00"));
-        m.advance("a", Bucket::Working, "09:01", false, None);
+        m.advance("a", Review, "08:00", false, None, false);
+        // Reviewed on open: it holds its place while on screen.
+        let seen = m.advance("a", Idle, "09:00", false, None, true);
+        assert_eq!((seen.bucket, seen.at.as_str()), (Review, "08:00"));
+        // Leaving it drops it among the idle rows, at the time it last settled.
+        let left = m.advance("a", Idle, "09:00", false, None, false);
+        assert_eq!((left.bucket, left.at.as_str()), (Idle, "08:00"));
+        // Reopening doesn't bring it back, and a resume without a turn doesn't move it.
+        let again = m.advance("a", Idle, "09:00", false, None, true);
+        assert_eq!(again.bucket, Idle);
+        m.advance("a", Working, "09:01", false, None, true);
+        let resumed = m.advance("a", Idle, "09:02", false, None, true);
+        assert_eq!(resumed.at, "08:00");
+        // Still unread: leaving other rows alone never demotes it.
+        m.advance("b", Review, "07:00", false, None, false);
         assert_eq!(
-            m.advance("a", Bucket::Idle, "09:02", false, None).at,
-            "08:00"
+            m.advance("b", Review, "07:00", false, None, false).bucket,
+            Review
         );
     }
 
