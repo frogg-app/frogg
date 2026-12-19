@@ -270,13 +270,14 @@ missing from the harness's `NATIVE_FLAGS`; add it.
       schema-only leftovers from Paseo. Node has no handler (it drops them with no reply) and
       no CLI, MCP tool or client sends them, so there is nothing to port. Remove the schemas
       rather than implement them.
-    - `daemon.web_ui.{get_status,start,stop,update}` (gated on `webUiControl`, not advertised)
-    - `daemon.dev_daemon.{get_status,start,stop,rebuild}` (gated on `daemonChannelControl`,
-      not advertised)
-    - `daemon.service.{get_status,install}` (`daemonService` is advertised as `false`)
-    - `daemon.config.reload.request`
-    - `list_available_editors_request`, `open_in_editor_request` (legacy)
-    - `workspace.github.search_repositories.request`
+    - ~~`daemon.config.reload.request`~~: ported (`ea0b28521`), no worker only
+    - ~~`workspace.github.search_repositories.request`~~: ported (`95e49d0c9`)
+    - ~~`list_available_editors_request`, `open_in_editor_request`~~: dead in Node too; answered
+      with Node's fixed "moved to the desktop app" error (`0f866cbce`)
+    - `daemon.web_ui.*`, `daemon.dev_daemon.*`, `daemon.service.*`: answered as Node does with
+      no web UI server, dev-daemon manager or service installer (`0f866cbce`); features stay
+      unadvertised. Real ports (web-ui-server.ts, dev-daemon-service.ts,
+      daemon-service-installer.ts) still to do.
     - ~~`presence.list_connections.request`~~: ported, `connectedClients` advertised
       (`2aca03c6b`)
   - **Served, but unknown ids fall through to `unsupported` instead of Node's answer (5):**
