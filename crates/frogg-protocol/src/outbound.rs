@@ -5351,6 +5351,8 @@ pub struct FetchAgentsResponsePayloadEntriesItem {
     pub search_score: Option<f64>,
     #[serde(rename = "searchMatches", skip_serializing_if = "Option::is_none")]
     pub search_matches: Option<Vec<FetchAgentsResponsePayloadEntriesItemSearchMatchesItem>>,
+    #[serde(rename = "textMatches", skip_serializing_if = "Option::is_none")]
+    pub text_matches: Option<Vec<FetchAgentsResponsePayloadEntriesItemTextMatchesItem>>,
     #[serde(rename = "syncSeq", skip_serializing_if = "Option::is_none")]
     pub sync_seq: Option<i64>,
 }
@@ -5991,6 +5993,20 @@ pub struct FetchAgentsResponsePayloadEntriesItemSearchMatchesItemRangesItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemTextMatchesItem {
+    pub role: String,
+    pub at: String,
+    pub snippet: String,
+    pub ranges: Vec<FetchAgentsResponsePayloadEntriesItemTextMatchesItemRangesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemTextMatchesItemRangesItem {
+    pub start: i64,
+    pub length: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponsePayloadPageInfo {
     #[serde(rename = "nextCursor")]
     pub next_cursor: Option<String>,
@@ -6061,6 +6077,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItem {
     pub search_score: Option<f64>,
     #[serde(rename = "searchMatches", skip_serializing_if = "Option::is_none")]
     pub search_matches: Option<Vec<FetchAgentHistoryResponsePayloadEntriesItemSearchMatchesItem>>,
+    #[serde(rename = "textMatches", skip_serializing_if = "Option::is_none")]
+    pub text_matches: Option<Vec<FetchAgentHistoryResponsePayloadEntriesItemTextMatchesItem>>,
     #[serde(rename = "syncSeq", skip_serializing_if = "Option::is_none")]
     pub sync_seq: Option<i64>,
 }
@@ -6701,6 +6719,20 @@ pub enum FetchAgentHistoryResponsePayloadEntriesItemSearchMatchesItemField {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentHistoryResponsePayloadEntriesItemSearchMatchesItemRangesItem {
+    pub start: i64,
+    pub length: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemTextMatchesItem {
+    pub role: String,
+    pub at: String,
+    pub snippet: String,
+    pub ranges: Vec<FetchAgentHistoryResponsePayloadEntriesItemTextMatchesItemRangesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemTextMatchesItemRangesItem {
     pub start: i64,
     pub length: i64,
 }

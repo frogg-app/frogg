@@ -3413,6 +3413,10 @@ impl Provider for PiProvider {
         true
     }
 
+    fn stored_history(&self, persistence: Value) -> BoxHistory {
+        self.load_history(persistence)
+    }
+
     fn load_history(&self, persistence: Value) -> BoxHistory {
         Box::pin(read_history(self.flavor.clone(), persistence))
     }

@@ -263,6 +263,19 @@ impl Provider for SidecarProvider {
         true
     }
 
+    fn stored_history(&self, persistence: Value) -> BoxHistory {
+        if !self.claude_based {
+            return Box::pin(async { Vec::new() });
+        }
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || claude_native_history(&persistence))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        })
+    }
+
     fn load_history(&self, persistence: Value) -> BoxHistory {
         let (slot, launch, id, routes) = (
             self.process_handle(),

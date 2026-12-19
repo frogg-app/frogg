@@ -176,6 +176,11 @@ pub trait Provider: Send + Sync {
     fn load_history(&self, _persistence: Value) -> BoxHistory {
         Box::pin(async { Vec::new() })
     }
+    /// A stored conversation's items for the background text index. Must not leave a process
+    /// running: empty when reading it would (it is indexed once it is opened).
+    fn stored_history(&self, _persistence: Value) -> BoxHistory {
+        Box::pin(async { Vec::new() })
+    }
     /// Rewinds the conversation, files or both to just before the user message
     /// `message_id` (`supportsRewind*` capabilities). `agent` carries the
     /// agent's cwd, model, config and account (prompt fields empty), for

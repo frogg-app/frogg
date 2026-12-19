@@ -484,6 +484,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(hub) = state.agents.as_ref() {
         hub.spawn_idle_sweep();
+        hub.spawn_text_backfill();
         hub.spawn_process_lifecycle();
         // Turns a planned stop cut off continue now (`interruptedTurn`).
         if agents::lifecycle::resume_enabled() {

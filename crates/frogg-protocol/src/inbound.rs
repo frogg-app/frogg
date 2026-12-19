@@ -1354,6 +1354,8 @@ pub struct FetchAgentHistoryRequest {
     pub filter: Option<FetchAgentHistoryRequestFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+    #[serde(rename = "searchText", skip_serializing_if = "Option::is_none")]
+    pub search_text: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<Vec<FetchAgentHistoryRequestSortItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]

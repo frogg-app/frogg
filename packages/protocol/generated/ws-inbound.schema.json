@@ -2788,6 +2788,9 @@
                 "search": {
                   "type": "string"
                 },
+                "searchText": {
+                  "type": "boolean"
+                },
                 "sort": {
                   "type": "array",
                   "items": {

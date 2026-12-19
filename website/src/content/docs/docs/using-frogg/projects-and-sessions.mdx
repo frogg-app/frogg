@@ -234,6 +234,11 @@ so a subagent waiting on an approval puts its parent under **Needs you**. Search
 subagent's title shows its parent. A subagent whose parent is archived, and one that has been
 detached, is listed on its own.
 
+In Frogg Next, the **Search** panel also looks through what you and the agent said, and shows the
+matching lines under each session. Every word has to appear in the same message. The daemon keeps
+this text in `session-text/` in its home folder and removes a session's text when you delete the
+session. Conversations whose provider history is gone from disk cannot be searched.
+
 ## Hide projects and sessions
 
 Several people can share one daemon, so each device can hide the projects and sessions it is
