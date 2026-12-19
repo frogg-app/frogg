@@ -2612,6 +2612,21 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
+                        // close_items_request with no worker: archive native agents, kill native terminals.
+                        if matches!(link, Link::Absent) && text.contains("close_items_request") {
+                            if let Some(raw) = envelope::peek(&text).and_then(|e| e.message).map(|r| r.get().to_string()) {
+                                if session.admit(&raw) == session::Admission::Allowed {
+                                    if let Some(reply) = serde_json::from_str(&raw).ok().and_then(|m| {
+                                        close_items(&m, state.agents.as_deref(), state.terminal_registry.as_deref())
+                                    }) {
+                                        if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                         if let (Some(p), Some(raw)) = (presence_conn.as_mut(), envelope::peek(&text).and_then(|e| e.message)) {
                             let raw = raw.get();
                             if (raw.contains("presence.") || raw.contains("send_agent_message_request") || raw.contains("terminal_input"))
@@ -3406,6 +3421,55 @@ async fn recv_terminal_change(
     }
 }
 
+/// `handleCloseItemsRequest`: agents that fail to archive are left out, as Node logs and
+/// skips them; terminals report success whenever this front runs terminals.
+fn close_items(
+    message: &serde_json::Value,
+    hub: Option<&agents::Hub>,
+    terminals: Option<&terminals::Registry>,
+) -> Option<serde_json::Value> {
+    if message.get("type")?.as_str()? != "close_items_request" {
+        return None;
+    }
+    let request_id = message.get("requestId")?.as_str()?;
+    let ids = |k: &str| -> Vec<String> {
+        message
+            .get(k)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let agents: Vec<serde_json::Value> = ids("agentIds")
+        .iter()
+        .filter_map(|id| match hub.map(|h| h.archive_for_close(id)) {
+            Some(Ok((agent_id, at))) => Some(json!({ "agentId": agent_id, "archivedAt": at })),
+            Some(Err(error)) => {
+                tracing::warn!(agent_id = %id, %error, "Failed to archive agent during close_items batch");
+                None
+            }
+            None => None,
+        })
+        .collect();
+    let terminals: Vec<serde_json::Value> = ids("terminalIds")
+        .iter()
+        .map(|id| {
+            if let Some(registry) = terminals {
+                registry.kill(id);
+            }
+            json!({ "terminalId": id, "success": terminals.is_some() })
+        })
+        .collect();
+    Some(
+        json!({ "type": "session", "message": { "type": "close_items_response", "payload": {
+            "agents": agents, "terminals": terminals, "requestId": request_id,
+        }}}),
+    )
+}
+
 /// Output of a native handler task.
 enum NativeOut {
     /// A reply for the client.
@@ -4079,6 +4143,20 @@ mod tests {
     async fn without_a_node_daemon_unknown_hosts_are_still_refused() {
         let (status, _) = via_front("evil.com", None).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn close_items_answers_without_hub_or_terminals() {
+        let m = json!({ "type": "close_items_request", "requestId": "r",
+            "agentIds": ["a"], "terminalIds": ["t"] });
+        let v = close_items(&m, None, None).unwrap();
+        assert_eq!(v["message"]["type"], "close_items_response");
+        assert_eq!(v["message"]["payload"]["agents"], json!([]));
+        assert_eq!(
+            v["message"]["payload"]["terminals"],
+            json!([{ "terminalId": "t", "success": false }])
+        );
+        assert!(close_items(&json!({ "type": "other", "requestId": "r" }), None, None).is_none());
     }
 
     #[test]

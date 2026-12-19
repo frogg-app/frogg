@@ -4940,6 +4940,11 @@ impl Hub {
         Ok(id)
     }
 
+    /// `archiveForClose`, for `close_items_request`: `(agentId, archivedAt)`.
+    pub fn archive_for_close(&self, key: &str) -> Result<(String, String), String> {
+        self.archive(key)
+    }
+
     fn archive(&self, key: &str) -> Result<(String, String), String> {
         let at = now();
         let id = self.mutate(key, |agent| {
