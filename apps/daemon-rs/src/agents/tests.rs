@@ -1596,3 +1596,41 @@ async fn relayed_prompts_carry_their_sender() {
     drop(state);
     std::fs::remove_dir_all(home).ok();
 }
+
+/// #251: a background initial prompt reports `running` in the create reply, and a turn
+/// that cannot start fails the create instead of resolving.
+#[tokio::test]
+async fn create_with_initial_prompt_reports_running_and_fails_when_turn_cannot_start() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let cwd = home.to_str().unwrap();
+    let created = call(
+        &hub,
+        &c,
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "initialPrompt": "wait for interrupt",
+                "config": { "provider": "mock", "cwd": cwd } }),
+    )
+    .await;
+    assert_eq!(created["payload"]["status"], "agent_created", "{created}");
+    assert_eq!(
+        created["payload"]["agent"]["status"], "running",
+        "{created}"
+    );
+
+    let failed = call(
+        &hub,
+        &c,
+        json!({ "type": "create_agent_request", "requestId": "f",
+                "initialPrompt": "Respond with exactly: ONE",
+                "config": { "provider": "mock", "cwd": cwd, "title": "Start failure agent" } }),
+    )
+    .await;
+    assert_eq!(
+        failed["payload"]["status"], "agent_create_failed",
+        "{failed}"
+    );
+    assert_eq!(failed["payload"]["error"], "Initial turn failed to start");
+    std::fs::remove_dir_all(home).ok();
+}

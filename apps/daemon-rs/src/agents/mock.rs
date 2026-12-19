@@ -14,6 +14,8 @@
 //! - "wait for interrupt": streams nothing until canceled (30 s cap).
 //! - "emit timeline items: <json>": emits exactly the scripted timeline rows
 //!   (`[{ "count"?: n, "item": {...} }]`, "{i}" = 1-based index), as the TS fake.
+//! - an agent titled "Start failure agent": its turns fail to start (the TS
+//!   stub's `startError`), so `create_agent` with an initial prompt fails.
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
 //!
 //! Under the fake ids, tool calls, permission prompts per mode and file side
@@ -443,6 +445,10 @@ fn tool_output(tool: &Tool, cwd: &str) -> Value {
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+    fn start_error(&self, record: &serde_json::Map<String, Value>) -> Option<String> {
+        (record.get("title").and_then(Value::as_str) == Some("Start failure agent"))
+            .then(|| "Initial turn failed to start".to_string())
     }
 
     fn capabilities(&self) -> Value {
