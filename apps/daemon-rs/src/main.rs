@@ -495,6 +495,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(hub) = state.agents.as_ref() {
         hub.spawn_idle_sweep();
+        hub.spawn_text_backfill();
         hub.spawn_process_lifecycle();
         // Turns a planned stop cut off continue now (`interruptedTurn`).
         if agents::lifecycle::resume_enabled() {
@@ -3144,7 +3145,10 @@ async fn handle_text(
             }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
             if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
-                if raw.get().contains("agent") || raw.get().contains("provider") {
+                if raw.get().contains("agent")
+                    || raw.get().contains("provider")
+                    || raw.get().contains("project.marketplace.")
+                {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
                             // Applied here, in arrival order; only waits finish later.

@@ -15,6 +15,7 @@
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
 mod account_aliases;
+pub mod account_mcp;
 pub(crate) mod accounts;
 pub mod acp;
 pub mod claude_history;
@@ -23,6 +24,7 @@ pub mod codex;
 mod idle;
 mod legacy;
 pub mod lifecycle;
+pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
@@ -38,6 +40,7 @@ pub mod rpc;
 pub mod sender;
 pub mod sidecar;
 pub mod structured;
+mod text_index;
 pub mod usage_limit;
 mod workspace;
 
@@ -53,6 +56,10 @@ use crate::store::{self, atomic, timeline};
 use provider::{ImageInput, Provider, ProviderEvent, TurnInput};
 
 /// `FROGG_RS_NATIVE_AGENTS=1`: Rust owns agent lifecycle and state.
+/// Appended to every agent's system prompt: the Frogg client opens a link's target, so file
+/// links must point at the full host path even when the text is short.
+pub const PATH_LINK_PROMPT: &str = "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.";
+
 pub fn enabled() -> bool {
     flag("FROGG_RS_NATIVE_AGENTS")
 }
@@ -108,7 +115,12 @@ pub fn claims(message: &Value) -> bool {
     message
         .get("type")
         .and_then(Value::as_str)
-        .is_some_and(|t| CLAIMED.contains(&t) || provider_rpc::claims(t))
+        .is_some_and(|t| {
+            CLAIMED.contains(&t)
+                || provider_rpc::claims(t)
+                || account_mcp::claims(t)
+                || marketplace::claims(t)
+        })
 }
 
 /// A frame for every connection, filtered per connection by [`Conn::accepts`].
@@ -117,6 +129,8 @@ pub struct Event {
     pub agent_id: String,
     pub kind: EventKind,
     pub frame: String,
+    /// The connection (`Conn::front`) that must not receive it: a rewind's initiator.
+    pub exclude: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +143,12 @@ pub enum EventKind {
     All,
     /// `agent.provider_subagents.update`: clients with the capability.
     Subagents,
+    /// `agent.timeline.replacement` (`deliverTimelineReplacement`): capable
+    /// clients viewing the agent, except the initiator.
+    Replacement,
+    /// The replaced timeline's rows as `agent_stream`, for clients without
+    /// `timeline_replacement_invalidation` (COMPAT, until 2027-02-21).
+    ReplacementRows,
 }
 
 /// Per-connection agent subscription state.
@@ -144,6 +164,8 @@ pub struct Conn {
     pub compact_snapshots: bool,
     /// `custom_mode_icons` client capability.
     pub custom_mode_icons: bool,
+    /// `timeline_replacement_invalidation` client capability.
+    pub timeline_replacement: bool,
     pub viewed: HashSet<String>,
     /// Who the connection is, for the `sender` on its prompts.
     pub identity: sender::Identity,
@@ -156,6 +178,15 @@ impl Conn {
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
             EventKind::Subagents => self.provider_subagents,
+            EventKind::Replacement => {
+                self.timeline_replacement
+                    && self.viewed.contains(&event.agent_id)
+                    && event.exclude.as_deref() != Some(self.front.as_str())
+            }
+            EventKind::ReplacementRows => {
+                !self.timeline_replacement
+                    && (!self.selective || self.viewed.contains(&event.agent_id))
+            }
         }
     }
     /// From the client's `hello`: `selective_agent_timeline` in capabilities.
@@ -174,6 +205,7 @@ impl Conn {
         self.provider_subagents = on("provider_subagents");
         self.compact_snapshots = on("compact_provider_snapshots");
         self.custom_mode_icons = on("custom_mode_icons");
+        self.timeline_replacement = on("timeline_replacement_invalidation");
         self.identity.observe_hello(&value);
     }
 }
@@ -282,6 +314,16 @@ struct Subagent {
     timeline: timeline::Timeline,
 }
 
+/// Node reloads an archived agent from storage before serving it, and that reload
+/// fails when the working directory is gone (an auto-archived worktree was
+/// removed): `Working directory does not exist: <cwd>`.
+fn archived_cwd_missing(record: &Map<String, Value>) -> Option<String> {
+    record.get("archivedAt").filter(|v| !v.is_null())?;
+    let cwd = record.get("cwd").and_then(Value::as_str)?;
+    (!std::path::Path::new(cwd).exists())
+        .then(|| format!("Working directory does not exist: {cwd}"))
+}
+
 fn new_timeline() -> timeline::Timeline {
     timeline::Timeline {
         epoch: uuid::Uuid::new_v4().to_string(),
@@ -319,6 +361,8 @@ pub struct Hub {
     /// agents' bearers derive from. None when off.
     mcp: Mutex<Option<(String, String)>>,
     lifecycle: Mutex<lifecycle::LifecycleState>,
+    /// What was said in each session, for search.
+    text: Arc<text_index::TextIndex>,
 }
 
 fn now() -> String {
@@ -473,6 +517,7 @@ impl Hub {
             node: std::sync::OnceLock::new(),
             mcp: Mutex::new(None),
             lifecycle: Mutex::default(),
+            text: Arc::new(text_index::TextIndex::new(home)),
         })
     }
 
@@ -602,7 +647,37 @@ impl Hub {
             agent_id: agent_id.to_string(),
             kind,
             frame: session_frame(message).to_string(),
+            exclude: None,
         }));
+    }
+
+    /// `deliverTimelineReplacement`: invalidate capable viewers (not `initiator`)
+    /// and replay the rebuilt rows to legacy clients.
+    fn emit_replacement(&self, agent: &Agent, id: &str, initiator: Option<String>) {
+        let epoch = &agent.timeline.epoch;
+        let replacement = json!({ "type": "agent.timeline.replacement",
+                                  "payload": { "agentId": id, "epoch": epoch }});
+        let _ = self.events.send(Arc::new(Event {
+            agent_id: id.to_string(),
+            kind: EventKind::Replacement,
+            frame: session_frame(replacement).to_string(),
+            exclude: initiator,
+        }));
+        for row in &agent.timeline.rows {
+            let mut event =
+                json!({ "type": "timeline", "provider": agent.str("provider"), "item": row.item });
+            if let Some(t) = &row.turn_id {
+                event["turnId"] = json!(t);
+            }
+            self.emit(
+                id,
+                EventKind::ReplacementRows,
+                json!({ "type": "agent_stream", "payload": {
+                    "agentId": id, "event": event, "timestamp": row.timestamp,
+                    "seq": row.seq, "epoch": epoch,
+                }}),
+            );
+        }
     }
 
     fn provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
@@ -1041,10 +1116,34 @@ impl Hub {
                 let (message, conn) = (message.clone(), conn.clone());
                 return Dispatch::Later(Box::pin(async move {
                     let items = provider.load_history(persistence).await;
-                    Self::fill_loaded(&mut hub.state.lock().unwrap(), &id, items);
+                    {
+                        let mut state = hub.state.lock().unwrap();
+                        Self::fill_loaded(&mut state, &id, items);
+                        if let Some(agent) = state.agents.get(&id) {
+                            hub.index_text(&id, agent);
+                        }
+                    }
                     hub.handle_now(&message, &conn)
                 }));
             }
+        }
+        if kind == "fetch_agent_history_request"
+            && message["searchText"] == true
+            && message["search"].is_string()
+        {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                let index = hub.text.clone();
+                let query = message["search"].as_str().unwrap_or("").to_owned();
+                let text = tokio::task::spawn_blocking(move || index.search(&query))
+                    .await
+                    .unwrap_or_default();
+                let request_id = message["requestId"].as_str().unwrap_or("");
+                vec![session_frame(
+                    hub.fetch_agents(&message, request_id, true, &text),
+                )]
+            }));
         }
         // A workspace comes from Node, or from the front when it owns workspaces (no worker).
         if kind == "create_agent_request"
@@ -1055,6 +1154,20 @@ impl Hub {
             let front = conn.lock().unwrap().front.clone();
             return Dispatch::Later(Box::pin(async move {
                 vec![session_frame(hub.create_in_workspace(message, front).await)]
+            }));
+        }
+        if account_mcp::claims(kind) || marketplace::claims(kind) {
+            let hub = self.clone();
+            let message = message.clone();
+            let mcp = account_mcp::claims(kind);
+            return Dispatch::Later(Box::pin(async move {
+                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let reply = if mcp {
+                    account_mcp::handle(&hub.home, &user_home, &message)
+                } else {
+                    marketplace::handle(&hub.home, &user_home, &message).await
+                };
+                vec![session_frame(reply)]
             }));
         }
         if provider_rpc::claims(kind) {
@@ -1119,11 +1232,12 @@ impl Hub {
             }));
         }
         if kind == "agent.rewind.request" || kind == "agent.clean_cut.request" {
+            let front = conn.lock().unwrap().front.clone();
             let hub = self.clone();
             let message = message.clone();
             return Dispatch::Later(Box::pin(async move {
                 let reply = if message["type"] == "agent.rewind.request" {
-                    hub.rewind(&message).await
+                    hub.rewind(&message, Some(front)).await
                 } else {
                     hub.clean_cut(&message).await
                 };
@@ -1199,9 +1313,11 @@ impl Hub {
                 if message.get("subscribe").is_some() {
                     conn.lock().unwrap().subscribed = true;
                 }
-                reply(self.fetch_agents(message, &request_id, false))
+                reply(self.fetch_agents(message, &request_id, false, &HashMap::new()))
             }
-            "fetch_agent_history_request" => reply(self.fetch_agents(message, &request_id, true)),
+            "fetch_agent_history_request" => {
+                reply(self.fetch_agents(message, &request_id, true, &HashMap::new()))
+            }
             "fetch_agent_request" => {
                 let state = self.state.lock().unwrap();
                 let out = match Self::resolve(&state, &agent_key) {
@@ -1692,8 +1808,15 @@ impl Hub {
     }
 
     /// `fetch_agents_request`, and with `history` set `fetch_agent_history_request`
-    /// (archived included by default, optional title `search`).
-    fn fetch_agents(&self, message: &Value, request_id: &str, history: bool) -> Value {
+    /// (archived included by default, optional `search` over title, workspace, branch and project).
+    /// `text` holds the sessions whose messages match the search (`searchText`).
+    fn fetch_agents(
+        &self,
+        message: &Value,
+        request_id: &str,
+        history: bool,
+        text: &HashMap<String, Vec<Value>>,
+    ) -> Value {
         let registry = self.registry();
         let state = self.state.lock().unwrap();
         let filter = message.get("filter");
@@ -1716,6 +1839,16 @@ impl Hub {
         let attention = filter
             .and_then(|f| f.get("requiresAttention"))
             .and_then(Value::as_bool);
+        let in_names = |a: &Agent, q: &str| {
+            let has = |v: Option<&str>| v.is_some_and(|v| v.to_lowercase().contains(q));
+            has(a.str("title"))
+                || Self::placement(a, &registry).is_some_and(|p| {
+                    has(p["workspaceName"].as_str())
+                        || has(p["projectName"].as_str())
+                        || has(p["checkout"]["currentBranch"].as_str())
+                })
+        };
+        let in_text = |a: &Agent| a.str("id").and_then(|id| text.get(id));
         let mut list: Vec<&Agent> = state
             .agents
             .values()
@@ -1738,12 +1871,9 @@ impl Hub {
                 })
             })
             .filter(|a| {
-                search.as_ref().map_or(true, |q| {
-                    a.str("title")
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(q.as_str())
-                })
+                search
+                    .as_ref()
+                    .map_or(true, |q| in_text(a).is_some() || in_names(a, q))
             })
             .collect();
         list.sort_by(|a, b| b.str("updatedAt").cmp(&a.str("updatedAt")));
@@ -1759,14 +1889,29 @@ impl Hub {
             .iter()
             .filter_map(|a| {
                 let project = Self::placement(a, &registry)?;
-                Some(json!({ "agent": self.snapshot(a), "project": project }))
+                let mut entry = json!({ "agent": self.snapshot(a), "project": project });
+                if let Some(q) = &search {
+                    let title = a.str("title").unwrap_or("");
+                    let ranges = text_index::ranges(title, std::slice::from_ref(q));
+                    if !ranges.is_empty() {
+                        entry["searchMatches"] = json!([{ "field": "title", "ranges": ranges }]);
+                    }
+                    if let Some(matches) = in_text(a) {
+                        entry["textMatches"] = json!(matches);
+                    }
+                }
+                Some(entry)
             })
             .collect();
         let page_info = json!({ "nextCursor": null, "prevCursor": null, "hasMore": has_more });
         if history {
-            return json!({ "type": "fetch_agent_history_response", "payload": {
+            let mut payload = json!({
                 "requestId": request_id, "entries": entries, "pageInfo": page_info,
-            }});
+            });
+            if search.is_some() && has_more {
+                payload["searchTruncated"] = json!(true);
+            }
+            return json!({ "type": "fetch_agent_history_response", "payload": payload });
         }
         let mut payload = json!({
             "requestId": request_id,
@@ -1994,6 +2139,9 @@ impl Hub {
             Ok(id) => id,
             Err(e) => return error_reply(e),
         };
+        if let Some(e) = archived_cwd_missing(&state.agents[&id].record) {
+            return error_reply(e);
+        }
         self.hydrate(state.agents.get_mut(&id).unwrap());
         let agent = &state.agents[&id];
         let options = timeline::FetchOptions {
@@ -2789,7 +2937,7 @@ impl Hub {
 
     /// `agent.rewind.request`: the provider rewinds, and the timeline is reloaded
     /// from its history under a new epoch unless only files were rewound.
-    async fn rewind(self: &Arc<Self>, message: &Value) -> Value {
+    async fn rewind(self: &Arc<Self>, message: &Value, initiator: Option<String>) -> Value {
         let request_id = message
             .get("requestId")
             .and_then(Value::as_str)
@@ -2890,12 +3038,8 @@ impl Hub {
                 };
                 agent.hydrated = false;
                 self.hydrate(agent);
-                let epoch = agent.timeline.epoch.clone();
-                self.emit(
-                    &id,
-                    EventKind::All,
-                    json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
-                );
+                self.emit_replacement(agent, &id, initiator);
+                self.index_text(&id, agent);
             }
             self.persist(agent);
         }
@@ -3902,6 +4046,7 @@ impl Hub {
             agent.auto_archive.take()
         };
         self.persist(agent);
+        self.index_text(id, agent);
         self.publish(&mut state, id);
         drop(state);
         if let Some(worktree) = auto_archive {
@@ -4176,6 +4321,7 @@ impl Hub {
         }
         self.release(&agent);
         self.remove_files(&agent);
+        self.text.remove(&id);
         state.sync_seq += 1;
         self.emit(
             &id,
@@ -4832,5 +4978,38 @@ mod uploaded_file_names_tests {
             {"type":"github_pr","number":1}]});
         assert_eq!(uploaded_file_names(&m), vec![json!({"name":"deck.pdf"})]);
         assert!(uploaded_file_names(&json!({"text":"x"})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod archived_cwd_missing_tests {
+    use super::*;
+
+    fn record(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn rejects_only_archived_agents_whose_cwd_is_gone() {
+        let dir = std::env::temp_dir().join(format!("frogg-acm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.to_str().unwrap();
+        let gone = dir.join("removed-worktree");
+        let gone = gone.to_str().unwrap();
+        let at = "2026-12-19T00:00:00.000Z";
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": gone, "archivedAt": at}))),
+            Some(format!("Working directory does not exist: {gone}"))
+        );
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": live, "archivedAt": at}))),
+            None
+        );
+        assert_eq!(
+            archived_cwd_missing(&record(json!({"cwd": gone, "archivedAt": null}))),
+            None
+        );
+        assert_eq!(archived_cwd_missing(&record(json!({"cwd": gone}))), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

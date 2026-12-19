@@ -539,10 +539,48 @@ impl Provider for MockProvider {
             "supportsMcpServers": false,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
-            "supportsRewindConversation": false,
-            "supportsRewindFiles": false,
-            "supportsRewindBoth": false,
+            // `mock-load-test-agent.ts`: only the `mock` provider rewinds.
+            "supportsRewindConversation": self.id == "mock",
+            "supportsRewindFiles": self.id == "mock",
+            "supportsRewindBoth": self.id == "mock",
         })
+    }
+
+    /// `MockLoadTestAgentSession.revert*`: the target must be a user message in
+    /// the session history; conversation rewinds keep only the first user message.
+    fn rewind(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        mode: &str,
+        _agent: &TurnInput,
+    ) -> super::provider::BoxResult {
+        let result = (|| {
+            if self.id != "mock" {
+                return Err("This provider cannot rewind.".to_string());
+            }
+            let history = self.history(session_id);
+            let is_user =
+                |i: &&Value| i.get("type").and_then(Value::as_str) == Some("user_message");
+            if !history
+                .iter()
+                .filter(is_user)
+                .any(|i| i.get("messageId").and_then(Value::as_str) == Some(message_id))
+            {
+                return Err(format!(
+                    "Mock rewind target {message_id} was not found in session history"
+                ));
+            }
+            if mode != "files" {
+                let path = history_path(&self.id, session_id);
+                let _ = std::fs::remove_file(&path);
+                if let Some(first) = history.iter().find(is_user) {
+                    record_history(&self.id, session_id, first);
+                }
+            }
+            Ok(())
+        })();
+        Box::pin(async move { result })
     }
 
     fn modes(&self) -> Value {
@@ -660,7 +698,10 @@ impl Provider for MockProvider {
             record_history(
                 &provider,
                 &input.session_id,
-                &json!({ "type": "user_message", "text": prompt }),
+                &match &input.message_id {
+                    Some(id) => json!({ "type": "user_message", "text": prompt, "messageId": id }),
+                    None => json!({ "type": "user_message", "text": prompt }),
+                },
             );
             send(json!({ "type": "thread_started", "provider": provider, "sessionId": input.session_id })).await;
             send(json!({ "type": "turn_started", "provider": provider })).await;
@@ -870,6 +911,49 @@ mod tests {
         );
         assert_eq!(slash_command_reply("opencode", "/nope hi"), None);
         assert_eq!(slash_command_reply("claude", "/help"), None);
+    }
+
+    #[tokio::test]
+    async fn mock_rewind_validates_target_and_trims_history() {
+        let p = MockProvider::new("mock");
+        assert_eq!(p.capabilities()["supportsRewindBoth"], true);
+        assert_eq!(
+            MockProvider::new("claude").capabilities()["supportsRewindBoth"],
+            false
+        );
+        let session = format!("rewind-test-{}", uuid::Uuid::new_v4());
+        let _ = std::fs::remove_file(history_path("mock", &session));
+        for (id, text) in [("m1", "one"), ("m2", "two")] {
+            record_history(
+                "mock",
+                &session,
+                &json!({ "type": "user_message", "text": text, "messageId": id }),
+            );
+            record_history(
+                "mock",
+                &session,
+                &json!({ "type": "assistant_message", "text": "ok" }),
+            );
+        }
+        let input = TurnInput::default();
+        for mode in ["conversation", "files", "both"] {
+            assert_eq!(
+                p.rewind(&session, "unknown-message", mode, &input).await,
+                Err("Mock rewind target unknown-message was not found in session history".into())
+            );
+        }
+        assert_eq!(p.rewind(&session, "m2", "files", &input).await, Ok(()));
+        assert_eq!(p.history(&session).len(), 4);
+        assert_eq!(
+            p.rewind(&session, "m2", "conversation", &input).await,
+            Ok(())
+        );
+        assert_eq!(
+            p.history(&session),
+            [json!({ "type": "user_message", "text": "one", "messageId": "m1" })]
+        );
+        assert_eq!(p.rewind(&session, "m1", "both", &input).await, Ok(()));
+        let _ = std::fs::remove_file(history_path("mock", &session));
     }
 
     #[test]

@@ -960,6 +960,21 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Viewer,
     ),
     (
+        "project.marketplace.add.request",
+        Permission::DaemonManage,
+        Role::Owner,
+    ),
+    (
+        "project.marketplace.list.request",
+        Permission::DaemonRead,
+        Role::Viewer,
+    ),
+    (
+        "project.marketplace.set_installed.request",
+        Permission::DaemonManage,
+        Role::Owner,
+    ),
+    (
         "project.remove.request",
         Permission::WorkspaceManage,
         Role::Developer,
@@ -1078,6 +1093,21 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         "provider.claude_plugins.list.request",
         Permission::DaemonRead,
         Role::Viewer,
+    ),
+    (
+        "provider.mcp.add.request",
+        Permission::DaemonManage,
+        Role::Owner,
+    ),
+    (
+        "provider.mcp.list.request",
+        Permission::DaemonRead,
+        Role::Viewer,
+    ),
+    (
+        "provider.mcp.remove.request",
+        Permission::DaemonManage,
+        Role::Owner,
     ),
     (
         "provider.update.check.request",

@@ -414,6 +414,7 @@ impl ClaudeNativeProvider {
         let append = [
             str_of(config, "systemPrompt"),
             str_of(config, "daemonAppendSystemPrompt"),
+            Some(super::PATH_LINK_PROMPT),
         ]
         .into_iter()
         .flatten()
@@ -1129,6 +1130,9 @@ impl Provider for ClaudeNativeProvider {
     }
     fn async_history(&self) -> bool {
         true
+    }
+    fn stored_history(&self, persistence: Value) -> BoxHistory {
+        self.load_history(persistence)
     }
     fn load_history(&self, persistence: Value) -> BoxHistory {
         Box::pin(async move {

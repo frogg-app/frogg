@@ -46,6 +46,11 @@ pub fn on_path() -> Callback<FilePath> {
     Callback::new(crate::views::panels::files::open_path)
 }
 
+/// The full path a reply's path points at, shown on hover.
+pub fn path_title() -> Callback<String, String> {
+    Callback::new(crate::views::panels::files::full_path)
+}
+
 #[derive(Debug, PartialEq)]
 enum Link {
     Service(Option<u16>),

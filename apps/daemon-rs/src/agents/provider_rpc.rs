@@ -1395,6 +1395,34 @@ fn claude_plugin_sources(store: &Store) -> Vec<Value> {
     groups.into_iter().map(|g| g.1).collect()
 }
 
+/// The Claude config folders, one per account (`default` when there are none), as
+/// (account id, display name, config dir). Shared by `provider.mcp.*` and `project.marketplace.*`.
+pub fn claude_account_dirs(home: &Path, user_home: &Path) -> Vec<(String, String, PathBuf)> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    let primary = store
+        .capability("claude")
+        .map(|c| store.primary_dir(&c))
+        .unwrap_or_else(|| user_home.join(".claude"));
+    let accounts = store.list(Some("claude"));
+    if accounts.is_empty() {
+        return vec![("default:claude".into(), "default".into(), primary)];
+    }
+    accounts
+        .iter()
+        .map(|a| {
+            let id = a["id"].as_str().unwrap_or("").to_string();
+            let dir = store
+                .resolve_config_dir("claude", &id)
+                .unwrap_or_else(|| primary.clone());
+            let name = a["name"].as_str().unwrap_or(&id).to_string();
+            (id, name, dir)
+        })
+        .collect()
+}
+
 // ---- provider.update.* ----
 
 mod updates {

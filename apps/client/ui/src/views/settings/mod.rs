@@ -108,6 +108,7 @@ pub const PAGES: &[Page] = &[
         true,
     ),
     page("accounts", "Accounts", Ico::KeyRound, Scope::Agents, true),
+    page("mcp", "Connectors", Ico::Link2, Scope::Agents, true),
     page(
         "modes",
         "Permission modes",
@@ -195,6 +196,13 @@ pub const PAGES: &[Page] = &[
         "metadata",
         "Generated text",
         Ico::FileCode,
+        Scope::Project,
+        true,
+    ),
+    page(
+        "marketplace",
+        "Marketplace",
+        Ico::Sparkles,
         Scope::Project,
         true,
     ),
@@ -321,7 +329,12 @@ pub const SECTIONS: &[Section] = &[
     // Host
     sec("host", "Overview", H, &["overview", "resources", "daemon"]),
     sec("people", "Profile & devices", H, &["profile", "my-devices"]),
-    sec("models", "Agents", H, &["providers", "accounts", "plan"]),
+    sec(
+        "models",
+        "Agents",
+        H,
+        &["providers", "accounts", "mcp", "plan"],
+    ),
     sec(
         "sessions",
         "Sessions",
@@ -342,6 +355,7 @@ pub const SECTIONS: &[Section] = &[
     sec("scripts", "Scripts & services", P, &["scripts"]),
     sec("project", "CI & branches", P, &["ci"]),
     sec("metadata", "Generated text", P, &["metadata"]),
+    sec("marketplace", "Marketplace", P, &["marketplace"]),
 ];
 
 /// Below the divider: diagnostics, walkthrough and the hidden dev pages.

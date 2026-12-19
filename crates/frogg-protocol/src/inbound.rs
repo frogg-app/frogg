@@ -387,6 +387,18 @@ pub enum SessionMessage {
     ProviderUpdateSetPreferencesRequest(ProviderUpdateSetPreferencesRequest),
     #[serde(rename = "provider.claude_plugins.list.request")]
     ProviderClaudePluginsListRequest(ProviderClaudePluginsListRequest),
+    #[serde(rename = "provider.mcp.list.request")]
+    ProviderMcpListRequest(ProviderMcpListRequest),
+    #[serde(rename = "provider.mcp.add.request")]
+    ProviderMcpAddRequest(ProviderMcpAddRequest),
+    #[serde(rename = "provider.mcp.remove.request")]
+    ProviderMcpRemoveRequest(ProviderMcpRemoveRequest),
+    #[serde(rename = "project.marketplace.list.request")]
+    ProjectMarketplaceListRequest(ProjectMarketplaceListRequest),
+    #[serde(rename = "project.marketplace.add.request")]
+    ProjectMarketplaceAddRequest(ProjectMarketplaceAddRequest),
+    #[serde(rename = "project.marketplace.set_installed.request")]
+    ProjectMarketplaceSetInstalledRequest(ProjectMarketplaceSetInstalledRequest),
     #[serde(rename = "provider.account.list.request")]
     ProviderAccountListRequest(ProviderAccountListRequest),
     #[serde(rename = "provider.account.create.request")]
@@ -1367,6 +1379,8 @@ pub struct FetchAgentHistoryRequest {
     pub filter: Option<FetchAgentHistoryRequestFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+    #[serde(rename = "searchText", skip_serializing_if = "Option::is_none")]
+    pub search_text: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<Vec<FetchAgentHistoryRequestSortItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3052,6 +3066,81 @@ pub struct ProviderUpdateSetPreferencesRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderClaudePluginsListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddRequest {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub server: ProviderMcpAddRequestServer,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpAddRequestServer {
+    pub r#type: ProviderMcpAddRequestServerType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProviderMcpAddRequestServerType {
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+    #[serde(rename = "sse")]
+    Sse,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMcpRemoveRequest {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceListRequest {
+    pub cwd: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceAddRequest {
+    pub cwd: String,
+    pub source: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMarketplaceSetInstalledRequest {
+    pub cwd: String,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: String,
+    pub installed: bool,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

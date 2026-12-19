@@ -306,10 +306,35 @@ fn selective_delivery_follows_hello() {
         agent_id: "a".into(),
         kind: EventKind::Stream,
         frame: String::new(),
+        exclude: None,
     };
     assert!(!conn.accepts(&event));
     conn.viewed.insert("a".into());
     assert!(conn.accepts(&event));
+}
+
+#[test]
+fn rewind_replacement_skips_initiator_and_unviewed() {
+    let mut conn = Conn {
+        front: "me".into(),
+        ..Conn::default()
+    };
+    conn.observe_hello(
+        r#"{"type":"hello","capabilities":{"selective_agent_timeline":true,"timeline_replacement_invalidation":true}}"#,
+    );
+    let event = |kind, exclude: Option<&str>| Event {
+        agent_id: "a".into(),
+        kind,
+        frame: String::new(),
+        exclude: exclude.map(Into::into),
+    };
+    assert!(!conn.accepts(&event(EventKind::Replacement, None)));
+    conn.viewed.insert("a".into());
+    assert!(conn.accepts(&event(EventKind::Replacement, None)));
+    assert!(!conn.accepts(&event(EventKind::Replacement, Some("me"))));
+    assert!(!conn.accepts(&event(EventKind::ReplacementRows, None)));
+    assert!(Conn::default().accepts(&event(EventKind::ReplacementRows, None)));
+    assert!(!Conn::default().accepts(&event(EventKind::Replacement, None)));
 }
 
 #[tokio::test]
@@ -777,6 +802,7 @@ async fn provider_subagents_are_stored_listed_and_streamed() {
         agent_id: id.clone(),
         kind: EventKind::Subagents,
         frame: String::new(),
+        exclude: None,
     };
     assert!(!c.accepts(&event));
     c.observe_hello(r#"{"type":"hello","capabilities":{"provider_subagents":true}}"#);
@@ -1686,4 +1712,63 @@ async fn create_with_initial_prompt_reports_running_and_fails_when_turn_cannot_s
     );
     assert_eq!(failed["payload"]["error"], "Initial turn failed to start");
     std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn history_search_covers_names_and_messages() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s1",
+                "agentId": id, "text": "Respond with exactly: purple walrus" }),
+    )
+    .await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "wait_for_finish_request", "requestId": "w1",
+                "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    let search = |q: &str, text: bool| {
+        json!({ "type": "fetch_agent_history_request", "requestId": "h1",
+                "search": q, "searchText": text })
+    };
+    // The write lands just after the turn.
+    let mut found = Value::Null;
+    for _ in 0..100 {
+        found = call(&hub, &c, search("WALRUS", true)).await["payload"]["entries"].clone();
+        if found.as_array().is_some_and(|e| !e.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(found[0]["agent"]["id"], json!(id), "{found}");
+    let lines = found[0]["textMatches"].as_array().unwrap();
+    assert_eq!(lines[0]["role"], "assistant", "{lines:?}");
+    assert_eq!(lines[0]["snippet"], "purple walrus");
+    assert_eq!(lines[0]["ranges"], json!([{ "start": 7, "length": 6 }]));
+    assert_eq!(lines[1]["role"], "user");
+    assert!(found[0].get("searchMatches").is_none());
+
+    let names_only = call(&hub, &c, search("walrus", false)).await;
+    assert_eq!(names_only["payload"]["entries"], json!([]));
+    let title = call(&hub, &c, search("t", true)).await;
+    assert_eq!(
+        title["payload"]["entries"][0]["searchMatches"],
+        json!([{ "field": "title", "ranges": [{ "start": 0, "length": 1 }] }])
+    );
+    let project = home.file_name().unwrap().to_str().unwrap();
+    let by_project = call(&hub, &c, search(project, false)).await;
+    assert_eq!(
+        by_project["payload"]["entries"][0]["agent"]["id"],
+        json!(id)
+    );
+
+    hub.delete(&id).unwrap();
+    assert!(hub.text.search("walrus").is_empty());
 }

@@ -82,6 +82,10 @@ Return changed behavior, files/commits, checks run, and remaining integration or
 platform gaps. The coordinating session integrates through the branch/PR workflow
 and runs full typecheck; agents must not independently merge through old checkouts.
 
+Cleaning up means the work is finished: run `scripts/discord/cleanup <branch> [worktree]`, never a
+bare `git worktree remove`. It removes the worktree and merged branch and archives your session once
+the turn ends; on a Discord item, follow with `triage close` to lock and archive the thread.
+
 ## Documentation rule
 
 Any change to user-visible behavior, configuration (`config.json`, env vars, `frogg.json`,

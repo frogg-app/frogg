@@ -1819,6 +1819,9 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // project name. Present only on history: agent subscriptions filter on
   // structure, not on relevance. Ranking replaces `sort` when it is set.
   search: z.string().optional(),
+  // Also match what was said in each session. Off unless asked for: a client that
+  // cannot show `textMatches` would list sessions with no visible reason.
+  searchText: z.boolean().optional(),
   sort: z
     .array(
       z.object({
@@ -2478,6 +2481,60 @@ export const ProviderUpdateSetPreferencesRequestMessageSchema = z.object({
 /** Installed Claude Code plugins and whether their marketplace has a newer version. Read-only. */
 export const ProviderClaudePluginsListRequestMessageSchema = z.object({
   type: z.literal("provider.claude_plugins.list.request"),
+  requestId: z.string(),
+});
+
+/** MCP servers attached to each provider account (Claude: the account's `.claude.json`). */
+export const ProviderMcpListRequestMessageSchema = z.object({
+  type: z.literal("provider.mcp.list.request"),
+  requestId: z.string(),
+});
+
+export const ProviderMcpServerConfigSchema = z.object({
+  type: z.enum(["stdio", "http", "sse"]),
+  url: z.string().optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+});
+
+export const ProviderMcpAddRequestMessageSchema = z.object({
+  type: z.literal("provider.mcp.add.request"),
+  accountId: z.string(),
+  name: z.string(),
+  server: ProviderMcpServerConfigSchema,
+  requestId: z.string(),
+});
+
+export const ProviderMcpRemoveRequestMessageSchema = z.object({
+  type: z.literal("provider.mcp.remove.request"),
+  accountId: z.string(),
+  name: z.string(),
+  requestId: z.string(),
+});
+
+/** Claude Code plugin marketplaces known to a project, and their plugins. */
+export const ProjectMarketplaceListRequestMessageSchema = z.object({
+  type: z.literal("project.marketplace.list.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
+export const ProjectMarketplaceAddRequestMessageSchema = z.object({
+  type: z.literal("project.marketplace.add.request"),
+  cwd: z.string(),
+  /** `owner/repo`, a git URL, or a local path. */
+  source: z.string(),
+  requestId: z.string(),
+});
+
+export const ProjectMarketplaceSetInstalledRequestMessageSchema = z.object({
+  type: z.literal("project.marketplace.set_installed.request"),
+  cwd: z.string(),
+  /** `plugin@marketplace`. */
+  pluginId: z.string(),
+  installed: z.boolean(),
   requestId: z.string(),
 });
 
@@ -4313,6 +4370,12 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderUpdateInstallRequestMessageSchema,
   ProviderUpdateSetPreferencesRequestMessageSchema,
   ProviderClaudePluginsListRequestMessageSchema,
+  ProviderMcpListRequestMessageSchema,
+  ProviderMcpAddRequestMessageSchema,
+  ProviderMcpRemoveRequestMessageSchema,
+  ProjectMarketplaceListRequestMessageSchema,
+  ProjectMarketplaceAddRequestMessageSchema,
+  ProjectMarketplaceSetInstalledRequestMessageSchema,
   ProviderAccountListRequestMessageSchema,
   ProviderAccountCreateRequestMessageSchema,
   ProviderAccountDeleteRequestMessageSchema,
@@ -4882,6 +4945,12 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(claudePluginUpdates): added in v1.6.14, remove after 2027-11-02.
         // provider.claude_plugins.list is available.
         claudePluginUpdates: z.boolean().optional(),
+        // COMPAT(providerMcpServers): added in v1.8.0, remove after 2027-12-19.
+        // provider.mcp.list/add/remove are available.
+        providerMcpServers: z.boolean().optional(),
+        // COMPAT(projectMarketplace): added in v1.8.0, remove after 2027-12-19.
+        // project.marketplace.list/add/set_installed are available.
+        projectMarketplace: z.boolean().optional(),
         // COMPAT(agentProviderAccountTransfer): added in v1.5.7, remove after 2027-09-19.
         // agent.provider_account.transfer is available and this daemon's build of
         // the agent's provider can relocate a session between config directories.
@@ -5555,6 +5624,15 @@ export const AgentSearchMatchSchema = z.object({
 
 export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
+// A message in the session that holds every word of the query.
+export const AgentTextMatchSchema = z.object({
+  role: z.string(),
+  at: z.string(),
+  // One line around the match; `ranges` are offsets into it.
+  snippet: z.string(),
+  ranges: AgentSearchMatchSchema.shape.ranges,
+});
+
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
   project: ProjectPlacementPayloadSchema,
@@ -5566,6 +5644,8 @@ const AgentDirectoryResponseEntrySchema = z.object({
   // anyway; sending it keeps the client from re-deriving a second opinion that
   // could disagree with the ranking it is explaining.
   searchMatches: z.array(AgentSearchMatchSchema).optional(),
+  // Matching messages, newest first (a few per session). Only with `searchText`.
+  textMatches: z.array(AgentTextMatchSchema).optional(),
   // COMPAT(directorySync): sequence of this latest directory projection.
   syncSeq: z.number().int().positive().optional(),
 });
@@ -8881,6 +8961,83 @@ export const ProviderClaudePluginsListResponseMessageSchema = z.object({
   }),
 });
 
+export const ProviderMcpServerSchema = z.object({
+  name: z.string(),
+  transport: z.string(),
+  url: z.string().nullable(),
+  command: z.string().nullable(),
+  args: z.array(z.string()),
+  /** `configured`, `needs_auth` or `connected`. */
+  status: z.string(),
+});
+
+export const ProviderMcpAccountSchema = z.object({
+  accountId: z.string(),
+  provider: z.string(),
+  name: z.string(),
+  configFile: z.string(),
+  servers: z.array(ProviderMcpServerSchema),
+});
+
+const ProviderMcpPayloadSchema = z.object({
+  requestId: z.string(),
+  accounts: z.array(ProviderMcpAccountSchema),
+  error: z.string().nullable(),
+});
+
+export const ProviderMcpListResponseMessageSchema = z.object({
+  type: z.literal("provider.mcp.list.response"),
+  payload: ProviderMcpPayloadSchema,
+});
+export const ProviderMcpAddResponseMessageSchema = z.object({
+  type: z.literal("provider.mcp.add.response"),
+  payload: ProviderMcpPayloadSchema,
+});
+export const ProviderMcpRemoveResponseMessageSchema = z.object({
+  type: z.literal("provider.mcp.remove.response"),
+  payload: ProviderMcpPayloadSchema,
+});
+
+export const ProjectMarketplaceSchema = z.object({
+  name: z.string(),
+  source: z.string(),
+  /** `user` (the Claude config) or `project` (`.claude/settings.json`). */
+  origin: z.string(),
+  /** Its manifest is on disk and could be read. */
+  available: z.boolean(),
+});
+
+export const ProjectMarketplacePluginSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  marketplace: z.string(),
+  description: z.string().nullable(),
+  version: z.string().nullable(),
+  /** `plugin`, `agent` or `skill`. */
+  kind: z.string(),
+  installed: z.boolean(),
+});
+
+const ProjectMarketplacePayloadSchema = z.object({
+  requestId: z.string(),
+  marketplaces: z.array(ProjectMarketplaceSchema),
+  plugins: z.array(ProjectMarketplacePluginSchema),
+  error: z.string().nullable(),
+});
+
+export const ProjectMarketplaceListResponseMessageSchema = z.object({
+  type: z.literal("project.marketplace.list.response"),
+  payload: ProjectMarketplacePayloadSchema,
+});
+export const ProjectMarketplaceAddResponseMessageSchema = z.object({
+  type: z.literal("project.marketplace.add.response"),
+  payload: ProjectMarketplacePayloadSchema,
+});
+export const ProjectMarketplaceSetInstalledResponseMessageSchema = z.object({
+  type: z.literal("project.marketplace.set_installed.response"),
+  payload: ProjectMarketplacePayloadSchema,
+});
+
 export const ProviderAccountListResponseMessageSchema = z.object({
   type: z.literal("provider.account.list.response"),
   payload: ProviderAccountResponsePayloadSchema,
@@ -9490,6 +9647,12 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderUpdateInstallResponseMessageSchema,
   ProviderUpdateSetPreferencesResponseMessageSchema,
   ProviderClaudePluginsListResponseMessageSchema,
+  ProviderMcpListResponseMessageSchema,
+  ProviderMcpAddResponseMessageSchema,
+  ProviderMcpRemoveResponseMessageSchema,
+  ProjectMarketplaceListResponseMessageSchema,
+  ProjectMarketplaceAddResponseMessageSchema,
+  ProjectMarketplaceSetInstalledResponseMessageSchema,
   ProviderAccountListResponseMessageSchema,
   ProviderAccountCreateResponseMessageSchema,
   ProviderAccountDeleteResponseMessageSchema,
@@ -10306,3 +10469,29 @@ export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListReq
 export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
 export type WorkspaceArchiveApplyRequest = z.infer<typeof WorkspaceArchiveApplyRequestSchema>;
 export type WorkspaceArchiveApplyResponse = z.infer<typeof WorkspaceArchiveApplyResponseSchema>;
+export type ProviderMcpListRequestMessage = z.infer<typeof ProviderMcpListRequestMessageSchema>;
+export type ProviderMcpListResponseMessage = z.infer<typeof ProviderMcpListResponseMessageSchema>;
+export type ProviderMcpAddRequestMessage = z.infer<typeof ProviderMcpAddRequestMessageSchema>;
+export type ProviderMcpAddResponseMessage = z.infer<typeof ProviderMcpAddResponseMessageSchema>;
+export type ProviderMcpRemoveRequestMessage = z.infer<typeof ProviderMcpRemoveRequestMessageSchema>;
+export type ProviderMcpRemoveResponseMessage = z.infer<
+  typeof ProviderMcpRemoveResponseMessageSchema
+>;
+export type ProjectMarketplaceListRequestMessage = z.infer<
+  typeof ProjectMarketplaceListRequestMessageSchema
+>;
+export type ProjectMarketplaceListResponseMessage = z.infer<
+  typeof ProjectMarketplaceListResponseMessageSchema
+>;
+export type ProjectMarketplaceAddRequestMessage = z.infer<
+  typeof ProjectMarketplaceAddRequestMessageSchema
+>;
+export type ProjectMarketplaceAddResponseMessage = z.infer<
+  typeof ProjectMarketplaceAddResponseMessageSchema
+>;
+export type ProjectMarketplaceSetInstalledRequestMessage = z.infer<
+  typeof ProjectMarketplaceSetInstalledRequestMessageSchema
+>;
+export type ProjectMarketplaceSetInstalledResponseMessage = z.infer<
+  typeof ProjectMarketplaceSetInstalledResponseMessageSchema
+>;
