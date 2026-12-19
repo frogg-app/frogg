@@ -92,6 +92,8 @@ pub struct Facts<'a> {
     pub security: Option<Value>,
     /// A scoped grant (a Hub relationship) instead of the role's permissions.
     pub permissions: Option<&'a [String]>,
+    /// `capabilities.voice` (`voice::mode::capability`); absent when speech is not loaded.
+    pub voice: Option<Value>,
 }
 
 /// This daemon's identity and native modules, for sessions served away from a
@@ -153,12 +155,20 @@ pub fn server_info(facts: &Facts) -> Value {
         payload.insert("callerPrincipalId".into(), json!(device.principal_id));
     }
     payload.insert("callerClientKey".into(), json!(client_key(facts.client_id)));
-    payload.insert("desktopManaged".into(), json!(false));
-    // The Companion patch (companion/mod.rs) replaces this when it runs here.
     payload.insert(
-        "capabilities".into(),
-        json!({ "companion": { "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE } }),
+        "desktopManaged".into(),
+        json!(crate::daemon_update::desktop_managed()),
     );
+    // The Companion patch (companion/mod.rs) replaces `companion` when it runs here.
+    let mut capabilities = Map::new();
+    capabilities.insert(
+        "companion".into(),
+        json!({ "enabled": false, "reason": crate::companion::model::DISABLED_MESSAGE }),
+    );
+    if let Some(voice) = facts.voice.as_ref() {
+        capabilities.insert("voice".into(), voice.clone());
+    }
+    payload.insert("capabilities".into(), Value::Object(capabilities));
     if facts.role == Role::Owner {
         if let Some(security) = facts.security.as_ref() {
             payload.insert("security".into(), security.clone());
@@ -310,12 +320,16 @@ mod tests {
             }),
             security: Some(json!({ "findings": [] })),
             permissions: None,
+            voice: Some(json!({ "dictation": { "enabled": false, "reason": "d" } })),
         };
         let frame = server_info(&facts);
         let p = &frame["message"]["payload"];
         assert_eq!(p["status"], "server_info");
         assert_eq!(p["callerRole"], "viewer");
         assert_eq!(p["callerPrincipalId"], "prn_1");
+        assert_eq!(p["desktopManaged"], false);
+        assert_eq!(p["capabilities"]["voice"]["dictation"]["reason"], "d");
+        assert!(p["capabilities"]["companion"].is_object());
         assert_eq!(
             p["device"],
             json!({ "id": "crd_1", "name": "Phone", "role": "viewer" })

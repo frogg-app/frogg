@@ -94,6 +94,9 @@ fn native_reply(text: &str, permissions: &[String]) -> Option<String> {
                 device: None,
                 security: None,
                 permissions: Some(permissions),
+                voice: Some(crate::voice::mode::capability(
+                    &crate::voice::service::shared(),
+                )),
             });
             Some(frame.to_string())
         }
