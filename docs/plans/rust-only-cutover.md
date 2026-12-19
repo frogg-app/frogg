@@ -266,8 +266,10 @@ missing from the harness's `NATIVE_FLAGS`; add it.
   `unsupported`. After checking each one by hand:
   - **Unserved, no Rust handler (27; 24 probed, plus `daemon.dev_daemon.{start,rebuild}` and
     `daemon.service.install`, not sent because they act on the host):**
-    - `chat/{create,delete,inspect,list,post,read,wait}` and `loop/{inspect,list,logs,run,stop}`
-      (the agent chat-room and loop RPCs; not feature-gated, used by the CLI and MCP tools)
+    - `chat/{create,delete,inspect,list,post,read,wait}` and `loop/{inspect,list,logs,run,stop}`:
+      schema-only leftovers from Paseo. Node has no handler (it drops them with no reply) and
+      no CLI, MCP tool or client sends them, so there is nothing to port. Remove the schemas
+      rather than implement them.
     - `daemon.web_ui.{get_status,start,stop,update}` (gated on `webUiControl`, not advertised)
     - `daemon.dev_daemon.{get_status,start,stop,rebuild}` (gated on `daemonChannelControl`,
       not advertised)
@@ -275,12 +277,14 @@ missing from the harness's `NATIVE_FLAGS`; add it.
     - `daemon.config.reload.request`
     - `list_available_editors_request`, `open_in_editor_request` (legacy)
     - `workspace.github.search_repositories.request`
-    - `presence.list_connections.request` (gated on `connectedClients`, not advertised)
+    - ~~`presence.list_connections.request`~~: ported, `connectedClients` advertised
+      (`2aca03c6b`)
   - **Served, but unknown ids fall through to `unsupported` instead of Node's answer (5):**
     `kill_terminal_request`, `terminal.rename.request`, `terminal_input` and
     `unsubscribe_terminal_request` for a
     terminal id this front does not own (Node reports success), and
-    `workspace_setup_status_request` for a workspace this front did not set up. The forge RPCs
+    `workspace_setup_status_request` for a workspace this front did not set up. Fixed for a
+    front with no worker linked (`a104202bd`); with Node linked they still go to Node. The forge RPCs
     (`checkout_pr_*`, `checkout.{forge,github}.*`, `github_search_request`) do the same in a
     checkout with no remote, and are served on a GitHub remote.
   - **Probe artefacts, served (10):** `abort_request`, `audio_played` and `voice_audio_chunk`
