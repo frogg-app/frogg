@@ -4,6 +4,10 @@
 //! after it exits (with a short backoff so a crash loop cannot spin), and routes every
 //! local STT, TTS and voice-activity request to it. Audio travels as base64.
 //!
+//! When the sherpa-onnx C library in the `sherpa-onnx-<platform>-<arch>` npm package
+//! loads, every request runs in-process instead (`native_speech`) and Node is never
+//! spawned; set `FROGG_RS_SPEECH_NODE=1` to force the Node sidecar.
+//!
 //! Found through `FROGG_RS_SPEECH_SIDECAR` (the built `speech-sidecar.js`, or a test
 //! fake) and `FROGG_RS_NODE`, or, when the front supervises the worker, next to the worker
 //! (`dist/server/server/speech/providers/local/speech-sidecar.js`).
@@ -17,6 +21,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use super::native_speech::NativeSpeech;
 use crate::agents::rpc::{Incoming, Launch, RpcProcess};
 
 /// Long enough for a cold model load (the worker's own cold-start grace is 60 s).
@@ -78,6 +83,9 @@ pub struct Sidecar {
     listeners: Listeners,
     /// Times the process was (re)started, for tests and logs.
     starts: std::sync::atomic::AtomicU64,
+    /// The in-process engine; `None` inside means the library did not load.
+    native: OnceLock<Option<Arc<NativeSpeech>>>,
+    allow_native: bool,
 }
 
 pub fn b64(bytes: &[u8]) -> String {
@@ -92,13 +100,50 @@ pub fn unb64(s: &str) -> Result<Vec<u8>, String> {
 
 impl Sidecar {
     pub fn new(launch: SidecarLaunch) -> Arc<Self> {
+        let allow_native = !std::env::var("FROGG_RS_SPEECH_NODE").is_ok_and(|v| v == "1");
+        Self::build(launch, allow_native)
+    }
+
+    /// Always the Node process (tests with a fake sidecar).
+    pub fn node_only(launch: SidecarLaunch) -> Arc<Self> {
+        Self::build(launch, false)
+    }
+
+    fn build(launch: SidecarLaunch, allow_native: bool) -> Arc<Self> {
         Arc::new(Self {
             launch,
             slot: tokio::sync::Mutex::new(None),
             last_start: Mutex::new(None),
             listeners: Arc::default(),
             starts: Default::default(),
+            native: OnceLock::new(),
+            allow_native,
         })
+    }
+
+    /// The native engine, loaded once from the npm package next to the script (or
+    /// `FROGG_RS_SHERPA_DIR`). A load failure is logged and Node serves instead.
+    pub fn native(&self) -> Option<&Arc<NativeSpeech>> {
+        if !self.allow_native {
+            return None;
+        }
+        self.native
+            .get_or_init(|| {
+                let dir = std::env::var_os("FROGG_RS_SHERPA_DIR")
+                    .map(PathBuf::from)
+                    .or_else(|| sherpa_runtime_dir(&self.launch.script))?;
+                let bundled_vad = self.launch.script.parent().map(|d| {
+                    d.join("sherpa").join("assets").join("silero_vad.onnx")
+                });
+                match NativeSpeech::load(&dir, bundled_vad) {
+                    Ok(native) => Some(native),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "native sherpa-onnx unavailable; using the Node speech sidecar");
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     pub fn starts(&self) -> u64 {
@@ -235,6 +280,9 @@ impl Sidecar {
         pcm: &[u8],
         rate: u32,
     ) -> Result<Value, String> {
+        if let Some(native) = self.native() {
+            return native.transcribe(config, model, pcm, rate).await;
+        }
         self.request(
             "stt.transcribe",
             json!({
@@ -253,6 +301,9 @@ impl Sidecar {
         config: &Value,
         text: &str,
     ) -> Result<(Vec<u8>, String), String> {
+        if let Some(native) = self.native() {
+            return native.synthesize(config, text).await;
+        }
         let v = self
             .request("tts.synthesize", json!({ "config": config, "text": text }))
             .await?;
@@ -272,6 +323,9 @@ impl Sidecar {
         config: &Value,
         kind: &str,
     ) -> Result<(String, u32, mpsc::UnboundedReceiver<SessionEvent>), String> {
+        if let Some(native) = self.native().filter(|_| kind == "vad") {
+            return native.open_session(config, kind).await;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::unbounded_channel();
         self.listeners.lock().unwrap().insert(id.clone(), tx);
@@ -297,6 +351,9 @@ impl Sidecar {
     }
 
     pub async fn append(self: &Arc<Self>, session: &str, pcm: &[u8]) -> Result<(), String> {
+        if let Some(native) = self.native().filter(|n| n.has_session(session)) {
+            return native.append(session, pcm).await;
+        }
         self.request(
             "session.append",
             json!({ "sessionId": session, "audio": b64(pcm) }),
@@ -306,6 +363,10 @@ impl Sidecar {
     }
 
     pub async fn close_session(self: &Arc<Self>, session: &str) {
+        if let Some(native) = self.native().filter(|n| n.has_session(session)) {
+            native.close_session(session);
+            return;
+        }
         self.listeners.lock().unwrap().remove(session);
         let running = self.slot.lock().await.as_ref().map(|r| r.process.clone());
         if let Some(p) = running {
@@ -419,7 +480,7 @@ mod tests {
     #[tokio::test]
     async fn serves_requests_sessions_and_restarts_after_exit() {
         let Some(launch) = fake() else { return };
-        let sc = Sidecar::new(launch);
+        let sc = Sidecar::node_only(launch);
         assert!(sc.probe().await);
         let (audio, format) = sc.synthesize(&json!({}), "hi").await.unwrap();
         assert!(!audio.is_empty());
