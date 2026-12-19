@@ -42,6 +42,12 @@ fn toast_err(title: &str, e: String) {
 
 /// Opens a path from a reply in the Files tool: a file in the viewer (at its line), a folder as
 /// the tree's root. Relative paths start at the open session's checkout.
+/// A path written in a reply as a full host path: relative ones join the session folder.
+pub fn full_path(path: String) -> String {
+    let cwd = untrack(session_cwd);
+    crate::state::files::resolve_typed_path(&path, cwd.as_deref()).unwrap_or(path)
+}
+
 pub fn open_path(p: FilePath) {
     let app = state::get();
     let cwd = untrack(session_cwd);

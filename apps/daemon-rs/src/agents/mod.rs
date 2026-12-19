@@ -54,6 +54,10 @@ use crate::store::{self, atomic, timeline};
 use provider::{ImageInput, Provider, ProviderEvent, TurnInput};
 
 /// `FROGG_RS_NATIVE_AGENTS=1`: Rust owns agent lifecycle and state.
+/// Appended to every agent's system prompt: the Frogg client opens a link's target, so file
+/// links must point at the full host path even when the text is short.
+pub const PATH_LINK_PROMPT: &str = "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.";
+
 pub fn enabled() -> bool {
     flag("FROGG_RS_NATIVE_AGENTS")
 }

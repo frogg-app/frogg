@@ -25,6 +25,7 @@ struct Ctx {
     on_path: Option<Callback<FilePath>>,
     image_src: Option<Callback<String, Option<String>>>,
     text_view: Option<Callback<String, AnyView>>,
+    path_title: Option<Callback<String, String>>,
 }
 
 /// Rendered markdown.
@@ -44,12 +45,17 @@ pub fn Markdown(
     /// Renders plain text runs (not code) itself, e.g. to turn references into chips.
     #[prop(optional, into)]
     text_view: Option<Callback<String, AnyView>>,
+    /// The full path shown on hover for a path as written (e.g. a bare name joined to the
+    /// session folder). Without it the hover shows the path as written.
+    #[prop(optional, into)]
+    path_title: Option<Callback<String, String>>,
 ) -> impl IntoView {
     let ctx = Ctx {
         on_link,
         on_path,
         image_src,
         text_view,
+        path_title,
     };
     let blocks = Memo::new(move |_| text.with(|t| parse(t)));
     view! {
@@ -181,7 +187,12 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
             None => t.clone().into_any(),
         },
         Inline::Code(t) => match ctx.on_path.zip(file_path(t)) {
-            Some((cb, p)) => path_view(cb, p, view! { <code>{t.clone()}</code> }.into_any()),
+            Some((cb, p)) => path_view(
+                cb,
+                ctx.path_title,
+                p,
+                view! { <code>{t.clone()}</code> }.into_any(),
+            ),
             None => view! { <code>{t.clone()}</code> }.into_any(),
         },
         Inline::Strong(c) => view! { <strong>{inlines_view(c, ctx)}</strong> }.into_any(),
@@ -199,7 +210,9 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
                     ..ctx
                 };
                 match ctx.on_path.zip(file_path(href)) {
-                    Some((cb, p)) => path_view(cb, p, inlines_view(children, inner)),
+                    Some((cb, p)) => {
+                        path_view(cb, ctx.path_title, p, inlines_view(children, inner))
+                    }
                     None => inlines_view(children, ctx),
                 }
             }
@@ -241,14 +254,20 @@ fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
 }
 
 /// A pressable file path. A span, not a `<button>`: long paths must wrap with the prose.
-fn path_view(on_path: Callback<FilePath>, p: FilePath, body: AnyView) -> AnyView {
+fn path_view(
+    on_path: Callback<FilePath>,
+    path_title: Option<Callback<String, String>>,
+    p: FilePath,
+    body: AnyView,
+) -> AnyView {
     let key = p.clone();
+    let title = path_title.map_or_else(|| p.path.clone(), |f| f.run(p.path.clone()));
     view! {
         <span
             class="fr-md-path"
             role="link"
             tabindex="0"
-            title=format!("Open {}", p.path)
+            title=title
             on:click=move |_| on_path.run(p.clone())
             on:keydown=move |ev: web_sys::KeyboardEvent| {
                 if ev.key() == "Enter" {
