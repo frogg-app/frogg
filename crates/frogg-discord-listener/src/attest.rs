@@ -24,7 +24,8 @@ static ATTESTER: OnceLock<Option<Attester>> = OnceLock::new();
 /// `!frogg link CODE` (any case) → the upper-cased 8-character code.
 pub fn link_code(content: &str) -> Option<String> {
     let mut words = content.split_whitespace();
-    if !words.next()?.eq_ignore_ascii_case("!frogg") || !words.next()?.eq_ignore_ascii_case("link") {
+    if !words.next()?.eq_ignore_ascii_case("!frogg") || !words.next()?.eq_ignore_ascii_case("link")
+    {
         return None;
     }
     let code = words.next()?.to_ascii_uppercase();
@@ -70,7 +71,11 @@ fn register(home: &Path, key: &SigningKey) -> std::io::Result<()> {
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let public = B64.encode(key.verifying_key().as_bytes());
-    if file.pointer(&format!("/verifiers/{PLUGIN_ID}/publicKey")).and_then(Value::as_str) == Some(public.as_str()) {
+    if file
+        .pointer(&format!("/verifiers/{PLUGIN_ID}/publicKey"))
+        .and_then(Value::as_str)
+        == Some(public.as_str())
+    {
         return Ok(());
     }
     if !file.get("verifiers").is_some_and(Value::is_object) {
@@ -99,7 +104,14 @@ fn random_hex(n: usize) -> String {
 }
 
 /// The signed envelope for one link (pure apart from the clock and nonce).
-fn envelope(key: &SigningKey, author_id: &str, name: &str, code: &str, iat: u64, nonce: &str) -> Value {
+fn envelope(
+    key: &SigningKey,
+    author_id: &str,
+    name: &str,
+    code: &str,
+    iat: u64,
+    nonce: &str,
+) -> Value {
     let payload = json!({ "kind": "discord", "value": author_id, "display": name,
         "code": code, "iat": iat, "nonce": nonce })
     .to_string();
@@ -118,7 +130,10 @@ pub fn submit(author_id: &str, name: &str, code: &str) {
         .unwrap_or(0);
     let nonce = random_hex(16);
     let env = envelope(&a.key, author_id, name, code, iat, &nonce);
-    let path = a.home.join("identity/attest-inbox").join(format!("{nonce}.json"));
+    let path = a
+        .home
+        .join("identity/attest-inbox")
+        .join(format!("{nonce}.json"));
     match write_private(&path, env.to_string().as_bytes()) {
         Ok(()) => crate::log!("link request from {author_id} passed to Frogg"),
         Err(e) => crate::log!("could not write attestation: {e}"),
@@ -133,7 +148,10 @@ mod tests {
     #[test]
     fn parses_link_codes() {
         assert_eq!(link_code("!frogg link abcd2345"), Some("ABCD2345".into()));
-        assert_eq!(link_code("  !FROGG  Link  ABCD2345 "), Some("ABCD2345".into()));
+        assert_eq!(
+            link_code("  !FROGG  Link  ABCD2345 "),
+            Some("ABCD2345".into())
+        );
         assert_eq!(link_code("!frogg link abcd"), None);
         assert_eq!(link_code("!frogg link abcd2345 extra"), None);
         assert_eq!(link_code("hello"), None);
@@ -145,16 +163,33 @@ mod tests {
         let key = load_or_create(&home).unwrap();
         assert_eq!(load_or_create(&home).unwrap().to_bytes(), key.to_bytes());
         std::fs::create_dir_all(home.join("identity")).unwrap();
-        std::fs::write(home.join("identity/verifiers.json"), r#"{"verifiers":{"other":{"publicKey":"x"}}}"#).unwrap();
+        std::fs::write(
+            home.join("identity/verifiers.json"),
+            r#"{"verifiers":{"other":{"publicKey":"x"}}}"#,
+        )
+        .unwrap();
         register(&home, &key).unwrap();
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("identity/verifiers.json")).unwrap()).unwrap();
+        let file: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join("identity/verifiers.json")).unwrap(),
+        )
+        .unwrap();
         assert!(file.pointer("/verifiers/other").is_some());
-        assert_eq!(file.pointer("/verifiers/frogg.discord/kinds/0").unwrap(), "discord");
+        assert_eq!(
+            file.pointer("/verifiers/frogg.discord/kinds/0").unwrap(),
+            "discord"
+        );
 
         let env = envelope(&key, "1093", "ada", "ABCD2345", 1, "n");
         let payload = env["payload"].as_str().unwrap();
-        let sig: [u8; 64] = B64.decode(env["signature"].as_str().unwrap()).unwrap().try_into().unwrap();
-        assert!(key.verifying_key().verify(payload.as_bytes(), &Signature::from_bytes(&sig)).is_ok());
+        let sig: [u8; 64] = B64
+            .decode(env["signature"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(key
+            .verifying_key()
+            .verify(payload.as_bytes(), &Signature::from_bytes(&sig))
+            .is_ok());
         std::fs::remove_dir_all(&home).ok();
     }
 }

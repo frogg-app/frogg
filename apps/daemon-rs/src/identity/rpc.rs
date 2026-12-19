@@ -87,6 +87,8 @@ fn to_wire(store: &IdentityStore, caller: &Caller, d: &DeviceRecord) -> Value {
         "lastSeenAt": d.last_seen_at,
         "current": caller.is(d),
         "connected": is_connected(&d.id),
+        "requestedLevel": store.raise_request(&d.id).map(|(l, _)| l.as_wire()),
+        "requestedAt": store.raise_request(&d.id).map(|(_, at)| at),
     })
 }
 

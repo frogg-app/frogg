@@ -131,7 +131,9 @@ pub fn received(v: &mut Value) -> bool {
 /// Disables the `askm` select under `v`, keeps `values` as its defaults and records them with `username`.
 pub fn close_select(v: &mut Value, values: &[&str], username: &str) {
     match v {
-        Value::Array(items) => items.iter_mut().for_each(|c| close_select(c, values, username)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|c| close_select(c, values, username)),
         Value::Object(o) => {
             if o.get("type").and_then(Value::as_u64) == Some(3)
                 && o.get("custom_id").and_then(Value::as_str) == Some("askm")
