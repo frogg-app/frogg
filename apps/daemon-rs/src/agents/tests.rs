@@ -614,10 +614,16 @@ async fn clean_cut_uses_the_cheapest_model_and_cuts_children() {
     assert_eq!(cut["payload"]["accepted"], true, "{cut}");
     let subagents = cut["payload"]["subagents"].as_array().unwrap();
     assert_eq!(subagents.len(), 2, "{cut}");
-    assert_eq!(subagents[0]["agentId"], json!(child));
-    assert_eq!(subagents[0]["status"], "cut");
-    assert_eq!(subagents[1]["agentId"], json!(idle_child));
-    assert_eq!(subagents[1]["status"], "skipped");
+    // Children created in the same instant have no stable order; match by id.
+    let status_of = |id: &str| {
+        subagents
+            .iter()
+            .find(|s| s["agentId"] == json!(id))
+            .unwrap_or_else(|| panic!("{id} missing: {cut}"))["status"]
+            .clone()
+    };
+    assert_eq!(status_of(&child), "cut");
+    assert_eq!(status_of(&idle_child), "skipped");
     assert_eq!(subagents[1]["reason"], "nothing to summarise");
     // The summary turns ran on the cheap model with its thinking option.
     let inputs = probe.inputs.lock().unwrap();
