@@ -118,11 +118,14 @@ async function waitForTerminalOutput(
       reject(new Error(`Timeout waiting for terminal output (${timeout}ms)`));
     }, timeout);
 
+    // Match on everything seen so far: a marker can be split across output frames.
+    const decoder = new TextDecoder();
+    let text = "";
     const unsubscribe = client.onTerminalStreamEvent((event) => {
       if (event.terminalId !== terminalId || event.type !== "output") {
         return;
       }
-      const text = new TextDecoder().decode(event.data);
+      text += decoder.decode(event.data, { stream: true });
       if (!predicate(text)) {
         return;
       }
@@ -131,6 +134,29 @@ async function waitForTerminalOutput(
       resolve(text);
     });
   });
+}
+
+/**
+ * Sends input and resends it until the output matches. A shell still starting up (slow under
+ * load) can discard typeahead when its line editor takes the terminal, so one send can be lost.
+ */
+async function sendInputUntilOutput(
+  client: DaemonClient,
+  terminalId: string,
+  data: string,
+  predicate: (text: string) => boolean,
+  timeout = 30000,
+): Promise<string> {
+  const output = waitForTerminalOutput(client, terminalId, predicate, timeout);
+  const settled = output.then(
+    () => true,
+    () => true,
+  );
+  const resend = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000));
+  do {
+    client.sendTerminalInput(terminalId, { type: "input", data });
+  } while (!(await Promise.race([settled, resend()])));
+  return output;
 }
 
 /** The terminal's size as the daemon reports it: a (re)subscribe sends a fresh snapshot. */
@@ -1030,16 +1056,15 @@ test("client sends input and receives output as raw bytes", async () => {
   const created = await createTerminalInWorkspace(ctx.client, { cwd });
   const terminalId = created.terminal!.id;
 
-  const outputPromise = waitForTerminalOutput(ctx.client, terminalId, (text) =>
-    text.includes("binary-stream"),
-  );
   await ctx.client.subscribeTerminal(terminalId);
-  ctx.client.sendTerminalInput(terminalId, {
-    type: "input",
-    data: "echo binary-stream\r",
-  });
+  const output = await sendInputUntilOutput(
+    ctx.client,
+    terminalId,
+    "echo binary-stream\r",
+    (text) => text.includes("binary-stream"),
+  );
 
-  expect(await outputPromise).toContain("binary-stream");
+  expect(output).toContain("binary-stream");
 
   rmSync(cwd, { recursive: true, force: true });
 }, 30000);
@@ -1702,15 +1727,8 @@ describe("capture", () => {
     const terminalId = created.terminal!.id;
 
     await ctx.client.subscribeTerminal(terminalId);
-    ctx.client.sendTerminalInput(terminalId, {
-      type: "input",
-      data: "echo hello world\r",
-    });
-    await waitForTerminalOutput(
-      ctx.client,
-      terminalId,
-      (text) => text.includes("hello world"),
-      30000,
+    await sendInputUntilOutput(ctx.client, terminalId, "echo hello world\r", (text) =>
+      text.includes("hello world"),
     );
 
     // Output can reach a subscriber before the daemon's screen model has parsed it.
@@ -1733,11 +1751,9 @@ describe("capture", () => {
     const terminalId = created.terminal!.id;
 
     await ctx.client.subscribeTerminal(terminalId);
-    ctx.client.sendTerminalInput(terminalId, {
-      type: "input",
-      data: "echo line1\r",
-    });
-    await waitForTerminalOutput(ctx.client, terminalId, (text) => text.includes("line1"), 15000);
+    await sendInputUntilOutput(ctx.client, terminalId, "echo line1\r", (text) =>
+      text.includes("line1"),
+    );
     ctx.client.sendTerminalInput(terminalId, {
       type: "input",
       data: "echo line2\r",
@@ -1766,11 +1782,9 @@ describe("capture", () => {
     const terminalId = created.terminal!.id;
 
     await ctx.client.subscribeTerminal(terminalId);
-    ctx.client.sendTerminalInput(terminalId, {
-      type: "input",
-      data: "echo alpha\r",
-    });
-    await waitForTerminalOutput(ctx.client, terminalId, (text) => text.includes("alpha"), 15000);
+    await sendInputUntilOutput(ctx.client, terminalId, "echo alpha\r", (text) =>
+      text.includes("alpha"),
+    );
     ctx.client.sendTerminalInput(terminalId, {
       type: "input",
       data: "echo beta\r",
@@ -1798,11 +1812,12 @@ describe("capture", () => {
     await ctx.client.subscribeTerminal(terminalId);
     // The reset sits inside the phrase, so the echoed command line never reads "red text":
     // only printf's rendered output does.
-    ctx.client.sendTerminalInput(terminalId, {
-      type: "input",
-      data: "printf '\\033[31mred\\033[0m text\\n'\r",
-    });
-    await waitForTerminalOutput(ctx.client, terminalId, (text) => text.includes("red"), 30000);
+    await sendInputUntilOutput(
+      ctx.client,
+      terminalId,
+      "printf '\\033[31mred\\033[0m text\\n'\r",
+      (text) => text.includes("red"),
+    );
 
     // Output can reach a subscriber before the daemon's screen model has parsed it, and a
     // loaded shell can be slow to start, so poll the capture rather than reading it once.
