@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Live plugin logs and a checked-over Plugins hub (Frogg Next).** A plugin's Logs tab streams
+  what it logs as it happens. Opening Plugins now finds pending updates, consent groups
+  permissions by risk and marks the ones that need remote control, client plugins get the same
+  cards, page and updates as host plugins, and errors show on the plugin's page. Leaving the tool
+  during an install no longer crashes the view.
+
 - **A terminal command for every provider account.** Each named account gets
   `<provider>-<name>` in `~/.local/bin`, such as `claude-work` or `codex-steve`, kept in step as
   accounts are added, renamed or removed. Existing accounts get theirs when the daemon starts.

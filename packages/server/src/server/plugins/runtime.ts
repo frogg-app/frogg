@@ -42,6 +42,7 @@ import {
 } from "@frogg/protocol/plugins/manifest";
 import { isSupportedEncodedMime, SUPPORTED_ENCODED_MIME } from "./encoded-audio.js";
 import { PluginServiceError } from "./errors.js";
+import type { PluginLogLevel } from "./plugin-logs.js";
 import type { PluginSettingsFile } from "./settings-store.js";
 import {
   buildAgentsV2,
@@ -144,6 +145,8 @@ export interface PluginRuntimeOptions {
   remoteControl?: () => boolean;
   hooks: PluginRuntimeHooks;
   logger: pino.Logger;
+  /** Receives every line the plugin logs, and host lines about it, for its Logs tab. */
+  onLog?: (level: PluginLogLevel, message: string, detail?: unknown) => void;
   activateTimeoutMs?: number;
   rpcTimeoutMs?: number;
 }
@@ -209,12 +212,17 @@ export class PluginRuntime {
     return d;
   }
 
+  private warn(err: unknown, message: string, level: PluginLogLevel = "warn"): void {
+    this.opts.logger.warn({ err, pluginId: this.id }, message);
+    this.opts.onLog?.(level, message, err);
+  }
+
   private guard<A extends unknown[]>(what: string, fn: (...args: A) => void): (...args: A) => void {
     return (...args: A) => {
       try {
         fn(...args);
       } catch (err) {
-        this.opts.logger.warn({ err, pluginId: this.id }, `plugin ${what} listener threw`);
+        this.warn(err, `plugin ${what} listener threw`);
       }
     };
   }
@@ -222,15 +230,21 @@ export class PluginRuntime {
   buildContext(): PluginContext {
     const { manifest, logger, hooks } = this.opts;
     const log = logger.child({ pluginId: manifest.id });
+    const line =
+      (level: PluginLogLevel): PluginContext["log"][PluginLogLevel] =>
+      (m, d) => {
+        log[level](d ?? {}, m);
+        this.opts.onLog?.(level, m, d);
+      };
     const v2 = manifest.apiVersion >= 2;
     const ctx: Partial<PluginContext> = {
       apiVersion: v2 ? 2 : 1,
       signal: this.abort.signal,
       log: {
-        debug: (m, d) => log.debug(d ?? {}, m),
-        info: (m, d) => log.info(d ?? {}, m),
-        warn: (m, d) => log.warn(d ?? {}, m),
-        error: (m, d) => log.error(d ?? {}, m),
+        debug: line("debug"),
+        info: line("info"),
+        warn: line("warn"),
+        error: line("error"),
       },
       plugin: {
         id: manifest.id,
@@ -455,7 +469,7 @@ export class PluginRuntime {
     } catch (err) {
       this.status = "error";
       this.error = err instanceof Error ? err.message : String(err);
-      this.opts.logger.warn({ err, pluginId: this.id }, "plugin failed to activate");
+      this.warn(err, "plugin failed to activate", "error");
       await this.deactivate().catch(() => undefined);
       this.status = "error";
     }
@@ -474,7 +488,7 @@ export class PluginRuntime {
         );
       }
     } catch (err) {
-      this.opts.logger.warn({ err, pluginId: this.id }, "plugin deactivate failed");
+      this.warn(err, "plugin deactivate failed");
     } finally {
       for (const fn of Array.from(this.cleanups)) {
         try {

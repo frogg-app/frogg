@@ -342,6 +342,7 @@ pub fn failure_reply(message: &Value, error: &str) -> Value {
             json!({ "policy": policy })
         }
         "plugins.get_contributions.request" => json!({ "contributions": [] }),
+        "plugins.get_logs.request" => json!({ "entries": [], "next": 0 }),
         "plugins.settings.get.request" => json!({ "fields": [], "values": {} }),
         "plugins.rpc.call.request" => json!({}),
         _ => json!({ "success": false }),

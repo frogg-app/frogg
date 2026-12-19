@@ -32,6 +32,7 @@ describe("PluginsSession", () => {
       { type: "plugins.dev.set_enabled.request", enabled: true },
       { type: "plugins.repos.add.request", url: "https://x" },
       { type: "plugins.policy.set.request", autoUpdate: "off" },
+      { type: "plugins.get_logs.request", id: "x" },
     ];
     for (const [i, r] of requests.entries())
       await session.dispatch({ ...r, requestId: `r${i}` } as never);

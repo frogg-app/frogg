@@ -510,6 +510,32 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "plugins.get_logs.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "after": {
+                  "type": "number"
+                },
+                "waitMs": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "id"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "plugins.settings.get.request"
                 },
                 "requestId": {

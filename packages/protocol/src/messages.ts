@@ -124,6 +124,7 @@ import {
   PluginsDevSetEnabledRequestSchema,
   PluginsRpcCallRequestSchema,
   PluginsGetContributionsRequestSchema,
+  PluginsGetLogsRequestSchema,
   PluginsSettingsGetRequestSchema,
   PluginsSettingsSetRequestSchema,
   PluginsListResponseSchema,
@@ -142,6 +143,7 @@ import {
   PluginsDevSetEnabledResponseSchema,
   PluginsRpcCallResponseSchema,
   PluginsGetContributionsResponseSchema,
+  PluginsGetLogsResponseSchema,
   PluginsSettingsGetResponseSchema,
   PluginsSettingsSetResponseSchema,
   PluginsChangedMessageSchema,
@@ -4186,6 +4188,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PluginsDevSetEnabledRequestSchema,
   PluginsRpcCallRequestSchema,
   PluginsGetContributionsRequestSchema,
+  PluginsGetLogsRequestSchema,
   PluginsSettingsGetRequestSchema,
   PluginsSettingsSetRequestSchema,
   AuthDeviceListRequestSchema,
@@ -4889,6 +4892,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(pluginPolicy): added in v1.6.14, remove after 2027-12-12.
         // plugins.policy.set is available and PluginPolicy carries allowRemoteControl/autoUpdate.
         pluginPolicy: z.boolean().optional(),
+        // COMPAT(pluginLogs): added in v1.8.0, remove after 2027-12-19.
+        // plugins.get_logs is available.
+        pluginLogs: z.boolean().optional(),
         // COMPAT(agentCleanCut): added in v1.6.2, remove after 2027-09-27.
         // agent.clean_cut is available.
         agentCleanCut: z.boolean().optional(),
@@ -9243,6 +9249,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginsDevSetEnabledResponseSchema,
   PluginsRpcCallResponseSchema,
   PluginsGetContributionsResponseSchema,
+  PluginsGetLogsResponseSchema,
   PluginsSettingsGetResponseSchema,
   PluginsSettingsSetResponseSchema,
   PluginsChangedMessageSchema,

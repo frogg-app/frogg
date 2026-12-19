@@ -83,6 +83,8 @@ export async function startFixtureRepo(keys = generatePluginRepoKeyPair()): Prom
   const outDir = path.join(root, "out");
   await fs.mkdir(outDir, { recursive: true });
   const server = http.createServer((req, res) => {
+    // Clients fetch client plugins from the browser; GitHub Pages sends this header too.
+    res.setHeader("access-control-allow-origin", "*");
     const file = path.join(outDir, decodeURIComponent((req.url ?? "/").split("?")[0]!));
     fs.readFile(file).then(
       (body) => res.writeHead(200).end(body),

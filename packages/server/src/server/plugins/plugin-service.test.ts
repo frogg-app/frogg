@@ -113,6 +113,36 @@ describe("PluginService install flow", () => {
     expect(await again.hasInstalledFiles("fx.hello", "1.0.0")).toBe(false);
   });
 
+  it("collects a plugin's log lines and hands waiting readers the next one", async () => {
+    const { official, service } = await setup();
+    const code = `export default function activate(ctx) {
+      ctx.log.info("booted", { port: 1 });
+      ctx.rpc.handle("fx.say", async () => { ctx.log.error("said it"); return {}; });
+    }`;
+    await official.publish([{ id: "fx.log", version: "1.0.0", capabilities: ["rpc"], code }]);
+    await service.start();
+    await service.install({
+      id: "fx.log",
+      repoUrl: official.url,
+      grantedCapabilities: ["rpc"],
+    });
+    const boot = await service.getLogs("fx.log");
+    expect(boot.entries.map((e) => [e.level, e.message])).toEqual([
+      ["info", "booted"],
+      ["info", "started v1.0.0"],
+    ]);
+    expect(boot.entries[0]!.detail).toBe('{"port":1}');
+
+    const next = service.getLogs("fx.log", boot.next, 5_000);
+    await service.callRpc("fx.log", "fx.say", {});
+    expect((await next).entries).toMatchObject([{ level: "error", message: "said it" }]);
+
+    await service.uninstall("fx.log");
+    await expect(service.getLogs("fx.log")).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
   it("updates, requiring consent for added capabilities", async () => {
     const { official, service } = await setup();
     await official.publish([{ id: "fx.hello", version: "1.0.0" }]);

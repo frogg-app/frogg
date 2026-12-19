@@ -1242,8 +1242,10 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private pluginFeatureFlags(): { plugins?: true; pluginPolicy?: true } {
-    return this.pluginService?.enabled ? { plugins: true, pluginPolicy: true } : {};
+  private pluginFeatureFlags(): { plugins?: true; pluginPolicy?: true; pluginLogs?: true } {
+    return this.pluginService?.enabled
+      ? { plugins: true, pluginPolicy: true, pluginLogs: true }
+      : {};
   }
 
   public setDeviceAccessServices(services: {

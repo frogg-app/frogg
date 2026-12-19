@@ -137,6 +137,8 @@ pub enum SessionMessage {
     PluginsRpcCallRequest(PluginsRpcCallRequest),
     #[serde(rename = "plugins.get_contributions.request")]
     PluginsGetContributionsRequest(PluginsGetContributionsRequest),
+    #[serde(rename = "plugins.get_logs.request")]
+    PluginsGetLogsRequest(PluginsGetLogsRequest),
     #[serde(rename = "plugins.settings.get.request")]
     PluginsSettingsGetRequest(PluginsSettingsGetRequest),
     #[serde(rename = "plugins.settings.set.request")]
@@ -807,6 +809,17 @@ pub struct PluginsRpcCallRequest {
 pub struct PluginsGetContributionsRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetLogsRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<f64>,
+    #[serde(rename = "waitMs", skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
