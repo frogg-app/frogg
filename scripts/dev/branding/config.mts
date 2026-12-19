@@ -144,6 +144,8 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     PAIRING_HOSTNAME: brand.services.pairingUrl ? new URL(brand.services.pairingUrl).hostname : "",
     DEFAULT_PORT: brand.daemonPort,
     DEFAULT_LISTEN: `127.0.0.1:${brand.daemonPort}`,
+    // The web client server's own port (web_ui_server.rs, web-ui-server.ts).
+    WEB_PORT: brand.webPort,
     LEGACY_FROGG: brand.legacyFrogg,
     // So the Rust daemon falls back to the brand's LAN policy, like the Node daemon.
     DEFAULT_TRUST_LAN: brand.daemon.trustLan,

@@ -274,10 +274,12 @@ missing from the harness's `NATIVE_FLAGS`; add it.
     - ~~`workspace.github.search_repositories.request`~~: ported (`95e49d0c9`)
     - ~~`list_available_editors_request`, `open_in_editor_request`~~: dead in Node too; answered
       with Node's fixed "moved to the desktop app" error (`0f866cbce`)
-    - `daemon.web_ui.*`, `daemon.dev_daemon.*`, `daemon.service.*`: answered as Node does with
-      no web UI server, dev-daemon manager or service installer (`0f866cbce`); features stay
-      unadvertised. Real ports (web-ui-server.ts, dev-daemon-service.ts,
-      daemon-service-installer.ts) still to do.
+    - ~~`daemon.dev_daemon.*`~~: ported (dev-daemon-service.ts), `daemonChannelControl` and
+      `devDaemonRebuild` advertised (`3b706537f`)
+    - ~~`daemon.web_ui.*`~~: ported (web-ui-server.ts), `webUiControl` advertised when
+      workerless (`9c7b2f6d1`)
+    - `daemon.service.*`: answered as Node does with no service installer (`0f866cbce`);
+      daemon-service-installer.ts still to port.
     - ~~`presence.list_connections.request`~~: ported, `connectedClients` advertised
       (`2aca03c6b`)
   - **Served, but unknown ids fall through to `unsupported` instead of Node's answer (5):**
