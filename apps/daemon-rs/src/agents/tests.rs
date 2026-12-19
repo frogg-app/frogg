@@ -1356,6 +1356,37 @@ async fn provider_catalog_and_import_answer_natively() {
     assert_eq!(ack["payload"]["acknowledged"], true);
     assert_eq!(ack["payload"]["requestId"], "r");
 
+    let recent = json!({ "type": "fetch_recent_provider_sessions_request", "requestId": "rp",
+                         "cwd": cwd, "providers": ["claude"] });
+    let listed = call(&hub, &conn(), recent.clone()).await;
+    assert_eq!(
+        listed["type"], "fetch_recent_provider_sessions_response",
+        "{listed}"
+    );
+    let ids: Vec<_> = listed["payload"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["providerHandleId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["sess-1", "sess-2"]);
+    assert_eq!(listed["payload"]["entries"][0]["providerId"], "claude");
+    assert_eq!(
+        listed["payload"]["entries"][0]["lastActivityAt"],
+        "1970-01-01T00:00:02.000Z"
+    );
+    assert!(listed["payload"]
+        .get("filteredAlreadyImportedCount")
+        .is_none());
+    let bad = call(
+        &hub,
+        &conn(),
+        json!({ "type": "fetch_recent_provider_sessions_request",
+                                           "requestId": "b", "since": "nope" }),
+    )
+    .await;
+    assert_eq!(bad["payload"]["code"], "invalid_since");
+
     let import = json!({ "type": "import_agent_request", "requestId": "i",
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;
@@ -1367,6 +1398,13 @@ async fn provider_catalog_and_import_answer_natively() {
         .as_str()
         .unwrap()
         .contains("already imported"));
+    let listed = call(&hub, &conn(), recent).await;
+    assert_eq!(
+        listed["payload"]["entries"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+    assert_eq!(listed["payload"]["filteredAlreadyImportedCount"], 1);
     // Archived: importing the same session brings the same agent back.
     hub.archive(&id).unwrap();
     let back = call(&hub, &conn(), import).await;

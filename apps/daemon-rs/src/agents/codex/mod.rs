@@ -2079,6 +2079,36 @@ impl Provider for CodexProvider {
         crate::agents::provider::on_path(&self.launch.command)
     }
 
+    /// `listImportableSessions`: `thread/list` on a short-lived app-server.
+    fn importable_sessions(
+        &self,
+        cwd: Option<String>,
+        limit: usize,
+    ) -> crate::agents::provider::BoxValue {
+        let launch = self.launch.clone();
+        Box::pin(async move {
+            let env = launch_env(&launch, &None);
+            let home = std::env::temp_dir().to_string_lossy().into_owned();
+            let session = connect(&launch, cwd.as_deref().unwrap_or(&home), env, false).await?;
+            let list_limit = if cwd.is_some() { limit.max(50) } else { limit };
+            let mut params = json!({ "limit": list_limit });
+            if let Some(cwd) = &cwd {
+                params["cwd"] = json!(cwd);
+            }
+            let response = session
+                .rpc
+                .request("thread/list", params, Some(REQUEST_TIMEOUT))
+                .await;
+            session.rpc.kill().await;
+            let response = response.map_err(|e| format!("{e}"))?;
+            Ok(Value::Array(importable_threads(
+                &response,
+                cwd.as_deref(),
+                limit,
+            )))
+        })
+    }
+
     /// `CODEX_APP_SERVER_CAPABILITIES`: conversation rewind only.
     fn capabilities(&self) -> Value {
         json!({
@@ -2464,5 +2494,70 @@ mod skills_tests {
         assert!(
             super::disabled_skills_config(&serde_json::json!({ "codexDisabled": [] })).is_none()
         );
+    }
+}
+
+/// `thread/list` rows as importable descriptors, kept to `cwd` when given
+/// (`filterCodexThreadsByCwd`: a row without a cwd never matches).
+pub fn importable_threads(response: &Value, cwd: Option<&str>, limit: usize) -> Vec<Value> {
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let wanted = cwd.map(canon);
+    let daemon_cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    response
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.is_object())
+        .filter(|t| match &wanted {
+            None => true,
+            Some(w) => t
+                .get("cwd")
+                .and_then(Value::as_str)
+                .is_some_and(|c| &canon(c) == w),
+        })
+        .take(limit)
+        .map(|t| {
+            let s = |k: &str| t.get(k).and_then(Value::as_str);
+            let preview = s("preview");
+            let title = s("name").filter(|n| !n.trim().is_empty()).or(preview);
+            let secs = t
+                .get("updatedAt")
+                .and_then(Value::as_f64)
+                .or_else(|| t.get("createdAt").and_then(Value::as_f64))
+                .unwrap_or(0.0);
+            json!({
+                "providerHandleId": s("id").unwrap_or(""),
+                "cwd": s("cwd").unwrap_or(&daemon_cwd),
+                "title": title,
+                "firstPromptPreview": preview,
+                "lastPromptPreview": preview,
+                "lastActivityMs": (secs * 1000.0) as u64,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod importable_tests {
+    use super::*;
+
+    #[test]
+    fn thread_list_rows_become_descriptors_filtered_by_cwd() {
+        let response = json!({ "data": [
+            { "id": "t1", "cwd": "/nonexistent/a", "preview": "hi", "updatedAt": 2 },
+            { "id": "t2", "cwd": "/nonexistent/b", "name": "Named", "preview": "p", "createdAt": 1 },
+            { "id": "t3", "preview": "no cwd" },
+        ]});
+        let all = importable_threads(&response, None, 10);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1]["title"], "Named");
+        assert_eq!(all[0]["lastActivityMs"], 2000);
+        let only = importable_threads(&response, Some("/nonexistent/a"), 10);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0]["providerHandleId"], "t1");
+        assert_eq!(only[0]["title"], "hi");
     }
 }

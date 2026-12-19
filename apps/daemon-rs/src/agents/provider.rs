@@ -164,6 +164,12 @@ pub trait Provider: Send + Sync {
     fn persistence_handle(&self, _agent_id: &str) -> Option<Value> {
         None
     }
+    /// `listImportableSessions`: recent native sessions this provider could
+    /// adopt, newest first, as `{providerHandleId, cwd, title, firstPromptPreview,
+    /// lastPromptPreview, lastActivityMs}`.
+    fn importable_sessions(&self, _cwd: Option<String>, _limit: usize) -> BoxValue {
+        Box::pin(async { Ok(json!([])) })
+    }
     /// True when history must be loaded with [`Provider::load_history`] (it
     /// needs a process or I/O) rather than [`Provider::history`].
     fn async_history(&self) -> bool {

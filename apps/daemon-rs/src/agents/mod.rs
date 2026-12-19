@@ -107,6 +107,7 @@ pub const CLAIMED: &[&str] = &[
     "refresh_providers_snapshot_request",
     "provider_diagnostic_request",
     "import_agent_request",
+    "fetch_recent_provider_sessions_request",
     "refresh_agent_request",
     "agent.processes.list.request",
     "agent.processes.unload_idle.request",
@@ -1287,6 +1288,13 @@ impl Hub {
                     hub.refresh(&message).await
                 };
                 reply.into_iter().map(session_frame).collect()
+            }));
+        }
+        if kind == "fetch_recent_provider_sessions_request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.recent_provider_sessions(&message).await)]
             }));
         }
         if kind == "list_commands_request" {
@@ -3601,6 +3609,150 @@ impl Hub {
             .collect()
     }
 
+    /// `fetch_recent_provider_sessions_request` (`listImportableProviderSessions`):
+    /// recent native sessions across providers, less the ones an unarchived agent
+    /// already holds (counted in `filteredAlreadyImportedCount`).
+    async fn recent_provider_sessions(&self, message: &Value) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let error = |code: &str, error: String| {
+            json!({ "type": "rpc_error", "payload": {
+                "requestId": request_id, "requestType": "fetch_recent_provider_sessions_request",
+                "error": error, "code": code,
+            }})
+        };
+        let limit = message.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        let since = match message.get("since").and_then(Value::as_str) {
+            None | Some("") => None,
+            Some(text) => match crate::push::time::parse_iso_ms(text) {
+                Some(ms) => Some(ms),
+                None => {
+                    return error(
+                        "invalid_since",
+                        "Invalid recent provider sessions since".into(),
+                    )
+                }
+            },
+        };
+        let filter: Option<HashSet<String>> =
+            message.get("providers").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        let cwd = message
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let (handles, imported) = {
+            let state = self.state.lock().unwrap();
+            let mut handles = HashSet::new();
+            let mut sessions = HashSet::new();
+            for agent in state.agents.values() {
+                if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
+                    continue;
+                }
+                let provider = agent.str("provider").unwrap_or("").to_string();
+                if filter.as_ref().is_some_and(|f| !f.contains(&provider)) {
+                    continue;
+                }
+                let Some(p) = agent.record.get("persistence").filter(|p| p.is_object()) else {
+                    continue;
+                };
+                if let Some(id) = p.get("sessionId").and_then(Value::as_str) {
+                    sessions.insert((provider.clone(), id.to_string()));
+                    handles.insert((provider.clone(), id.to_string()));
+                }
+                if let Some(id) = p.get("nativeHandle").and_then(Value::as_str) {
+                    handles.insert((provider.clone(), id.to_string()));
+                }
+            }
+            (handles, sessions.len())
+        };
+        let labels: HashMap<String, String> = providers::listing(&self.home)
+            .into_iter()
+            .map(|l| (l.id.to_string(), l.label.to_string()))
+            .collect();
+        let mut providers: Vec<_> = self
+            .providers
+            .iter()
+            .filter(|(id, _)| filter.as_ref().is_none_or(|f| f.contains(*id)))
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        providers.sort_by(|a, b| a.0.cmp(&b.0));
+        let lists = futures_util::future::join_all(
+            providers
+                .iter()
+                .map(|(_, p)| p.importable_sessions(cwd.clone(), limit + imported)),
+        )
+        .await;
+        let wanted = cwd
+            .as_deref()
+            .map(|c| std::fs::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
+        let mut filtered = 0u64;
+        let mut candidates: Vec<(String, Value)> = Vec::new();
+        for ((id, _), list) in providers.iter().zip(lists) {
+            let Ok(Value::Array(list)) = list else {
+                continue;
+            };
+            for session in list {
+                let s = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or("");
+                if let Some(w) = &wanted {
+                    let c = s("cwd");
+                    if std::fs::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
+                        continue;
+                    }
+                }
+                let at = session
+                    .get("lastActivityMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if since.is_some_and(|since| at < since) {
+                    continue;
+                }
+                let first = s("firstPromptPreview").trim_start();
+                if first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
+                    || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
+                {
+                    continue;
+                }
+                if handles.contains(&(id.clone(), s("providerHandleId").to_string())) {
+                    filtered += 1;
+                    continue;
+                }
+                candidates.push((id.clone(), session));
+            }
+        }
+        let at = |v: &Value| v.get("lastActivityMs").and_then(Value::as_i64).unwrap_or(0);
+        candidates.sort_by_key(|(_, v)| std::cmp::Reverse(at(v)));
+        let entries: Vec<Value> = candidates
+            .into_iter()
+            .take(limit)
+            .map(|(id, v)| {
+                json!({
+                    "providerId": id,
+                    "providerLabel": labels.get(&id).cloned().unwrap_or_else(|| id.clone()),
+                    "providerHandleId": v["providerHandleId"],
+                    "cwd": v["cwd"],
+                    "title": v["title"],
+                    "firstPromptPreview": v["firstPromptPreview"],
+                    "lastPromptPreview": v["lastPromptPreview"],
+                    "lastActivityAt": crate::push::time::format_iso_ms(at(&v)),
+                })
+            })
+            .collect();
+        let mut payload = json!({ "requestId": request_id, "entries": entries });
+        if filtered > 0 {
+            payload["filteredAlreadyImportedCount"] = json!(filtered);
+        }
+        json!({ "type": "fetch_recent_provider_sessions_response", "payload": payload })
+    }
+
     /// `import_agent_request` (`importProviderSession`): adopts a provider session
     /// as an agent in the cwd's workspace (`runInImportWorkspace`), or unarchives
     /// the agent that already holds it.
@@ -5239,3 +5391,8 @@ fn which_binary(bin: &str) -> Option<PathBuf> {
         .map(|d| d.join(bin))
         .find(|p| p.is_file())
 }
+/// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
+const METADATA_GENERATION_PROMPT_PREFIX: &str =
+    "Generate metadata for a coding agent based on the user prompt.";
+/// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
+const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";
