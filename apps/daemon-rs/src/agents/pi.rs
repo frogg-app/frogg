@@ -2201,6 +2201,7 @@ fn system_prompt(config: &Value) -> Option<String> {
     let parts: Vec<&str> = ["systemPrompt", "daemonAppendSystemPrompt"]
         .iter()
         .filter_map(|k| non_empty(config, k))
+        .chain([super::PATH_LINK_PROMPT])
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }

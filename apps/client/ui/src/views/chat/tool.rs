@@ -7,7 +7,7 @@ use frogg_render::{diff_texts, parse_unified, Code, DiffView, Markdown};
 use leptos::prelude::*;
 use serde_json::Value;
 
-use super::item::{on_link, on_path};
+use super::item::{on_link, on_path, path_title};
 use super::subwork::model::tool_status;
 use super::subwork::{SpawnedElapsed, SpawnedLink, SubWork, TurnLive};
 use crate::components::{Ico, Icon, StatusGlyph};
@@ -224,7 +224,7 @@ fn code(text: &str, file: &str) -> AnyView {
 
 fn markdown(text: &str) -> AnyView {
     let text = text.to_owned();
-    view! { <div class="tool-pad"><Markdown text=text on_link=on_link() on_path=on_path() /></div> }
+    view! { <div class="tool-pad"><Markdown text=text on_link=on_link() on_path=on_path() path_title=path_title() /></div> }
         .into_any()
 }
 

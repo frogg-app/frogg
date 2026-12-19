@@ -414,6 +414,7 @@ impl ClaudeNativeProvider {
         let append = [
             str_of(config, "systemPrompt"),
             str_of(config, "daemonAppendSystemPrompt"),
+            Some(super::PATH_LINK_PROMPT),
         ]
         .into_iter()
         .flatten()
