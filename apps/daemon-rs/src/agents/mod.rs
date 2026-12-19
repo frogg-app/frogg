@@ -41,6 +41,7 @@ pub mod sender;
 pub mod sidecar;
 pub mod structured;
 mod text_index;
+pub mod usage;
 pub mod usage_limit;
 mod workspace;
 
