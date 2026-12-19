@@ -1,5 +1,6 @@
 //! Who is looking at an agent or a terminal right now, daemon-wide: the `presence.report`
-//! and `presence.get` RPCs and the `presence.update` push. Ported from
+//! and `presence.get` RPCs, the `presence.update` push and `presence.list_connections`.
+//! Ported from
 //! `packages/server/src/server/presence-service.ts` and the presence half of
 //! `session/device-access/device-access-session.ts`.
 //!
@@ -46,8 +47,26 @@ impl Entry {
     }
 }
 
+/// What `presence.list_connections` shows of a connection besides its identity.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConnMeta {
+    /// The paired device's role; None for an unpaired connection.
+    pub role: Option<String>,
+    pub app_version: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Connected {
+    identity: Identity,
+    paired: bool,
+    meta: ConnMeta,
+    connected_at: String,
+}
+
 pub struct Service {
     targets: Mutex<HashMap<String, HashMap<String, Entry>>>,
+    /// Open connections, in connect order (Node's session map).
+    connections: Mutex<Vec<Connected>>,
     changes: broadcast::Sender<String>,
     now: fn() -> i64,
 }
@@ -95,6 +114,7 @@ impl Service {
     pub fn new(now: fn() -> i64) -> Self {
         Self {
             targets: Mutex::new(HashMap::new()),
+            connections: Mutex::new(Vec::new()),
             changes: broadcast::channel(256).0,
             now,
         }
@@ -207,6 +227,81 @@ impl Service {
         }
     }
 
+    /// `targetsFor`: the targets a participant has live presence on.
+    fn targets_for(&self, participant_id: &str) -> Vec<Value> {
+        let now = (self.now)();
+        let mut targets = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut keys: Vec<String> = targets.keys().cloned().collect();
+        keys.sort();
+        let mut result = Vec::new();
+        for key in keys {
+            Self::prune(&mut targets, &key, now);
+            if targets
+                .get(&key)
+                .is_some_and(|m| m.contains_key(participant_id))
+            {
+                result.push(target_of(&key));
+            }
+        }
+        result
+    }
+
+    fn connected(&self, identity: &Identity, paired: bool, meta: ConnMeta) {
+        let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        connections.push(Connected {
+            identity: identity.clone(),
+            paired,
+            meta,
+            connected_at: iso((self.now)()),
+        });
+    }
+
+    fn renamed(&self, participant_id: &str, name: &str) {
+        let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for c in connections
+            .iter_mut()
+            .filter(|c| c.identity.participant_id == participant_id)
+        {
+            c.identity.device_name = name.to_string();
+        }
+    }
+
+    fn disconnected(&self, participant_id: &str) {
+        let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        connections.retain(|c| c.identity.participant_id != participant_id);
+    }
+
+    /// `handleListConnectionsRequest`: self first, then oldest first.
+    pub fn list_connections(&self, viewer: &str) -> Vec<Value> {
+        let connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut rows: Vec<(bool, String, Value)> = connections
+            .into_iter()
+            .map(|c| {
+                let is_self = c.identity.participant_id == viewer;
+                let row = json!({
+                    "participantId": c.identity.participant_id,
+                    "clientKey": c.identity.client_key.clone().unwrap_or_default(),
+                    "deviceId": c.identity.device_id,
+                    "deviceName": c.identity.device_name,
+                    "paired": c.paired,
+                    "role": if c.paired { c.meta.role.clone() } else { None },
+                    "clientType": c.identity.client_type,
+                    "appVersion": c.meta.app_version,
+                    "connectedAt": c.connected_at,
+                    "targets": self.targets_for(&c.identity.participant_id),
+                    "isSelf": is_self,
+                });
+                (is_self, c.connected_at, row)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        rows.into_iter().map(|(_, _, row)| row).collect()
+    }
+
     pub fn snapshot(&self, key: &str, self_participant: Option<&str>) -> Value {
         let now = (self.now)();
         let mut targets = self.targets.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,7 +355,8 @@ fn clean_name(name: &str) -> String {
 }
 
 impl Conn {
-    pub fn new(identity: Identity, paired: bool) -> Self {
+    pub fn new(identity: Identity, paired: bool, meta: ConnMeta) -> Self {
+        global().connected(&identity, paired, meta);
         Self {
             identity,
             paired,
@@ -300,6 +396,7 @@ impl Conn {
                 if let Some(name) = message.get("deviceName").and_then(Value::as_str) {
                     let name = clean_name(name);
                     if !name.is_empty() && !self.paired {
+                        service.renamed(&self.identity.participant_id, &name);
                         self.identity.device_name = name;
                     }
                 }
@@ -312,6 +409,17 @@ impl Conn {
                 Some(frame(
                     "presence.report.response",
                     json!({ "requestId": request_id, "error": null }),
+                ))
+            }
+            "presence.list_connections.request" => {
+                let request_id = message.get("requestId")?.as_str()?;
+                Some(frame(
+                    "presence.list_connections.response",
+                    json!({
+                        "requestId": request_id,
+                        "connections": service.list_connections(&self.identity.participant_id),
+                        "error": null,
+                    }),
                 ))
             }
             "presence.get.request" => {
@@ -343,6 +451,7 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        global().disconnected(&self.identity.participant_id);
         global().leave_all(&self.identity.participant_id);
     }
 }
@@ -416,6 +525,42 @@ mod tests {
         while rx.try_recv().is_ok() {}
         s.leave_all("p1");
         assert_eq!(rx.try_recv().unwrap(), "terminal:t");
+    }
+
+    #[test]
+    fn lists_connections_self_first_with_targets() {
+        let s = Service::new(clock);
+        let (a, b) = (who("p1", "Old"), who("p2", "Me"));
+        let owner = ConnMeta {
+            role: Some("owner".into()),
+            app_version: Some("1.2.3".into()),
+        };
+        s.connected(&a, true, owner);
+        CLOCK.fetch_add(1, Ordering::SeqCst);
+        s.connected(&b, false, ConnMeta::default());
+        s.report(&a, "agent:x", "viewing");
+        s.renamed("p2", "Renamed");
+        let rows = s.list_connections("p2");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["participantId"], "p2");
+        assert_eq!(rows[0]["isSelf"], true);
+        assert_eq!(rows[0]["deviceName"], "Renamed");
+        assert_eq!(rows[0]["role"], Value::Null);
+        assert_eq!(rows[0]["clientKey"], "");
+        assert_eq!(rows[1]["role"], "owner");
+        assert_eq!(rows[1]["appVersion"], "1.2.3");
+        assert_eq!(rows[1]["paired"], true);
+        assert_eq!(
+            rows[1]["targets"],
+            json!([{ "kind": "agent", "agentId": "x" }])
+        );
+        assert_eq!(
+            rows[1].as_object().unwrap().keys().count(),
+            11,
+            "every ConnectedClient field"
+        );
+        s.disconnected("p1");
+        assert_eq!(s.list_connections("p2").len(), 1);
     }
 
     #[test]

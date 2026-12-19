@@ -2562,6 +2562,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                             client_key: Some(hostsvc::hello::client_key(&client_id)),
                                         },
                                         device.is_some(),
+                                        session_presence::ConnMeta {
+                                            role: device.as_ref().map(|_| role.as_wire().to_string()),
+                                            app_version: hello["appVersion"].as_str().map(str::to_string),
+                                        },
                                     ));
                                     presence_rx = Some(session_presence::global().subscribe());
                                     let security = (role == auth::Role::Owner).then(|| {

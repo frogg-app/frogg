@@ -1249,6 +1249,27 @@ impl Attachments {
                 "capture_terminal_response",
                 json!({ "terminalId": terminal_id, "lines": [], "totalLines": 0, "requestId": request_id }),
             )),
+            // Node's `killTerminalForClose` reports success for any id.
+            "kill_terminal_request" if !node => Action::Reply(session_message(
+                "kill_terminal_response",
+                json!({ "terminalId": terminal_id, "success": true, "requestId": request_id }),
+            )),
+            "terminal.rename.request" if !node => {
+                let title = str_field("title").unwrap_or_default().trim().to_string();
+                let error = if title.is_empty() {
+                    "Title is required"
+                } else if title.encode_utf16().count() > 200 {
+                    "Title is too long"
+                } else {
+                    "Terminal not found"
+                };
+                Action::Reply(session_message(
+                    "terminal.rename.response",
+                    json!({ "requestId": request_id, "success": false, "error": error }),
+                ))
+            }
+            // Fire-and-forget in Node: an unknown id is logged and dropped.
+            "terminal_input" | "unsubscribe_terminal_request" if !node => Action::Done,
             _ => Action::Forward,
         }
     }
@@ -2057,6 +2078,33 @@ mod tests {
         ));
         assert_eq!(p["success"], true);
         assert!(!r.contains(&id));
+    }
+
+    #[tokio::test]
+    async fn unknown_ids_without_node_answer_like_node() {
+        let (tx, _rx) = mpsc::channel(16);
+        let mut a = Attachments::new(registry(), tx);
+        let p = reply(a.request(
+            &json!({"type":"kill_terminal_request","terminalId":"nope","requestId":"r"}),
+            false,
+        ));
+        assert_eq!(
+            p,
+            json!({"terminalId":"nope","success":true,"requestId":"r"})
+        );
+        for (title, error) in [(" ", "Title is required"), ("x", "Terminal not found")] {
+            let p = reply(a.request(
+                &json!({"type":"terminal.rename.request","terminalId":"nope","title":title,"requestId":"r"}),
+                false,
+            ));
+            assert_eq!(p, json!({"requestId":"r","success":false,"error":error}));
+        }
+        let input = json!({"type":"terminal_input","terminalId":"nope","message":{"type":"input","data":"x"}});
+        assert_eq!(a.request(&input, false), Action::Done);
+        let unsub = json!({"type":"unsubscribe_terminal_request","terminalId":"nope"});
+        assert_eq!(a.request(&unsub, false), Action::Done);
+        // With Node, unknown ids still go to it.
+        assert_eq!(a.request(&unsub, true), Action::Forward);
     }
 
     #[tokio::test]
