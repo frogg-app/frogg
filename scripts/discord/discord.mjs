@@ -15,6 +15,8 @@
 //                                          (first blurple, "!" red, rest grey), the listener closes the row on a
 //                                          click, and pull serves the click as a type:"answer" line;
 //                                          --status <id> makes it an interim reply that takes over <id>'s status react;
+//                                          --ask defaults to a needs card and --done to a done card, --plain
+//                                          keeps it plain text;
 //                                          --card done|progress|needs|error posts it as a coloured embed (a
 //                                          thread's open progress card is edited into the next card; first line
 //                                          is the headline), --field Name=value (repeatable) adds inline fields,
@@ -51,7 +53,7 @@ import {
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
-import { answerItem, askQuestion, prompts, relayItem, whoOf } from "./relay.mjs";
+import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
   family,
@@ -587,6 +589,15 @@ async function reply(args) {
   if (t >= 0) [title] = args.splice(t, 2).slice(1);
   const d = args.indexOf("--done");
   if (d >= 0) [doneId] = args.splice(d, 2).slice(1);
+  const pl = args.indexOf("--plain");
+  if (pl >= 0) args.splice(pl, 1);
+  cardKind = cardFor({
+    card: cardKind,
+    plain: pl >= 0,
+    ask: !!options,
+    actions: cu >= 0,
+    done: !!doneId,
+  });
   const msgId = args[0];
   let body = args.slice(1).join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
@@ -2081,7 +2092,7 @@ async function triage([verb, ...args]) {
   const withFlags = (extra, defaultCard) => {
     const out = [];
     const plain = args.indexOf("--plain");
-    if (plain >= 0) args.splice(plain, 1);
+    if (plain >= 0) out.push(...args.splice(plain, 1)); // reply defaults to a card too
     for (const f of ["--card", "--title"]) {
       const i = args.indexOf(f);
       if (i >= 0) out.push(...args.splice(i, 2));
@@ -2219,7 +2230,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 28)
+      .slice(1, 30)
       .join("\n"),
   );
   process.exit(2);

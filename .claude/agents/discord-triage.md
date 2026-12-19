@@ -61,7 +61,8 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
     then `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
 
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
-recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
+recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request). Never answer or ask
+with the low-level `reply`: use `triage done` / `triage ask`, which handle the card, reacts and ledger.
 
 ## Reply formatting
 

@@ -114,3 +114,14 @@ export function prompts(parts, { head, foot, relay }) {
     onBehalfOf: onBehalfOf(r.who, r.items),
   }));
 }
+
+/**
+ * The card a reply posts as: the one asked for, else `needs` for a question and `done` for a closing
+ * reply (action buttons included). Interim replies and `--plain` stay plain text (null).
+ */
+export function cardFor({ card, plain, ask, actions, done }) {
+  if (card) return card;
+  if (plain) return null;
+  if (ask && !actions) return "needs";
+  return done || actions ? "done" : null;
+}

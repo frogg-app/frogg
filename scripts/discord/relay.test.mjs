@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   answerItem,
   askQuestion,
+  cardFor,
   mergeParts,
   onBehalfOf,
   prompts,
@@ -155,4 +156,17 @@ test("relay items respect the schema limits", () => {
 test("an ask's question is its first non-empty line, headings stripped", () => {
   assert.equal(askQuestion("\n## Ship 1.7.4 now?\nDetails"), "Ship 1.7.4 now?");
   assert.equal(askQuestion("q".repeat(600)).length, 500);
+});
+
+test("questions and closing replies default to a card", () => {
+  assert.equal(cardFor({ ask: true }), "needs");
+  assert.equal(cardFor({ ask: true, done: true }), "needs");
+  assert.equal(cardFor({ done: true }), "done");
+  assert.equal(cardFor({ ask: true, actions: true }), "done");
+});
+
+test("an explicit card or --plain wins, and interim replies stay plain", () => {
+  assert.equal(cardFor({ card: "error", done: true }), "error");
+  assert.equal(cardFor({ plain: true, ask: true, done: true }), null);
+  assert.equal(cardFor({}), null);
 });
