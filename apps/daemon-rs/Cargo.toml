@@ -76,6 +76,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Worktree and git-dir watches (workspaces/watch.rs).
 notify = "8"
+# Identity store (identity/): users and device keys in $FROGG_HOME/identity/identity.db.
+rusqlite = { version = "0.38", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

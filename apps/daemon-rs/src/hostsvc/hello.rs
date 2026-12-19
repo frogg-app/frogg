@@ -69,6 +69,8 @@ pub struct Native {
     pub connector: bool,
     /// Hub relationships (`hubexec`) are running.
     pub hub: bool,
+    /// The identity store (`identity/`) is open and the `device.*` RPCs are served.
+    pub user_profiles: bool,
 }
 
 /// The paired device the connection is bound to (`serverInfoDevice`).
@@ -115,11 +117,8 @@ pub fn daemon() -> Option<&'static Daemon> {
 }
 
 fn role_str(role: Role) -> &'static str {
-    match role {
-        Role::Viewer => "viewer",
-        Role::Operator => "operator",
-        Role::Owner => "owner",
-    }
+    // Old apps parse server_info's role as a closed enum without "developer".
+    role.as_legacy()
 }
 
 /// The `server_info` status frame, field order as Node's.
@@ -194,6 +193,8 @@ fn features(n: &Native) -> Map<String, Value> {
     on("securityPosture", true);
     on("securityAcknowledge", true);
     on("hubRelationship", n.hub);
+    // COMPAT(userProfiles): added in v1.8.0-next.9; gates device.* and the Profile page.
+    on("userProfiles", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.

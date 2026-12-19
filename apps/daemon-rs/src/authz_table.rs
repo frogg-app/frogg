@@ -7,26 +7,26 @@ use crate::authz::Permission;
 
 /// (inbound session message type, required permission, required device role), sorted by type.
 pub const INBOUND: &[(&str, Permission, Role)] = &[
-    ("abort_request", Permission::WorkspaceWrite, Role::Operator),
+    ("abort_request", Permission::WorkspaceWrite, Role::Developer),
     (
         "agent.cancel_auto_resume.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.clean_cut.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.config.apply.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.detach.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.fork_context.request",
@@ -36,17 +36,17 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "agent.processes.list.request",
         Permission::WorkspaceRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.processes.unload_idle.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.provider_account.transfer.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.provider_definitions.list.request",
@@ -66,7 +66,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "agent.rewind.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "agent.timeline.list_prompts.request",
@@ -81,7 +81,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "agent_permission_response",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "archive.chats.get_transcript.request",
@@ -96,18 +96,18 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "archive_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "archive_workspace_request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
-    ("audio_played", Permission::WorkspaceWrite, Role::Operator),
+    ("audio_played", Permission::WorkspaceWrite, Role::Developer),
     (
         "auth.device.list.request",
         Permission::AccessManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "auth.device.rename.request",
@@ -147,7 +147,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "auth.settings.get.request",
         Permission::AccessManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "auth.settings.update.request",
@@ -162,29 +162,29 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "browser.automation.execute.response",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "cancel_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "capture_terminal_request",
         Permission::WorkspaceRead,
         Role::Viewer,
     ),
-    ("chat/create", Permission::WorkspaceWrite, Role::Operator),
-    ("chat/delete", Permission::WorkspaceWrite, Role::Operator),
+    ("chat/create", Permission::WorkspaceWrite, Role::Developer),
+    ("chat/delete", Permission::WorkspaceWrite, Role::Developer),
     ("chat/inspect", Permission::WorkspaceRead, Role::Viewer),
     ("chat/list", Permission::WorkspaceRead, Role::Viewer),
-    ("chat/post", Permission::WorkspaceWrite, Role::Operator),
+    ("chat/post", Permission::WorkspaceWrite, Role::Developer),
     ("chat/read", Permission::WorkspaceRead, Role::Viewer),
     ("chat/wait", Permission::WorkspaceRead, Role::Viewer),
     (
         "checkout.ci.download_job_log.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout.ci.get_job_log_tail.request",
@@ -219,7 +219,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout.discard_changes.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout.forge.get_check_details.request",
@@ -229,7 +229,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout.forge.set_auto_merge.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout.github.get_check_details.request",
@@ -239,7 +239,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout.github.set_auto_merge.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout.refresh.request",
@@ -249,7 +249,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout.rename_branch.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout.streams.get_graph.request",
@@ -259,27 +259,27 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout_commit_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_merge_from_base_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_merge_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_pr_create_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_pr_merge_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_pr_status_request",
@@ -289,12 +289,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout_pull_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_push_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "checkout_status_request",
@@ -304,33 +304,33 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "checkout_switch_branch_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "clear_agent_attention",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     ("client_heartbeat", Permission::WorkspaceRead, Role::Viewer),
     (
         "close_items_request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "companion.audio.chunk",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "companion.audio.played",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "companion.message.send.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "companion.notebook.fetch.request",
@@ -340,27 +340,27 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "companion.session.start.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "companion.session.stop.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "create_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "create_frogg_worktree_request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "create_terminal_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.config.reload.request",
@@ -435,12 +435,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "daemon.skills.get_content.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.skills.list.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.skills.set_enabled.request",
@@ -450,7 +450,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "daemon.storage.clean.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.storage.get_status.request",
@@ -460,27 +460,27 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "daemon.storage.list.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.storage.list_dir.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.storage.preview_cleanup.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.storage.run_cleanup.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.storage.scan.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "daemon.update.check.request",
@@ -525,32 +525,32 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "delete_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "diagnostics.request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "dictation_stream_cancel",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "dictation_stream_chunk",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "dictation_stream_finish",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "dictation_stream_start",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "directory_suggestions_request",
@@ -590,7 +590,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "file.upload.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "file_download_token_request",
@@ -610,7 +610,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "frogg_worktree_archive_request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "frogg_worktree_list_request",
@@ -625,22 +625,22 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "fs.entry.create.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "fs.entry.delete.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "fs.entry.duplicate.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "fs.entry.rename.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "fs.file.subscribe.request",
@@ -655,12 +655,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "fs.file.write.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "get_daemon_config_request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "get_providers_snapshot_request",
@@ -675,17 +675,17 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "hub.execution.agent.create.request",
         Permission::HubExecute,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "hub.execution.agent.validate.request",
         Permission::HubExecute,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "hub.execution.control.request",
         Permission::HubExecute,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "hub.management.daemon.connect.request",
@@ -710,12 +710,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "import_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "kill_terminal_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "list_available_editors_request",
@@ -755,8 +755,8 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     ("loop/inspect", Permission::AutomationManage, Role::Viewer),
     ("loop/list", Permission::AutomationManage, Role::Viewer),
     ("loop/logs", Permission::AutomationManage, Role::Viewer),
-    ("loop/run", Permission::AutomationManage, Role::Operator),
-    ("loop/stop", Permission::AutomationManage, Role::Operator),
+    ("loop/run", Permission::AutomationManage, Role::Developer),
+    ("loop/stop", Permission::AutomationManage, Role::Developer),
     (
         "notification.audio.request",
         Permission::WorkspaceRead,
@@ -765,12 +765,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "open_in_editor_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "open_project_request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     ("ping", Permission::DaemonRead, Role::Viewer),
     (
@@ -832,7 +832,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "plugins.rpc.call.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "plugins.set_enabled.request",
@@ -882,12 +882,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.add.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.branches.delete.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.branches.get_report.request",
@@ -897,17 +897,17 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.branches.update_settings.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.create_directory.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.github.clone.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.icon.get.request",
@@ -917,42 +917,42 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.icon.set.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.cancel.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.commit.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.list.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.prepare.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.preview.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.read.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.import.upload.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.list.request",
@@ -962,22 +962,22 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.remove.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.rename.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.create.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.delete.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.get.request",
@@ -992,12 +992,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.todo.release.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.set_status.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.unsubscribe.request",
@@ -1007,12 +1007,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "project.todo.update.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project.todo.update_plan.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "project_icon_request",
@@ -1102,7 +1102,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "provider_diagnostic_request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "pull_request_timeline_request",
@@ -1122,12 +1122,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "refresh_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "refresh_providers_snapshot_request",
         Permission::DaemonRead,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "register_push_token",
@@ -1142,39 +1142,43 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "resume_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "send_agent_message_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "set_agent_feature_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "set_agent_mode_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "set_agent_model_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "set_agent_thinking_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "set_daemon_config_request",
         Permission::DaemonManage,
         Role::Owner,
     ),
-    ("set_voice_mode", Permission::WorkspaceWrite, Role::Operator),
+    (
+        "set_voice_mode",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
     (
         "shutdown_server_request",
         Permission::DaemonManage,
@@ -1183,7 +1187,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "start_workspace_script_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "stash_list_request",
@@ -1193,12 +1197,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "stash_pop_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "stash_save_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "subscribe_checkout_diff_request",
@@ -1218,9 +1222,13 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "terminal.rename.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
-    ("terminal_input", Permission::WorkspaceWrite, Role::Operator),
+    (
+        "terminal_input",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
     (
         "unsubscribe_checkout_diff_request",
         Permission::WorkspaceRead,
@@ -1239,7 +1247,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "update_agent_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "validate_branch_request",
@@ -1249,7 +1257,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "voice_audio_chunk",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "wait_for_finish_request",
@@ -1259,7 +1267,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.archive.apply.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.archive.list.request",
@@ -1269,12 +1277,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.clear_attention.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.create.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.github.search_repositories.request",
@@ -1284,7 +1292,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.label.assignment.set.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.label.delete.inspect.request",
@@ -1294,7 +1302,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.label.delete.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.label.list.request",
@@ -1304,12 +1312,12 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.label.update.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.pin.set.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.recovery.inspect.request",
@@ -1319,7 +1327,7 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.recovery.restore.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.script.list.request",
@@ -1329,17 +1337,17 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "workspace.script.start.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.script.stop.request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace.title.set.request",
         Permission::WorkspaceManage,
-        Role::Operator,
+        Role::Developer,
     ),
     (
         "workspace_setup_status_request",
@@ -1349,6 +1357,6 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
     (
         "write_project_config_request",
         Permission::WorkspaceWrite,
-        Role::Operator,
+        Role::Developer,
     ),
 ];

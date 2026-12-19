@@ -140,7 +140,7 @@ async fn matches_the_ts_session_goldens() {
         assert!(claims(&request), "{name} should be claimed");
         let role = match case["role"].as_str().unwrap() {
             "viewer" => Role::Viewer,
-            "operator" => Role::Operator,
+            "operator" => Role::Developer,
             _ => Role::Owner,
         };
         let got = normalize(&handle(&request, role, &ctx).await["message"], &t);
@@ -364,7 +364,7 @@ async fn stream(dir: &std::path::Path, path: &str) -> Vec<Emit> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let message = serde_json::json!({"type":"file_explorer_request","requestId":"rq","cwd": dir.to_string_lossy(),
         "path": path, "mode":"file","acceptBinary":true});
-    handle_streaming(&message, Role::Operator, &ctx, tx).await;
+    handle_streaming(&message, Role::Developer, &ctx, tx).await;
     let mut out = Vec::new();
     while let Some(e) = rx.recv().await {
         out.push(e);

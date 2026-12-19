@@ -28,7 +28,7 @@ pub fn required_role(path: &str) -> Role {
         "/api/status" | "/api/files/download" => Role::Viewer,
         // Mints an owner credential, so only an owner may ask for one.
         "/api/setup/offer" => Role::Owner,
-        _ => Role::Operator,
+        _ => Role::Developer,
     }
 }
 
@@ -49,6 +49,6 @@ mod tests {
     fn minting_an_offer_needs_an_owner() {
         assert_eq!(required_role("/api/setup/offer"), Role::Owner);
         assert_eq!(required_role("/api/status"), Role::Viewer);
-        assert_eq!(required_role("/api/whatever"), Role::Operator);
+        assert_eq!(required_role("/api/whatever"), Role::Developer);
     }
 }

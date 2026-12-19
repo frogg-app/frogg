@@ -70,7 +70,7 @@ impl Drop for Connected {
     }
 }
 
-fn is_connected(id: &str) -> bool {
+pub(crate) fn is_connected(id: &str) -> bool {
     CONNECTED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -79,12 +79,7 @@ fn is_connected(id: &str) -> bool {
 }
 
 pub fn parse_role(role: &str) -> Option<Role> {
-    match role {
-        "owner" => Some(Role::Owner),
-        "operator" => Some(Role::Operator),
-        "viewer" => Some(Role::Viewer),
-        _ => None,
-    }
+    Role::parse(role)
 }
 
 pub fn claims(kind: &str) -> bool {
@@ -124,7 +119,7 @@ impl Ctx<'_> {
     }
 
     /// `callerRole`: a connection with no bound device counts as an owner.
-    fn caller_role(&self) -> String {
+    pub(crate) fn caller_role(&self) -> String {
         self.caller
             .and_then(|id| self.devices?.credential(id))
             .and_then(|d| d["role"].as_str().map(str::to_owned))

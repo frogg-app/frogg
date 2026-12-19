@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn operator_cannot_reach_owner_rpcs() {
-        let s = SessionState::new(Some(Role::Operator));
+        let s = SessionState::new(Some(Role::Developer));
         assert!(matches!(
             s.admit(r#"{"type":"shutdown_server_request","requestId":"r"}"#),
             Admission::Denied(Some(_))

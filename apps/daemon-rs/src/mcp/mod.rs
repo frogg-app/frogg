@@ -43,7 +43,7 @@ pub fn enabled() -> bool {
 const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const AGENT_MCP_TOKEN_PREFIX: &str = "fam1";
 /// `defaultRoleForTransport("mcp")`.
-const MCP_MINIMUM_ROLE: Role = Role::Operator;
+const MCP_MINIMUM_ROLE: Role = Role::Developer;
 
 const B64URL: GeneralPurpose = GeneralPurpose::new(
     &alphabet::URL_SAFE,

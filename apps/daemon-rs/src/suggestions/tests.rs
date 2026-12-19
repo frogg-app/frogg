@@ -183,7 +183,7 @@ fn viewers_must_search_inside_a_workspace() {
     let request =
         json!({"type":"directory_suggestions_request","query":"","requestId":"r2","cwd": ws});
     // An operator is not limited to workspaces.
-    let reply = handle(&request, Role::Operator, &ctx);
+    let reply = handle(&request, Role::Developer, &ctx);
     let payload = &reply["message"]["payload"];
     assert_eq!(payload["error"], Value::Null);
     assert_eq!(payload["directories"], json!(["src"]));

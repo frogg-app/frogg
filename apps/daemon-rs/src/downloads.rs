@@ -277,7 +277,7 @@ mod tests {
 
         let reply = handle(
             &json!({"type":"file_download_token_request","requestId":"r","cwd":cwd,"path":"sub/a\"b.md"}),
-            Role::Operator,
+            Role::Developer,
             &ctx,
         );
         let p = &reply["message"]["payload"];
@@ -308,14 +308,14 @@ mod tests {
 
         let reply = handle(
             &json!({"type":"file_download_token_request","requestId":"r","cwd":cwd,"path":"img.png"}),
-            Role::Operator,
+            Role::Developer,
             &ctx,
         );
         assert_eq!(reply["message"]["payload"]["mimeType"], "image/png");
 
         let reply = handle(
             &json!({"type":"file_download_token_request","requestId":"r","cwd":cwd,"path":"missing"}),
-            Role::Operator,
+            Role::Developer,
             &ctx,
         );
         assert!(reply["message"]["payload"]["error"]
@@ -324,7 +324,7 @@ mod tests {
             .contains("ENOENT"));
         let reply = handle(
             &json!({"type":"file_download_token_request","requestId":"r","cwd":"  ","path":"x"}),
-            Role::Operator,
+            Role::Developer,
             &ctx,
         );
         assert_eq!(reply["message"]["payload"]["error"], "cwd is required");

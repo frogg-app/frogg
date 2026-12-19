@@ -124,10 +124,7 @@ mod tests {
     use crate::auth::{Device, Role};
 
     fn device() -> Device {
-        Device {
-            sha256: "0".repeat(64),
-            role: Role::Owner,
-        }
+        Device::new("0".repeat(64), Role::Owner)
     }
 
     // identity-route.test.ts

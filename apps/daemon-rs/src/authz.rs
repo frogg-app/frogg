@@ -59,7 +59,7 @@ impl Permission {
             Permission::WorkspaceWrite
             | Permission::WorkspaceManage
             | Permission::AutomationManage
-            | Permission::HubExecute => Role::Operator,
+            | Permission::HubExecute => Role::Developer,
             Permission::DaemonManage | Permission::AccessManage | Permission::TunnelManage => {
                 Role::Owner
             }
@@ -209,7 +209,7 @@ mod tests {
             .iter()
             .map(|(op, p, _)| (op.to_string(), p.as_str().to_string()))
             .collect();
-        let role_name = |r: Role| format!("{r:?}").to_lowercase();
+        let role_name = |r: Role| r.as_legacy().to_string();
         let rust_roles: BTreeSet<_> = crate::authz_table::INBOUND
             .iter()
             .map(|(op, _, r)| (op.to_string(), role_name(*r)))
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn roles_narrow_owner_permissions() {
         let viewer = SessionAuthorization::owner_permissions(Role::Viewer);
-        let operator = SessionAuthorization::owner_permissions(Role::Operator);
+        let operator = SessionAuthorization::owner_permissions(Role::Developer);
         assert!(viewer.allows_inbound("fetch_agents_request"));
         assert!(!viewer.allows_inbound("create_terminal_request"));
         assert!(operator.allows_inbound("create_terminal_request"));

@@ -8,19 +8,73 @@ use subtle::ConstantTimeEq;
 
 /// Device roles, ordered so a higher role satisfies a lower requirement.
 /// Mirrors `DEVICE_ROLES` in `server/claim-store.ts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+///
+/// The middle level is `developer` on the wire; `operator` (its old name, still what
+/// `principals.json` and old clients carry) is read as the same level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
-    Operator,
+    // COMPAT(role-developer): "operator" accepted from old clients and stored files.
+    #[serde(alias = "operator")]
+    Developer,
     Owner,
 }
 
-/// One paired device: the sha256 of its credential and the role it carries.
+impl Role {
+    /// The wire name for new messages (`developer`, not `operator`).
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Developer => "developer",
+            Role::Owner => "owner",
+        }
+    }
+
+    /// The name stored in `principals.json` and sent by the legacy `auth.*` RPCs and
+    /// `server_info`, which old apps parse with a closed enum.
+    pub fn as_legacy(self) -> &'static str {
+        match self {
+            Role::Developer => "operator",
+            other => other.as_wire(),
+        }
+    }
+
+    /// Either name.
+    pub fn parse(name: &str) -> Option<Role> {
+        match name {
+            "owner" => Some(Role::Owner),
+            "developer" | "operator" => Some(Role::Developer),
+            "viewer" => Some(Role::Viewer),
+            _ => None,
+        }
+    }
+}
+
+/// One paired device: the sha256 of its credential and the role it carries, plus what
+/// the identity store (`identity/`) knows about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub sha256: String,
     pub role: Role,
+    /// The user this device belongs to; `None` while unassigned (every device starts so).
+    pub user_id: Option<String>,
+    /// Ed25519 signing key the client registered, if any.
+    pub pubkey: Option<[u8; 32]>,
+    /// Bumped on every revoke; grants signed under an older epoch are void.
+    pub key_epoch: u32,
+}
+
+impl Device {
+    pub fn new(sha256: impl Into<String>, role: Role) -> Self {
+        Self {
+            sha256: sha256.into(),
+            role,
+            user_id: None,
+            pubkey: None,
+            key_epoch: 0,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -282,13 +336,13 @@ mod via_tests {
         let token = "device-secret";
         let config = AuthConfig {
             trusted_proxies: Default::default(),
-            devices: vec![Device {
-                sha256: Sha256::digest(token.as_bytes())
+            devices: vec![Device::new(
+                Sha256::digest(token.as_bytes())
                     .iter()
                     .map(|b| format!("{b:02x}"))
-                    .collect(),
-                role: Role::Viewer,
-            }],
+                    .collect::<String>(),
+                Role::Viewer,
+            )],
             local_token: Some("local".into()),
             ..AuthConfig::default()
         };
@@ -439,7 +493,7 @@ mod tests {
         let limiter = AuthFailureLimiter::default();
         let cfg = AuthConfig {
             trusted_proxies: Default::default(),
-            devices: vec![device(b"s3cret", Role::Operator)],
+            devices: vec![device(b"s3cret", Role::Developer)],
             ..Default::default()
         };
         for _ in 0..crate::auth_rate_limit::DEFAULT_MAX_FAILURES {
@@ -458,7 +512,7 @@ mod tests {
         );
         assert_eq!(
             cfg.authorize_throttled(&limiter, "1.2.3.4", Locality::Public, Some("s3cret")),
-            Decision::Ok(Role::Operator)
+            Decision::Ok(Role::Developer)
         );
         assert_eq!(
             cfg.authorize_throttled(&limiter, "5.6.7.8", Locality::Public, Some("wrong")),
@@ -476,12 +530,12 @@ mod tests {
     fn accepts_a_matching_credential_hash() {
         let cfg = AuthConfig {
             trusted_proxies: Default::default(),
-            devices: vec![device(b"s3cret", Role::Operator)],
+            devices: vec![device(b"s3cret", Role::Developer)],
             ..Default::default()
         };
         assert_eq!(
             cfg.authorize(Locality::Public, Some("s3cret")),
-            Decision::Ok(Role::Operator)
+            Decision::Ok(Role::Developer)
         );
         assert_eq!(
             cfg.authorize(Locality::Public, Some("wrong")),
@@ -585,10 +639,7 @@ mod tests {
     }
 
     fn device(secret: &[u8], role: Role) -> Device {
-        Device {
-            sha256: hex_encode(&Sha256::digest(secret)),
-            role,
-        }
+        Device::new(hex_encode(&Sha256::digest(secret)), role)
     }
 
     #[test]
@@ -683,7 +734,15 @@ mod tests {
 
     #[test]
     fn roles_are_ordered() {
-        assert!(Role::Owner > Role::Operator && Role::Operator > Role::Viewer);
+        assert!(Role::Owner > Role::Developer && Role::Developer > Role::Viewer);
+        let old: Role = serde_json::from_str("\"operator\"").unwrap();
+        assert_eq!(old, Role::Developer);
+        assert_eq!(
+            serde_json::to_string(&Role::Developer).unwrap(),
+            "\"developer\""
+        );
+        assert_eq!(Role::parse("operator"), Some(Role::Developer));
+        assert_eq!(Role::Developer.as_legacy(), "operator");
     }
 
     fn hex_encode(bytes: &[u8]) -> String {

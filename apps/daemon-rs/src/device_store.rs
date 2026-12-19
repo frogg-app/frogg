@@ -515,6 +515,10 @@ impl Devices {
         }
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     fn public_key(&self) -> Option<String> {
         let pair = crate::relay::config::load_or_create_key_pair(&self.home)?;
         Some(crate::relay::crypto::export_key(&pair.public_key))

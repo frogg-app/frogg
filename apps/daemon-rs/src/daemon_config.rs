@@ -110,6 +110,8 @@ struct Principal {
 
 #[derive(Debug, Deserialize)]
 struct Credential {
+    #[serde(default)]
+    id: Option<String>,
     sha256: String,
     /// Absent reads as owner, matching `claim-store.ts`.
     #[serde(default)]
@@ -217,6 +219,11 @@ fn build_auth(
         .map(|h| h.join("principals.json"))
         .and_then(read_json)
         .unwrap_or_default();
+    // What the identity store adds (user, signing key, key epoch); absent fields stay
+    // unassigned, so a missing or unreadable identity.db changes nothing.
+    let identity = home
+        .filter(|h| h.join("principals.json").exists())
+        .and_then(crate::identity::IdentityStore::shared);
     let devices = principals
         .principals
         .into_iter()
@@ -224,9 +231,18 @@ fn build_auth(
         // A device registered for a local-token connection holds a secret nobody has
         // and does not claim the daemon (`isClaimed` in claim-store.ts).
         .filter(|c| c.paired_via.as_deref() != Some("local"))
-        .map(|c| Device {
-            sha256: c.sha256,
-            role: c.role.unwrap_or(Role::Owner),
+        .map(|c| {
+            let mut device = Device::new(c.sha256, c.role.unwrap_or(Role::Owner));
+            if let Some(record) = identity
+                .as_ref()
+                .zip(c.id.as_deref())
+                .and_then(|(store, id)| store.device(id))
+            {
+                device.user_id = record.user_id;
+                device.pubkey = record.sign_pubkey;
+                device.key_epoch = record.key_epoch;
+            }
+            device
         })
         .collect();
     let local_token = home
@@ -405,14 +421,8 @@ mod tests {
         assert_eq!(
             loaded.auth.devices,
             vec![
-                Device {
-                    sha256: "aa".into(),
-                    role: Role::Owner
-                },
-                Device {
-                    sha256: "bb".into(),
-                    role: Role::Viewer
-                },
+                Device::new("aa", Role::Owner),
+                Device::new("bb", Role::Viewer),
             ],
             "an absent role reads as owner"
         );

@@ -21,7 +21,7 @@ perms = table(AUTHZ / "operation-permissions.ts", "INBOUND_PERMISSION")
 roles = table(AUTHZ / "roles.ts", "INBOUND_ROLE")
 assert perms.keys() == roles.keys(), perms.keys() ^ roles.keys()
 
-ROLE = {"viewer": "Viewer", "operator": "Operator", "owner": "Owner"}
+ROLE = {"viewer": "Viewer", "operator": "Developer", "owner": "Owner"}
 PERM = lambda p: "".join(w.capitalize() for w in re.split(r"[._]", p))
 
 out = [

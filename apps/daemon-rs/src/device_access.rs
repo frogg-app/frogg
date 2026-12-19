@@ -93,6 +93,8 @@ pub struct ClaimRequest {
     pub pairing_code: Option<String>,
     pub claim: bool,
     pub device_name: Option<String>,
+    /// Optional base64 Ed25519 device signing key (user profiles); never required.
+    pub sign_public_key: Option<String>,
 }
 
 /// `DeviceClaimRequestSchema`.
@@ -120,6 +122,12 @@ pub fn parse_claim(body: &Map<String, Value>) -> Option<ClaimRequest> {
         pairing_code,
         claim,
         device_name: device_name.or(label),
+        // Malformed or absent: ignored, the device pairs as before.
+        sign_public_key: body
+            .get("signPublicKey")
+            .and_then(Value::as_str)
+            .filter(|k| k.len() <= 64)
+            .map(str::to_string),
     })
 }
 
@@ -217,7 +225,17 @@ pub async fn claim(
         ));
     }
     let name = request.device_name.clone();
-    let minted = |result: Value| (StatusCode::CREATED, Json(result)).into_response();
+    let sign_key = request.sign_public_key.clone();
+    let minted = |result: Value| {
+        if let (Store::Native(devices, _), Some(key), Some(id)) = (
+            ctx,
+            sign_key.as_deref(),
+            result.get("credentialId").and_then(Value::as_str),
+        ) {
+            crate::identity::rpc::register_key_b64(devices.home(), id, key);
+        }
+        (StatusCode::CREATED, Json(result)).into_response()
+    };
     if let Some(token) = request.token {
         let (outcome, result) = op(
             ctx,
@@ -431,6 +449,7 @@ mod tests {
                 pairing_code: None,
                 claim: false,
                 device_name: Some("Phone".into()),
+                sign_public_key: None,
             })
         );
         // deviceName wins over the legacy label.

@@ -37,6 +37,7 @@ mod http_native;
 mod http_proxy;
 mod http_routes;
 mod hubexec;
+mod identity;
 mod live;
 mod local_token;
 mod mcp;
@@ -329,6 +330,11 @@ async fn main() -> anyhow::Result<()> {
             plugins: state.plugins.is_some(),
             connector: hub_installed,
             hub: hub_installed,
+            user_profiles: state.devices.is_some()
+                && home
+                    .as_deref()
+                    .and_then(identity::IdentityStore::shared)
+                    .is_some(),
         },
     });
     if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
@@ -2054,7 +2060,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts).
     let config_watcher = native_tx
         .as_ref()
-        .filter(|_| client.role.is_some_and(|r| r >= auth::Role::Operator));
+        .filter(|_| client.role.is_some_and(|r| r >= auth::Role::Developer));
     if let Some(tx) = config_watcher {
         let mut changes = daemon_config_store::changes().subscribe();
         let tx = tx.clone();
@@ -2619,12 +2625,18 @@ fn bind_device(
     hello: &str,
 ) -> Option<device_store::DeviceRecord> {
     let devices = state.devices.as_ref()?;
+    let hello: serde_json::Value = serde_json::from_str(hello).unwrap_or_default();
     let via = match client.via? {
-        auth::Via::Device => return devices.find_by_token(client.bearer.as_deref()?),
+        auth::Via::Device => {
+            let device = devices.find_by_token(client.bearer.as_deref()?);
+            if let (Some(d), Some(home)) = (&device, state.home.as_deref()) {
+                note_device_key(home, &d.id, &hello);
+            }
+            return device;
+        }
         auth::Via::Password => "password",
         auth::Via::LocalToken => "local",
     };
-    let hello: serde_json::Value = serde_json::from_str(hello).unwrap_or_default();
     let name = hello
         .get("deviceName")
         .and_then(|v| v.as_str())
@@ -2632,7 +2644,22 @@ fn bind_device(
         .filter(|n| !n.is_empty())
         .or_else(|| hello.get("clientType").and_then(|v| v.as_str()))
         .unwrap_or("Unnamed device");
-    devices.register_client_device(client_id, name, via)
+    let device = devices.register_client_device(client_id, name, via);
+    if let (Some(d), Some(home)) = (&device, state.home.as_deref()) {
+        note_device_key(home, &d.id, &hello);
+    }
+    device
+}
+
+/// The hello's optional `signPublicKey`: registered silently the first time a device
+/// shows one, so upgraded clients need no new step. Also stamps last seen.
+fn note_device_key(home: &std::path::Path, device_id: &str, hello: &serde_json::Value) {
+    if let Some(store) = identity::IdentityStore::shared(home) {
+        store.touch(device_id);
+    }
+    if let Some(key) = hello.get("signPublicKey").and_then(|v| v.as_str()) {
+        identity::rpc::register_key_b64(home, device_id, key);
+    }
 }
 
 /// Session RPCs a front with no worker answers from its own stores: the mutable
@@ -2822,6 +2849,26 @@ async fn handle_text(
             if let (Link::Absent, Some(raw), Some(home)) =
                 (&*upstream, peeked.message, app.home.as_deref())
             {
+                if raw.get().contains("\"device.") {
+                    if let (Ok(message), Some(store)) = (
+                        serde_json::from_str::<serde_json::Value>(raw.get()),
+                        identity::IdentityStore::shared(home),
+                    ) {
+                        let auth = app.auth.current();
+                        let ctx = device_rpc::Ctx {
+                            devices: app.devices.as_deref(),
+                            home,
+                            auth: &auth,
+                            caller: session.device_id.as_deref(),
+                        };
+                        if let Some(reply) = tokio::task::block_in_place(|| {
+                            identity::rpc::handle(&ctx, &store, &message)
+                        }) {
+                            let frame = json!({ "type": "session", "message": reply });
+                            return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
                 if raw.get().contains("\"auth.") {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         let auth = app.auth.current();
@@ -3436,7 +3483,7 @@ async fn handle_binary(
                     frames::TerminalOpcode::Input | frames::TerminalOpcode::Resize
                 );
                 if writes
-                    && !matches!(role, Some(r) if r >= auth::Role::Operator)
+                    && !matches!(role, Some(r) if r >= auth::Role::Developer)
                     && terminals.owns_slot(slot)
                 {
                     tracing::debug!(slot, "dropping terminal input from a viewer");
