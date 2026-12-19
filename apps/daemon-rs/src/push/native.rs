@@ -39,6 +39,8 @@ pub struct PushService {
     next_id: std::sync::atomic::AtomicU64,
     server_id: String,
     home: std::path::PathBuf,
+    /// Native terminals, so a focused terminal's attention clears (`clearFocusedTerminalAttention`).
+    terminals: Mutex<Option<std::sync::Weak<crate::terminals::Registry>>>,
 }
 
 /// What the connection loop does with a frame after [`ConnPush::intercept`].
@@ -62,6 +64,7 @@ impl PushService {
             next_id: Default::default(),
             server_id,
             home: home.to_path_buf(),
+            terminals: Mutex::new(None),
         })
     }
 
@@ -164,6 +167,41 @@ impl PushService {
                 service.agent_attention(event);
             }
         });
+    }
+
+    /// Native terminals: `terminal_attention_required` notices and pushes, for the process's life.
+    pub fn watch_terminals(self: &Arc<Self>, registry: &Arc<crate::terminals::Registry>) {
+        *self.terminals.lock().unwrap() = Some(Arc::downgrade(registry));
+        let mut rx = registry.attention();
+        let service = self.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(event) => service.terminal_attention(&event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(dropped = n, "terminal attention events lagged");
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+    }
+
+    /// `broadcastTerminalAttention`.
+    fn terminal_attention(self: &Arc<Self>, event: &crate::terminals::TerminalAttention) {
+        let (conns, recipient) = self.attention(
+            terminal_push_payload(&self.server_id, event),
+            &FocusTarget::Terminal {
+                id: event.terminal_id.clone(),
+            },
+            true,
+        );
+        for conn in conns {
+            let should_notify = Some(conn) == recipient;
+            self.send_to(conn, |_| {
+                terminal_attention_message(&self.server_id, event, should_notify)
+            });
+        }
     }
 
     fn agent_attention(self: &Arc<Self>, event: crate::agents::Attention) {
@@ -280,6 +318,41 @@ impl PushService {
     }
 }
 
+fn terminal_push_payload(server_id: &str, event: &crate::terminals::TerminalAttention) -> Value {
+    let mut data = json!({
+        "serverId": server_id,
+        "terminalId": event.terminal_id,
+        "cwd": event.cwd,
+    });
+    if !event.workspace_id.is_empty() {
+        data["workspaceId"] = json!(event.workspace_id);
+    }
+    json!({ "title": event.reason.title(), "body": event.name, "data": data })
+}
+
+fn terminal_attention_message(
+    server_id: &str,
+    event: &crate::terminals::TerminalAttention,
+    should_notify: bool,
+) -> Value {
+    let mut payload = json!({
+        "serverId": server_id,
+        "terminalId": event.terminal_id,
+        "cwd": event.cwd,
+        "reason": event.reason.as_str(),
+        "title": event.reason.title(),
+        "body": event.name,
+        "shouldNotify": should_notify,
+    });
+    if !event.workspace_id.is_empty() {
+        payload["workspaceId"] = json!(event.workspace_id);
+    }
+    json!({
+        "type": "session",
+        "message": { "type": "terminal_attention_required", "payload": payload },
+    })
+}
+
 impl ConnPush {
     /// Session messages this service owns.
     pub fn intercept(&self, message: &Value) -> Intercept {
@@ -307,6 +380,17 @@ impl ConnPush {
                     focused_agent_id: str_field("focusedAgentId"),
                     focused_terminal_id: str_field("focusedTerminalId"),
                 };
+                if let (true, Some(id)) = (presence.app_visible, &presence.focused_terminal_id) {
+                    let registry = service
+                        .terminals
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|w| w.upgrade());
+                    if let Some(registry) = registry {
+                        registry.clear_attention(id);
+                    }
+                }
                 let token = {
                     let mut conns = service.conns.lock().unwrap();
                     let Some(conn) = conns.get_mut(&self.id) else {

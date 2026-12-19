@@ -150,7 +150,236 @@ pub struct Info {
     pub cwd: String,
     pub workspace_id: String,
     pub title: Option<String>,
+    /// What an agent in the terminal last reported (`TerminalActivity`).
+    pub activity: Activity,
 }
+
+/// `TerminalActivityState` as reported to `/api/terminal-activity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityState {
+    Idle,
+    Working,
+    Attention,
+}
+
+impl ActivityState {
+    /// `TERMINAL_ACTIVITY_STATE_MAP`: the hook's wire words.
+    pub fn from_report(state: &str) -> Option<Self> {
+        match state {
+            "running" => Some(Self::Working),
+            "idle" => Some(Self::Idle),
+            "needs-input" => Some(Self::Attention),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Attention => "attention",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttentionReason {
+    Finished,
+    NeedsInput,
+}
+
+impl AttentionReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::NeedsInput => "needs_input",
+        }
+    }
+
+    /// `terminalAttentionTitle`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NeedsInput => "Terminal needs input",
+            Self::Finished => "Terminal finished",
+        }
+    }
+}
+
+/// `TerminalActivityTracker`'s snapshot. No state is not idle: a plain shell has no dot.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Activity {
+    pub state: Option<ActivityState>,
+    pub reason: Option<AttentionReason>,
+    pub changed_at: i64,
+}
+
+impl Activity {
+    /// `TerminalActivityTracker.set`; true when it changed.
+    pub fn set(&mut self, state: ActivityState) -> bool {
+        if state == ActivityState::Idle && self.state == Some(ActivityState::Working) {
+            return self.update(Some(ActivityState::Idle), Some(AttentionReason::Finished));
+        }
+        if state == ActivityState::Idle && self.reason == Some(AttentionReason::Finished) {
+            return false;
+        }
+        if state == ActivityState::Attention {
+            return self.update(Some(ActivityState::Idle), Some(AttentionReason::NeedsInput));
+        }
+        self.update(Some(state), None)
+    }
+
+    /// `clearAttention`.
+    pub fn clear_attention(&mut self) -> bool {
+        self.reason.is_some() && self.update(Some(ActivityState::Idle), None)
+    }
+
+    /// Ctrl-C or Escape stops a working agent's dot.
+    pub fn interrupt(&mut self) -> bool {
+        self.state == Some(ActivityState::Working) && self.update(None, None)
+    }
+
+    fn update(&mut self, state: Option<ActivityState>, reason: Option<AttentionReason>) -> bool {
+        if self.state == state && self.reason == reason {
+            return false;
+        }
+        self.state = state;
+        self.reason = reason;
+        self.changed_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        true
+    }
+
+    /// `toTerminalActivity`.
+    pub fn to_json(&self) -> Value {
+        let Some(state) = self.state else {
+            return Value::Null;
+        };
+        let mut out = Map::new();
+        out.insert("state".into(), json!(state.as_str()));
+        if let Some(reason) = self.reason {
+            out.insert("attentionReason".into(), json!(reason.as_str()));
+        }
+        out.insert("changedAt".into(), json!(self.changed_at));
+        Value::Object(out)
+    }
+}
+
+/// A terminal now needs the user (`subscribeTerminalActivity` → attention).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalAttention {
+    pub terminal_id: String,
+    pub cwd: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub reason: AttentionReason,
+}
+
+/// Input that interrupts an agent (`isTerminalActivityInterruptInput`).
+fn is_interrupt_input(data: &[u8]) -> bool {
+    data == b"\x03" || data == b"\x1b"
+}
+
+/// `TERM_PROGRAM`, the terminal's identity and the activity hook's address
+/// (`createTerminal` activityEnv + `buildTerminalEnvironment`).
+fn activity_env(id: &str, token: &str, url: Option<&str>) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("TERM_PROGRAM".to_string(), "kitty".to_string()),
+        ("FROGG_TERMINAL_ID".to_string(), id.to_string()),
+        ("FROGG_ACTIVITY_TOKEN".to_string(), token.to_string()),
+    ];
+    if let Some(url) = url {
+        env.push(("FROGG_TERMINAL_ACTIVITY_URL".to_string(), url.to_string()));
+    }
+    env
+}
+
+/// zsh shell integration (`prepareZshShellIntegrationRuntimeDir`): command
+/// marks (OSC 633) and titles, then the user's own ZDOTDIR.
+fn zsh_env(home: Option<&std::path::Path>, command: &str) -> Vec<(String, String)> {
+    let is_zsh = std::path::Path::new(command)
+        .file_name()
+        .is_some_and(|n| n == "zsh");
+    let Some(home) = home.filter(|_| is_zsh && cfg!(unix)) else {
+        return Vec::new();
+    };
+    let dir = home.join("runtime").join("zsh-shell-integration");
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        std::fs::write(dir.join(".zshenv"), ZSH_ENV)?;
+        std::fs::write(dir.join("frogg-integration.zsh"), ZSH_INTEGRATION)
+    };
+    if let Err(err) = write() {
+        tracing::warn!(error = %err, "zsh shell integration unavailable");
+        return Vec::new();
+    }
+    vec![
+        (
+            "FROGG_ZSH_ZDOTDIR".to_string(),
+            std::env::var("ZDOTDIR").unwrap_or_default(),
+        ),
+        ("ZDOTDIR".to_string(), dir.display().to_string()),
+    ]
+}
+
+/// Node's `shell-integration/zsh` files (drift-tested against them).
+const ZSH_ENV: &str = r#"typeset -g FROGG_SHELL_INTEGRATION_DIR="${${(%):-%N}:A:h}"
+
+if [[ -n "${FROGG_ZSH_ZDOTDIR-}" ]]; then
+  export ZDOTDIR="${FROGG_ZSH_ZDOTDIR}"
+else
+  unset ZDOTDIR
+fi
+
+if [[ -n "${ZDOTDIR-}" ]]; then
+  if [[ -f "${ZDOTDIR}/.zshenv" ]]; then
+    source "${ZDOTDIR}/.zshenv"
+  fi
+elif [[ -f "${HOME}/.zshenv" ]]; then
+  source "${HOME}/.zshenv"
+fi
+
+source "${FROGG_SHELL_INTEGRATION_DIR}/frogg-integration.zsh"
+"#;
+const ZSH_INTEGRATION: &str = r#"if [[ -n "${_FROGG_ZSH_INTEGRATION_LOADED-}" ]]; then
+  return
+fi
+typeset -g _FROGG_ZSH_INTEGRATION_LOADED=1
+
+autoload -Uz add-zsh-hook
+
+typeset -g _FROGG_ZSH_COMMAND_ACTIVE=0
+
+function _frogg_osc633() {
+  printf '\e]633;%s\a' "$1"
+}
+
+function _frogg_precmd() {
+  local command_status=$?
+  if [[ "$_FROGG_ZSH_COMMAND_ACTIVE" == "1" ]]; then
+    _frogg_osc633 "D;${command_status}"
+    _FROGG_ZSH_COMMAND_ACTIVE=0
+  fi
+  printf '\e]2;%s\a' "${PWD/#$HOME/~}"
+  _frogg_osc633 "A"
+}
+
+function _frogg_preexec() {
+  _FROGG_ZSH_COMMAND_ACTIVE=1
+  _frogg_osc633 "B"
+  _frogg_osc633 "C"
+  printf '\e]2;%s\a' "$1"
+}
+
+add-zsh-hook precmd _frogg_precmd
+add-zsh-hook preexec _frogg_preexec
+"#;
 
 impl Info {
     /// `toTerminalInfo` (list and change pushes omit `cwd`); create keeps it.
@@ -165,7 +394,7 @@ impl Info {
         if let Some(title) = &self.title {
             out.insert("title".into(), json!(title));
         }
-        out.insert("activity".into(), Value::Null);
+        out.insert("activity".into(), self.activity.to_json());
         Value::Object(out)
     }
 }
@@ -177,6 +406,8 @@ struct Entry {
     manual_title: bool,
     /// The connection whose resizes win (`terminal-size-ownership.ts`).
     size_owner: Option<u64>,
+    /// Authenticates `/api/terminal-activity` reports from inside the terminal.
+    activity_token: String,
 }
 
 /// What the registry tells every connection.
@@ -224,6 +455,9 @@ pub struct Registry {
     /// `$FROGG_HOME`, for the live workspace registry (owner resolution).
     home: Option<PathBuf>,
     archive_sweep: std::sync::Once,
+    attention: broadcast::Sender<TerminalAttention>,
+    /// `/api/terminal-activity` on this daemon, once it listens.
+    activity_url: Mutex<Option<String>>,
 }
 
 /// The workspace of a sign-in terminal opened outside any project.
@@ -237,12 +471,74 @@ const ARCHIVE_SWEEP: Duration = Duration::from_secs(1);
 impl Registry {
     pub fn new(home: Option<PathBuf>) -> Arc<Self> {
         let (changes, _) = broadcast::channel(256);
+        let (attention, _) = broadcast::channel(64);
         Arc::new(Self {
             entries: Mutex::new(Vec::new()),
             changes,
             home,
             archive_sweep: std::sync::Once::new(),
+            attention,
+            activity_url: Mutex::new(None),
         })
+    }
+
+    /// Terminals that now need the user.
+    pub fn attention(&self) -> broadcast::Receiver<TerminalAttention> {
+        self.attention.subscribe()
+    }
+
+    /// `getTerminalActivityUrl`: where terminals report activity from now on.
+    pub fn set_activity_url(&self, url: Option<String>) {
+        *self.activity_url.lock().unwrap_or_else(|e| e.into_inner()) = url;
+    }
+
+    /// `/api/terminal-activity`: None when the id is not ours, Some(false) on a bad token.
+    pub fn report_activity(&self, id: &str, token: &str, state: ActivityState) -> Option<bool> {
+        let mut entries = self.lock();
+        let entry = entries.iter_mut().find(|e| e.info.id == id)?;
+        if entry.activity_token != token {
+            return Some(false);
+        }
+        drop(entries);
+        self.update_activity(id, |a| a.set(state));
+        Some(true)
+    }
+
+    /// `clearTerminalAttention` (the client focused it).
+    pub fn clear_attention(&self, id: &str) -> bool {
+        self.update_activity(id, Activity::clear_attention)
+    }
+
+    /// Input typed into a terminal; Ctrl-C or Escape interrupts its agent.
+    pub fn on_input(&self, id: &str, data: &[u8]) {
+        if is_interrupt_input(data) {
+            self.update_activity(id, Activity::interrupt);
+        }
+    }
+
+    fn update_activity(&self, id: &str, apply: impl FnOnce(&mut Activity) -> bool) -> bool {
+        let (cwd, attention) = {
+            let mut entries = self.lock();
+            let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) else {
+                return false;
+            };
+            if !apply(&mut entry.info.activity) {
+                return false;
+            }
+            let attention = entry.info.activity.reason.map(|reason| TerminalAttention {
+                terminal_id: entry.info.id.clone(),
+                cwd: entry.info.cwd.clone(),
+                workspace_id: entry.info.workspace_id.clone(),
+                name: entry.info.name.clone(),
+                reason,
+            });
+            (entry.info.cwd.clone(), attention)
+        };
+        self.notify(Change::Listed { cwd });
+        if let Some(attention) = attention {
+            let _ = self.attention.send(attention);
+        }
+        true
     }
 
     pub fn changes(&self) -> broadcast::Receiver<Change> {
@@ -301,6 +597,15 @@ impl Registry {
             "FROGG_WORKSPACE_ID".to_string(),
             spec.workspace_id.to_string(),
         ));
+        let id = uuid::Uuid::new_v4().to_string();
+        let activity_token = uuid::Uuid::new_v4().simple().to_string();
+        let url = self
+            .activity_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        env.extend(activity_env(&id, &activity_token, url.as_deref()));
+        env.extend(zsh_env(self.home.as_deref(), &spec.launch.command));
         env.extend(extra_env.iter().cloned());
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
@@ -321,7 +626,7 @@ impl Registry {
             let mut entries = self.lock();
             let same_cwd = entries.iter().filter(|e| e.info.cwd == spec.cwd).count();
             let info = Info {
-                id: uuid::Uuid::new_v4().to_string(),
+                id,
                 name: spec
                     .name
                     .map(str::to_string)
@@ -329,12 +634,14 @@ impl Registry {
                 cwd: spec.cwd.to_string(),
                 workspace_id: spec.workspace_id.to_string(),
                 title: initial_title.flatten(),
+                activity: Activity::default(),
             };
             entries.push(Entry {
                 info: info.clone(),
                 session: session.clone(),
                 manual_title: false,
                 size_owner: None,
+                activity_token,
             });
             info
         };
@@ -1170,6 +1477,7 @@ impl Attachments {
                     match field("type").and_then(Value::as_str) {
                         Some("input") => {
                             if let Some(data) = field("data").and_then(Value::as_str) {
+                                self.registry.on_input(&terminal_id, data.as_bytes());
                                 let _ = session.write_input(data.as_bytes());
                             }
                         }
@@ -1328,6 +1636,7 @@ impl Attachments {
         match opcode {
             TerminalOpcode::Input => {
                 if !payload.is_empty() {
+                    self.registry.on_input(&stream.id, payload);
                     if let Err(err) = session.write_input(payload) {
                         tracing::warn!(slot, error = %err, "terminal input failed");
                     }
@@ -1563,6 +1872,110 @@ mod tests {
                 cols: 80,
             })
             .unwrap()
+    }
+
+    #[test]
+    fn activity_tracker_matches_node() {
+        let mut a = Activity::default();
+        assert_eq!(a.to_json(), Value::Null);
+        assert!(a.set(ActivityState::Working));
+        assert_eq!(a.to_json()["state"], "working");
+        assert!(a.set(ActivityState::Idle));
+        assert_eq!(a.reason, Some(AttentionReason::Finished));
+        // A later idle keeps the finished notice.
+        assert!(!a.set(ActivityState::Idle));
+        assert!(a.clear_attention());
+        assert_eq!(a.to_json()["state"], "idle");
+        assert!(a.to_json().get("attentionReason").is_none());
+        assert!(a.set(ActivityState::Attention));
+        assert_eq!(a.to_json()["attentionReason"], "needs_input");
+        assert!(a.set(ActivityState::Working));
+        assert!(a.interrupt());
+        assert_eq!(a.to_json(), Value::Null);
+        assert_eq!(
+            ActivityState::from_report("needs-input"),
+            Some(ActivityState::Attention)
+        );
+        assert_eq!(ActivityState::from_report("bogus"), None);
+    }
+
+    #[test]
+    fn zsh_integration_matches_node() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/server/src/terminal/shell-integration/zsh/"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{dir}.zshenv")).unwrap(),
+            ZSH_ENV
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{dir}frogg-integration.zsh")).unwrap(),
+            ZSH_INTEGRATION
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_reports_need_the_token_and_raise_attention() {
+        let r = registry();
+        r.set_activity_url(Some("http://127.0.0.1:1/api/terminal-activity".into()));
+        let launch = Launch {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo \"$TERM_PROGRAM|$FROGG_TERMINAL_ID|$FROGG_TERMINAL_ACTIVITY_URL|$FROGG_ACTIVITY_TOKEN\"; sleep 5".into(),
+            ],
+        };
+        let info = r
+            .create(Create {
+                cwd: "/tmp",
+                workspace_id: "w1",
+                name: None,
+                launch: &launch,
+                explicit_command: true,
+                rows: 24,
+                cols: 200,
+            })
+            .unwrap();
+        let mut line = String::new();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (lines, _) = r.capture(&info.id, None, None).unwrap();
+            if let Some(l) = lines.iter().find(|l| l.starts_with("kitty|")) {
+                line = l.trim().to_string();
+                break;
+            }
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        assert_eq!(fields[1], info.id);
+        assert_eq!(fields[2], "http://127.0.0.1:1/api/terminal-activity");
+        let token = fields[3].to_string();
+        assert_eq!(
+            r.report_activity("nope", &token, ActivityState::Working),
+            None
+        );
+        assert_eq!(
+            r.report_activity(&info.id, "bad", ActivityState::Working),
+            Some(false)
+        );
+        let mut attention = r.attention();
+        assert_eq!(
+            r.report_activity(&info.id, &token, ActivityState::Working),
+            Some(true)
+        );
+        assert_eq!(
+            r.list(None, None)[0].activity.state,
+            Some(ActivityState::Working)
+        );
+        r.on_input(&info.id, b"\x03");
+        assert_eq!(r.list(None, None)[0].activity.state, None);
+        r.report_activity(&info.id, &token, ActivityState::Attention);
+        let event = attention.try_recv().unwrap();
+        assert_eq!(event.reason, AttentionReason::NeedsInput);
+        assert_eq!(event.terminal_id, info.id);
+        assert!(r.clear_attention(&info.id));
+        assert!(!r.clear_attention(&info.id));
+        r.kill_all();
     }
 
     /// The next binary frame, acknowledging writes like the connection loop.
