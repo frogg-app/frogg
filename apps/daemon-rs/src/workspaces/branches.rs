@@ -1,5 +1,5 @@
 //! Branch RPCs and discard: `validate_branch_request`, `branch_suggestions_request`,
-//! `checkout.rename_branch.request` and `checkout.discard_changes.request`. Ported from `checkout-session.ts`,
+//! `checkout.rename_branch.request`, `checkout.refresh.request` and `checkout.discard_changes.request`. Ported from `checkout-session.ts`,
 //! `resolveBranchCheckout`, `listBranchSuggestions` and `discardChanges`.
 
 use super::git::{self, Opts, READ};
@@ -24,6 +24,7 @@ pub fn claims(message: &Value) -> bool {
                 })
         }
         Some("checkout.rename_branch.request") => has_str(message, "branch"),
+        Some("checkout.refresh.request") => true,
         Some("checkout.discard_changes.request") => message
             .get("paths")
             .and_then(Value::as_array)
@@ -112,6 +113,15 @@ pub async fn handle(message: &Value) -> Option<Outcome> {
             } else {
                 out
             }
+        }
+        // `handleRefreshRequest`: force a git + forge re-read of the checkout and its diffs.
+        "checkout.refresh.request" => {
+            super::git_runtime::refresh(&cwd);
+            Outcome::reply(
+                "checkout.refresh.response",
+                json!({ "cwd": reply_cwd, "success": true, "error": null, "requestId": request_id }),
+            )
+            .refreshing(reply_cwd)
         }
         _ => return None,
     })
@@ -575,5 +585,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one");
         assert!(!repo.join("new file.txt").exists());
         assert!(repo.join("keep.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn refresh_request_replies_and_schedules_refresh() {
+        let p =
+            call(json!({"type":"checkout.refresh.request","cwd":"/repo","requestId":"r7"})).await;
+        assert_eq!(
+            payload(&p),
+            &json!({"cwd":"/repo","success":true,"error":null,"requestId":"r7"})
+        );
+        assert_eq!(p.refresh, vec!["/repo".to_string()]);
     }
 }
