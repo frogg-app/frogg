@@ -9,7 +9,7 @@
 //! spawned; set `FROGG_RS_SPEECH_NODE=1` to force the Node sidecar.
 //!
 //! Found through `FROGG_RS_SPEECH_SIDECAR` (the built `speech-sidecar.js`, or a test
-//! fake) and `FROGG_RS_NODE`, or, when the front supervises the worker, next to the worker
+//! fake; an explicit script always runs as Node, never the native engine) and `FROGG_RS_NODE`, or, when the front supervises the worker, next to the worker
 //! (`dist/server/server/speech/providers/local/speech-sidecar.js`).
 
 use std::collections::HashMap;
@@ -422,7 +422,20 @@ static SHARED: OnceLock<Option<Arc<Sidecar>>> = OnceLock::new();
 
 /// The daemon's one speech sidecar, when a launch is configured.
 pub fn shared() -> Option<Arc<Sidecar>> {
-    SHARED.get_or_init(|| launch().map(Sidecar::new)).clone()
+    SHARED
+        .get_or_init(|| {
+            // An explicit `FROGG_RS_SPEECH_SIDECAR` names the process to use (a test fake, or a
+            // pinned script), so the in-process engine must not shadow it.
+            let explicit = std::env::var_os("FROGG_RS_SPEECH_SIDECAR").is_some();
+            launch().map(|l| {
+                if explicit {
+                    Sidecar::node_only(l)
+                } else {
+                    Sidecar::new(l)
+                }
+            })
+        })
+        .clone()
 }
 
 #[cfg(all(test, unix))]
