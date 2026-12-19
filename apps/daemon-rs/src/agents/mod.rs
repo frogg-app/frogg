@@ -100,6 +100,9 @@ pub const CLAIMED: &[&str] = &[
     "agent.provider_subagents.timeline.get.request",
     "set_agent_feature_request",
     "list_provider_models_request",
+    "list_provider_modes_request",
+    "list_provider_features_request",
+    "list_available_providers_request",
     "get_providers_snapshot_request",
     "refresh_providers_snapshot_request",
     "import_agent_request",
@@ -1248,7 +1251,11 @@ impl Hub {
         }
         if matches!(
             kind,
-            "list_provider_models_request" | "get_providers_snapshot_request"
+            "list_provider_models_request"
+                | "list_provider_modes_request"
+                | "list_provider_features_request"
+                | "list_available_providers_request"
+                | "get_providers_snapshot_request"
         ) {
             let hub = self.clone();
             let message = message.clone();
@@ -3375,6 +3382,65 @@ impl Hub {
             }
             return json!({ "type": "get_providers_snapshot_response", "payload": payload });
         }
+        if message["type"] == "list_available_providers_request" {
+            let providers: Vec<Value> = self
+                .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
+                .await
+                .into_iter()
+                .filter(|e| e["enabled"] != false)
+                .map(|e| {
+                    let mut p = json!({
+                        "provider": e["provider"],
+                        "available": e["status"] == "ready",
+                        "error": Value::Null,
+                    });
+                    if e["status"] == "error" {
+                        p["error"] = e.get("error").cloned().unwrap_or(Value::Null);
+                    }
+                    p
+                })
+                .collect();
+            return json!({ "type": "list_available_providers_response", "payload": {
+                "providers": providers, "error": Value::Null, "fetchedAt": at, "requestId": request_id,
+            }});
+        }
+        if message["type"] == "list_provider_features_request" {
+            let draft = message.get("draftConfig").cloned().unwrap_or(json!({}));
+            let provider = draft
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let cwd = draft
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(|c| expand_home(c).to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut payload =
+                json!({ "provider": provider, "fetchedAt": at, "requestId": request_id });
+            if self.provider(&provider).is_none() {
+                payload["error"] = json!(format!("Unknown provider: {provider}"));
+            } else {
+                match self.draft_features(&provider, &cwd, &draft).await {
+                    Some(Ok(features)) => {
+                        payload["features"] = features;
+                        payload["error"] = Value::Null;
+                    }
+                    None => {
+                        payload["features"] = json!([]);
+                        payload["error"] = Value::Null;
+                    }
+                    Some(Err(e)) => payload["error"] = json!(e),
+                }
+            }
+            return json!({ "type": "list_provider_features_response", "payload": payload });
+        }
+        let modes = message["type"] == "list_provider_modes_request";
+        let (what, response) = if modes {
+            ("modes", "list_provider_modes_response")
+        } else {
+            ("models", "list_provider_models_response")
+        };
         let provider = message
             .get("provider")
             .and_then(Value::as_str)
@@ -3389,6 +3455,18 @@ impl Hub {
             None => payload["error"] = json!(format!("Unknown provider: {provider}")),
             Some(e) if e["enabled"] == false => {
                 payload["error"] = json!(format!("Provider {provider} is disabled"))
+            }
+            Some(e) if e["status"] == "ready" && modes => {
+                let e = self
+                    .client_entries(vec![e], icons)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                payload["modes"] = e.get("modes").cloned().unwrap_or(json!([]));
+                if let Some(f) = e.get("fetchedAt").filter(|f| !f.is_null()) {
+                    payload["fetchedAt"] = f.clone();
+                }
+                payload["error"] = Value::Null;
             }
             Some(e) if e["status"] == "ready" => {
                 let models: Vec<Value> = e["models"]
@@ -3405,11 +3483,11 @@ impl Hub {
                 payload["error"] = e
                     .get("error")
                     .cloned()
-                    .unwrap_or_else(|| json!(format!("Failed to list models for {provider}")))
+                    .unwrap_or_else(|| json!(format!("Failed to list {what} for {provider}")))
             }
             Some(_) => payload["error"] = json!(format!("Provider {provider} is not available")),
         }
-        json!({ "type": "list_provider_models_response", "payload": payload })
+        json!({ "type": response, "payload": payload })
     }
 
     /// `buildClientEntries`: sign-in accounts on each entry, and mode icons an
