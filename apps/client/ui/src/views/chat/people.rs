@@ -251,6 +251,25 @@ pub fn install(app: AppState) {
                     }
                     crate::state::get().toasts.push(t);
                 }
+                // Phase 4: "continue on <this device>" from another of my devices.
+                "handoff" => {
+                    let payload = serde_json::from_str::<Value>(f.raw.get())
+                        .ok()
+                        .and_then(|m| m.get("payload").cloned())
+                        .unwrap_or_default();
+                    let agent = s(&payload, "agentId");
+                    if agent.is_empty() {
+                        return;
+                    }
+                    use crate::shell::toast::{Toast, ToastKind};
+                    let from = s(&payload, "fromDeviceName");
+                    let t = Toast::new(ToastKind::Info, "Continue here?")
+                        .detail(format!("Handed off from {from}"))
+                        .action("Open", move || {
+                            crate::state::get().ui.open_chat(agent.clone());
+                        });
+                    crate::state::get().toasts.push(t);
+                }
                 _ => {}
             }
         });

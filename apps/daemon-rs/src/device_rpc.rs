@@ -36,6 +36,8 @@ pub enum DeviceEvent {
     Changed(String),
     /// A mention for a user, pushed to that user's live devices (`mention.new`).
     Mention(String, serde_json::Value),
+    /// "Continue on <device>": pushed only to that device (`handoff`).
+    Handoff(String, serde_json::Value),
 }
 
 pub fn events() -> &'static broadcast::Sender<DeviceEvent> {

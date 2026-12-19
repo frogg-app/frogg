@@ -212,6 +212,9 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     // COMPAT(userProfilesV3): phase 3 (device.raise, users.directory, mention.*, notify.prefs.*,
     // audit.list).
     on("userProfilesV3", n.user_profiles);
+    // COMPAT(userProfilesV4): phase 4 (usage.by_user, user.policy.*, account.access.*,
+    // handoff.send, per-user quotas and default accounts).
+    on("userProfilesV4", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.

@@ -391,3 +391,45 @@
 .composer-bar[data-fold="4"] > .composer-expand {
   display: none;
 }
+
+/* Settings › Usage by user (profiles phase 4): own vs shared (hatched) spend. */
+.uu-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.uu-key {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-left: 8px;
+}
+.uu-bar {
+  display: inline-flex;
+  width: 160px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2, rgba(255, 255, 255, 0.06));
+}
+.uu-bar > span {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+.uu-own {
+  background: var(--accent, #94b4e8);
+}
+.uu-shared {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--amber, #dfb866) 0 3px,
+    color-mix(in srgb, var(--amber, #dfb866) 45%, transparent) 3px 6px
+  );
+}
+.uu-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

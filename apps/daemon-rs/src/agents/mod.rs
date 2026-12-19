@@ -1017,6 +1017,87 @@ impl Hub {
         }
     }
 
+    /// Phase 4: fills the sender's default provider account into a new session and
+    /// refuses a prompt over quota or on an account the sender may not use. Stamps
+    /// who owns the usage that follows.
+    fn usage_gate(&self, own: &mut Value, conn: &ConnRef) -> Result<(), Value> {
+        use crate::identity::{usage, IdentityStore};
+        let (device, home, owner_role) = {
+            let c = conn.lock().unwrap();
+            (
+                c.identity.device_id.clone(),
+                c.identity.home.clone(),
+                c.identity.owner,
+            )
+        };
+        let Some(store) = home.as_deref().and_then(IdentityStore::shared) else {
+            return Ok(());
+        };
+        let gate = usage::Gate::of(&store, device.as_deref(), owner_role);
+        let request_id = own.get("requestId").cloned().unwrap_or(json!(""));
+        let create = own.get("type").and_then(Value::as_str) == Some("create_agent_request");
+        let checked = if create {
+            let provider = own
+                .pointer("/config/provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            gate.check(&store, &provider, own["config"].as_object_mut(), None)
+        } else {
+            let key = own.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let state = self.state.lock().unwrap();
+            let (provider, account) = Self::resolve(&state, key)
+                .ok()
+                .and_then(|id| state.agents.get(&id))
+                .map(|a| {
+                    (
+                        a.str("provider").unwrap_or("").to_string(),
+                        a.config_str("providerAccountId").map(str::to_owned),
+                    )
+                })
+                .unwrap_or_default();
+            drop(state);
+            gate.check(&store, &provider, None, account.as_deref())
+        };
+        if let Err(error) = checked {
+            return Err(if create {
+                json!({ "type": "status", "payload": {
+                    "status": "agent_create_failed", "requestId": request_id, "error": error } })
+            } else {
+                json!({ "type": "send_agent_message_response", "payload": {
+                    "requestId": request_id, "agentId": own.get("agentId"),
+                    "accepted": false, "error": error } })
+            });
+        }
+        if let Some(owner) = gate.owner {
+            own[usage::OWNER_KEY] = json!(owner);
+        }
+        Ok(())
+    }
+
+    /// Books a finished turn's usage to the session's current owner (phase 4).
+    fn book_usage(&self, agent: &Agent, usage: &Value) {
+        let Some(owner) = agent.record.get("usageOwner").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(store) = crate::identity::IdentityStore::shared(&self.home) else {
+            return;
+        };
+        let shared = agent
+            .record
+            .get("usagePeople")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.len() > 1);
+        store.record_usage(
+            owner,
+            shared,
+            agent.str("provider").unwrap_or(""),
+            agent.config_str("providerAccountId").unwrap_or("default"),
+            usage,
+            crate::identity::store::now_ms(),
+        );
+    }
+
     /// Full id, unique prefix, or exact title (as Node resolves agent ids).
     fn resolve(state: &State, key: &str) -> Result<String, String> {
         if state.agents.contains_key(key) {
@@ -1107,6 +1188,9 @@ impl Hub {
                 .sender(message.get("onBehalfOf"));
             let mut own = message.clone();
             own[sender::KEY] = sender.unwrap_or(Value::Null);
+            if let Err(refusal) = self.usage_gate(&mut own, conn) {
+                return Dispatch::Now(vec![session_frame(refusal)]);
+            }
             stamped = own;
             &stamped
         } else {
@@ -1945,6 +2029,9 @@ impl Hub {
             if let Some(sender) = message.get(sender::KEY) {
                 send[sender::KEY] = sender.clone();
             }
+            if let Some(owner) = message.get(crate::identity::usage::OWNER_KEY) {
+                send[crate::identity::usage::OWNER_KEY] = owner.clone();
+            }
             // Node awaits the initial turn's start: a turn that cannot start fails the create.
             if let Err(error) = self.send(&id, &send) {
                 return failed(error);
@@ -2434,6 +2521,25 @@ impl Hub {
         if let Some(sender) = message.get(sender::KEY).filter(|s| s.is_object()) {
             item["sender"] = sender.clone();
         }
+        // Phase 4 usage: the last sender owns what follows; a second person makes it shared.
+        if let Some(owner) = message
+            .get(crate::identity::usage::OWNER_KEY)
+            .and_then(Value::as_str)
+        {
+            let mut people: Vec<Value> = agent
+                .record
+                .get("usagePeople")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if !people.iter().any(|p| p == owner) {
+                people.push(json!(owner));
+            }
+            agent
+                .record
+                .insert("usagePeople".into(), Value::Array(people));
+            agent.record.insert("usageOwner".into(), json!(owner));
+        }
         let saved: Vec<Value> = images
             .iter()
             .filter_map(|i| {
@@ -2781,6 +2887,7 @@ impl Hub {
             _ => {
                 if kind == "turn_completed" {
                     if let Some(usage) = event.get("usage") {
+                        self.book_usage(agent, usage);
                         agent.record.insert("lastUsage".into(), usage.clone());
                         agent.record.insert("lastUsageAt".into(), json!(now()));
                     }

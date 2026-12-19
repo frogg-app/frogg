@@ -55,6 +55,13 @@ pub const PAGES: &[Page] = &[
     page("profile", "Profile", Ico::Pencil, Scope::You, true),
     page("my-devices", "Devices", Ico::Laptop, Scope::You, true),
     page("mentions", "Mentions", Ico::Bell, Scope::You, true),
+    page(
+        "people-usage",
+        "Usage by user",
+        Ico::Gauge,
+        Scope::Host,
+        true,
+    ),
     page("email", "Email", Ico::Mail, Scope::Host, true),
     page("appearance", "Appearance", Ico::Eye, Scope::You, true),
     page(
@@ -336,7 +343,7 @@ pub const SECTIONS: &[Section] = &[
         "people",
         "Profile & devices",
         H,
-        &["profile", "my-devices", "mentions"],
+        &["profile", "my-devices", "mentions", "people-usage"],
     ),
     sec(
         "models",
