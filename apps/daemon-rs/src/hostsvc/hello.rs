@@ -73,6 +73,15 @@ pub struct Native {
     pub user_profiles: bool,
     /// The device store is open: `auth.device.*`, pairing and `set_role` (device_rpc.rs).
     pub devices: bool,
+    /// `daemon.dev_daemon.*` are served (dev_daemon.rs): a home is set.
+    pub dev_daemon: bool,
+}
+
+fn on_dev(f: &mut Map<String, Value>, served: bool) {
+    if served {
+        f.insert("daemonChannelControl".into(), json!(true));
+        f.insert("devDaemonRebuild".into(), json!(true));
+    }
 }
 
 /// The paired device the connection is bound to (`serverInfoDevice`).
@@ -335,6 +344,9 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     f.insert("daemonSelfUpdate".into(), json!(legacy));
     f.insert("daemonUpdateRuns".into(), json!(runs));
     f.insert("daemonService".into(), json!(false));
+    // daemon.dev_daemon.* are served wherever a home is (dev_daemon.rs).
+    // COMPAT(daemonChannelControl): added in v1.6.7, remove after 2027-09-29.
+    on_dev(&mut f, n.dev_daemon);
     f.insert("daemonUpdateProgressBytes".into(), json!(runs));
     f
 }

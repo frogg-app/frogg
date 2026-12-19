@@ -27,6 +27,7 @@ mod standalone;
 use frogg_protocol as generated;
 mod daemon_controls;
 mod daemon_update;
+mod dev_daemon;
 mod device_access;
 mod device_rpc;
 mod device_store;
@@ -336,6 +337,7 @@ async fn main() -> anyhow::Result<()> {
             connector: hub_installed,
             hub: hub_installed,
             devices: state.devices.is_some(),
+            dev_daemon: home.is_some(),
             user_profiles: state.devices.is_some()
                 && home
                     .as_deref()
@@ -3086,6 +3088,24 @@ async fn handle_text(
                 }
             }
             // No worker: the daemon RPCs a worker would answer from its own stores.
+            if let (Link::Absent, Some(raw), Some(home)) =
+                (&*upstream, peeked.message, app.home.as_deref())
+            {
+                // daemon.dev_daemon.* (dev_daemon.rs): the dev-build launcher manager.
+                if raw.get().contains("daemon.dev_daemon.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if dev_daemon::claims(kind) {
+                            if let Some(reply) =
+                                dev_daemon::handle(dev_daemon::global(), home, &message).await
+                            {
+                                let frame = json!({ "type": "session", "message": reply });
+                                return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                            }
+                        }
+                    }
+                }
+            }
             if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
                 if let Some(reply) = workerless_rpc(app, raw.get()) {
                     return socket.send(Message::Text(reply.to_string())).await.is_ok();
