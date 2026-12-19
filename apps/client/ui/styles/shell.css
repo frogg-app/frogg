@@ -531,6 +531,7 @@ button.sb-seg:hover {
   left: 10px;
   right: 10px;
   width: auto;
+  max-width: none;
   /* Below the session header, so toasts cover neither the composer nor navigation. */
   top: calc(env(safe-area-inset-top) + 120px);
   bottom: auto;
@@ -541,6 +542,8 @@ button.sb-seg:hover {
 .toast-slot {
   padding-top: 8px;
   display: grid;
+  /* Never wider than the stack, whatever unbroken text the toast carries. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition:
     grid-template-rows calc(var(--dur-medium, 180ms) * var(--motion)) var(--ease),
@@ -649,6 +652,7 @@ button.sb-seg:hover {
   font-size: calc(13px * var(--text-scale));
   font-weight: 500;
   line-height: 18px;
+  overflow-wrap: anywhere;
 }
 .toast-detail {
   font-size: calc(11.5px * var(--text-scale));
@@ -656,6 +660,15 @@ button.sb-seg:hover {
   margin-top: 3px;
   line-height: 16px;
   white-space: pre-line;
+  overflow-wrap: anywhere;
+  /* A toast is a glance: long detail clamps. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.toast.k-error .toast-detail {
+  -webkit-line-clamp: 6;
 }
 .toast-act {
   margin-top: 8px;
