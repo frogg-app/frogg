@@ -136,6 +136,16 @@ pub fn summary(name: &str, d: &Value) -> Summary {
                 .to_owned(),
             None,
         ),
+        "plain_text" if name == super::cwd::TASK_NOTICE => {
+            let notice = super::cwd::notice(s(d, "label").unwrap_or("Background task"));
+            let arg = super::cwd::split_cd(&notice.text).map_or(notice.text, |(_, rest)| rest);
+            let ico = if notice.command {
+                Ico::SquareTerminal
+            } else {
+                Ico::Wrench
+            };
+            sum(ico, "Background", arg, notice.outcome)
+        }
         "plain_text" => Summary {
             ico: Ico::Wrench,
             verb: s(d, "label").unwrap_or(name).to_owned(),

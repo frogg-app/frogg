@@ -330,6 +330,17 @@ function shell(id: string, cmd: string, output: string): Record<string, unknown>
   };
 }
 
+/** A background task's notice, as the daemon builds it from Claude's task-notification. */
+function background(id: string, label: string, status = "completed"): Record<string, unknown> {
+  return {
+    type: "tool_call",
+    callId: `cwd-${id}`,
+    name: "task_notification",
+    status,
+    detail: { type: "plain_text", label, icon: "wrench", text: label },
+  };
+}
+
 /** The rows spliced in after the marked prompt: a run over two folders, then a lone call. */
 function rows(wt: string): Record<string, unknown>[] {
   const d = `${wt}/apps/daemon-rs`;
@@ -340,6 +351,11 @@ function rows(wt: string): Record<string, unknown>[] {
     shell("4", `cd ${wt} && git status --short`, " M registry.rs"),
     { type: "assistant_message", messageId: "cwd-a1", text: "Tests pass. Checking the server." },
     shell("5", `cd ${wt}/packages/server/src && rg -n registry`, "server.ts:12: registry"),
+    { type: "assistant_message", messageId: "cwd-a2", text: "Waiting on the background runs." },
+    background("6", `cd ${wt} && npm run build:server 2>&1 | tail -5`),
+    background("7", `Background command "cd ${wt} && npm run typecheck" completed (exit code 0)`),
+    background("8", `Background command "cd ${d} && cargo test" failed with exit code 1`, "failed"),
+    background("9", 'Agent "Land rust-only default" finished'),
   ];
 }
 
@@ -428,6 +444,19 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
   await step(page, "phone", async () => {
     await page.setViewportSize({ width: 412, height: 900 });
     await shoot(page, "real-phone");
+  });
+  // Every row style a theme can pick gets the same directory lines and bare commands.
+  await step(page, "row styles", async () => {
+    for (const style of ["boxed", "line", "compact"]) {
+      await page.evaluate((v) => document.documentElement.setAttribute("data-tool-row", v), style);
+      const lines = await page.locator(".cwd-line").filter({ visible: true }).count();
+      if (lines !== 5) throw new Error(`${style}: ${lines} directory lines, expected 5`);
+      const args = await page.locator(".tool-row").allInnerTexts();
+      const raw = args.filter((a) => /\bcd \//.test(a));
+      if (raw.length) throw new Error(`${style}: raw cd in ${raw.join(" | ")}`);
+      await page.locator(".cwd-line").last().scrollIntoViewIfNeeded();
+      if (shots) await page.screenshot({ path: path.join(shots, `phone-${style}.png`) });
+    }
   });
 }
 

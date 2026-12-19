@@ -8,16 +8,58 @@ use serde_json::Value;
 
 use crate::state::timeline::Row;
 
-/// Splits a leading `cd <dir> &&` / `cd <dir>;` off `cmd`: `(dir, rest)`. Also unwraps a
-/// `Background command "…"` wrapper. `None` when there is no such prefix.
-pub fn split_cd(cmd: &str) -> Option<(String, String)> {
-    let mut c = cmd.trim();
-    if let Some(inner) = c
+/// The tool name daemons give a background task's notice.
+pub const TASK_NOTICE: &str = "task_notification";
+
+/// A background task's notice, read back from its label (`Background command "…" completed (exit
+/// code 0)`; some carry only the command).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    /// The label wraps or is a shell command, not a sentence about one.
+    pub command: bool,
+    /// How it ended, when that is not a plain success: `exit 1`, `stopped`.
+    pub outcome: Option<String>,
+}
+
+pub fn notice(label: &str) -> Notice {
+    let label = label
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&");
+    let label = label.trim();
+    // The command may hold quotes of its own: the last one closes it.
+    if let Some((cmd, tail)) = label
         .strip_prefix("Background command \"")
-        .and_then(|x| x.strip_suffix('"'))
+        .and_then(|x| x.rsplit_once('"'))
     {
-        c = inner.trim();
+        let code = tail
+            .split_once("exit code ")
+            .map(|(_, c)| c.chars().take_while(char::is_ascii_digit).collect())
+            .filter(|c: &String| !c.is_empty() && c != "0");
+        return Notice {
+            text: cmd.trim().to_owned(),
+            command: true,
+            outcome: code
+                .map(|c| format!("exit {c}"))
+                .or_else(|| tail.contains("stopped").then(|| "stopped".to_owned())),
+        };
     }
+    Notice {
+        text: label
+            .strip_prefix("Background ")
+            .unwrap_or(label)
+            .to_owned(),
+        command: split_cd(label).is_some(),
+        outcome: None,
+    }
+}
+
+/// Splits a leading `cd <dir> &&` / `cd <dir>;` off `cmd`: `(dir, rest)`. `None` when there is no
+/// such prefix.
+pub fn split_cd(cmd: &str) -> Option<(String, String)> {
+    let c = cmd.trim();
     let after = c.strip_prefix("cd")?;
     if !after.starts_with([' ', '\t']) {
         return None;
@@ -103,10 +145,15 @@ pub fn entry_cwd(item: &Value) -> Option<String> {
         return None;
     }
     let d = item.get("detail")?;
-    if d.get("type").and_then(Value::as_str) != Some("shell") {
-        return None;
-    }
-    split_cd(d.get("command")?.as_str()?).map(|(dir, _)| dir)
+    let field = |k: &str| d.get(k).and_then(Value::as_str);
+    let split = match field("type")? {
+        "shell" => split_cd(field("command")?),
+        "plain_text" if item.get("name").and_then(Value::as_str) == Some(TASK_NOTICE) => {
+            split_cd(&notice(field("label")?).text)
+        }
+        _ => None,
+    };
+    split.map(|(dir, _)| dir)
 }
 
 /// Placement per row: `rows` are `(is_tool_call, cwd)` in order.
@@ -196,14 +243,55 @@ mod tests {
             split_cd("cd \"/x\"&&git status && git log"),
             Some(("/x".into(), "git status && git log".into()))
         );
-        assert_eq!(
-            split_cd("Background command \"cd /r/wt-a && npm test\""),
-            Some(("/r/wt-a".into(), "npm test".into()))
-        );
         assert_eq!(split_cd("cd /x"), None);
         assert_eq!(split_cd("cdx /x && y"), None);
         assert_eq!(split_cd("ls && cd /x && y"), None);
         assert_eq!(split_cd("cd /x || y"), None);
+    }
+
+    #[test]
+    fn reads_background_notices() {
+        let n = |l: &str| {
+            let n = notice(l);
+            (n.text, n.command, n.outcome)
+        };
+        assert_eq!(
+            n("Background command \"cd /r &amp;&amp; echo \"a\" | tail\" completed (exit code 0)"),
+            ("cd /r && echo \"a\" | tail".into(), true, None)
+        );
+        assert_eq!(
+            n("Background command \"npm test\" failed with exit code 144"),
+            ("npm test".into(), true, Some("exit 144".into()))
+        );
+        assert_eq!(
+            n("Background command \"npm test\" was stopped"),
+            ("npm test".into(), true, Some("stopped".into()))
+        );
+        assert_eq!(n("cd /r && ls"), ("cd /r && ls".into(), true, None));
+        assert_eq!(
+            n("Agent \"Fix\" finished"),
+            ("Agent \"Fix\" finished".into(), false, None)
+        );
+    }
+
+    #[test]
+    fn background_notices_have_a_directory() {
+        let item = |name: &str, label: &str| {
+            serde_json::json!({
+                "type": "tool_call", "name": name,
+                "detail": { "type": "plain_text", "label": label },
+            })
+        };
+        let wrapped = "Background command \"cd /r/wt-a && npm test\" completed (exit code 0)";
+        assert_eq!(
+            entry_cwd(&item(TASK_NOTICE, wrapped)),
+            Some("/r/wt-a".into())
+        );
+        assert_eq!(
+            entry_cwd(&item(TASK_NOTICE, "cd /tmp && ls")),
+            Some("/tmp".into())
+        );
+        assert_eq!(entry_cwd(&item("other", "cd /tmp && ls")), None);
     }
 
     #[test]
