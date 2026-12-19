@@ -35,6 +35,7 @@ pub mod provider_definitions;
 pub mod provider_rpc;
 pub mod providers;
 pub mod rpc;
+pub mod sender;
 pub mod sidecar;
 pub mod structured;
 pub mod usage_limit;
@@ -144,6 +145,8 @@ pub struct Conn {
     /// `custom_mode_icons` client capability.
     pub custom_mode_icons: bool,
     pub viewed: HashSet<String>,
+    /// Who the connection is, for the `sender` on its prompts.
+    pub identity: sender::Identity,
 }
 
 impl Conn {
@@ -171,6 +174,7 @@ impl Conn {
         self.provider_subagents = on("provider_subagents");
         self.compact_snapshots = on("compact_provider_snapshots");
         self.custom_mode_icons = on("custom_mode_icons");
+        self.identity.observe_hello(&value);
     }
 }
 
@@ -989,6 +993,23 @@ impl Hub {
     /// permission answer is in effect before the next request reads state. Only
     /// waits (wait-for-finish) finish later.
     pub fn dispatch(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
+        let stamped;
+        let message = if matches!(
+            message.get("type").and_then(Value::as_str),
+            Some("create_agent_request" | "send_agent_message_request")
+        ) {
+            let sender = conn
+                .lock()
+                .unwrap()
+                .identity
+                .sender(message.get("onBehalfOf"));
+            let mut own = message.clone();
+            own[sender::KEY] = sender.unwrap_or(Value::Null);
+            stamped = own;
+            &stamped
+        } else {
+            message
+        };
         let frames = |frames: Vec<Value>| Dispatch::Now(frames);
         if message.get("type").and_then(Value::as_str) == Some("wait_for_finish_request") {
             let request_id = message
@@ -1648,6 +1669,9 @@ impl Hub {
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
             }
+            if let Some(sender) = message.get(sender::KEY) {
+                send[sender::KEY] = sender.clone();
+            }
             let _ = self.send(&id, &send);
         }
         if resume.is_some() {
@@ -2074,9 +2098,17 @@ impl Hub {
         agent.record.insert("lastActivityAt".into(), json!(at));
         agent.record.insert("updatedAt".into(), json!(at));
         let images = self.save_images(message.get("images"));
-        let mut item = json!({ "type": "user_message", "text": text });
-        if let Some(mid) = message.get("messageId").and_then(Value::as_str) {
-            item["messageId"] = json!(mid);
+        // Minted when the client sent none, so the provider's echo finds this row.
+        let message_id = message
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut item = json!({ "type": "user_message", "text": text,
+            "messageId": message_id, "clientMessageId": message_id });
+        if let Some(sender) = message.get(sender::KEY).filter(|s| s.is_object()) {
+            item["sender"] = sender.clone();
         }
         let saved: Vec<Value> = images
             .iter()
@@ -2104,10 +2136,7 @@ impl Hub {
                 None => text,
             },
             images,
-            message_id: message
-                .get("messageId")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            message_id: Some(message_id),
         });
         let running = agent.status == "running";
         // Steer by default, as Node does: an interrupt cancels the turn and its
@@ -2398,6 +2427,9 @@ impl Hub {
         match kind.as_str() {
             "timeline" => {
                 let item = event.get("item").cloned().unwrap_or(Value::Null);
+                if sender::reconcile_echo(&mut agent.timeline.rows, &item) {
+                    return;
+                }
                 if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         agent.turn_text.push_str(t);
@@ -2757,6 +2789,8 @@ impl Hub {
             let mut state = self.state.lock().unwrap();
             let id = Self::resolve(&state, key)?;
             let agent = state.agents.get_mut(&id).unwrap();
+            let message_id = sender::provider_message_id(&agent.timeline.rows, message_id)
+                .unwrap_or_else(|| message_id.to_string());
             agent.queue.clear();
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
@@ -2786,9 +2820,9 @@ impl Hub {
                 config: agent.record.get("config").cloned().unwrap_or(json!({})),
                 ..TurnInput::default()
             };
-            Ok::<_, String>((id, provider, session, target))
+            Ok::<_, String>((id, provider, session, target, message_id))
         })();
-        let (id, provider, session, target) = match prepared {
+        let (id, provider, session, target, message_id) = match prepared {
             Ok(v) => v,
             Err(e) => return response(key, Some(e)),
         };
@@ -2806,7 +2840,7 @@ impl Hub {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if let Err(error) = provider.rewind(&session, message_id, mode, &target).await {
+        if let Err(error) = provider.rewind(&session, &message_id, mode, &target).await {
             return response(&id, Some(error));
         }
         let moved = provider.session_after_rewind(&session);

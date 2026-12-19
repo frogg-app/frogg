@@ -2147,7 +2147,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .map(|(tx, ctx)| (tx, ctx, conn_id.as_str()));
     // Native agents: this connection's subscriptions and the daemon-wide event feed.
     let agent_conn: agents::ConnRef = Arc::default();
-    agent_conn.lock().unwrap().front = conn_id.clone();
+    {
+        let mut conn = agent_conn.lock().unwrap();
+        conn.front = conn_id.clone();
+        conn.identity.owner = client.role == Some(auth::Role::Owner);
+        // `isTrustedBridge`: may relay prompts for someone outside Frogg.
+        conn.identity.bridge = client.via == Some(auth::Via::LocalToken)
+            && client.addr.locality() == netclass::Locality::Loopback
+            && !client.browser;
+    }
     let push_conn = state
         .push
         .as_ref()
@@ -2224,7 +2232,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         tracing::info!(credential_id = %id, "closing a revoked device's connection");
                         break;
                     }
-                    device_rpc::DeviceEvent::Role(id, role) if id == bound => session.set_role(role),
+                    device_rpc::DeviceEvent::Role(id, role) if id == bound => {
+                        session.set_role(role);
+                        agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
+                    }
                     _ => {}
                 }
             }
@@ -2440,6 +2451,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                     let role = client.role.unwrap_or(auth::Role::Viewer);
                                     let device = bind_device(&state, &client, &client_id, &text);
                                     session.device_id = device.as_ref().map(|d| d.id.clone());
+                                    if let Some(d) = &device {
+                                        let mut conn = agent_conn.lock().unwrap();
+                                        conn.identity.device_name = Some(d.name.clone());
+                                        conn.identity.principal =
+                                            Some((d.principal_id.clone(), d.principal_label.clone()));
+                                    }
                                     device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
                                     let security = (role == auth::Role::Owner).then(|| {
                                         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())

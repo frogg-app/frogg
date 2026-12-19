@@ -1545,3 +1545,54 @@ async fn detach_and_prompt_index() {
     assert!(!p["epoch"].as_str().unwrap().is_empty());
     std::fs::remove_dir_all(home).ok();
 }
+
+/// A relayed Discord post reaches its row with the author and the structured items,
+/// on create and on send, and a client cannot forge the stamp.
+#[tokio::test]
+async fn relayed_prompts_carry_their_sender() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    {
+        let mut conn = c.lock().unwrap();
+        conn.identity.owner = true;
+        conn.identity.bridge = true;
+        conn.observe_hello(r#"{"type":"hello","clientId":"bridge","clientType":"cli"}"#);
+    }
+    let relay = json!({ "source": "discord", "externalId": "7", "displayName": "st3v3",
+                        "items": [{ "kind": "post", "text": "test" }] });
+    let created = call(
+        &hub,
+        &c,
+        json!({ "type": "create_agent_request", "requestId": "c", "onBehalfOf": relay,
+                "initialPrompt": "Respond with exactly: ONE",
+                "config": { "provider": "mock", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = created["payload"]["agentId"].as_str().unwrap().to_string();
+    for (forged, conn) in [(Value::Null, &c), (json!({ "principalId": "x" }), &conn())] {
+        call(
+            &hub,
+            conn,
+            json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+                    "text": "Respond with exactly: TWO", "onBehalfOf": relay, "_sender": forged }),
+        )
+        .await;
+    }
+    let state = hub.state.lock().unwrap();
+    let users: Vec<&Value> = state.agents[&id]
+        .timeline
+        .rows
+        .iter()
+        .map(|r| &r.item)
+        .filter(|i| i["type"] == "user_message")
+        .collect();
+    assert_eq!(users.len(), 3, "{users:?}");
+    for item in &users[..2] {
+        assert_eq!(item["sender"]["principalId"], "discord:7");
+        assert_eq!(item["sender"]["relayItems"][0]["text"], "test");
+    }
+    assert!(users[2].get("sender").is_none(), "{}", users[2]);
+    drop(state);
+    std::fs::remove_dir_all(home).ok();
+}
