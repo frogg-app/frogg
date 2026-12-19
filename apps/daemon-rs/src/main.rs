@@ -156,6 +156,9 @@ async fn main() -> anyhow::Result<()> {
     } else {
         daemon_config::resolve_home()
     };
+    if let Some(home) = home.as_deref() {
+        daemon_config_store::remember_startup(home);
+    }
     // A supervised run without the worker (`standalone.rs`): `--no-worker`, or the env.
     if let Some(spec) = cli.supervise.as_mut() {
         spec.no_worker = standalone::resolve_no_worker(
@@ -2840,7 +2843,9 @@ async fn handle_text(
             }
             // No worker: daemon config get/set against config.json (daemon-config-store.ts).
             if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
-                if raw.get().contains("_daemon_config_request") {
+                if raw.get().contains("_daemon_config_request")
+                    || raw.get().contains("daemon.config.reload.request")
+                {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         let reply = daemon_config::resolve_home()
                             .and_then(|home| daemon_config_store::handle(&home, &message));

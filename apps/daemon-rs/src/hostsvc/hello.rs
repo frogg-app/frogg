@@ -288,6 +288,8 @@ fn features(n: &Native) -> Map<String, Value> {
     f.insert("daemonSelfUpdate".into(), json!(legacy));
     f.insert("daemonUpdateRuns".into(), json!(runs));
     f.insert("daemonService".into(), json!(false));
+    // daemon.config.reload.request is answered with the config store (daemon_config_store.rs).
+    f.insert("daemonConfigReload".into(), json!(n.files || n.agents));
     f.insert("daemonUpdateProgressBytes".into(), json!(runs));
     f
 }

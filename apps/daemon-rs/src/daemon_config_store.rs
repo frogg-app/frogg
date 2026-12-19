@@ -604,6 +604,13 @@ pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
     if after != before {
         let _ = changes().send(after.clone());
     }
+    if let Some(state) = reload_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(home)
+    {
+        state.last_applied = after.clone();
+    }
     Ok(after)
 }
 
@@ -621,6 +628,175 @@ pub fn changed_frame(config: &Value) -> Value {
         "payload": { "status": "daemon_config_changed", "config": config } } })
 }
 
+/// `RELOADABLE_PATHS` with their `PERSISTED_TO_MUTABLE_PATH` (daemon-config-store.ts).
+const RELOADABLE: &[(&str, &str)] = &[
+    ("daemon.relay.enabled", "relay.enabled"),
+    ("daemon.relay.endpoint", "relay.endpoint"),
+    ("daemon.relay.useTls", "relay.useTls"),
+    ("daemon.mcp.enabled", "mcp.enabled"),
+    ("daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"),
+    ("daemon.browserTools.enabled", "browserTools.enabled"),
+    ("daemon.hostnames", "hostnames"),
+    ("daemon.cors.allowedOrigins", "cors.allowedOrigins"),
+    ("daemon.trustedProxies", "trustedProxies"),
+    ("daemon.auth.trustLan", "trustLan"),
+    ("daemon.auth.claimMode", "claimMode"),
+    (
+        "daemon.git.maxProcessesPerSecond",
+        "git.maxProcessesPerSecond",
+    ),
+    (
+        "daemon.git.maxProcessConcurrency",
+        "git.maxProcessConcurrency",
+    ),
+    ("daemon.autoArchiveAfterMerge", "autoArchiveAfterMerge"),
+    (
+        "daemon.autoArchiveIdleAgentsAfterDays",
+        "autoArchiveIdleAgentsAfterDays",
+    ),
+    ("daemon.autoResumeOnUsageLimit", "autoResumeOnUsageLimit"),
+    ("daemon.archiveCleanup", "archiveCleanup"),
+    ("daemon.usageStats", "usageStats"),
+    ("daemon.autoCleanCutOnColdCache", "cleanCut"),
+    ("daemon.cleanCut", "cleanCut"),
+    ("features.companion.model", "companionModel"),
+    (
+        "daemon.hostSettings.hiddenSections",
+        "hostSettings.hiddenSections",
+    ),
+    ("daemon.storage.alerts", "storage.alerts"),
+    ("daemon.autoUpdate", "autoUpdate"),
+    (
+        "daemon.enableTerminalAgentHooks",
+        "enableTerminalAgentHooks",
+    ),
+    ("daemon.appendSystemPrompt", "appendSystemPrompt"),
+    ("daemon.terminalProfiles", "terminalProfiles"),
+    ("app.baseUrl", "app.baseUrl"),
+    ("app.pairingBaseUrl", "app.pairingBaseUrl"),
+    ("agents.providers", "providers"),
+];
+
+fn belongs_to(path: &str, owner: &str) -> bool {
+    path == owner || path.starts_with(&format!("{owner}."))
+}
+
+fn value_at<'a>(v: &'a Value, dotted: &str) -> Option<&'a Value> {
+    dotted.split('.').try_fold(v, |v, k| v.get(k))
+}
+
+fn leaf_paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
+    match v.as_object() {
+        Some(o) => {
+            for (k, v) in o {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                leaf_paths(v, &p, out);
+            }
+        }
+        None => out.push(prefix.to_string()),
+    }
+}
+
+/// `diffPaths`.
+fn diff_paths(prev: Option<&Value>, next: Option<&Value>, prefix: &str, out: &mut Vec<String>) {
+    if prev == next {
+        return;
+    }
+    match (
+        prev.and_then(Value::as_object),
+        next.and_then(Value::as_object),
+    ) {
+        (Some(a), Some(b)) => {
+            let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                diff_paths(a.get(k), b.get(k), &p, out);
+            }
+        }
+        (Some(_), None) => leaf_paths(prev.unwrap(), prefix, out),
+        (None, Some(_)) => leaf_paths(next.unwrap(), prefix, out),
+        (None, None) => {
+            if !prefix.is_empty() {
+                out.push(prefix.to_string());
+            }
+        }
+    }
+}
+
+struct ReloadState {
+    startup_persisted: Value,
+    last_applied: Value,
+}
+
+type ReloadStates = std::collections::HashMap<std::path::PathBuf, ReloadState>;
+
+/// Per `$FROGG_HOME`, so tests on separate homes do not share a baseline.
+fn reload_state() -> &'static std::sync::Mutex<ReloadStates> {
+    static S: std::sync::OnceLock<std::sync::Mutex<ReloadStates>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// Snapshot `config.json` at startup, the baseline `restartRequiredPaths` is measured from.
+pub fn remember_startup(home: &Path) {
+    let persisted = load(home);
+    let mut states = reload_state().lock().unwrap_or_else(|e| e.into_inner());
+    states
+        .entry(home.to_path_buf())
+        .or_insert_with(|| ReloadState {
+            last_applied: resolve(&persisted),
+            startup_persisted: persisted,
+        });
+}
+
+/// `daemonConfigStore.reload()`: readers here re-read `config.json`, so a reload reports
+/// which reloadable values changed since the last apply, which edits need a restart, and
+/// broadcasts the new config when anything applied.
+pub fn reload(home: &Path) -> Value {
+    remember_startup(home);
+    let persisted = load(home);
+    let desired = resolve(&persisted);
+    let mut guard = reload_state().lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.get_mut(home).expect("initialised above");
+    let mut applied: Vec<String> = RELOADABLE
+        .iter()
+        .filter(|(_, m)| value_at(&state.last_applied, m) != value_at(&desired, m))
+        .map(|(p, _)| p.to_string())
+        .collect();
+    applied.sort();
+    let mut changed = Vec::new();
+    diff_paths(
+        Some(&state.startup_persisted),
+        Some(&persisted),
+        "",
+        &mut changed,
+    );
+    let mut restart: Vec<String> = changed
+        .into_iter()
+        .filter(|p| p != "$schema" && p != "version")
+        .filter(|p| !RELOADABLE.iter().any(|(o, _)| belongs_to(p, o)))
+        .collect();
+    restart.sort();
+    restart.dedup();
+    let differs = state.last_applied != desired;
+    state.last_applied = desired.clone();
+    drop(guard);
+    if differs {
+        let _ = changes().send(desired);
+    }
+    json!({ "appliedPaths": applied, "restartRequiredPaths": restart,
+            "overrideControlledPaths": [] })
+}
+
 /// The session reply for a claimed request, or None when it is not one.
 pub fn handle(home: &Path, message: &Value) -> Option<Value> {
     let request_id = message.get("requestId")?.as_str()?;
@@ -629,6 +805,11 @@ pub fn handle(home: &Path, message: &Value) -> Option<Value> {
             "type": "get_daemon_config_response",
             "payload": { "requestId": request_id, "config": get(home) },
         })),
+        "daemon.config.reload.request" => {
+            let mut payload = reload(home);
+            payload["requestId"] = json!(request_id);
+            Some(json!({ "type": "daemon.config.reload.response", "payload": payload }))
+        }
         "set_daemon_config_request" => {
             let config = message.get("config").cloned().unwrap_or(json!({}));
             Some(match patch(home, &config) {
@@ -655,6 +836,36 @@ mod tests {
         let d = std::env::temp_dir().join(format!("frogg-dcs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn reload_reports_applied_and_restart_required_paths() {
+        let h = home();
+        std::fs::write(h.join("config.json"), r#"{"daemon":{"listen":"a"}}"#).unwrap();
+        remember_startup(&h);
+        std::fs::write(
+            h.join("config.json"),
+            r#"{"daemon":{"listen":"b","mcp":{"enabled":false}}}"#,
+        )
+        .unwrap();
+        let reply = handle(
+            &h,
+            &json!({ "type": "daemon.config.reload.request", "requestId": "r1" }),
+        )
+        .unwrap();
+        assert_eq!(reply["type"], "daemon.config.reload.response");
+        assert_eq!(reply["payload"]["requestId"], "r1");
+        assert_eq!(
+            reply["payload"]["appliedPaths"],
+            json!(["daemon.mcp.enabled"])
+        );
+        assert_eq!(
+            reply["payload"]["restartRequiredPaths"],
+            json!(["daemon.listen"])
+        );
+        assert_eq!(reply["payload"]["overrideControlledPaths"], json!([]));
+        let again = reload(&h);
+        assert_eq!(again["appliedPaths"], json!([]));
     }
 
     #[test]
