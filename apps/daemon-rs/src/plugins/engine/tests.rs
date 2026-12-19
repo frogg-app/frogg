@@ -328,3 +328,42 @@ export function activate(ctx) {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn attention_carries_the_agent_summary() {
+    let root = temp();
+    write(
+        &root,
+        "dist/daemon.js",
+        r#"
+const seen = [];
+export function activate(ctx) {
+  ctx.agents.onAttention((e) => seen.push(e));
+  ctx.rpc.handle("seen", () => seen);
+}
+"#,
+    );
+    let (tx, rx) = tmpsc::unbounded_channel();
+    let _seen = serve(rx);
+    let engine = PluginEngine::spawn(spec(&root, &["rpc", "agent.read"], 2), tx).unwrap();
+    assert_eq!(engine.activate().await, Activation::Active);
+    engine.push(
+        "attention",
+        json!({ "agentId": "a1", "reason": "finished", "message": "done", "clientActive": false }),
+    );
+    let mut seen = json!([]);
+    for _ in 0..50 {
+        seen = engine.call("seen", json!(null), json!({})).await.unwrap();
+        if seen.as_array().is_some_and(|a| !a.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let e = &seen[0];
+    assert_eq!(e["agentId"], "a1");
+    assert_eq!(e["reason"], "finished");
+    assert_eq!(e["message"], "done");
+    assert_eq!(e["agent"]["id"], "a1");
+    assert_eq!(e["agent"]["provider"], "claude");
+    let _ = std::fs::remove_dir_all(root);
+}

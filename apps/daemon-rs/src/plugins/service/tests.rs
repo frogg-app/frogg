@@ -353,3 +353,79 @@ async fn hands_node_only_plugins_to_the_host() {
     svc.stop().await;
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+async fn agent_connectors_list_and_call_declared_tools() {
+    let home = temp();
+    let tools = json!({ "contributes": { "agentTools": [
+        { "id": "send", "title": "Send", "description": "Sends",
+          "inputSchema": { "type": "object" } } ] } });
+    install(
+        &home,
+        "t.conn",
+        "official",
+        r#"export function activate(ctx) {
+  ctx.rpc.handle("tool.send", async (p, c) => ({ p, agent: c.agentId ?? null }));
+  ctx.rpc.handle("hidden", async () => 1);
+}"#,
+        tools.clone(),
+    );
+    install(&home, "t.off", "official", ECHO, tools);
+    let file = home.join("plugins").join("state.json");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    state["installed"]["t.off"]["enabled"] = json!(false);
+    write(&file, &state.to_string());
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+
+    let list = svc.list_agent_connectors().await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["id"], "t.conn");
+    assert_eq!(list[0]["status"], "active");
+    assert_eq!(list[0]["tools"][0]["name"], "send");
+    assert_eq!(
+        list[0]["tools"][0]["inputSchema"],
+        json!({ "type": "object" })
+    );
+
+    let r = svc
+        .call_agent_tool("t.conn", "send", json!({ "x": 1 }), "agent-1")
+        .await
+        .unwrap();
+    assert_eq!(r, json!({ "p": { "x": 1 }, "agent": "agent-1" }));
+    let e = svc
+        .call_agent_tool("t.conn", "hidden", json!({}), "a")
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, "not_found");
+    let e = svc
+        .call_agent_tool("t.off", "send", json!({}), "a")
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, "not_active");
+    let e = svc
+        .call_agent_tool("t.none", "send", json!({}), "a")
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, "not_found");
+    svc.stop().await;
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn policy_reads_repos_and_preinstall_ranges() {
+    let p = Policy::from_value(&json!({ "officialRepo": false,
+        "repos": [ { "name": "B", "url": "https://b/index.json", "publicKey": "k" } ],
+        "preinstalled": [ { "id": "a.b", "version": "^1" }, { "id": "c.d", "version": null } ] }));
+    assert!(!p.official_repo);
+    assert_eq!(
+        p.repos,
+        vec![("https://b/index.json".to_string(), "k".to_string())]
+    );
+    assert_eq!(
+        p.preinstalled_ranges.get("a.b").map(String::as_str),
+        Some("^1")
+    );
+    assert_eq!(p.preinstalled, vec!["a.b".to_string(), "c.d".to_string()]);
+    assert!(Policy::default().official_repo);
+}

@@ -220,6 +220,23 @@ export function runPluginHost(options: PluginHostOptions = {}): {
       case "stop":
         await service.stop();
         return {};
+      // Agent connector tools for the plugins this host runs; the front merges its own.
+      case "agentConnectors":
+        return { connectors: service.listAgentConnectors() };
+      case "agentTool":
+        try {
+          const result = await service.callAgentTool(
+            String(params.pluginId ?? ""),
+            String(params.tool ?? ""),
+            params.args ?? {},
+            String(params.agentId ?? ""),
+          );
+          return { result: result ?? null };
+        } catch (err) {
+          if (err instanceof PluginServiceError)
+            return { error: { code: err.code, message: err.message } };
+          throw err;
+        }
       default:
         throw new Error(`Unknown method ${method}`);
     }

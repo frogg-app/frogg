@@ -56,6 +56,11 @@ pub struct Policy {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
     pub preinstalled: Vec<String>,
+    /// `preinstalled[].version`: the range a preinstall updates within.
+    pub preinstalled_ranges: HashMap<String, String>,
+    pub official_repo: bool,
+    /// Brand repositories as (url, publicKey).
+    pub repos: Vec<(String, String)>,
     pub auto_update: String,
     pub remote_control: String,
 }
@@ -94,6 +99,38 @@ impl Policy {
                 .map(|a| {
                     a.iter()
                         .filter_map(|e| e.get("id").and_then(Value::as_str).map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            preinstalled_ranges: v
+                .get("preinstalled")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| {
+                            Some((
+                                e.get("id")?.as_str()?.to_string(),
+                                e.get("version")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            official_repo: v
+                .get("officialRepo")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            repos: v
+                .get("repos")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| {
+                            Some((
+                                r.get("url")?.as_str()?.to_string(),
+                                r.get("publicKey")?.as_str()?.to_string(),
+                            ))
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -194,6 +231,9 @@ pub struct PluginService {
     reported_companion: Mutex<Option<bool>>,
     stopping: AtomicBool,
     audit: tokio::sync::Mutex<()>,
+    /// Repo indexes, for "update available" on the plugins this service runs.
+    indexes: super::updates::IndexCache,
+    refreshing: AtomicBool,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -236,9 +276,50 @@ pub fn read_manifest(dir: &Path) -> Result<Value, (bool, String)> {
     }
 }
 
+static GLOBAL: OnceLock<std::sync::Weak<PluginService>> = OnceLock::new();
+
+/// `callableAgentTools`: declared, `rpc` granted and the plugin running.
+fn callable_tools(manifest: &Value, status: &str, granted: &[String]) -> Vec<Value> {
+    if status != "active" || !granted.iter().any(|g| g == "rpc") {
+        return Vec::new();
+    }
+    manifest
+        .pointer("/contributes/agentTools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One entry of `projectAgentConnectors`; None for a disabled install.
+fn agent_connector(
+    manifest: &Value,
+    status: &str,
+    error: Option<&str>,
+    granted: &[String],
+    enabled: bool,
+) -> Option<Value> {
+    if !enabled {
+        return None;
+    }
+    let tools: Vec<Value> = callable_tools(manifest, status, granted)
+        .iter()
+        .map(|t| {
+            json!({ "name": t["id"], "title": t["title"], "description": t["description"],
+                "inputSchema": t.get("inputSchema").cloned().unwrap_or(Value::Null) })
+        })
+        .collect();
+    Some(json!({
+        "id": manifest["id"], "name": manifest["name"], "version": manifest["version"],
+        "description": manifest.get("description").cloned().unwrap_or(Value::Null),
+        "status": status, "error": error, "capabilities": granted, "tools": tools,
+    }))
+}
+
 impl PluginService {
     pub fn new(home: &Path, host: Option<Arc<PluginHost>>) -> Arc<Self> {
-        Self::with(home, host, Policy::brand(), crate::branding::VERSION)
+        let me = Self::with(home, host, Policy::brand(), crate::branding::VERSION);
+        let _ = GLOBAL.set(Arc::downgrade(&me));
+        me
     }
 
     pub fn with(
@@ -266,6 +347,8 @@ impl PluginService {
             reported_companion: Default::default(),
             stopping: Default::default(),
             audit: Default::default(),
+            indexes: Default::default(),
+            refreshing: Default::default(),
         });
         if let Some(host) = me.host.as_ref() {
             let weak = Arc::downgrade(&me);
@@ -397,6 +480,7 @@ impl PluginService {
             self.start_node();
         }
         self.report_features().await;
+        self.refresh_own_updates().await;
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut every = tokio::time::interval(AUTO_UPDATE_EVERY);
@@ -949,6 +1033,217 @@ impl PluginService {
         }
     }
 
+    // ------------------------------------------------------------- agent tools
+
+    /// The service `PluginService::new` built, for the agent MCP tools.
+    pub fn global() -> Option<Arc<Self>> {
+        GLOBAL.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// `listAgentConnectors`: plugins this service runs, then the Node host's (dev links and
+    /// plugins the engine cannot run) when it is up.
+    pub async fn list_agent_connectors(&self) -> Vec<Value> {
+        if !self.policy.enabled {
+            return Vec::new();
+        }
+        let mut out: BTreeMap<String, Value> = BTreeMap::new();
+        {
+            let plugins = self.plugins.lock().await;
+            for (id, p) in plugins.iter().filter(|(_, p)| !p.node) {
+                if let Some(c) = agent_connector(
+                    &p.manifest,
+                    &p.status,
+                    p.error.as_deref(),
+                    &p.record.granted_capabilities,
+                    p.record.enabled,
+                ) {
+                    out.insert(id.clone(), c);
+                }
+            }
+        }
+        if let Some(Ok(reply)) = match self.host.as_ref() {
+            Some(h) => h.call_if_running("agentConnectors", json!({})).await,
+            None => None,
+        } {
+            for c in reply["connectors"].as_array().cloned().unwrap_or_default() {
+                let id = s(&c, "id").to_string();
+                if !self.owns(&id).await {
+                    out.entry(id).or_insert(c);
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// `callAgentTool` on behalf of `agent_id`; only declared tools of running plugins.
+    pub async fn call_agent_tool(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        tool: &str,
+        args: Value,
+        agent_id: &str,
+    ) -> Result<Value, (String, String)> {
+        let fail = |c: &str, m: String| Err((c.to_string(), m));
+        if !self.policy.enabled {
+            return fail("forbidden", "Plugins are disabled for this build".into());
+        }
+        let engine = {
+            let plugins = self.plugins.lock().await;
+            match plugins.get(plugin_id) {
+                Some(p) if !p.node => {
+                    if !p.record.enabled {
+                        return fail("not_active", format!("Plugin {plugin_id} is disabled"));
+                    }
+                    let engine = self
+                        .running
+                        .lock()
+                        .unwrap()
+                        .get(plugin_id)
+                        .map(|r| r.engine.clone());
+                    let Some(engine) = engine.filter(|_| p.status == "active") else {
+                        return fail("not_active", format!("Plugin {plugin_id} is {}", p.status));
+                    };
+                    if !callable_tools(&p.manifest, &p.status, &p.record.granted_capabilities)
+                        .iter()
+                        .any(|t| t["id"] == tool)
+                    {
+                        return fail(
+                            "not_found",
+                            format!("Plugin {plugin_id} has no agent tool {tool}"),
+                        );
+                    }
+                    Some(engine)
+                }
+                _ => None,
+            }
+        };
+        if let Some(engine) = engine {
+            return engine
+                .call(
+                    &format!("tool.{tool}"),
+                    args,
+                    json!({ "agentId": agent_id }),
+                )
+                .await
+                .map_err(|e| (e.code, e.message));
+        }
+        // Not ours: the Node host's, when it is up.
+        let reply = match self.host.as_ref() {
+            Some(h) => h
+                .call_if_running(
+                    "agentTool",
+                    json!({ "pluginId": plugin_id, "tool": tool, "args": args, "agentId": agent_id }),
+                )
+                .await,
+            None => None,
+        };
+        match reply {
+            Some(Ok(r)) if r.get("error").is_some_and(Value::is_object) => fail(
+                s(&r["error"], "code"),
+                s(&r["error"], "message").to_string(),
+            ),
+            Some(Ok(r)) => Ok(r.get("result").cloned().unwrap_or(Value::Null)),
+            Some(Err(e)) => fail("internal", e),
+            None => fail("not_found", format!("Plugin {plugin_id} is not installed")),
+        }
+    }
+
+    // ----------------------------------------------------------------- updates
+
+    /// `repos()`: (url, publicKey) for the official, brand and user repositories.
+    fn repos(&self) -> Vec<(String, String)> {
+        use super::updates::{OFFICIAL_KEY, OFFICIAL_URL};
+        let mut out = Vec::new();
+        if self.policy.official_repo {
+            out.push((OFFICIAL_URL.to_string(), OFFICIAL_KEY.to_string()));
+        }
+        out.extend(self.policy.repos.iter().cloned());
+        if self.policy.allow_user_repos {
+            for r in self.state.get().user_repos {
+                out.push((r.url, r.public_key));
+            }
+        }
+        out
+    }
+
+    /// `findRepo`, by `sameUrl`.
+    fn find_repo(&self, url: &str) -> Option<(String, String)> {
+        let trim = |u: &str| u.trim_end_matches('/').to_string();
+        self.repos().into_iter().find(|(u, _)| trim(u) == trim(url))
+    }
+
+    /// `cachedUpdate`.
+    fn cached_update(&self, record: &InstalledRecord) -> Option<String> {
+        let url = self
+            .find_repo(&record.repo_url)
+            .map_or_else(|| record.repo_url.clone(), |(u, _)| u);
+        let range = if record.preinstalled == Some(true) {
+            self.policy
+                .preinstalled_ranges
+                .get(&record.id)
+                .map(String::as_str)
+        } else {
+            None
+        };
+        self.indexes
+            .update_for(&url, &record.id, &record.version, range)
+    }
+
+    /// Refetches stale indexes of the repos the plugins this service runs came from, in the
+    /// background; clients refetch when an update appears or goes.
+    fn refresh_updates(self: &Arc<Self>, ids: Vec<(String, InstalledRecord)>) {
+        if cfg!(test) {
+            return;
+        }
+        let repos: Vec<(String, String)> = {
+            let mut seen = Vec::new();
+            for (_, r) in &ids {
+                if let Some(repo) = self.find_repo(&r.repo_url) {
+                    if self.indexes.stale(&repo.0) && !seen.contains(&repo) {
+                        seen.push(repo);
+                    }
+                }
+            }
+            seen
+        };
+        if repos.is_empty() || self.refreshing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let before: Vec<Option<String>> =
+                ids.iter().map(|(_, r)| me.cached_update(r)).collect();
+            for (url, key) in repos {
+                match super::updates::fetch_index(&url, &key).await {
+                    Ok(index) => me.indexes.put(&url, Some(index)),
+                    Err(e) => {
+                        tracing::debug!(url, error = %e, "plugin index fetch failed");
+                        me.indexes.put(&url, None);
+                    }
+                }
+            }
+            me.refreshing.store(false, Ordering::SeqCst);
+            let after: Vec<Option<String>> = ids.iter().map(|(_, r)| me.cached_update(r)).collect();
+            for (((id, _), b), a) in ids.iter().zip(before).zip(after) {
+                if b != a {
+                    me.changed(Some(id), "status");
+                }
+            }
+        });
+    }
+
+    async fn refresh_own_updates(self: &Arc<Self>) {
+        let ids: Vec<(String, InstalledRecord)> = self
+            .plugins
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, p)| !p.node)
+            .map(|(id, p)| (id.clone(), p.record.clone()))
+            .collect();
+        self.refresh_updates(ids);
+    }
+
     // ------------------------------------------------------------------- views
 
     fn view(&self, p: &Loaded) -> Value {
@@ -963,7 +1258,7 @@ impl PluginService {
             "status": p.status, "error": p.error,
             "capabilities": m.get("capabilities").cloned().unwrap_or(json!([])),
             "grantedCapabilities": p.record.granted_capabilities,
-            "updateAvailable": null,
+            "updateAvailable": self.cached_update(&p.record),
             "preinstalled": p.record.preinstalled == Some(true),
             "features": str_list(m.pointer("/contributes/features")),
             "installedAt": p.record.installed_at,
@@ -1015,8 +1310,11 @@ impl PluginService {
                 let view = match node_views.get(id) {
                     Some(nv) if p.node => nv.clone(),
                     Some(nv) => {
+                        // The host's cache may be fresher (it just fetched the catalog).
                         let mut v = self.view(p);
-                        v["updateAvailable"] = nv["updateAvailable"].clone();
+                        if !nv["updateAvailable"].is_null() {
+                            v["updateAvailable"] = nv["updateAvailable"].clone();
+                        }
                         v
                     }
                     None => self.view(p),
@@ -1027,6 +1325,7 @@ impl PluginService {
                 out.entry(id).or_insert(nv);
             }
         }
+        self.refresh_own_updates().await;
         json!({ "plugins": out.into_values().collect::<Vec<_>>(), "policy": self.policy_view() })
     }
 
