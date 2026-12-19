@@ -299,6 +299,42 @@ fn normalize(path: &Path) -> PathBuf {
 
 type Res<T> = Result<T, String>;
 
+/// How to sign one account in: its login command and the environment that points the
+/// provider's CLI at it.
+#[derive(Debug, PartialEq)]
+pub struct AccountLaunch {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// `resolveProviderAccountEnvById`. None for an unknown account, or a stored one whose
+/// provider has accounts disabled.
+pub fn account_launch(home: &Path, user_home: &Path, account_id: &str) -> Option<AccountLaunch> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    let (cap, env) = match store.find_account(account_id) {
+        Some(account) => {
+            let cap = store.capability(account["provider"].as_str()?)?;
+            if cap["enabled"] != true {
+                return None;
+            }
+            let key = cap["configDirEnv"].as_str()?.to_string();
+            let dir = account["configDir"].as_str()?.to_string();
+            (cap, vec![(key, dir)])
+        }
+        // The implicit default account is the provider's own config dir: no overlay, no opt-in.
+        None => (store.capability(parse_default_id(account_id)?)?, Vec::new()),
+    };
+    Some(AccountLaunch {
+        command: cap["loginCommand"]["command"].as_str()?.to_string(),
+        args: strs(&cap["loginCommand"]["args"]),
+        env,
+    })
+}
+
 /// `ProviderAccountStore` over `$FROGG_HOME/config.json`.
 struct Store {
     home: PathBuf,

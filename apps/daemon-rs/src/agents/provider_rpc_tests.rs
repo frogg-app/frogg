@@ -537,3 +537,31 @@ async fn update_install_self_updates_and_reports_errors() {
     let r = updates::install(&env, "nope").await;
     assert_eq!(r["error"], "Unknown provider: nope");
 }
+
+#[test]
+fn account_launch_matches_resolve_provider_account_env_by_id() {
+    let home = std::env::temp_dir().join(format!("frogg-launch-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = json!({ "providerAccounts": {
+        "claude": { "accounts": [{ "id": "c1", "provider": "claude", "configDir": "/acct/claude" }] },
+        "codex": { "enabled": false, "accounts": [{ "id": "x1", "provider": "codex", "configDir": "/acct/codex" }] },
+        "pi": { "accounts": [{ "id": "p1", "provider": "pi", "configDir": "/acct/pi" }] },
+    }});
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let launch = |id: &str| account_launch(&home, Path::new("/home/u"), id);
+
+    let claude = launch("c1").unwrap();
+    assert_eq!(claude.command, "claude");
+    assert_eq!(
+        claude.env,
+        [("CLAUDE_CONFIG_DIR".to_string(), "/acct/claude".to_string())]
+    );
+    // The default account signs in even while the provider's accounts are off.
+    let codex = launch("default:codex").unwrap();
+    assert_eq!(codex.args, ["login"]);
+    assert!(codex.env.is_empty());
+    for id in ["nope", "default:", "default:nope", "x1", "p1"] {
+        assert_eq!(launch(id), None, "{id}");
+    }
+    std::fs::remove_dir_all(&home).unwrap();
+}

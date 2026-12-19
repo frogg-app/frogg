@@ -226,6 +226,8 @@ pub struct Registry {
     archive_sweep: std::sync::Once,
 }
 
+/// The workspace of a sign-in terminal opened outside any project.
+const PROVIDER_LOGIN_WORKSPACE_ID: &str = "provider-login";
 const EXIT_POLL: Duration = Duration::from_millis(200);
 /// `TERMINAL_TITLE_DEBOUNCE_MS`.
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -271,6 +273,12 @@ impl Registry {
             .iter()
             .find(|e| e.info.id == id)
             .and_then(|e| e.info.title.clone())
+    }
+
+    /// The sign-in launch for a provider account on this host.
+    fn account_launch(&self, id: &str) -> Option<crate::agents::provider_rpc::AccountLaunch> {
+        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        crate::agents::provider_rpc::account_launch(self.home.as_deref()?, &user_home, id)
     }
 
     /// `createTerminal`: spawns the PTY and watches for its exit and titles.
@@ -1234,10 +1242,6 @@ impl Attachments {
 
     fn create(&mut self, message: &Value, request_id: &str) -> Action {
         let str_field = |k: &str| message.get(k).and_then(Value::as_str);
-        // Provider sign-in terminals need Node's provider accounts.
-        if message.get("providerAccountId").is_some() {
-            return Action::Forward;
-        }
         let fail = |error: String| {
             Action::Reply(session_message(
                 "create_terminal_response",
@@ -1250,14 +1254,17 @@ impl Attachments {
             ));
         }
         let cwd = str_field("cwd").unwrap_or_default();
+        let account_id = str_field("providerAccountId").filter(|id| !id.is_empty());
         let workspace_id = match str_field("workspaceId") {
             Some(id) => id.to_string(),
             None => match self.registry.resolve_workspace_id(cwd) {
                 Some(id) => id,
+                // A sign-in needs no project: a host with none yet must still sign in.
+                None if account_id.is_some() => PROVIDER_LOGIN_WORKSPACE_ID.to_string(),
                 None => return fail("workspaceId is required".into()),
             },
         };
-        let args: Vec<String> = message
+        let mut args: Vec<String> = message
             .get("args")
             .and_then(Value::as_array)
             .map(|a| {
@@ -1266,23 +1273,39 @@ impl Attachments {
                     .collect()
             })
             .unwrap_or_default();
-        let launch =
-            resolve_launch_for_host(str_field("command"), &args, str_field("startCommand"));
+        let mut command = str_field("command")
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        let start_command = str_field("startCommand").filter(|c| !c.trim().is_empty());
+        let mut env = Vec::new();
+        if let Some(id) = account_id {
+            let Some(account) = self.registry.account_launch(id) else {
+                return fail(format!("Unknown or disabled provider account {id}"));
+            };
+            env = account.env;
+            // With no command of its own the terminal runs the provider's login.
+            if command.is_none() && start_command.is_none() {
+                command = Some(account.command);
+                args = account.args;
+            }
+        }
+        let launch = resolve_launch_for_host(command.as_deref(), &args, start_command);
         let dim = |k: &str, d: u16| {
             message
                 .pointer(&format!("/size/{k}"))
                 .and_then(Value::as_u64)
                 .map_or(d, |v| v as u16)
         };
-        match self.registry.create(Create {
+        let spec = Create {
             cwd,
             workspace_id: &workspace_id,
             name: str_field("name"),
             launch: &launch,
-            explicit_command: str_field("command").is_some_and(|c| !c.is_empty()),
+            explicit_command: command.is_some(),
             rows: dim("rows", 24),
             cols: dim("cols", 80),
-        }) {
+        };
+        match self.registry.create_with_env(spec, &env) {
             Ok(info) => Action::Reply(session_message(
                 "create_terminal_response",
                 json!({ "terminal": info.to_json(true), "error": null, "requestId": request_id }),
@@ -1918,12 +1941,55 @@ mod tests {
             let m = json!({"type": kind, "terminalId": "node-1", "requestId": "r", "title": "x"});
             assert_eq!(a.request(&m, true), Action::Forward, "{kind}");
         }
-        let account = json!({"type":"create_terminal_request","cwd":"/tmp","providerAccountId":"acc","requestId":"r"});
-        assert_eq!(a.request(&account, true), Action::Forward);
         assert!(
             !a.frame(TerminalOpcode::Input, 3, b"x"),
             "unknown slots go upstream"
         );
+    }
+
+    #[tokio::test]
+    async fn sign_in_terminals_need_no_worker_or_workspace() {
+        let home = std::env::temp_dir().join(format!("frogg-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"providerAccounts":{"claude":{"accounts":[
+                {"id":"acc","provider":"claude","configDir":"/acct/one"}]}}}"#,
+        )
+        .unwrap();
+        let r = Registry::new(Some(home.clone()));
+        let (tx, _rx) = mpsc::channel(16);
+        let mut a = Attachments::new(r.clone(), tx);
+
+        let unknown = json!({"type":"create_terminal_request","cwd":"/tmp","providerAccountId":"nope","requestId":"r"});
+        assert_eq!(
+            reply(a.request(&unknown, false))["error"],
+            "Unknown or disabled provider account nope"
+        );
+
+        let p = reply(a.request(
+            &json!({
+                "type": "create_terminal_request", "cwd": "/tmp", "providerAccountId": "acc",
+                "command": "/bin/sh", "args": ["-c", "echo DIR=$CLAUDE_CONFIG_DIR; sleep 30"],
+                "requestId": "r",
+            }),
+            false,
+        ));
+        assert_eq!(p["error"], Value::Null);
+        assert_eq!(p["terminal"]["workspaceId"], "provider-login");
+        let id = p["terminal"]["id"].as_str().unwrap();
+        let session = r.session(id).unwrap();
+        let mut shown = false;
+        for _ in 0..200 {
+            shown = session.visible_text().contains("DIR=/acct/one");
+            if shown {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(shown, "the account's config dir never reached the terminal");
+        r.kill(id);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[tokio::test]
