@@ -3,7 +3,7 @@
 # Usage: scripts/discord/cleanup <branch> [worktree path]
 # Removes the worktree, deletes the branch locally and on origin when it is merged into
 # origin/frogg-next or origin/main (never stable), prunes other merged local branches, and closes
-# the thread of your current Discord item. Unmerged branches are kept and reported.
+# the thread of your current Discord item. Archives the calling Frogg session when its turn ends. Unmerged branches are kept and reported.
 set -u
 branch=${1:?usage: cleanup <branch> [worktree]}
 wt=${2:-}
@@ -29,4 +29,9 @@ for base in origin/frogg-next origin/main; do
     git branch -D "$b" >/dev/null 2>&1 && echo "deleted merged local $b"
   done
 done
-# The thread closes after the reply: `triage done --plain "Cleaned up" && triage close`.
+# A clean up means the work is finished: archive the calling session once its turn ends.
+if [ -n "${FROGG_AGENT_ID:-}" ]; then
+  nohup node "$dir/discord.mjs" archive-when-idle "$FROGG_AGENT_ID" >/dev/null 2>&1 &
+  echo "session archives when this turn ends"
+fi
+# Discord items: the thread locks and archives after the reply: `triage done --plain "Cleaned up" && triage close`.
