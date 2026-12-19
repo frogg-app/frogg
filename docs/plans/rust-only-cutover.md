@@ -257,27 +257,56 @@ missing from the harness's `NATIVE_FLAGS`; add it.
   - The worktree auto-archive on `create_agent` leaves the list empty.
   - Mock reply text differs in one test.
   - The relay ping test is flaky.
-- **Probe of all 282 inbound types** (fake ids, standalone binary): 150 got no reply. These are
-  `unsupported` errors from `bcbd5c481` onward, not hangs. Beyond the gap table above, they add
-  these blockers:
-  - `abort_request`
-  - `auth.device.{list,rename,revoke,set_role}`, `auth.pairing_code.create`,
-    `auth.pairing_request.*`, `auth.password.set`, `auth.settings.*` (device management and
-    pairing from the app)
-  - `project.add`, `project.todo.*`, `project.import.*`, `chat/*`, `loop/*`, `presence.*`
-  - `hub.execution.*`
-  - `checkout_pr_*`, `checkout.discard_changes`, the forge and GitHub check, auto-merge and
-    search RPCs
-  - `kill_terminal_request`, `terminal_input`, `terminal.rename` and
-    `unsubscribe_terminal_request` may only have missed because of the fake ids. Check them with
-    real ones.
-- **`server_info` drift:** Rust advertises features whose RPCs it doesn't serve. Clients then
-  call them and get `unsupported`: `archivedChats`, `fsEntryOps`, `fsEntryDuplicate`,
-  `directoryZip`, `checkoutDiscardChanges`, `agentConfigApply`, `agentDetach`,
-  `agentForkContext`, `agentTimelinePromptIndex`, `projectCreateDirectory`,
-  `projectCustomIcon`, `projectAdd`, `projectRemove`, `projectImport`,
-  `workspaceScriptManagement`, `checkoutRefresh`. Either stop advertising each one until it is
-  served (a small fix that should come first), or port the RPC.
+- **Probe of all 282 inbound types** (2026-12-18, fake ids, standalone binary): 150 got no
+  reply. Superseded by the re-probe below.
+- **Re-probe of all 290 inbound types** (2026-12-19, `fix/daemon-rs-unserved-rpcs`,
+  `frogg-daemond --supervise --no-worker`, so every native area is on). Each type got a
+  schema-valid payload generated from `SessionInboundMessageSchema`, with a real terminal,
+  workspace and git checkout (GitHub remote). 238 answered, 13 got no reply and 39 got
+  `unsupported`. After checking each one by hand:
+  - **Unserved, no Rust handler (27; 24 probed, plus `daemon.dev_daemon.{start,rebuild}` and
+    `daemon.service.install`, not sent because they act on the host):**
+    - `chat/{create,delete,inspect,list,post,read,wait}` and `loop/{inspect,list,logs,run,stop}`
+      (the agent chat-room and loop RPCs; not feature-gated, used by the CLI and MCP tools)
+    - `daemon.web_ui.{get_status,start,stop,update}` (gated on `webUiControl`, not advertised)
+    - `daemon.dev_daemon.{get_status,start,stop,rebuild}` (gated on `daemonChannelControl`,
+      not advertised)
+    - `daemon.service.{get_status,install}` (`daemonService` is advertised as `false`)
+    - `daemon.config.reload.request`
+    - `list_available_editors_request`, `open_in_editor_request` (legacy)
+    - `workspace.github.search_repositories.request`
+    - `presence.list_connections.request` (gated on `connectedClients`, not advertised)
+  - **Served, but unknown ids fall through to `unsupported` instead of Node's answer (5):**
+    `kill_terminal_request`, `terminal.rename.request` and `unsubscribe_terminal_request` for a
+    terminal id this front does not own (Node reports success), and
+    `workspace_setup_status_request` for a workspace this front did not set up. The forge RPCs
+    (`checkout_pr_*`, `checkout.{forge,github}.*`, `github_search_request`) do the same in a
+    checkout with no remote, and are served on a GitHub remote.
+  - **Probe artefacts, served (10):** `abort_request`, `audio_played` and `voice_audio_chunk`
+    are fire-and-forget (the probe added a `requestId`) and act only in voice mode, like Node.
+    `browser.automation.execute.response` is claimed only for a request this front sent.
+    `hub.execution.*` arrive over the hub link, not a client session.
+    `checkout.discard_changes`, `project.branches.delete` and `daemon.storage.run_cleanup`
+    answer once given non-empty arrays.
+  - **No reply (13), all by design:** fire-and-forget types (`client_heartbeat`,
+    `register_push_token`, `terminal_input`, `dictation_stream_*`, `companion.audio.*`,
+    `agent_permission_response` for an unknown agent, `unsubscribe_*`), `file.upload.request`
+    (binary follow-up expected) and `subscribe_terminals_request` (answers with a push).
+  - `auth.device.*`, `auth.pairing_*`, `auth.password.set`, `auth.settings.*`, `project.add`,
+    `project.todo.*`, `project.import.*` and the terminal RPCs (with a real id) are all served now.
+  - Fixed on this branch: `diagnostics.request` and `workspace.clear_attention.request` never
+    reached the native hub (the raw prefilter wanted "agent" in the frame) though
+    `daemonDiagnostics` was advertised (`a5083eb0b`). Ported: `presence.report`,
+    `presence.get` and `presence.update`, now advertising `sessionPresence` (`3290e1c27`), and
+    `close_items_request` (`c3cd5585b`).
+- **`server_info` drift:** re-checked 2026-12-19. Every feature in the 2026-12-18 list
+  (`archivedChats`, `fsEntryOps`, `fsEntryDuplicate`, `directoryZip`, `checkoutDiscardChanges`,
+  `agentConfigApply`, `agentDetach`, `agentForkContext`, `agentTimelinePromptIndex`,
+  `projectCreateDirectory`, `projectCustomIcon`, `projectAdd`, `projectRemove`,
+  `projectImport`, `workspaceScriptManagement`, `checkoutRefresh`) is served now. The only drift
+  left was `daemonDiagnostics`, fixed above. The unserved gated families (`webUiControl`,
+  `daemonChannelControl`, `connectedClients`, `daemonService`) are not advertised.
+  `hostsvc/hello.rs` `NOT_SERVED` stays empty.
 
 Revised blocker total, including the probe list: about **3–4 weeks** of single-agent work, or
 about 1–1.5 weeks with 3 parallel agents. That is before native Claude (1–2 weeks).
