@@ -1410,10 +1410,47 @@ fn PluginComposerActions(session: Memo<Option<Session>>) -> impl IntoView {
 }
 
 /// A touch-first device, whose on-screen keyboard's Enter means a new line.
-/// The chat composer's send key: Enter sends, Shift+Enter is a new line, never while an IME
-/// is composing, and on touch screens Enter is always a new line (the button sends).
+/// The chat composer's send key: Enter sends; Shift, Ctrl or ⌘+Enter is a new line; never while
+/// an IME is composing, and on touch screens Enter is always a new line (the button sends).
+/// Ctrl/⌘+Enter gets its newline inserted here, as textareas ignore it natively.
 pub(crate) fn enter_sends(ev: &web_sys::KeyboardEvent) -> bool {
-    ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !touch_keyboard()
+    if ev.key() != "Enter" || ev.is_composing() {
+        return false;
+    }
+    if (ev.ctrl_key() || ev.meta_key()) && !ev.alt_key() {
+        ev.prevent_default();
+        insert_newline(ev);
+        return false;
+    }
+    !ev.shift_key() && !touch_keyboard()
+}
+
+fn insert_newline(ev: &web_sys::KeyboardEvent) {
+    use wasm_bindgen::JsCast;
+    let Some(ta) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
+    else {
+        return;
+    };
+    let v = ta.value();
+    let units: Vec<u16> = v.encode_utf16().collect();
+    let len = units.len() as u32;
+    let start = ta.selection_start().ok().flatten().unwrap_or(len).min(len) as usize;
+    let end = ta.selection_end().ok().flatten().unwrap_or(len).min(len) as usize;
+    let mut out = String::from_utf16_lossy(&units[..start]);
+    out.push('\n');
+    out.push_str(&String::from_utf16_lossy(&units[end.max(start)..]));
+    ta.set_value(&out);
+    let caret = start as u32 + 1;
+    let _ = ta.set_selection_range(caret, caret);
+    if let Ok(e) = web_sys::Event::new_with_event_init_dict("input", &{
+        let i = web_sys::EventInit::new();
+        i.set_bubbles(true);
+        i
+    }) {
+        let _ = ta.dispatch_event(&e);
+    }
 }
 
 fn touch_keyboard() -> bool {

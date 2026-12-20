@@ -1593,7 +1593,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     prop:value=move || f.prompt.get()
                     on:input=move |ev| f.prompt.set(event_target_value(&ev))
                     on:keydown=move |ev| {
-                        // Same keys as the chat composer: Enter creates, Shift+Enter is a new line.
+                        // Same keys as the chat composer: Enter creates, Shift/Ctrl/⌘+Enter is a new line.
                         if crate::views::chat::composer::enter_sends(&ev) {
                             ev.prevent_default();
                             if untrack(|| f.can_create()) {
