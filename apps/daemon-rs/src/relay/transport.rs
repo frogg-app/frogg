@@ -117,6 +117,9 @@ fn hello_token(frame: &proxy::Frame) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// How long a relay session still answers pings after its upstream closed.
+const CLOSE_PING_GRACE: Duration = Duration::from_millis(250);
+
 /// How often config.json and the environment are re-read for relay changes.
 const CONFIG_POLL: Duration = Duration::from_secs(2);
 
@@ -608,6 +611,31 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                     }
                     proxy::Received::Closed(close) => {
                         let (code, reason) = close.unwrap_or((1000, "Normal closure".into()));
+                        // Node pongs a ping sent right behind a refused hello before the
+                        // socket closes; the refusal can win this select, so keep answering
+                        // pings for a moment rather than dropping one already on its way.
+                        let grace = tokio::time::sleep(CLOSE_PING_GRACE);
+                        tokio::pin!(grace);
+                        loop {
+                            let frame = tokio::select! {
+                                _ = &mut grace => break,
+                                msg = stream.next() => match msg {
+                                    Some(Ok(Message::Text(t))) => Frame::Text(t),
+                                    Some(Ok(Message::Binary(b))) => Frame::Binary(b),
+                                    Some(Ok(_)) => continue,
+                                    _ => break,
+                                },
+                            };
+                            for action in channel.receive(frame) {
+                                if let Action::Deliver(f) = action {
+                                    if let Some(pong) = local_pong(channel.is_open(), &f) {
+                                        if let Ok(out) = channel.send(pong) {
+                                            let _ = sink.send(to_ws(out)).await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let _ = sink.send(close_msg(code, reason)).await;
                         return Ok(());
                     }
