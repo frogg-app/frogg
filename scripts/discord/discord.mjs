@@ -2233,7 +2233,8 @@ async function triage([verb, ...args]) {
       // Clean up only once the work has landed: never beside Merge/Open PR.
       if (acts.includes("Merge") || acts.includes("Open PR"))
         acts.splice(0, acts.length, ...acts.filter((a) => a !== "Clean up"));
-      const opts = [...new Set(acts)].map((x) => (x === "Clean up" ? "Clean up 🧹" : x));
+      // Clean up is destructive (removes the worktree and branch): a red button.
+      const opts = [...new Set(acts)].map((x) => (x === "Clean up" ? "!Clean up 🧹" : x));
       const extra = opts.length ? ["--ask", opts.join("|"), "--actions"] : [];
       return reply(withFlags([...extra, ...(cur.item ? ["--done", cur.item] : [])], "done"));
     }
