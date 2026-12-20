@@ -51,6 +51,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Delay before `autoArchive` runs after the first turn ends.
+const AUTO_ARCHIVE_GRACE: Duration = Duration::from_millis(1500);
+
 use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -4666,6 +4669,11 @@ impl Hub {
     /// `registerAgentAutoArchive`: the agent's turn ended; archive it, and the
     /// worktree made for it.
     async fn auto_archive(self: &Arc<Self>, id: &str, worktree: Option<Value>) {
+        // Node arms auto-archive only after `agent_created` is out, and its archive does
+        // slower async work first, so a client reading the new worktree straight after
+        // the create still sees it. A turn that ends at once (fakes, cached replies)
+        // must not archive before that read; wait a beat.
+        tokio::time::sleep(AUTO_ARCHIVE_GRACE).await;
         if let Err(error) = self.archive(id) {
             tracing::warn!(agent = %id, %error, "auto-archive failed");
         }
