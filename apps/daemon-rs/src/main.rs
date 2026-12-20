@@ -1316,6 +1316,34 @@ async fn setup_claim(
     }
 }
 
+/// `POST /api/identity/proof` (`device-access-routes.ts`). The worker answers it
+/// when there is one; without a worker the front signs with its own daemon key.
+async fn identity_proof(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(devices) = state.devices.clone().filter(|_| state.live.is_none()) else {
+        return web_ui_handler(state, peer, request).await;
+    };
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let content_type = header(&parts.headers, "content-type").map(str::to_owned);
+    let Ok(parsed) = device_access::parse_body(content_type.as_deref(), &bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match devices.identity_proof(&parsed) {
+        Ok(body) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(body),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    }
+}
+
 async fn setup_request(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -1844,6 +1872,10 @@ fn build_router(state: Arc<AppState>) -> Router {
                 .route(
                     "/api/setup/claim",
                     axum::routing::post(setup_claim).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/identity/proof",
+                    axum::routing::post(identity_proof).fallback(web_ui_handler),
                 )
                 .route(
                     "/api/setup/request",

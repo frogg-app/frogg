@@ -881,6 +881,41 @@ impl Devices {
         &self.server_id
     }
 
+    /// `createIdentityProofHandler` (`device-access-routes.ts`): proves the daemon
+    /// holds the secret half of its advertised key by sealing the client's challenge
+    /// to the client's key. Err is the 400 message Node sends.
+    pub fn identity_proof(&self, body: &Map<String, Value>) -> Result<Value, &'static str> {
+        use crate::relay::crypto;
+        // IdentityProofRequestSchema: two strings of 1..=128 characters.
+        let field = |name: &str| {
+            body.get(name)
+                .and_then(Value::as_str)
+                .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
+        };
+        let (Some(challenge_b64), Some(client_key_b64)) =
+            (field("challengeB64"), field("clientPublicKeyB64"))
+        else {
+            return Err("Invalid identity proof request");
+        };
+        const BAD: &str = "Invalid client key or challenge";
+        let pair = crate::relay::config::load_or_create_key_pair(&self.home).ok_or(BAD)?;
+        let client_key = crypto::import_public_key(client_key_b64).map_err(|_| BAD)?;
+        let shared = crypto::derive_shared_key(&pair.secret_key, &client_key).map_err(|_| BAD)?;
+        let challenge = crypto::lenient_base64_decode(challenge_b64).map_err(|_| BAD)?;
+        if challenge.is_empty() {
+            return Err(BAD);
+        }
+        // Node seals `challenge.toString("base64")`, the canonical re-encoding.
+        let sealed = crypto::encrypt(&shared, crypto::base64_encode(&challenge).as_bytes());
+        let public_key = crypto::export_key(&pair.public_key);
+        Ok(json!({
+            "serverId": self.server_id,
+            "daemonPublicKeyB64": public_key,
+            "fingerprint": key_fingerprint(&public_key),
+            "proofB64": crypto::base64_encode(&sealed),
+        }))
+    }
+
     /// `daemonKeyFingerprint` of the daemon key, or empty when it is unavailable.
     pub fn fingerprint(&self) -> String {
         self.public_key()
@@ -1121,6 +1156,66 @@ mod tests {
             claim_mode: true,
             ..AuthConfig::default()
         }
+    }
+
+    #[test]
+    fn identity_proof_seals_the_challenge_to_the_client_key() {
+        use crate::relay::crypto;
+        let dir = home();
+        let devices = Devices::new(&dir, "srv", "host", "127.0.0.1:7000");
+        let client = crypto::generate_key_pair();
+        let challenge = crypto::base64_encode(b"0123456789abcdef");
+        let body = json!({
+            "challengeB64": challenge,
+            "clientPublicKeyB64": crypto::export_key(&client.public_key),
+        });
+        let proof = devices.identity_proof(body.as_object().unwrap()).unwrap();
+        assert_eq!(proof["serverId"], "srv");
+        let daemon_key = proof["daemonPublicKeyB64"].as_str().unwrap();
+        assert_eq!(proof["fingerprint"], key_fingerprint(daemon_key));
+        assert_eq!(proof["fingerprint"], devices.fingerprint());
+        let shared = crypto::derive_shared_key(
+            &client.secret_key,
+            &crypto::import_public_key(daemon_key).unwrap(),
+        )
+        .unwrap();
+        let sealed = crypto::lenient_base64_decode(proof["proofB64"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            crypto::decrypt(&shared, &sealed).unwrap(),
+            challenge.as_bytes()
+        );
+    }
+
+    #[test]
+    fn identity_proof_rejects_bad_requests_like_node() {
+        let dir = home();
+        let devices = Devices::new(&dir, "srv", "host", "127.0.0.1:7000");
+        let key =
+            crate::relay::crypto::export_key(&crate::relay::crypto::generate_key_pair().public_key);
+        let call = |v: Value| devices.identity_proof(v.as_object().unwrap()).unwrap_err();
+        assert_eq!(call(json!({})), "Invalid identity proof request");
+        assert_eq!(
+            call(json!({ "challengeB64": "", "clientPublicKeyB64": key })),
+            "Invalid identity proof request"
+        );
+        assert_eq!(
+            call(json!({ "challengeB64": "x".repeat(129), "clientPublicKeyB64": key })),
+            "Invalid identity proof request"
+        );
+        assert_eq!(
+            call(json!({ "challengeB64": "AAAA", "clientPublicKeyB64": "nope" })),
+            "Invalid client key or challenge"
+        );
+        assert_eq!(
+            call(
+                json!({ "challengeB64": "AAAA", "clientPublicKeyB64": crate::relay::crypto::base64_encode(&[0u8; 32]) })
+            ),
+            "Invalid client key or challenge"
+        );
+        assert_eq!(
+            call(json!({ "challengeB64": "====", "clientPublicKeyB64": key })),
+            "Invalid client key or challenge"
+        );
     }
 
     #[test]
