@@ -217,3 +217,18 @@ test("threadEntry counts replies in the thread as updates", () => {
     false,
   );
 });
+
+test("openRoots: a delivery answered by a reply is closed", () => {
+  const ledger = {
+    r: {
+      agentId: "a",
+      status: "done",
+      at: "2026-01-01T00:00:00Z",
+      deliveredAt: "2026-01-01T00:07:00Z",
+      repliedAt: "2026-01-01T00:10:00Z",
+    },
+  };
+  assert.deepEqual(openRoots({ ledger }), []);
+  ledger.r.repliedAt = "2026-01-01T00:05:00Z";
+  assert.deepEqual(openRoots({ ledger }), ["r"]);
+});
