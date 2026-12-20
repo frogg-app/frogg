@@ -199,7 +199,12 @@ fn snippet_around(text: &str, at: usize, length: usize) -> String {
 fn texts(session: &Value) -> Vec<&str> {
     session["messages"]
         .as_array()
-        .map(|m| m.iter().filter_map(|m| m["text"].as_str()).collect())
+        .map(|m| {
+            m.iter()
+                .filter(|m| m["role"] != "cut" && m["role"] != "tool")
+                .filter_map(|m| m["text"].as_str())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -231,6 +236,7 @@ fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
             hits.push(json!({
                 "workspaceId": t["workspaceId"], "agentId": session["agentId"],
                 "title": session["title"], "provider": session["provider"],
+                "model": session["model"], "status": session["status"],
                 "archivedAt": t["archivedAt"], "createdAt": session["createdAt"],
                 "branch": t.pointer("/workspace/branch").cloned().unwrap_or(Value::Null),
                 "workspaceTitle": t.pointer("/workspace/title").cloned().unwrap_or(Value::Null),

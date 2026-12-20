@@ -83,6 +83,19 @@ impl Hub {
                 .iter()
                 .filter_map(|row| serde_json::to_value(row).ok())
                 .collect();
+            let chain: Vec<Value> = agent
+                .record
+                .get("cleanCutChain")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let rows =
+                crate::workspaces::archive_bundle::chain_rows(&chain, rows, &|link, session| {
+                    let name = link["previousProvider"].as_str().unwrap_or("");
+                    self.provider(name)
+                        .map(|p| p.history(session))
+                        .unwrap_or_default()
+                });
             let mut record = agent.record.clone();
             record.insert("lastStatus".into(), json!(agent.last_status()));
             out.push(json!({ "record": Value::Object(record), "timeline": rows }));

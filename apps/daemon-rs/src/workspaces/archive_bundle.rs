@@ -53,8 +53,68 @@ fn render_item(item: &Value) -> Option<String> {
                 .collect();
             Some(format!("  [tasks]\n{}", lines.join("\n")))
         }
+        "compaction" => item
+            .get("cleanCut")
+            .filter(|c| !c.is_null())
+            .map(|_| "  [clean cut: a fresh conversation, primed with a summary]".to_string()),
         _ => None,
     }
+}
+
+/// Drops the `<clean_cut_summary>` preamble a clean cut puts in front of the first prompt of
+/// the fresh provider session; what is left is what the user typed.
+pub fn strip_clean_cut_prompt(text: &str) -> &str {
+    let t = text.trim_start();
+    let Some(rest) = t.strip_prefix("<clean_cut_summary>") else {
+        return text;
+    };
+    let Some((_, after)) = rest.split_once("</clean_cut_summary>") else {
+        return text;
+    };
+    let after = after.trim_start();
+    after
+        .strip_prefix("The user's message follows.")
+        .unwrap_or(after)
+        .trim_start()
+}
+
+/// Joins an agent's clean-cut chain into one timeline, oldest first: each earlier provider
+/// session's history (`earlier(previousSessionId)`), the cut's compaction marker, then the
+/// rows of the session after it. Rows that already carry their cut markers (a live timeline)
+/// are returned as they are.
+pub fn chain_rows(
+    chain: &[Value],
+    current: Vec<Value>,
+    earlier: &dyn Fn(&Value, &str) -> Vec<Value>,
+) -> Vec<Value> {
+    let has_cut = |r: &Value| r["item"].get("cleanCut").is_some_and(|c| !c.is_null());
+    if chain.is_empty() || current.iter().any(has_cut) {
+        return current;
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for link in chain {
+        let Some(session) = link.get("previousSessionId").and_then(Value::as_str) else {
+            continue;
+        };
+        for mut item in earlier(link, session) {
+            let at = item
+                .as_object_mut()
+                .and_then(|o| o.remove("_ts"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            out.push(json!({ "seq": out.len(), "timestamp": at, "item": item }));
+        }
+        let at = s(link, "at").to_string();
+        let mut marker = link.clone();
+        marker.as_object_mut().map(|o| o.remove("at"));
+        out.push(json!({ "seq": out.len(), "timestamp": at, "item":
+            { "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker } }));
+    }
+    for mut row in current {
+        row["seq"] = json!(out.len());
+        out.push(row);
+    }
+    out
 }
 
 fn rows(agent: &Value) -> &[Value] {
@@ -123,15 +183,38 @@ fn transcript_file_name(record: &Value) -> String {
     }
 }
 
-/// `toMinimalSession`.
+/// `toMinimalSession`. Messages keep timeline order. `user` and `tool` messages carry their
+/// raw timeline `item` (sender, tool detail) so a reader renders them like a live timeline;
+/// `assistant` and `cut` are plain text.
 pub fn minimal_session(agent: &Value) -> Value {
-    let mut messages: Vec<(String, String, String)> = Vec::new();
+    // (role, text, timestamp, raw item)
+    let mut messages: Vec<(String, String, String, Option<Value>)> = Vec::new();
     let mut chunking = false;
     for row in rows(agent) {
         let item = &row["item"];
+        if s(item, "type") == "compaction" && item.get("cleanCut").is_some_and(|c| !c.is_null()) {
+            chunking = false;
+            messages.push((
+                "cut".into(),
+                s(&item["cleanCut"], "summary").into(),
+                s(row, "timestamp").into(),
+                None,
+            ));
+            continue;
+        }
         let role = match s(item, "type") {
             "user_message" => "user",
             "assistant_message" => "assistant",
+            "tool_call" => {
+                chunking = false;
+                messages.push((
+                    "tool".into(),
+                    String::new(),
+                    s(row, "timestamp").into(),
+                    Some(item.clone()),
+                ));
+                continue;
+            }
             _ => {
                 chunking = false;
                 continue;
@@ -148,19 +231,43 @@ pub fn minimal_session(agent: &Value) -> Value {
             role.into(),
             s(item, "text").into(),
             s(row, "timestamp").into(),
+            (role == "user").then(|| item.clone()),
         ));
     }
     let messages: Vec<Value> = messages
         .into_iter()
-        .map(|(role, text, ts)| (role, text.trim().to_string(), ts))
-        .filter(|(_, text, _)| !text.is_empty())
-        .map(|(role, text, ts)| json!({ "role": role, "text": text, "timestamp": ts }))
+        .map(|(role, text, ts, item)| {
+            let text = if role == "user" {
+                strip_clean_cut_prompt(&text).trim().to_string()
+            } else {
+                text.trim().to_string()
+            };
+            (role, text, ts, item)
+        })
+        .filter(|(role, text, _, _)| role == "cut" || role == "tool" || !text.is_empty())
+        .map(|(role, text, ts, item)| {
+            let mut m = json!({ "role": role, "text": text, "timestamp": ts });
+            if let Some(mut item) = item {
+                if role == "user" {
+                    item["text"] = json!(text);
+                }
+                m["item"] = item;
+            }
+            m
+        })
         .collect();
     let record = &agent["record"];
+    let model = record
+        .pointer("/runtimeInfo/model")
+        .or_else(|| record.get("model"))
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({
         "agentId": s(record, "id"),
         "title": record.get("title").cloned().unwrap_or(Value::Null),
         "provider": s(record, "provider"),
+        "model": model,
+        "status": record.get("status").cloned().unwrap_or(Value::Null),
         "createdAt": s(record, "createdAt"),
         "messages": messages,
     })
@@ -470,7 +577,14 @@ mod tests {
             .iter()
             .map(|m| m["text"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(texts, ["hi upload_abc.png", "Hello", "done"]);
+        assert_eq!(texts, ["hi upload_abc.png", "Hello", "", "done"]);
+        let roles: Vec<_> = minimal["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
     }
 
     #[test]
@@ -499,5 +613,76 @@ mod tests {
             parse_iso_ms("2026-12-16T10:20:30.123Z"),
             Some(1_797_416_430_123)
         );
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+
+    fn msg(role: &str, text: &str) -> Value {
+        json!({ "type": format!("{role}_message"), "text": text })
+    }
+
+    #[test]
+    fn merges_clean_cut_chain_oldest_first() {
+        let chain = vec![
+            json!({ "summary": "one", "previousSessionId": "s0", "at": "2026-01-01T00:00:01Z" }),
+            json!({ "summary": "two", "previousSessionId": "s1", "at": "2026-01-01T00:00:02Z" }),
+            json!({ "summary": "three", "previousSessionId": "s2", "at": "2026-01-01T00:00:03Z" }),
+        ];
+        let wrap = |s: &str| {
+            format!("<clean_cut_summary>\nx\n\n{s}\n</clean_cut_summary>\n\nThe user's message follows.\n\n")
+        };
+        let earlier = |_: &Value, id: &str| match id {
+            "s0" => vec![msg("user", "first q"), msg("assistant", "first a")],
+            "s1" => vec![
+                msg("user", &format!("{}second q", wrap("one"))),
+                msg("assistant", "second a"),
+            ],
+            "s2" => vec![
+                msg("user", &format!("{}third q", wrap("two"))),
+                msg("assistant", "third a"),
+            ],
+            _ => vec![],
+        };
+        let current = vec![json!({ "seq": 0, "timestamp": "t",
+            "item": msg("user", &format!("{}fourth q", wrap("three"))) })];
+        let merged = chain_rows(&chain, current, &earlier);
+        let agent = json!({ "record": { "id": "a" }, "timeline": merged });
+        let m = minimal_session(&agent);
+        let got: Vec<(String, String)> = m["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["role"].as_str().unwrap().into(),
+                    m["text"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let want = [
+            ("user", "first q"),
+            ("assistant", "first a"),
+            ("cut", "one"),
+            ("user", "second q"),
+            ("assistant", "second a"),
+            ("cut", "two"),
+            ("user", "third q"),
+            ("assistant", "third a"),
+            ("cut", "three"),
+            ("user", "fourth q"),
+        ];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    }
+
+    #[test]
+    fn live_timelines_with_markers_are_left_alone() {
+        let chain = vec![json!({ "summary": "x", "previousSessionId": "s0" })];
+        let current = vec![json!({ "seq": 0, "timestamp": "t",
+            "item": { "type": "compaction", "cleanCut": { "summary": "x" } } })];
+        let out = chain_rows(&chain, current.clone(), &|_, _| vec![msg("user", "dup")]);
+        assert_eq!(out, current);
     }
 }
