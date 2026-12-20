@@ -942,6 +942,119 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
     std::fs::remove_dir_all(home).ok();
 }
 
+/// Hands the manager turns its session starts by itself.
+#[derive(Default)]
+struct Waker {
+    sink: Mutex<Option<mpsc::UnboundedSender<provider::Background>>>,
+}
+
+impl Waker {
+    fn wake(&self, agent: &str) -> (mpsc::Sender<ProviderEvent>, watch::Receiver<bool>) {
+        let (tx, events) = mpsc::channel(8);
+        let (cancel, cancel_rx) = watch::channel(false);
+        let turn = provider::Background::Turn {
+            agent_id: agent.into(),
+            events,
+            cancel,
+        };
+        let sink = self.sink.lock().unwrap().clone().unwrap();
+        assert!(sink.send(turn).is_ok());
+        (tx, cancel_rx)
+    }
+}
+
+impl Provider for Waker {
+    fn id(&self) -> &str {
+        "waker"
+    }
+    fn watch_background(&self, sink: mpsc::UnboundedSender<provider::Background>) {
+        *self.sink.lock().unwrap() = Some(sink);
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            let _ = out.send(said(&format!("re: {}", input.prompt))).await;
+            let _ = out
+                .send(ProviderEvent::Stream(json!({ "type": "turn_completed" })))
+                .await;
+        })
+    }
+}
+
+fn said(text: &str) -> ProviderEvent {
+    ProviderEvent::Stream(json!({ "type": "timeline",
+        "item": { "type": "assistant_message", "text": text } }))
+}
+
+async fn until_status(hub: &Arc<Hub>, id: &str, status: &str) {
+    for _ in 0..500 {
+        if hub.state.lock().unwrap().agents[id].status == status {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("agent never became {status}");
+}
+
+#[tokio::test]
+async fn a_turn_the_session_starts_itself_runs_and_hands_over_to_a_queued_prompt() {
+    let home = temp_home();
+    let provider = Arc::new(Waker::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "waker", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let replies = || -> Vec<String> {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&id].timeline.rows;
+        rows.iter()
+            .filter(|r| r.item["type"] == "assistant_message")
+            .map(|r| r.item["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (tx, _cancel) = provider.wake(&id);
+    until_status(&hub, &id, "running").await;
+    tx.send(said("sub-agent finished")).await.ok().unwrap();
+    let completed = json!({ "type": "turn_completed" });
+    tx.send(ProviderEvent::Stream(completed))
+        .await
+        .ok()
+        .unwrap();
+    drop(tx);
+    until_status(&hub, &id, "idle").await;
+    assert_eq!(replies(), ["sub-agent finished"]);
+
+    // This provider cannot steer: a prompt interrupts the session's turn and runs next.
+    let (tx, mut cancel) = provider.wake(&id);
+    until_status(&hub, &id, "running").await;
+    call(
+        &hub,
+        &conn(),
+        json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id, "text": "hello" }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), cancel.wait_for(|c| *c))
+        .await
+        .expect("interrupted")
+        .unwrap();
+    let canceled = json!({ "type": "turn_canceled", "reason": "interrupted" });
+    tx.send(ProviderEvent::Stream(canceled)).await.ok().unwrap();
+    drop(tx);
+    until_status(&hub, &id, "idle").await;
+    assert_eq!(replies(), ["sub-agent finished", "re: hello"]);
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// Ends a "plan" turn with a deferred approval card; records every other turn.
 #[derive(Default)]
 struct Planner {

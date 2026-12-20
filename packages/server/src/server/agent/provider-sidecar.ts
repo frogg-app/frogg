@@ -160,10 +160,13 @@ export async function runProviderSidecar(
       const session = handle
         ? await client.resumeSession(handle, config, launch)
         : await client.createSession(config, launch);
-      const unsubscribe = session.subscribe((event) => {
+      const open: OpenSession = { session, unsubscribe: () => undefined };
+      open.unsubscribe = session.subscribe((event) => {
+        // Background sub-agents make the session open turns of its own; steer into those too.
+        if (event.type === "turn_started" && event.turnId) open.turnId = event.turnId;
         notify("session.event", { agentId, event });
       });
-      sessions.set(agentId, { session, unsubscribe });
+      sessions.set(agentId, open);
       return { persistence: session.describePersistence() };
     },
     "session.turn": async (params) => {

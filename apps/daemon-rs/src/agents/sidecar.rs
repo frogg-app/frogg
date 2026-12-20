@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -19,8 +20,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
-    TurnInput,
+    Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
+    ProviderEvent, TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -55,7 +56,80 @@ pub fn launch() -> Option<SidecarLaunch> {
     LAUNCH.get().cloned()
 }
 
-type Routes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>;
+type Routes = Arc<Router>;
+type RouteMap = HashMap<String, (u64, mpsc::UnboundedSender<Value>)>;
+
+/// Where each agent's session events go: to its running turn, or, when the session works
+/// without one (background sub-agents), to a turn opened for the manager.
+#[derive(Default)]
+struct Router {
+    map: Mutex<RouteMap>,
+    next: AtomicU64,
+    background: Mutex<Option<mpsc::UnboundedSender<Background>>>,
+}
+
+impl Router {
+    /// Routes the agent's events to a new turn, replacing any current one.
+    fn open(&self, map: &mut RouteMap, agent: &str) -> (u64, mpsc::UnboundedReceiver<Value>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let token = self.next.fetch_add(1, Ordering::Relaxed);
+        map.insert(agent.to_string(), (token, tx));
+        (token, rx)
+    }
+
+    fn dispatch(
+        self: &Arc<Self>,
+        map: &mut RouteMap,
+        process: &Arc<RpcProcess>,
+        provider: &str,
+        agent: &str,
+        event: Value,
+    ) {
+        if let Some((_, route)) = map.get(agent) {
+            let _ = route.send(event);
+            return;
+        }
+        let Some(sink) = self.background.lock().unwrap().clone() else {
+            return;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("turn_started") => {
+                let (token, rx) = self.open(map, agent);
+                let (out, events) = mpsc::channel(64);
+                let (cancel, cancel_rx) = watch::channel(false);
+                let turn = Turn {
+                    process: process.clone(),
+                    routes: self.clone(),
+                    provider: provider.to_string(),
+                    agent: agent.to_string(),
+                    id: event
+                        .get("turnId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    background: true,
+                    token,
+                    rx,
+                };
+                if let Some((_, route)) = map.get(agent) {
+                    let _ = route.send(event);
+                }
+                let _ = sink.send(Background::Turn {
+                    agent_id: agent.to_string(),
+                    events,
+                    cancel,
+                });
+                tokio::spawn(turn.run(out, cancel_rx, None));
+            }
+            Some("provider_subagent") => {
+                let _ = sink.send(Background::Event {
+                    agent_id: agent.to_string(),
+                    event,
+                });
+            }
+            _ => {}
+        }
+    }
+}
 type Slot = Arc<tokio::sync::Mutex<Option<Arc<RpcProcess>>>>;
 
 pub struct SidecarProvider {
@@ -168,22 +242,25 @@ async fn ensure_process(
     let routes = routes.clone();
     let provider = provider.to_string();
     let this = Arc::as_ptr(&process) as usize;
+    let weak = Arc::downgrade(&process);
     tokio::spawn(async move {
         while let Some(message) = incoming.recv().await {
             match message {
                 Incoming::Notification { method, params } if method == "session.event" => {
                     let agent = params.get("agentId").and_then(Value::as_str).unwrap_or("");
-                    let route = routes.lock().unwrap().get(agent).cloned();
-                    if let Some(route) = route {
-                        let _ = route.send(params.get("event").cloned().unwrap_or(Value::Null));
-                    }
+                    let Some(process) = weak.upgrade() else {
+                        continue;
+                    };
+                    let event = params.get("event").cloned().unwrap_or(Value::Null);
+                    let mut map = routes.map.lock().unwrap();
+                    routes.dispatch(&mut map, &process, &provider, agent, event);
                 }
                 Incoming::Exit { status, stderr } => {
                     tracing::warn!(%provider, %status, %stderr, "provider sidecar exited");
                     let failure = json!({ "type": "turn_failed", "provider": provider,
                         "error": format!("The {provider} sidecar exited ({status})"),
                         "diagnostic": stderr });
-                    for route in routes.lock().unwrap().values() {
+                    for (_, route) in routes.map.lock().unwrap().values() {
                         let _ = route.send(failure.clone());
                     }
                     // The next turn starts a new sidecar (unless one already replaced this).
@@ -355,7 +432,7 @@ impl Provider for SidecarProvider {
     fn close(&self, agent_id: &str) -> BoxResult {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         self.handles.lock().unwrap().remove(agent_id);
-        self.routes.lock().unwrap().remove(agent_id);
+        self.routes.map.lock().unwrap().remove(agent_id);
         let open = self.open.clone();
         Box::pin(async move {
             // Nothing to close when the sidecar is not running.
@@ -478,7 +555,7 @@ impl Provider for SidecarProvider {
         &self,
         input: TurnInput,
         out: mpsc::Sender<ProviderEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> BoxFut {
         let (slot, launch, id, routes, handles) = (
             self.process_handle(),
@@ -500,8 +577,10 @@ impl Provider for SidecarProvider {
             };
             let agent = input.agent_id.clone();
             open.lock().unwrap().insert(agent.clone());
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            routes.lock().unwrap().insert(agent.clone(), tx);
+            let (token, rx) = {
+                let mut map = routes.map.lock().unwrap();
+                routes.open(&mut map, &agent)
+            };
             let mut config = input.config.as_object().cloned().unwrap_or_default();
             config.insert("provider".into(), json!(id));
             config.insert("cwd".into(), json!(input.cwd));
@@ -546,82 +625,138 @@ impl Provider for SidecarProvider {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 Err(error) => {
-                    routes.lock().unwrap().remove(&agent);
+                    routes.map.lock().unwrap().remove(&agent);
                     let _ = out.send(ProviderEvent::Stream(fail(error))).await;
                     return;
                 }
             };
-            let mut interrupted = false;
-            loop {
-                let event = tokio::select! {
-                    event = rx.recv() => event,
-                    _ = cancel.changed(), if !interrupted => {
-                        if *cancel.borrow() {
-                            interrupted = true;
-                            let _ = process
-                                .request("session.interrupt", json!({ "agentId": agent }), Some(RPC_TIMEOUT))
-                                .await;
-                        }
-                        continue;
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(15)), if interrupted => {
-                        // The session did not settle after an interrupt.
-                        Some(json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" }))
-                    }
-                };
-                let Some(event) = event else { break };
-                let kind = event
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if kind == "permission_requested" {
-                    let request = event.get("request").cloned().unwrap_or(Value::Null);
-                    let request_id = request.get("id").cloned().unwrap_or(Value::Null);
-                    let (reply_tx, reply_rx) = oneshot::channel::<Value>();
-                    let (process, agent) = (process.clone(), agent.clone());
-                    tokio::spawn(async move {
-                        // A dropped reply (turn canceled, prompt superseded) denies it.
-                        let response = reply_rx.await.unwrap_or_else(
-                            |_| json!({ "behavior": "deny", "message": "Canceled", "interrupt": true }),
-                        );
+            let turn = Turn {
+                process,
+                routes,
+                provider: id,
+                agent,
+                id: own_turn,
+                background: false,
+                token,
+                rx,
+            };
+            turn.run(out, cancel, Some(handles)).await;
+        })
+    }
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.routes.background.lock().unwrap() = Some(sink);
+    }
+}
+
+/// A turn being relayed from the sidecar to the manager.
+struct Turn {
+    process: Arc<RpcProcess>,
+    routes: Routes,
+    provider: String,
+    agent: String,
+    /// The session's id for the turn.
+    id: Option<String>,
+    /// The session opened it by itself.
+    background: bool,
+    token: u64,
+    rx: mpsc::UnboundedReceiver<Value>,
+}
+
+impl Turn {
+    async fn run(
+        self,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+        handles: Option<Arc<Mutex<HashMap<String, Value>>>>,
+    ) {
+        let Turn {
+            process,
+            routes,
+            provider: id,
+            agent,
+            id: own_turn,
+            background,
+            token,
+            mut rx,
+        } = self;
+        let mut interrupted = false;
+        // The manager dropped its end: no interrupt can come.
+        let mut unwatched = false;
+        loop {
+            let event = tokio::select! {
+                event = rx.recv() => event,
+                changed = cancel.changed(), if !interrupted && !unwatched => {
+                    unwatched = changed.is_err();
+                    if *cancel.borrow() {
+                        interrupted = true;
                         let _ = process
+                            .request("session.interrupt", json!({ "agentId": agent }), Some(RPC_TIMEOUT))
+                            .await;
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(15)), if interrupted => {
+                    // The session did not settle after an interrupt.
+                    Some(json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" }))
+                }
+            };
+            let Some(mut event) = event else { break };
+            let kind = event
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if kind == "permission_requested" {
+                let request = event.get("request").cloned().unwrap_or(Value::Null);
+                let request_id = request.get("id").cloned().unwrap_or(Value::Null);
+                let (reply_tx, reply_rx) = oneshot::channel::<Value>();
+                let (process, agent) = (process.clone(), agent.clone());
+                tokio::spawn(async move {
+                    // A dropped reply (turn canceled, prompt superseded) denies it.
+                    let response = reply_rx.await.unwrap_or_else(
+                        |_| json!({ "behavior": "deny", "message": "Canceled", "interrupt": true }),
+                    );
+                    let _ = process
                             .request("session.permission",
                                 json!({ "agentId": agent, "requestId": request_id, "response": response }),
                                 Some(RPC_TIMEOUT))
                             .await;
-                    });
-                    if out
-                        .send(ProviderEvent::Permission {
-                            request,
-                            reply: reply_tx,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                // The manager announces these itself.
-                if kind == "permission_resolved" {
-                    continue;
-                }
-                let terminal = super::provider::is_terminal(&event);
-                // Background sub-agents make the session open turns of its own, which the
-                // prompt closes as it starts: their start and end are not this turn's.
-                let foreign = event
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|turn| own_turn.as_deref().is_some_and(|own| own != turn));
-                if foreign && (terminal || kind == "turn_started") {
-                    continue;
-                }
-                if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
+                });
+                if out
+                    .send(ProviderEvent::Permission {
+                        request,
+                        reply: reply_tx,
+                    })
+                    .await
+                    .is_err()
+                {
                     break;
                 }
+                continue;
             }
-            routes.lock().unwrap().remove(&agent);
+            // The manager announces these itself.
+            if kind == "permission_resolved" {
+                continue;
+            }
+            let terminal = super::provider::is_terminal(&event);
+            // Background sub-agents make the session open turns of its own, which the
+            // prompt closes as it starts: their start and end are not this turn's.
+            let foreign = event
+                .get("turnId")
+                .and_then(Value::as_str)
+                .is_some_and(|turn| own_turn.as_deref().is_some_and(|own| own != turn));
+            if foreign && (terminal || kind == "turn_started") {
+                continue;
+            }
+            // Interrupting its own turn, the session reports it completed.
+            if background && interrupted && kind == "turn_completed" {
+                event = json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" });
+            }
+            if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
+                break;
+            }
+        }
+        if let Some(handles) = handles {
             if let Ok(reply) = process
                 .request(
                     "session.persistence",
@@ -631,10 +766,21 @@ impl Provider for SidecarProvider {
                 .await
             {
                 if let Some(handle) = reply.get("persistence").filter(|p| p.is_object()) {
-                    handles.lock().unwrap().insert(agent, handle.clone());
+                    handles
+                        .lock()
+                        .unwrap()
+                        .insert(agent.clone(), handle.clone());
                 }
             }
-        })
+        }
+        // The session may already be in its next turn: pass on what arrived since.
+        let mut map = routes.map.lock().unwrap();
+        if map.get(&agent).is_some_and(|(t, _)| *t == token) {
+            map.remove(&agent);
+        }
+        while let Ok(event) = rx.try_recv() {
+            routes.dispatch(&mut map, &process, &id, &agent, event);
+        }
     }
 }
 
@@ -723,6 +869,37 @@ mod tests {
         let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
         assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
         assert_eq!(events[1]["item"]["text"], "hi");
+    }
+
+    /// A sub-agent finishing between prompts makes the session answer by itself.
+    #[tokio::test]
+    async fn a_turn_the_session_starts_itself_reaches_the_manager() {
+        let Some(provider) = fake() else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        // The fake opens its own turn in the same breath as it ends the prompt's.
+        let events = collect(&provider, input("a1", "then wake"), None).await;
+        assert_eq!(events.last().unwrap()["type"], "turn_completed");
+        let wait = Duration::from_secs(5);
+        let Ok(Some(Background::Turn {
+            agent_id,
+            mut events,
+            cancel: _cancel,
+        })) = tokio::time::timeout(wait, background.recv()).await
+        else {
+            panic!("no background turn");
+        };
+        assert_eq!(agent_id, "a1");
+        let mut seen = Vec::new();
+        while let Ok(Some(ProviderEvent::Stream(event))) =
+            tokio::time::timeout(wait, events.recv()).await
+        {
+            seen.push(event);
+        }
+        let types: Vec<_> = seen.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
+        assert_eq!(seen[1]["item"]["text"], "sub-agent finished");
+        assert!(provider.routes.map.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

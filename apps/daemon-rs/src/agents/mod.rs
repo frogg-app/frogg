@@ -556,7 +556,11 @@ impl Hub {
         }
         tracing::info!(agents = agents.len(), "native agent manager loaded");
         let (events, _) = broadcast::channel(4096);
-        Arc::new(Self {
+        let (background, background_rx) = mpsc::unbounded_channel();
+        for provider in providers.values() {
+            provider.watch_background(background.clone());
+        }
+        let hub = Arc::new(Self {
             state: Mutex::new(State {
                 agents,
                 sync_seq: 0,
@@ -573,7 +577,89 @@ impl Hub {
             mcp: Mutex::new(None),
             lifecycle: Mutex::default(),
             text: Arc::new(text_index::TextIndex::new(home)),
-        })
+        });
+        // Synchronous tests load a hub without a runtime; they run no turns.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(Self::watch_background(Arc::downgrade(&hub), background_rx));
+        }
+        hub
+    }
+
+    /// Runs the turns sessions start by themselves (background sub-agents reporting back).
+    async fn watch_background(
+        hub: std::sync::Weak<Self>,
+        mut background: mpsc::UnboundedReceiver<provider::Background>,
+    ) {
+        while let Some(event) = background.recv().await {
+            let Some(hub) = hub.upgrade() else { return };
+            match event {
+                provider::Background::Event { agent_id, event } => {
+                    hub.apply_stream(&agent_id, "", event);
+                }
+                provider::Background::Turn {
+                    agent_id,
+                    events,
+                    cancel,
+                } => {
+                    tokio::spawn(hub.background_turn(agent_id, events, cancel));
+                }
+            }
+        }
+    }
+
+    async fn background_turn(
+        self: Arc<Self>,
+        id: String,
+        mut events: mpsc::Receiver<ProviderEvent>,
+        cancel: watch::Sender<bool>,
+    ) {
+        let (turn_id, own) = loop {
+            {
+                let mut state = self.state.lock().unwrap();
+                let Some(agent) = state.agents.get_mut(&id) else {
+                    return;
+                };
+                if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
+                    return;
+                }
+                if agent.status != "running" {
+                    Self::begin_turn(agent);
+                    agent.cancel = Some(cancel);
+                    agent.cancel_rx = None;
+                    self.note_process_live(agent);
+                    let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
+                    self.persist(agent);
+                    self.publish(&mut state, &id);
+                    break (turn, true);
+                }
+                // Over before the manager's own turn was: its output joins that turn.
+                if events.is_closed() {
+                    let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
+                    break (turn, false);
+                }
+            }
+            // The previous turn is still settling.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        if !own {
+            while let Some(event) = events.recv().await {
+                if let ProviderEvent::Stream(event) = event {
+                    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(kind, "timeline" | "provider_subagent") {
+                        self.apply_stream(&id, &turn_id, event);
+                    }
+                }
+            }
+            return;
+        }
+        // No terminal event: the session closed, or a prompt took over.
+        let terminal = self
+            .relay_turn(&id, &turn_id, &mut events)
+            .await
+            .unwrap_or_else(|| json!({ "type": "turn_canceled", "reason": "closed" }));
+        if self.finish(&id, &turn_id, Some(terminal)) {
+            self.response_loop(id).await;
+        }
     }
 
     /// Connects the hub to the worker's session channel and keeps the MCP
@@ -2996,31 +3082,42 @@ impl Hub {
             }
             let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
             let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
-            let mut terminal: Option<Value> = None;
-            while let Some(event) = rx.recv().await {
-                match event {
-                    ProviderEvent::Stream(event) => {
-                        if provider::is_terminal(&event) {
-                            terminal = Some(event.clone());
-                        }
-                        self.apply_stream(&id, &turn_id, event);
-                    }
-                    ProviderEvent::Permission { request, reply } => {
-                        self.add_permission(&id, &turn_id, request, Some(reply), None);
-                    }
-                    ProviderEvent::DeferredPermission {
-                        request,
-                        follow_up,
-                        on_deny,
-                    } => {
-                        let deferred = Some((follow_up, on_deny));
-                        self.add_permission(&id, &turn_id, request, None, deferred);
-                    }
-                }
-            }
+            let terminal = self.relay_turn(&id, &turn_id, &mut rx).await;
             let _ = task.await;
             self.finish(&id, &turn_id, terminal);
         }
+    }
+
+    /// Applies a turn's events until its stream ends; returns the terminal event.
+    async fn relay_turn(
+        &self,
+        id: &str,
+        turn_id: &str,
+        rx: &mut mpsc::Receiver<ProviderEvent>,
+    ) -> Option<Value> {
+        let mut terminal: Option<Value> = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::Stream(event) => {
+                    if provider::is_terminal(&event) {
+                        terminal = Some(event.clone());
+                    }
+                    self.apply_stream(id, turn_id, event);
+                }
+                ProviderEvent::Permission { request, reply } => {
+                    self.add_permission(id, turn_id, request, Some(reply), None);
+                }
+                ProviderEvent::DeferredPermission {
+                    request,
+                    follow_up,
+                    on_deny,
+                } => {
+                    let deferred = Some((follow_up, on_deny));
+                    self.add_permission(id, turn_id, request, None, deferred);
+                }
+            }
+        }
+        terminal
     }
 
     fn apply_stream(&self, id: &str, turn_id: &str, mut event: Value) {
@@ -4731,11 +4828,12 @@ impl Hub {
         }
     }
 
-    /// Ends a turn: run state, attention, persistence, waiters.
-    fn finish(self: &Arc<Self>, id: &str, _turn_id: &str, terminal: Option<Value>) {
+    /// Ends a turn: run state, attention, persistence, waiters. True when queued prompts
+    /// remain, so the agent stays running for them.
+    fn finish(self: &Arc<Self>, id: &str, _turn_id: &str, terminal: Option<Value>) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(agent) = state.agents.get_mut(id) else {
-            return;
+            return false;
         };
         let kind = terminal
             .as_ref()
@@ -4819,6 +4917,7 @@ impl Hub {
             let id = id.to_string();
             tokio::spawn(async move { hub.auto_archive(&id, worktree).await });
         }
+        queued
     }
 
     /// `registerAgentAutoArchive`: the agent's turn ended; archive it, and the

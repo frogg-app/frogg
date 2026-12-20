@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import type { AgentStreamEvent } from "./agent-sdk-types.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { runProviderSidecar } from "./provider-sidecar.js";
 
@@ -137,6 +138,33 @@ describe("provider sidecar", () => {
       { CLAUDE_CONFIG_DIR: "/acct/picked" },
       { CLAUDE_CONFIG_DIR: "/acct/active" },
     ]);
+    sidecar.input.end();
+  });
+
+  test("steers into a turn the session started itself", async () => {
+    const client = createTestAgentClient("claude");
+    const create = client.createSession.bind(client);
+    let emit: ((event: AgentStreamEvent) => void) | undefined;
+    const steer = vi.fn(async () => ({ status: "accepted" as const }));
+    vi.spyOn(client, "createSession").mockImplementation(async (...args) => {
+      const session = await create(...args);
+      session.subscribe = (callback) => {
+        emit = callback;
+        return () => undefined;
+      };
+      session.steerActiveTurn = steer;
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    await sidecar.request("session.open", { agentId: "a1", config });
+    emit?.({ type: "turn_started", provider: "claude", turnId: "autonomous-1" });
+    const reply = await sidecar.request("session.steer", { agentId: "a1", prompt: "hello" });
+    expect(reply).toEqual({ status: "accepted" });
+    expect(steer).toHaveBeenCalledWith(
+      "hello",
+      expect.objectContaining({ expectedTurnId: "autonomous-1" }),
+    );
     sidecar.input.end();
   });
 

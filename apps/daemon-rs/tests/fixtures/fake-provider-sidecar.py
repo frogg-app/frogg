@@ -35,6 +35,12 @@ for line in sys.stdin:
             event(agent, {"type": "timeline", "provider": "claude",
                           "item": {"type": "assistant_message", "text": "hi"}})
             event(agent, {"type": "turn_completed", "provider": "claude"})
+            if "wake" in params.get("prompt", ""):
+                # A sub-agent finished: the session answers in a turn of its own.
+                event(agent, {"type": "turn_started", "provider": "claude", "turnId": "auto-2"})
+                event(agent, {"type": "timeline", "provider": "claude", "turnId": "auto-2",
+                              "item": {"type": "assistant_message", "text": "sub-agent finished"}})
+                event(agent, {"type": "turn_completed", "provider": "claude", "turnId": "auto-2"})
     elif method == "session.permission":
         send({"id": rid, "result": {}})
         event(agent, {"type": "timeline", "provider": "claude",

@@ -121,6 +121,20 @@ pub struct FollowUp {
     pub feature_values: serde_json::Map<String, Value>,
 }
 
+/// What a provider's session does between the turns the manager started
+/// ([`Provider::watch_background`]).
+pub enum Background {
+    /// The session opened a turn by itself (a background sub-agent worked or finished).
+    /// `events` streams it like [`Provider::run_turn`]; `cancel` interrupts it.
+    Turn {
+        agent_id: String,
+        events: mpsc::Receiver<ProviderEvent>,
+        cancel: watch::Sender<bool>,
+    },
+    /// A `provider_subagent` event outside any turn.
+    Event { agent_id: String, event: Value },
+}
+
 pub trait Provider: Send + Sync {
     #[allow(dead_code)]
     fn id(&self) -> &str;
@@ -281,6 +295,8 @@ pub trait Provider: Send + Sync {
     fn draft_features(&self, _cwd: &str, _config: &Value) -> Option<BoxValue> {
         None
     }
+    /// Where to report turns the session starts by itself. Providers that have none ignore it.
+    fn watch_background(&self, _sink: mpsc::UnboundedSender<Background>) {}
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.
     fn run_turn(
