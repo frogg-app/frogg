@@ -450,25 +450,73 @@ impl Service {
     }
 
     /// `startLegacy`: waits for staging or handoff. `(success, error, newVersion)`.
+    #[cfg(test)]
     pub async fn start_legacy(self: &Arc<Self>) -> (bool, Option<String>, Option<String>) {
+        match self.start_legacy_with(|_| {}).await {
+            Ok(r) => r,
+            Err(e) => (false, Some(e), None),
+        }
+    }
+
+    /// `startLegacy` reporting the legacy `DaemonSelfUpdatePhase`s
+    /// (`starting`/`downloading`/`installing`/`complete`) through `on_phase`.
+    /// `Err` means another update is already running (`already_updating`).
+    pub async fn start_legacy_with(
+        self: &Arc<Self>,
+        on_phase: impl Fn(&'static str),
+    ) -> Result<(bool, Option<String>, Option<String>), String> {
         let mut done = self.done.subscribe();
+        let mut run_events = events().subscribe();
+        if self.current_run().is_some_and(|r| r["phase"] != "failed") {
+            return Err(LEGACY_IN_PROGRESS.into());
+        }
         let started = self.start(None, None);
         if started["accepted"] != true {
-            return (false, started["error"].as_str().map(str::to_owned), None);
+            return Ok((false, started["error"].as_str().map(str::to_owned), None));
         }
         let run_id = started["runId"].as_str().unwrap_or("").to_string();
+        let mut last: Option<&'static str> = None;
+        let mut emit = |phase: &'static str| {
+            if last != Some(phase) {
+                last = Some(phase);
+                on_phase(phase);
+            }
+        };
+        emit("starting");
+        let relay = |rx: &mut broadcast::Receiver<Value>, emit: &mut dyn FnMut(&'static str)| {
+            while let Ok(frame) = rx.try_recv() {
+                let run = &frame["payload"];
+                if run["runId"] != run_id.as_str() {
+                    continue;
+                }
+                match run["phase"].as_str() {
+                    Some("download") => emit("downloading"),
+                    Some("check") | Some("restart") | Some("failed") | None => {}
+                    Some(_) => emit("installing"),
+                }
+            }
+        };
         let result = loop {
+            relay(&mut run_events, &mut emit);
             if let Some((id, result)) = done.borrow_and_update().clone() {
                 if id == run_id {
                     break result;
                 }
             }
-            if done.changed().await.is_err() {
-                break json!({ "status": "failed" });
+            tokio::select! {
+                changed = done.changed() => if changed.is_err() {
+                    break json!({ "status": "failed" });
+                },
+                _ = run_events_ready(&mut run_events) => {}
             }
         };
+        relay(&mut run_events, &mut emit);
         let status = result["status"].as_str();
         let success = status == Some("handoff");
+        if success {
+            emit("installing");
+            emit("complete");
+        }
         let error = (!success).then(|| {
             if status == Some("up_to_date") {
                 format!(
@@ -486,7 +534,7 @@ impl Service {
             .as_str()
             .or(result["currentVersion"].as_str())
             .map(str::to_owned);
-        (success, error, new_version)
+        Ok((success, error, new_version))
     }
 
     async fn run_cli(&self, extra: &[&str], run_id: Option<&str>) -> Result<Option<Value>, String> {
@@ -590,6 +638,16 @@ impl Service {
     }
 }
 
+/// Node's `DaemonSelfUpdateInProgressError` message.
+const LEGACY_IN_PROGRESS: &str = "An update is already in progress";
+
+/// Waits until a run frame is queued (without consuming it).
+async fn run_events_ready(rx: &mut broadcast::Receiver<Value>) {
+    while rx.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 pub fn claims(kind: &str) -> bool {
     matches!(
         kind,
@@ -601,7 +659,17 @@ pub fn claims(kind: &str) -> bool {
 }
 
 /// Answers one update request: the session messages to send, in order.
+#[cfg(test)]
 pub async fn handle(service: &Arc<Service>, message: &Value) -> Option<Vec<Value>> {
+    handle_with(service, message, |_| {}).await
+}
+
+/// [`handle`], sending legacy `daemon.update.progress` frames live through `emit`.
+pub async fn handle_with(
+    service: &Arc<Service>,
+    message: &Value,
+    emit: impl Fn(Value),
+) -> Option<Vec<Value>> {
     let kind = message.get("type")?.as_str()?;
     if !claims(kind) {
         return None;
@@ -621,7 +689,26 @@ pub async fn handle(service: &Arc<Service>, message: &Value) -> Option<Vec<Value
             ("daemon.update.get_status.response", service.status())
         }
         _ => {
-            let (success, error, new_version) = service.start_legacy().await;
+            let progress = |phase: &str| {
+                emit(json!({
+                    "type": "daemon.update.progress",
+                    "payload": { "requestId": request_id, "phase": phase },
+                }))
+            };
+            let (success, error, new_version) = match service.start_legacy_with(progress).await {
+                Ok(r) => r,
+                Err(error) => {
+                    return Some(vec![json!({
+                        "type": "rpc_error",
+                        "payload": {
+                            "requestId": request_id,
+                            "requestType": "daemon.update.request",
+                            "error": error,
+                            "code": "already_updating",
+                        },
+                    })]);
+                }
+            };
             (
                 "daemon.update.response",
                 json!({
@@ -839,5 +926,50 @@ echo '{"event":"result","status":"handoff","targetVersion":"1.1.0"}'"#,
         assert!(!ok);
         assert!(error.unwrap().contains("exited with 3: boom"));
         assert_eq!(service.status()["run"], Value::Null);
+    }
+
+    /// Node's legacy `daemon.update.request` emits `daemon.update.progress` phases (#293).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_request_emits_progress_then_refuses_a_second_run() {
+        let (dir, info) = install(
+            r#"echo '{"event":"progress","phase":"download","message":"dl","receivedBytes":5,"totalBytes":10}'
+sleep 0.2
+echo '{"event":"progress","phase":"verify","message":"v"}'
+echo '{"event":"result","status":"handoff","targetVersion":"1.1.0"}'"#,
+        );
+        let service = Arc::new(Service::new(info, "1.0.0", &dir, None));
+        let seen = std::sync::Mutex::new(Vec::new());
+        let out = handle_with(
+            &service,
+            &json!({ "type": "daemon.update.request", "requestId": "r" }),
+            |frame| seen.lock().unwrap().push(frame),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out[0]["payload"]["success"], true, "{out:?}");
+        let seen = seen.into_inner().unwrap();
+        let phases: Vec<_> = seen
+            .iter()
+            .map(|f| {
+                assert_eq!(f["type"], "daemon.update.progress");
+                assert_eq!(f["payload"]["requestId"], "r");
+                f["payload"]["phase"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(
+            phases,
+            ["starting", "downloading", "installing", "complete"]
+        );
+        let out = handle(
+            &service,
+            &json!({ "type": "daemon.update.request", "requestId": "r2" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out[0]["type"], "rpc_error");
+        assert_eq!(out[0]["payload"]["code"], "already_updating");
+        assert_eq!(out[0]["payload"]["requestType"], "daemon.update.request");
+        assert_eq!(out[0]["payload"]["requestId"], "r2");
     }
 }

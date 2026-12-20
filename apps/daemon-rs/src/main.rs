@@ -3249,7 +3249,12 @@ async fn handle_text(
                             let service = daemon_update::Service::global(home, &app.listen);
                             let tx = tx.clone();
                             tokio::spawn(async move {
-                                for reply in daemon_update::handle(&service, &message)
+                                let live = tx.clone();
+                                let emit = move |reply: serde_json::Value| {
+                                    let frame = json!({ "type": "session", "message": reply });
+                                    let _ = live.try_send(NativeOut::Client(frame.to_string()));
+                                };
+                                for reply in daemon_update::handle_with(&service, &message, emit)
                                     .await
                                     .unwrap_or_default()
                                 {
