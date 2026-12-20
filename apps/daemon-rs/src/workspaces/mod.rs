@@ -319,7 +319,7 @@ pub async fn handle(
         return branches::handle(message).await;
     }
     if branch_hygiene::claims(message) {
-        return branch_hygiene::handle(message).await;
+        return branch_hygiene::handle(message, push).await;
     }
     if worktrees::claims(message) {
         return worktrees::handle(message, &git::Ctx::load()).await;

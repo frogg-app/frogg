@@ -37,7 +37,7 @@ const GIT_PROBE: Opts<'static> = Opts {
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEFAULT_RETENTION_DAYS: f64 = 7.0;
 /** Merged worktrees go sooner: their commits already live on the default branch. */
-const MERGED_GRACE_MS: i64 = DAY_MS;
+pub(super) const MERGED_GRACE_MS: i64 = DAY_MS;
 const LIST_TTL: Duration = Duration::from_secs(5 * 60);
 pub const MEASURE_MAX_ENTRIES: usize = 200_000;
 const DEBRIS_STALE_AFTER_MS: i64 = DAY_MS;
@@ -417,7 +417,7 @@ pub struct StaleEntry {
     pub stale: bool,
 }
 
-fn retention_days(home: &Path) -> f64 {
+pub(super) fn retention_days(home: &Path) -> f64 {
     std::fs::read_to_string(home.join("config.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
