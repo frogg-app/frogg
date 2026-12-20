@@ -1329,9 +1329,6 @@ async fn setup_claim(
     if !device_access_native(&state, &request) {
         return web_ui_handler(state, peer, request).await;
     }
-    if !peer.ip().to_canonical().is_loopback() {
-        return (StatusCode::FORBIDDEN, Json(json!({"error": "Forbidden"}))).into_response();
-    }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
