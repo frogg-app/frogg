@@ -316,8 +316,9 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
     on("workspacePinning", n.workspaces);
     on("projectCreateDirectory", n.workspaces);
     on("commitsList", n.workspaces);
-    // `project.branches.*` (workspaces/branch_hygiene.rs); no report_progress ticker yet.
+    // `project.branches.*` and the report_progress ticker (workspaces/branch_hygiene.rs).
     on("branchHygiene", n.workspaces);
+    on("branchReportProgress", n.workspaces);
     on("commitBaseClassification", n.workspaces);
     on("selectiveAgentTimeline", n.agents);
     on("canonicalSubmittedPrompts", n.agents);

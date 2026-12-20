@@ -520,6 +520,7 @@ async fn main() -> anyhow::Result<()> {
     // alert (`storage-alerts.ts`). With one, Node does.
     if home.is_some() && !state.expects_upstream {
         workspaces::owned_storage::start_alert_monitor();
+        workspaces::branch_hygiene::start_sweep();
     }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {

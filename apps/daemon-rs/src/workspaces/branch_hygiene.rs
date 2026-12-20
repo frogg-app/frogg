@@ -6,15 +6,13 @@
 //! upstream-gone from `%(upstream:track)`, the open-PR lookup (`gh pr list`) alongside the fetch
 //! with a null fallback, and a timeout on every subprocess.
 //!
-//! Not ported yet:
-//! - TODO(branch-hygiene): rebase/cherry-pick/squash detection (`isSquashOrRebaseMerged`);
-//!   only ancestry counts as merged here.
-//! - TODO(branch-hygiene): the periodic sweep, auto-clean and the `project.branches.prompt`
-//!   push, and `project.branches.report_progress` (so `branchReportProgress` is not advertised).
-//! - TODO(branch-hygiene): worktree retention (`stale`); worktrees are gone/locked/dirty/merged.
+//! Merged covers ancestry plus rebase/cherry-pick/squash (`findMergedInto`); worktrees get
+//! the inventory's retention `stale`; `get_report` streams `project.branches.report_progress`;
+//! with no Node worker, `start_sweep` runs the periodic pass (auto-clean, `project.branches.prompt`).
 
 use super::git::{self, Opts};
-use super::{has_str, opt_is, Outcome};
+use super::{has_str, opt_is, owned_storage, storage, Outcome};
+use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +34,9 @@ const PROTECTED: [&str; 5] = ["main", "master", "frogg-next", "stable", "HEAD"];
 const PROTECTED_PREFIXES: [&str; 3] = ["release/", "archive/", "backup/"];
 const STALE_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
+const CONCURRENCY: usize = 6;
+const SWEEP_INITIAL_DELAY: Duration = Duration::from_secs(10 * 60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(360 * 60);
 
 pub fn claims(message: &Value) -> bool {
     if !has_str(message, "requestId") || !has_str(message, "cwd") {
@@ -61,9 +62,19 @@ pub fn claims(message: &Value) -> bool {
     }
 }
 
-pub async fn handle(message: &Value) -> Option<Outcome> {
+pub async fn handle(message: &Value, push: tokio::sync::mpsc::Sender<Value>) -> Option<Outcome> {
     let deps = Deps::live();
-    Some(handle_with(message, &deps).await)
+    let request_id = message["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let cwd = message["cwd"].as_str().unwrap_or_default().to_string();
+    let sink = move |mut p: Value| {
+        p["requestId"] = json!(request_id);
+        p["cwd"] = json!(cwd);
+        let _ = push.try_send(super::envelope("project.branches.report_progress", p));
+    };
+    Some(handle_with_progress(message, &deps, Some(&sink)).await)
 }
 
 /// What the handlers read beyond git; tests substitute these.
@@ -104,7 +115,12 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+#[cfg(test)]
 pub async fn handle_with(message: &Value, deps: &Deps) -> Outcome {
+    handle_with_progress(message, deps, None).await
+}
+
+pub async fn handle_with_progress(message: &Value, deps: &Deps, progress: Progress<'_>) -> Outcome {
     let kind = message["type"].as_str().unwrap_or_default();
     let request_id = message["requestId"].as_str().unwrap_or_default();
     let reply_cwd = message["cwd"].as_str().unwrap_or_default();
@@ -113,15 +129,16 @@ pub async fn handle_with(message: &Value, deps: &Deps) -> Outcome {
     match kind {
         "project.branches.get_report.request" => {
             let refresh = message.get("refresh").and_then(Value::as_bool) != Some(false);
-            let (report, error, settings) = match report(&cwd, refresh, deps).await {
-                Ok(r) => {
-                    let s = get_settings(&deps.home, r["repoRoot"].as_str().unwrap_or(""));
-                    let mut r = r;
-                    r["cwd"] = json!(reply_cwd);
-                    (r, Value::Null, s)
-                }
-                Err(e) => (Value::Null, json!(err_text(e)), defaults()),
-            };
+            let (report, error, settings) =
+                match report_with_progress(&cwd, refresh, deps, progress).await {
+                    Ok(r) => {
+                        let s = get_settings(&deps.home, r["repoRoot"].as_str().unwrap_or(""));
+                        let mut r = r;
+                        r["cwd"] = json!(reply_cwd);
+                        (r, Value::Null, s)
+                    }
+                    Err(e) => (Value::Null, json!(err_text(e)), defaults()),
+                };
             Outcome::reply(
                 "project.branches.get_report.response",
                 json!({ "requestId": request_id, "cwd": reply_cwd, "error": error,
@@ -308,6 +325,7 @@ pub struct Worktree {
     pub branch: Option<String>,
     pub locked: bool,
     pub prunable: bool,
+    pub head: Option<String>,
 }
 
 /// `git worktree list --porcelain`, with locked/prunable.
@@ -322,7 +340,9 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
                 ..Default::default()
             });
         } else if let Some(c) = cur.as_mut() {
-            if let Some(b) = line.strip_prefix("branch ") {
+            if let Some(h) = line.strip_prefix("HEAD ") {
+                c.head = Some(h.to_string());
+            } else if let Some(b) = line.strip_prefix("branch ") {
                 c.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
             } else if line == "locked" || line.starts_with("locked ") {
                 c.locked = true;
@@ -430,7 +450,86 @@ fn inside(path: &str, cwd: &str) -> bool {
     c == p || c.starts_with(p)
 }
 
+/// One `project.branches.report_progress` step (without requestId/cwd).
+pub type Progress<'a> = Option<&'a (dyn Fn(Value) + Send + Sync)>;
+
+/// Throttled progress: at most one frame per 100ms, but forced frames always go out.
+struct Ticker<'a> {
+    sink: Progress<'a>,
+    last: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Ticker<'_> {
+    fn send(
+        &self,
+        phase: &str,
+        item: Option<&str>,
+        completed: usize,
+        total: Option<usize>,
+        force: bool,
+    ) {
+        let Some(sink) = self.sink else { return };
+        {
+            let mut last = self.last.lock().unwrap();
+            let now = std::time::Instant::now();
+            if !force && last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        sink(json!({ "phase": phase, "item": item, "completed": completed, "total": total }));
+    }
+}
+
+/// `findMergedInto` over one report's bases: ancestry (batched), then rebase/cherry-pick/squash.
+struct Merged<'a> {
+    root: &'a str,
+    bases: &'a [String],
+    sets: &'a [Option<HashSet<String>>],
+    upstream: &'a storage::UpstreamPatchIds,
+}
+
+impl Merged<'_> {
+    async fn find(&self, head: String) -> Option<String> {
+        let probe = Opts {
+            accept: &[0, 1],
+            ..GIT_OPTS
+        };
+        for (b, set) in self.bases.iter().zip(self.sets) {
+            // The batch holds refnames; a bare commit (a worktree HEAD) is probed directly.
+            let hit = match set.as_ref().filter(|_| head.starts_with("refs/")) {
+                Some(set) => set.contains(&head),
+                None => git::run(self.root, &["merge-base", "--is-ancestor", &head, b], probe)
+                    .await
+                    .is_ok_and(|o| o.code == 0),
+            };
+            if hit {
+                return Some(b.clone());
+            }
+        }
+        for b in self.bases {
+            if storage::is_squash_or_rebase_merged(self.root, &head, b, Some(self.upstream)).await {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+}
+
 pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Value> {
+    report_with_progress(cwd, refresh, deps, None).await
+}
+
+pub async fn report_with_progress(
+    cwd: &str,
+    refresh: bool,
+    deps: &Deps,
+    progress: Progress<'_>,
+) -> anyhow::Result<Value> {
+    let ticker = Ticker {
+        sink: progress,
+        last: Default::default(),
+    };
     let repo_root = resolve_repo_root(cwd).await?;
     let root = repo_root.as_str();
     let remotes = out(root, &["remote"]).await.unwrap_or_default();
@@ -445,6 +544,7 @@ pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Val
         remotes.first().map(|r| r.to_string())
     };
 
+    ticker.send("fetching", remote.as_deref(), 0, None, true);
     // The open-PR lookup (network) runs alongside the fetch.
     let prs_task = async {
         match &deps.prs {
@@ -513,34 +613,35 @@ pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Val
 
     // One `for-each-ref --merged` per base, in parallel.
     let remote_pattern = remote.as_ref().map(|r| format!("refs/remotes/{r}"));
-    let merged_sets = futures_util::future::join_all(bases.iter().map(|b| {
-        let merged = format!("--merged={b}");
-        let pattern = remote_pattern.clone();
-        async move {
-            let mut args = vec![
-                "for-each-ref",
-                "--format=%(refname)",
-                merged.as_str(),
-                "refs/heads",
-            ];
-            if let Some(p) = pattern.as_deref() {
-                args.push(p);
+    let merged_sets: Vec<Option<HashSet<String>>> =
+        futures_util::future::join_all(bases.iter().map(|b| {
+            let merged = format!("--merged={b}");
+            let pattern = remote_pattern.clone();
+            async move {
+                let mut args = vec![
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    merged.as_str(),
+                    "refs/heads",
+                ];
+                if let Some(p) = pattern.as_deref() {
+                    args.push(p);
+                }
+                // On failure the base falls back to per-ref checks.
+                out(root, &args)
+                    .await
+                    .ok()
+                    .map(|o| o.lines().map(str::to_owned).collect::<HashSet<_>>())
             }
-            out(root, &args)
-                .await
-                .map(|o| o.lines().map(str::to_owned).collect::<HashSet<_>>())
-                .unwrap_or_default()
-        }
-    }))
-    .await;
-    let merged_into = |full_ref: &str| -> Option<String> {
-        bases
-            .iter()
-            .zip(&merged_sets)
-            .find(|(_, set)| set.contains(full_ref))
-            .map(|(b, _)| b.clone())
+        }))
+        .await;
+    let upstream: storage::UpstreamPatchIds = Default::default();
+    let merged = Merged {
+        root,
+        bases: &bases,
+        sets: &merged_sets,
+        upstream: &upstream,
     };
-
     let worktrees = parse_worktrees(&out(root, &["worktree", "list", "--porcelain"]).await?);
     let checked_out: HashSet<String> = worktrees.iter().filter_map(|w| w.branch.clone()).collect();
     let in_use = |path: &str| deps.referenced.iter().any(|c| inside(path, c));
@@ -561,7 +662,7 @@ pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Val
         )
         .await?,
     );
-    let remote_refs = match &remote {
+    let remote_refs: Vec<(String, i64, bool)> = match &remote {
         Some(r) => parse_refs(
             &out(
                 root,
@@ -578,87 +679,136 @@ pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Val
         .collect(),
         None => Vec::new(),
     };
+    // Linked worktrees (the first entry is the main checkout).
+    let linked: Vec<&Worktree> = worktrees.iter().skip(1).collect();
+
+    let total = locals.len() + remote_refs.len() + linked.len();
+    let completed = std::sync::atomic::AtomicUsize::new(0);
+    let done = |phase: &str, item: &str| {
+        let n = completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        ticker.send(phase, Some(item), n, Some(total), n == total);
+    };
+    ticker.send("branches", None, 0, Some(total), true);
 
     let now = deps.now_ms;
     let mut items = Vec::new();
-    let mut local_at = HashMap::new();
-    for (name, at, gone) in &locals {
-        local_at.insert(name.clone(), *at);
-        let is_checked_out = checked_out.contains(name);
-        let merged = if is_checked_out || is_protected(name, &protected_names) {
-            None
-        } else {
-            merged_into(&format!("refs/heads/{name}"))
-        };
-        items.push(classify_branch(
-            &BranchFacts {
-                kind: "local",
-                branch: name,
-                remote: None,
-                at: *at,
-                gone: *gone,
-                merged_into: merged.as_deref(),
-                open_pr: prs.as_ref().map(|p| p.contains(name)),
-                checked_out: is_checked_out,
-                live: live.contains(name),
-                protected_names: &protected_names,
-            },
-            now,
-        ));
-    }
+    let local_items: Vec<Value> = futures_util::stream::iter(
+        locals
+            .iter()
+            .map(|(name, at, gone)| {
+                let (merged, done, checked_out, live, prs, protected_names) =
+                    (&merged, &done, &checked_out, &live, &prs, &protected_names);
+                async move {
+                    let is_checked_out = checked_out.contains(name);
+                    let merged = if is_checked_out || is_protected(name, protected_names) {
+                        None
+                    } else {
+                        merged.find(format!("refs/heads/{name}")).await
+                    };
+                    let item = classify_branch(
+                        &BranchFacts {
+                            kind: "local",
+                            branch: name,
+                            remote: None,
+                            at: *at,
+                            gone: *gone,
+                            merged_into: merged.as_deref(),
+                            open_pr: prs.as_ref().map(|p| p.contains(name)),
+                            checked_out: is_checked_out,
+                            live: live.contains(name),
+                            protected_names,
+                        },
+                        now,
+                    );
+                    done("branches", name);
+                    item
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
+    .buffered(CONCURRENCY)
+    .collect()
+    .await;
+    items.extend(local_items);
     if let Some(r) = &remote {
-        for (name, at, _) in &remote_refs {
-            let branch = &name[r.len() + 1..];
-            let has_pr = prs.as_ref().map(|p| p.contains(branch));
-            let merged = if has_pr == Some(true) || is_protected(branch, &protected_names) {
-                None
-            } else {
-                merged_into(&format!("refs/remotes/{name}"))
-            };
-            items.push(classify_branch(
-                &BranchFacts {
-                    kind: "remote",
-                    branch,
-                    remote: Some(r),
-                    at: *at,
-                    gone: false,
-                    merged_into: merged.as_deref(),
-                    open_pr: has_pr,
-                    checked_out: false,
-                    live: live.contains(branch),
-                    protected_names: &protected_names,
-                },
-                now,
-            ));
-        }
+        let remote_items: Vec<Value> = futures_util::stream::iter(
+            remote_refs
+                .iter()
+                .map(|(name, at, _)| {
+                    let (merged, done, live, prs, protected_names) =
+                        (&merged, &done, &live, &prs, &protected_names);
+                    async move {
+                        let branch = &name[r.len() + 1..];
+                        let has_pr = prs.as_ref().map(|p| p.contains(branch));
+                        let merged =
+                            if has_pr == Some(true) || is_protected(branch, protected_names) {
+                                None
+                            } else {
+                                merged.find(format!("refs/remotes/{name}")).await
+                            };
+                        let item = classify_branch(
+                            &BranchFacts {
+                                kind: "remote",
+                                branch,
+                                remote: Some(r),
+                                at: *at,
+                                gone: false,
+                                merged_into: merged.as_deref(),
+                                open_pr: has_pr,
+                                checked_out: false,
+                                live: live.contains(branch),
+                                protected_names,
+                            },
+                            now,
+                        );
+                        done("branches", name);
+                        item
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+        .buffered(CONCURRENCY)
+        .collect()
+        .await;
+        items.extend(remote_items);
     }
 
-    // Linked worktrees (the first entry is the main checkout).
-    let linked: Vec<&Worktree> = worktrees.iter().skip(1).collect();
-    let dirty = futures_util::future::join_all(linked.iter().map(|w| async move {
-        if w.prunable || !Path::new(&w.path).exists() {
-            return false;
-        }
-        // Unknown state counts as dirty so it is never offered for removal.
-        out(&w.path, &["status", "--porcelain"])
-            .await
-            .map_or(true, |s| !s.trim().is_empty())
-    }))
-    .await;
-    for (w, dirty) in linked.into_iter().zip(dirty) {
+    // `WorktreeInventory.describe` + `classifyWorktree`, retention included.
+    let retention_ms = (owned_storage::retention_days(&deps.home) * DAY_MS as f64) as i64;
+    for w in linked {
         let name = w.branch.clone().unwrap_or_else(|| "(detached)".into());
-        let at = w
-            .branch
-            .as_ref()
-            .and_then(|b| local_at.get(b).copied())
-            .unwrap_or(0);
+        let missing = w.prunable || std::fs::symlink_metadata(&w.path).is_err();
+        let referenced = in_use(&w.path);
+        let (at, dirty, merged) = if missing {
+            (0, false, false)
+        } else {
+            let at = storage::last_activity(Path::new(&w.path)).await;
+            // Unknown state counts as dirty so it is never offered for removal.
+            let dirty = out(&w.path, &["--no-optional-locks", "status", "--porcelain"])
+                .await
+                .map_or(true, |s| !s.trim().is_empty());
+            let merged = match &w.head {
+                Some(h) => merged.find(h.clone()).await.is_some(),
+                None => false,
+            };
+            (at, dirty, merged)
+        };
+        let idle = now - at;
+        // A detached HEAD that is not merged holds commits no branch keeps.
+        let unreachable = w.branch.is_none() && !merged;
+        let stale = !w.locked
+            && !referenced
+            && !dirty
+            && !unreachable
+            && if merged {
+                idle >= owned_storage::MERGED_GRACE_MS
+            } else {
+                retention_ms > 0 && idle >= retention_ms
+            };
         let make = |c: &str, r: &str| item("worktree", &name, Some(&w.path), at, c, r);
-        let merged = w.branch.as_ref().is_some_and(|b| {
-            !is_protected(b, &protected_names) && merged_into(&format!("refs/heads/{b}")).is_some()
-        });
-        items.push(if w.prunable || !Path::new(&w.path).exists() {
+        items.push(if missing {
             make("gone", "directory missing")
-        } else if in_use(&w.path) {
+        } else if referenced {
             make("active", "an agent or workspace uses it")
         } else if w.locked {
             make("protected", "locked")
@@ -666,9 +816,20 @@ pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Val
             make("active", "uncommitted changes")
         } else if merged {
             make("merged", "merged into the default branch")
+        } else if stale {
+            make("stale", "idle past retention")
         } else {
             make("active", "recent work")
         });
+        done(
+            "worktrees",
+            w.branch.as_deref().unwrap_or_else(|| {
+                Path::new(&w.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+            }),
+        );
     }
 
     let cleanable = items.iter().filter(|i| i["cleanable"] == true).count();
@@ -758,6 +919,98 @@ pub async fn delete(
         );
     }
     Ok(ids.iter().map(|id| results[id.as_str()].clone()).collect())
+}
+
+// --- periodic sweep (`BranchHygieneService.sweep`) ---
+
+/// Last cleanable count per repo root, for threshold crossing.
+fn last_counts() -> &'static std::sync::Mutex<HashMap<String, u64>> {
+    static L: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+pub fn crossed_threshold(previous: u64, current: u64, threshold: u64) -> bool {
+    previous < threshold && current >= threshold
+}
+
+/// One repo: auto-clean local branches and worktrees if enabled, then the prompt payload when
+/// the cleanable count crosses the threshold.
+pub async fn sweep_repo(repo_root: &str, deps: &Deps) -> anyhow::Result<Option<Value>> {
+    let settings = get_settings(&deps.home, repo_root);
+    let mut rep = report(repo_root, true, deps).await?;
+    if settings["autoCleanLocal"] == true {
+        let ids: Vec<String> = rep["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| i["cleanable"] == true && i["kind"] != "remote")
+            .filter_map(|i| i["id"].as_str().map(str::to_owned))
+            .collect();
+        if !ids.is_empty() {
+            delete(repo_root, &ids, false, deps).await?;
+            rep = report(repo_root, false, deps).await?;
+        }
+    }
+    let cleanable = rep["cleanable"].as_u64().unwrap_or(0);
+    let threshold = settings["threshold"].as_u64().unwrap_or(10);
+    let previous = last_counts()
+        .lock()
+        .unwrap()
+        .insert(repo_root.to_string(), cleanable)
+        .unwrap_or(0);
+    if !crossed_threshold(previous, cleanable, threshold) {
+        return Ok(None);
+    }
+    let merged = rep["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["kind"] != "worktree" && i["category"] == "merged")
+        .count();
+    Ok(Some(json!({
+        "cwd": repo_root,
+        "repoRoot": repo_root,
+        "merged": merged,
+        "staleWorktrees": rep["counts"]["worktrees"],
+        "cleanable": cleanable,
+    })))
+}
+
+/// Every registered (unarchived) project, deduplicated by main repo root.
+pub async fn sweep(roots: &[String], deps: &Deps) {
+    let mut seen = HashSet::new();
+    for root in roots {
+        let Ok(repo_root) = resolve_repo_root(root).await else {
+            continue;
+        };
+        if !seen.insert(repo_root.clone()) {
+            continue;
+        }
+        match sweep_repo(&repo_root, deps).await {
+            Ok(Some(prompt)) => {
+                crate::fanout::send(super::envelope("project.branches.prompt", prompt).to_string())
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, repo_root, "branch hygiene pass failed"),
+        }
+    }
+}
+
+/// Starts the periodic pass (no Node worker: this front sweeps and broadcasts).
+pub fn start_sweep() {
+    tokio::spawn(async {
+        tokio::time::sleep(SWEEP_INITIAL_DELAY).await;
+        loop {
+            let roots: Vec<String> = storage::Deps::live()
+                .projects
+                .iter()
+                .map(|p| p.root.clone())
+                .collect();
+            sweep(&roots, &Deps::live()).await;
+            tokio::time::sleep(SWEEP_INTERVAL).await;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -961,5 +1214,113 @@ mod tests {
         assert!(!claims(
             &json!({"type":"project.branches.delete.request","requestId":"r","cwd":cwd,"ids":[]})
         ));
+    }
+
+    #[tokio::test]
+    async fn squash_and_rebase_merges_count_as_merged() {
+        let repo = temp_repo();
+        for b in ["squashed", "rebased"] {
+            sh(&repo, &["checkout", "-qb", b]);
+            commit(&repo, &format!("{b}1.txt"));
+            commit(&repo, &format!("{b}2.txt"));
+            sh(&repo, &["checkout", "-q", "main"]);
+        }
+        commit(&repo, "main-moves.txt");
+        sh(&repo, &["merge", "-q", "--squash", "squashed"]);
+        sh(&repo, &["commit", "-qm", "squash"]);
+        sh(&repo, &["cherry-pick", "rebased~1", "rebased"]);
+        let d = deps(temp_dir(), Some(vec![]));
+        let rep = report(repo.to_str().unwrap(), false, &d).await.unwrap();
+        assert_eq!(find(&rep, "local:squashed")["category"], "merged", "{rep}");
+        assert_eq!(find(&rep, "local:rebased")["category"], "merged", "{rep}");
+    }
+
+    #[tokio::test]
+    async fn idle_worktree_past_retention_is_stale() {
+        let repo = temp_repo();
+        sh(&repo, &["checkout", "-qb", "idle"]);
+        std::fs::write(repo.join("idle.txt"), "x").unwrap();
+        sh(&repo, &["add", "."]);
+        let out = std::process::Command::new("git")
+            .args(["commit", "-qm", "idle"])
+            .current_dir(&repo)
+            .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        sh(&repo, &["checkout", "-q", "main"]);
+        let wt = repo.parent().unwrap().join("idle-wt");
+        sh(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "idle"],
+        );
+        let gitdir = repo.join(".git/worktrees/idle-wt");
+        for p in [wt.clone(), gitdir.join("HEAD"), gitdir.join("index")] {
+            let st = std::process::Command::new("touch")
+                .args(["-h", "-d", "2000-01-01", p.to_str().unwrap()])
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        let rep = report(repo.to_str().unwrap(), false, &deps(temp_dir(), None))
+            .await
+            .unwrap();
+        let w = find(&rep, &format!("worktree:{}", wt.to_str().unwrap()));
+        assert_eq!(w["category"], "stale", "{rep}");
+        assert_eq!(w["reason"], "idle past retention");
+        assert_eq!(rep["counts"]["worktrees"], 1);
+    }
+
+    #[tokio::test]
+    async fn get_report_streams_progress() {
+        let (repo, _wt) = fixture();
+        let d = deps(temp_dir(), Some(vec!["open"]));
+        let frames = std::sync::Mutex::new(Vec::new());
+        let sink = |p: Value| frames.lock().unwrap().push(p);
+        let msg = json!({"type":"project.branches.get_report.request","requestId":"r",
+                         "cwd":repo.to_str().unwrap(),"refresh":false});
+        let out = handle_with_progress(&msg, &d, Some(&sink)).await;
+        let total = out.reply["message"]["payload"]["report"]["items"]
+            .as_array()
+            .unwrap()
+            .len();
+        let frames = frames.into_inner().unwrap();
+        assert_eq!(frames[0]["phase"], "fetching");
+        assert_eq!(frames[0]["item"], "origin");
+        assert_eq!(frames[0]["total"], Value::Null);
+        assert_eq!(frames[1]["phase"], "branches");
+        assert_eq!(frames[1]["completed"], 0);
+        let last = frames.last().unwrap();
+        assert_eq!(last["phase"], "worktrees");
+        assert_eq!(last["completed"], total);
+        assert_eq!(last["total"], total);
+    }
+
+    #[tokio::test]
+    async fn sweep_auto_cleans_and_prompts_on_threshold_crossing() {
+        let (repo, wt) = fixture();
+        let home = temp_dir();
+        let d = deps(home.clone(), Some(vec!["open"]));
+        let root = resolve_repo_root(repo.to_str().unwrap()).await.unwrap();
+        // Threshold 1: the first pass crosses, the second does not repeat it.
+        update_settings(&home, &root, &json!({ "threshold": 1 })).unwrap();
+        let prompt = sweep_repo(&root, &d).await.unwrap().expect("prompt");
+        assert_eq!(prompt["repoRoot"], root.as_str());
+        assert!(prompt["cleanable"].as_u64().unwrap() >= 1);
+        assert_eq!(prompt["staleWorktrees"], 1);
+        assert!(sweep_repo(&root, &d).await.unwrap().is_none());
+        assert!(wt.exists());
+
+        // Auto-clean removes local branches and worktrees, never remote ones.
+        update_settings(&home, &root, &json!({ "autoCleanLocal": true })).unwrap();
+        sweep_repo(&root, &d).await.unwrap();
+        assert!(!wt.exists());
+        let branches = sh_out(&repo, &["branch"]);
+        assert!(
+            !branches.contains("merged") && !branches.contains("gone"),
+            "{branches}"
+        );
+        assert!(sh_out(&repo, &["branch", "-r"]).contains("origin/merged"));
+        assert!(crossed_threshold(0, 3, 3) && !crossed_threshold(3, 4, 3));
     }
 }

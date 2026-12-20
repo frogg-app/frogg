@@ -833,7 +833,15 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-async fn is_squash_or_rebase_merged(repo: &str, head: &str, r: &str) -> bool {
+/// Upstream patch ids per `<base>..<ref>` range, shared across one report's heads.
+pub(super) type UpstreamPatchIds = Mutex<HashMap<String, Vec<String>>>;
+
+pub(super) async fn is_squash_or_rebase_merged(
+    repo: &str,
+    head: &str,
+    r: &str,
+    cache: Option<&UpstreamPatchIds>,
+) -> bool {
     let base = match git::run(repo, &["merge-base", r, head], GIT_PROBE).await {
         Ok(o) if o.code == 0 => o.stdout.trim().to_string(),
         _ => return false,
@@ -866,9 +874,15 @@ async fn is_squash_or_rebase_merged(repo: &str, head: &str, r: &str) -> bool {
     };
     let max = format!("--max-count={SQUASH_MAX_BASE_COMMITS}");
     let up_range = format!("{base}..{r}");
-    patch_ids(repo, &["log", "-p", "--no-merges", &max, &up_range])
-        .await
-        .contains(&branch_id)
+    if let Some(ids) = cache.and_then(|c| c.lock().unwrap().get(&up_range).cloned()) {
+        return ids.contains(&branch_id);
+    }
+    let ids = patch_ids(repo, &["log", "-p", "--no-merges", &max, &up_range]).await;
+    let hit = ids.contains(&branch_id);
+    if let Some(c) = cache {
+        c.lock().unwrap().insert(up_range, ids);
+    }
+    hit
 }
 
 pub(super) async fn find_merged_into(
@@ -886,7 +900,7 @@ pub(super) async fn find_merged_into(
         }
     }
     for r in bases {
-        if is_squash_or_rebase_merged(repo, head, r).await {
+        if is_squash_or_rebase_merged(repo, head, r, None).await {
             return Some(r.clone());
         }
     }
