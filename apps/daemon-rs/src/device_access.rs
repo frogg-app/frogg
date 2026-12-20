@@ -16,7 +16,7 @@
 //! - `POST /api/setup/offer`             the front gates and renders the QR; the
 //!                                       worker issues the offer into its store
 //!
-//! `/api/identity/proof` (the daemon key, phase 5) stays on the worker.
+//! `/api/identity/proof` goes to the worker, or `Devices::identity_proof` without one.
 
 use axum::{
     http::StatusCode,
