@@ -540,11 +540,17 @@ impl Provider for SidecarProvider {
                 }
                 Err(e) => Err(e),
             };
-            if let Err(error) = started {
-                routes.lock().unwrap().remove(&agent);
-                let _ = out.send(ProviderEvent::Stream(fail(error))).await;
-                return;
-            }
+            let own_turn = match started {
+                Ok(started) => started
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                Err(error) => {
+                    routes.lock().unwrap().remove(&agent);
+                    let _ = out.send(ProviderEvent::Stream(fail(error))).await;
+                    return;
+                }
+            };
             let mut interrupted = false;
             loop {
                 let event = tokio::select! {
@@ -602,6 +608,15 @@ impl Provider for SidecarProvider {
                     continue;
                 }
                 let terminal = super::provider::is_terminal(&event);
+                // Background sub-agents make the session open turns of its own, which the
+                // prompt closes as it starts: their start and end are not this turn's.
+                let foreign = event
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|turn| own_turn.as_deref().is_some_and(|own| own != turn));
+                if foreign && (terminal || kind == "turn_started") {
+                    continue;
+                }
                 if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
                     break;
                 }
@@ -697,6 +712,17 @@ mod tests {
         }
         task.await.unwrap();
         events
+    }
+
+    /// Background sub-agents make the session open turns of its own between prompts. The
+    /// next prompt closes that turn, and its end must not be taken for the prompt's.
+    #[tokio::test]
+    async fn the_end_of_a_background_turn_does_not_end_the_prompts_turn() {
+        let Some(provider) = fake() else { return };
+        let events = collect(&provider, input("a1", "after background work"), None).await;
+        let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
+        assert_eq!(events[1]["item"]["text"], "hi");
     }
 
     #[tokio::test]

@@ -21,6 +21,9 @@ for line in sys.stdin:
     if method == "session.open":
         send({"id": rid, "result": {"persistence": None}})
     elif method == "session.turn":
+        if "background" in params.get("prompt", ""):
+            # A background sub-agent opened a turn of its own; the new prompt closes it.
+            event(agent, {"type": "turn_completed", "provider": "claude", "turnId": "auto-1"})
         send({"id": rid, "result": {"turnId": "t1"}})
         event(agent, {"type": "turn_started", "provider": "claude"})
         if "permission" in params.get("prompt", ""):
