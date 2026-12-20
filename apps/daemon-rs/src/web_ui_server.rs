@@ -525,6 +525,12 @@ pub fn options_from(home: &Path, daemon_port: u16, label: String, gate: Option<G
             std::env::var("FROGG_RS_WEB_UI_DIST")
                 .ok()
                 .map(PathBuf::from)
+        })
+        // Node defaults to its bundled dist; installs ship it beside the Rust binary.
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| bundled_dist(&exe))
         });
     let host = env("WEB_UI_HOST")
         .or_else(|| {
@@ -553,6 +559,21 @@ pub fn options_from(home: &Path, daemon_port: u16, label: String, gate: Option<G
         gate,
         interfaces: None,
     }
+}
+
+/// The web client a release bundle ships: `bin/frogg-daemond` sits beside
+/// `daemon/packages/server/dist/server/web-ui`. In a repo checkout the binary is under
+/// `apps/daemon-rs/target/...`, and the dist under `packages/server/dist/server/web-ui`.
+pub fn bundled_dist(exe: &Path) -> Option<PathBuf> {
+    const REL: [&str; 2] = [
+        "daemon/packages/server/dist/server/web-ui",
+        "packages/server/dist/server/web-ui",
+    ];
+    exe.ancestors()
+        .skip(1)
+        .take(6)
+        .flat_map(|dir| REL.iter().map(move |rel| dir.join(rel)))
+        .find(|dir| dir.join("index.html").is_file())
 }
 
 static SERVER: std::sync::OnceLock<Arc<WebUiServer>> = std::sync::OnceLock::new();
@@ -594,6 +615,18 @@ pub async fn handle(server: &WebUiServer, message: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_the_bundled_dist_beside_the_binary() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        let web = tmp.path().join("daemon/packages/server/dist/server/web-ui");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("index.html"), "<html>").unwrap();
+        let exe = tmp.path().join("bin/frogg-daemond");
+        assert_eq!(super::bundled_dist(&exe), Some(web));
+        let other = crate::dev_daemon::tests::tempdir();
+        assert_eq!(super::bundled_dist(&other.path().join("bin/x")), None);
+    }
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
