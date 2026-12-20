@@ -4,7 +4,7 @@
 use crate::auth::Role;
 
 /// Public or self-authenticating: `PUBLIC_ROUTES` + `SELF_AUTHENTICATING_ROUTES`.
-const BEARER_FREE: [&str; 9] = [
+const BEARER_FREE: [&str; 10] = [
     "/api/health",
     "/api/identity",
     "/api/identity/proof",
@@ -13,6 +13,8 @@ const BEARER_FREE: [&str; 9] = [
     "/api/setup/request",
     "/api/auth/login",
     "/api/files/download",
+    // Loopback-only and checked against the terminal's own activity token.
+    "/api/terminal-activity",
     // Checks its own owner credential once claimed; before that it is how the
     // first device pairs (SELF_AUTHENTICATING_ROUTES).
     "/api/setup/offer",

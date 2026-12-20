@@ -452,6 +452,9 @@ async fn main() -> anyhow::Result<()> {
         if let Some(hub) = state.agents.as_ref() {
             service.watch_agents(hub);
         }
+        if let Some(terminals) = state.terminal_registry.as_ref() {
+            service.watch_terminals(terminals);
+        }
         if let Some((secret, upstream)) = channel.as_ref() {
             push::spawn(Arc::new(push::PushCtx {
                 secret: secret.clone(),
@@ -567,6 +570,25 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let bound = listener.local_addr()?;
     relay::transport::set_front_addr(bound);
+    // `createTerminalActivityUrl`: hooks in our terminals report here.
+    if let Some(registry) = state.terminal_registry.as_ref() {
+        let ip = bound.ip();
+        let host = if ip.is_unspecified() || ip.is_loopback() {
+            if ip.is_ipv6() {
+                "[::1]".to_string()
+            } else {
+                "127.0.0.1".to_string()
+            }
+        } else if ip.is_ipv6() {
+            format!("[{ip}]")
+        } else {
+            ip.to_string()
+        };
+        registry.set_activity_url(Some(format!(
+            "http://{host}:{}/api/terminal-activity",
+            bound.port()
+        )));
+    }
     // With no worker the front owns the MCP token, so native agents get it from here.
     if let Some(inject) = state.local_mcp.as_ref().and_then(|m| m.bind(bound)) {
         if let Some(hub) = state.agents.as_ref() {
@@ -1268,6 +1290,9 @@ async fn setup_claim(
     if !device_access_native(&state, &request) {
         return web_ui_handler(state, peer, request).await;
     }
+    if !peer.ip().to_canonical().is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Forbidden"}))).into_response();
+    }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -1413,6 +1438,57 @@ async fn setup_request_poll(
 
 /// `GET /api/files/download`: native with the store flag (Rust issued the
 /// token), otherwise proxied to Node, which issued it.
+/// `createTerminalActivityRouteHandler`: an agent hook inside one of our terminals
+/// reports working/idle/needs-input. Loopback and token gated, no daemon auth;
+/// ids we don't own go on to Node.
+async fn terminal_activity(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid terminal activity report"})),
+        )
+            .into_response();
+    };
+    let report: Option<(String, String, terminals::ActivityState)> =
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| {
+                let field = |k: &str| {
+                    v.get(k)
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
+                Some((
+                    field("terminalId")?,
+                    field("token")?,
+                    terminals::ActivityState::from_report(&field("state")?)?,
+                ))
+            });
+    let registry = state.terminal_registry.as_ref();
+    let ours = matches!((&report, registry), (Some((id, _, _)), Some(r)) if r.contains(id));
+    if !ours && state.expects_upstream {
+        let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+        return web_ui_handler(State(state), ConnectInfo(peer), request).await;
+    }
+    let Some((id, token, activity)) = report else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid terminal activity report"})),
+        )
+            .into_response();
+    };
+    match registry.and_then(|r| r.report_activity(&id, &token, activity)) {
+        Some(true) => StatusCode::NO_CONTENT.into_response(),
+        _ => (StatusCode::FORBIDDEN, Json(json!({"error": "Forbidden"}))).into_response(),
+    }
+}
+
 async fn files_download(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -1791,6 +1867,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/code/:code", get(pairing_code_page))
         .route("/pair", get(pairing_query_page))
         .route("/api/files/download", get(files_download))
+        .route(
+            "/api/terminal-activity",
+            axum::routing::post(terminal_activity),
+        )
         .route("/api/notifications/:id/audio", get(notification_audio))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))
