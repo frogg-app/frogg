@@ -19,6 +19,8 @@ pub struct Host {
     connectors: bool,
     /// A voice caller context changes the catalog (speak, cwd locks): Node answers.
     voice: bool,
+    /// A caller in this front's native voice mode: `speak` listed and served here.
+    speak: bool,
 }
 
 impl Host {
@@ -32,18 +34,21 @@ impl Host {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
+        let speak = caller.is_some_and(crate::voice::callers::is_caller);
         let voice = groups.is_none()
-            || caller.is_some_and(|id| {
-                info.get("voiceCallers")
-                    .and_then(Value::as_array)
-                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)))
-            });
+            || !speak
+                && caller.is_some_and(|id| {
+                    info.get("voiceCallers")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)))
+                });
         Host {
             agent_scoped: caller.is_some(),
             browser: flag("browser"),
             todos: flag("todos"),
             connectors: flag("connectors"),
             voice,
+            speak,
         }
     }
 
@@ -87,6 +92,10 @@ impl Host {
                 .unwrap_or_default()
         };
         let mut tools = Vec::new();
+        // `enableVoiceTools`: registered before every other tool.
+        if self.speak {
+            tools.extend(group("speak"));
+        }
         if self.browser {
             tools.extend(group("browser"));
         }
@@ -158,6 +167,25 @@ mod tests {
         assert!(!Host::from_info(&info, Some("v")).native());
         assert!(Host::from_info(&info, Some("w")).native());
         assert!(!Host::from_info(&json!({}), None).native());
+    }
+
+    #[test]
+    fn native_voice_callers_list_speak_first() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let token =
+            crate::voice::callers::register(&id, std::sync::Arc::new(|_| Box::pin(async {})));
+        // Even when a Node lists it too: the agent is in this front's voice mode.
+        let info = json!({ "toolGroups": {}, "voiceCallers": [id] });
+        let host = Host::from_info(&info, Some(&id));
+        assert!(host.native());
+        assert_eq!(names(&host).first().map(String::as_str), Some("speak"));
+        assert_eq!(
+            names(&host).len(),
+            fixture()["agent"].as_array().unwrap().len() + 1
+        );
+        crate::voice::callers::unregister(&id, token);
+        let host = Host::from_info(&json!({ "toolGroups": {} }), Some(&id));
+        assert!(host.tool("speak").is_none());
     }
 
     #[test]

@@ -547,7 +547,10 @@ fn legacy_workspace(
     let caller_place = caller.and_then(|c| hub.agent_place(c));
     // `resolveScopedCwd(requested, { required: true })`.
     let scoped = |requested: Option<&str>| -> Option<Result<String, String>> {
-        let requested = requested.map(str::trim).filter(|r| !r.is_empty());
+        let requested = requested
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .filter(|_| !(caller_place.is_some() && crate::voice::callers::locks_cwd(caller)));
         match (&caller_place, requested) {
             (Some((parent, _)), None) => Some(Ok(parent.clone())),
             (Some((parent, _)), Some(path)) => resolve_from(parent, path).map(Ok),
@@ -575,7 +578,12 @@ fn legacy_workspace(
                     "Caller agent {caller} has no current workspace"
                 )));
             };
-            let cwd = match a.string("cwd")?.map(str::trim).filter(|c| !c.is_empty()) {
+            let cwd = match a
+                .string("cwd")?
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .filter(|_| !crate::voice::callers::locks_cwd(Some(caller)))
+            {
                 None => parent_cwd,
                 Some(path) => resolve_from(&parent_cwd, path)?,
             };
