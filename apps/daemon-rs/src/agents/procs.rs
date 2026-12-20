@@ -2,11 +2,13 @@
 //! died without cleaning up are found and killed at the next start.
 //!
 //! - Every provider process (the Claude sidecar, Codex app-server, ACP agents, Pi/OMP, the
-//!   OpenCode server, voice and plugin hosts: whatever goes through [`harden`]) starts in its
+//!   OpenCode server, voice and plugin hosts: whatever goes through [`spawn`]) starts in its
 //!   own process group, so its whole tree can be signalled at once.
 //! - Linux: `PR_SET_PDEATHSIG(SIGKILL)` in the child, so a SIGKILLed or crashed daemon takes
 //!   its direct children with it. The children belong to the Rust daemon (the process that
 //!   holds the Hub), not to the Node worker, so a worker restart never touches them.
+//!   The kernel sends that signal when the *thread* that forked the child exits, not the
+//!   process, so [`spawn`] forks on one thread that lives as long as the daemon.
 //! - Windows: each child is assigned to one kill-on-close job object the daemon holds, so the
 //!   children die when the daemon process goes, however it goes.
 //! - Everywhere but Windows: spawned PIDs with their start time are recorded in
@@ -41,8 +43,70 @@ pub fn registry_path(home: &Path) -> PathBuf {
     home.join("run").join(FILE)
 }
 
+/// Starts a provider process that dies with the daemon and leads its own process group.
+/// Call it inside a tokio runtime; that runtime drives the child's pipes.
+///
+/// Never call `command.spawn()` directly for these: a tokio worker that runs
+/// `block_in_place` becomes a blocking-pool thread and exits after 10 idle seconds, and
+/// `PR_SET_PDEATHSIG` would then SIGKILL every child that thread had started.
+pub fn spawn(mut command: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    harden(&mut command);
+    #[cfg(target_os = "linux")]
+    {
+        spawner::spawn(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    command.spawn()
+}
+
+/// The thread every provider process is forked on. It never exits while the daemon runs.
+#[cfg(target_os = "linux")]
+mod spawner {
+    use std::io;
+    use std::sync::{mpsc, OnceLock};
+    use tokio::process::{Child, Command};
+    use tokio::runtime::Handle;
+
+    struct Job {
+        command: Command,
+        runtime: Handle,
+        reply: mpsc::SyncSender<io::Result<Child>>,
+    }
+
+    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+    fn jobs() -> &'static mpsc::Sender<Job> {
+        JOBS.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("frogg-spawn".into())
+                .spawn(move || {
+                    for mut job in rx {
+                        let _runtime = job.runtime.enter();
+                        let _ = job.reply.send(job.command.spawn());
+                    }
+                })
+                .expect("start the provider spawn thread");
+            tx
+        })
+    }
+
+    pub fn spawn(command: Command) -> io::Result<Child> {
+        let (reply, result) = mpsc::sync_channel(1);
+        let gone = || io::Error::other("the provider spawn thread stopped");
+        jobs()
+            .send(Job {
+                command,
+                runtime: Handle::current(),
+                reply,
+            })
+            .map_err(|_| gone())?;
+        result.recv().map_err(|_| gone())?
+    }
+}
+
 /// Sets the child up to die with the daemon and lead its own process group.
-pub fn harden(command: &mut tokio::process::Command) {
+fn harden(command: &mut tokio::process::Command) {
     #[cfg(unix)]
     {
         command.process_group(0);
@@ -294,8 +358,35 @@ mod tests {
     fn spawn_sleeper() -> tokio::process::Child {
         let mut command = tokio::process::Command::new("sleep");
         command.arg("60");
-        harden(&mut command);
-        command.spawn().unwrap()
+        spawn(command).unwrap()
+    }
+
+    /// `block_in_place` retires the worker thread it ran on; the children that thread started
+    /// used to be SIGKILLed with it, about 10 seconds later.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn children_outlive_the_thread_that_asked_for_them() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_keep_alive(std::time::Duration::from_millis(50))
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::spawn(async {
+                let mut child = spawn_sleeper();
+                tokio::task::block_in_place(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                });
+                let wait = std::time::Duration::from_secs(2);
+                if let Ok(status) = tokio::time::timeout(wait, child.wait()).await {
+                    panic!("the child died with its thread: {status:?}");
+                }
+                child.kill().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
     }
 
     #[tokio::test]

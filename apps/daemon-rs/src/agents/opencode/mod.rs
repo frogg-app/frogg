@@ -291,9 +291,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    super::procs::harden(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = super::procs::spawn(command)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);
     let stdout = child.stdout.take().ok_or("OpenCode stdout unavailable")?;
