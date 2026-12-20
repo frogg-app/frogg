@@ -75,14 +75,16 @@ pub fn plan(state: &State, running: &HashSet<String>, busy: &HashSet<String>) ->
 fn stalled_prompt(item: &str) -> String {
     format!(
         "[watchdog] Your turn on post {item} ended without `triage done`. Finish the item and answer with \
-`scripts/discord/triage done --item {item} -` (or `hold` if a worker still owns it)."
+`{cmd} done --item {item} -` (or `hold` if a worker still owns it).",
+        cmd = crate::prompt::triage_cmd()
     )
 }
 
 fn worker_done_prompt(item: &str) -> String {
     format!(
         "[worker done] The worker on held post {item} has stopped. Check its result and close the item with \
-`scripts/discord/triage done --item {item} -` (or `--card error` if it failed). One short card; end your turn."
+`{cmd} done --item {item} -` (or `--card error` if it failed). One short card; end your turn.",
+        cmd = crate::prompt::triage_cmd()
     )
 }
 

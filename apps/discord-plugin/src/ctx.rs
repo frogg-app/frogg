@@ -38,6 +38,7 @@ pub struct Ctx {
     /// Stdin for `-` bodies; `None` reads the real stdin.
     pub stdin: Mutex<Option<String>>,
     daemon: tokio::sync::Mutex<Option<Daemon>>,
+    bot: tokio::sync::OnceCell<String>,
 }
 
 /// Sessions are linked through frogg.app/open, which forwards to the app's deep link: Discord only
@@ -62,6 +63,26 @@ impl Ctx {
             ),
             stdin: Mutex::new(None),
             daemon: tokio::sync::Mutex::new(None),
+            bot: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// The bot's Discord username (`/users/@me`), read once: agents speak as it and their
+    /// sessions and workspace carry it. "Discord" if Discord can't be reached; not cached then.
+    pub async fn bot_name(&self) -> String {
+        if let Some(b) = self.bot.get() {
+            return b.clone();
+        }
+        match self.discord.get("/users/@me").await {
+            Ok(u) => match u["username"].as_str().filter(|s| !s.is_empty()) {
+                Some(n) => self
+                    .bot
+                    .get_or_init(|| async { n.to_owned() })
+                    .await
+                    .clone(),
+                None => "Discord".into(),
+            },
+            Err(_) => "Discord".into(),
         }
     }
 

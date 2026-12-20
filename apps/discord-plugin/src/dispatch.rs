@@ -362,7 +362,11 @@ impl Ctx {
                 };
                 let agent = self
                     .spawn(
-                        &first_prompt(j, self.settings.rules_for(channel_id)),
+                        &first_prompt(
+                            j,
+                            self.settings.rules_for(channel_id),
+                            &self.bot_name().await,
+                        ),
                         topic.as_deref(),
                         &j.images,
                         crate::prompt::on_behalf_of(&j.items),
