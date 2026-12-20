@@ -1981,3 +1981,45 @@ fn every_claimed_type_passes_the_raw_prefilter() {
         assert!(may_claim(&raw.to_string()), "{kind} never reaches the hub");
     }
 }
+
+#[tokio::test]
+async fn agent_message_is_framed_as_the_sender() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let sender = create(&hub, home.to_str().unwrap()).await;
+    let receiver = create(&hub, home.to_str().unwrap()).await;
+    let sent = call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s1",
+        "agentId": receiver, "text": "hi", "senderAgentId": sender }),
+    )
+    .await;
+    assert_eq!(sent["payload"]["accepted"], true, "{sent}");
+    let tl = call(
+        &hub,
+        &c,
+        json!({ "type": "fetch_agent_timeline_request", "requestId": "t1",
+        "agentId": receiver }),
+    )
+    .await;
+    let text = tl["payload"]["entries"][0]["item"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.starts_with(&format!("<cross-session-message from=\"agent:{sender}\"")),
+        "{text}"
+    );
+    assert!(text.contains("from-name=\"T\""), "{text}");
+    assert!(text.ends_with("\n\nhi\n</cross-session-message>"), "{text}");
+
+    let empty = call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s2",
+        "agentId": receiver, "text": "x", "senderAgentId": "  " }),
+    )
+    .await;
+    assert_eq!(empty["payload"]["accepted"], false);
+}
