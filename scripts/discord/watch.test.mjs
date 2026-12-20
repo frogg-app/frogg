@@ -9,6 +9,8 @@ import {
   permPick,
   planPerms,
   statusLine,
+  threadEntry,
+  lastUpdate,
 } from "./watch.mjs";
 
 const MIN = 60_000;
@@ -193,4 +195,25 @@ test("fallbackDue: posts once, 5 minutes after an unanswered wake", () => {
 
 test("classify: an owner missing from the list (archived by the reaper) is stopped", () => {
   assert.equal(classify([]), "stopped");
+});
+
+test("threadEntry counts replies in the thread as updates", () => {
+  const state = {
+    ledger: {
+      r: { agentId: "a", deliveredAt: "2026-01-01T00:00:00Z" },
+      x: { at: "2026-01-01T00:20:00Z" },
+    },
+    items: { x: { root: "r" } },
+  };
+  const e = threadEntry(state, "r");
+  assert.equal(lastUpdate(e), Date.parse("2026-01-01T00:20:00Z"));
+  assert.equal(nudgeDue(e, Date.parse("2026-01-01T00:23:00Z"), "stopped"), 2);
+  assert.equal(
+    fallbackDue(
+      { ...e, nudge2At: "2026-01-01T00:10:00Z" },
+      Date.parse("2026-01-01T00:30:00Z"),
+      "stopped",
+    ),
+    false,
+  );
 });
