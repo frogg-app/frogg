@@ -18,6 +18,7 @@ mod account_aliases;
 pub mod account_mcp;
 pub(crate) mod accounts;
 pub mod acp;
+pub mod agent_message;
 pub mod claude_history;
 pub mod claude_native;
 pub mod codex;
@@ -2532,6 +2533,23 @@ impl Hub {
             .to_string();
         let mut state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key)?;
+        // From another agent: framed as its message, never as the user's own input (Node
+        // frameAgentMessagePrompt). The sender may live on another daemon, so an unknown ID
+        // is still framed, without a title.
+        let sender_agent = match message.get("senderAgentId").and_then(Value::as_str) {
+            Some(raw) => {
+                let sender = raw.trim();
+                if sender.is_empty() {
+                    return Err("The sending agent's ID is empty".into());
+                }
+                let title = state
+                    .agents
+                    .get(sender)
+                    .and_then(|a| a.str("title").map(str::to_owned));
+                Some((sender.to_string(), title))
+            }
+            None => None,
+        };
         let agent = state.agents.get_mut(&id).unwrap();
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
@@ -2554,6 +2572,18 @@ impl Hub {
             ));
         }
         self.hydrate(agent);
+        let text = match &sender_agent {
+            Some((sender, title)) => agent_message::format_envelope(
+                sender,
+                title.as_deref(),
+                &text,
+                crate::branding::CLI_NAME,
+                agent.status == "running"
+                    && message.get("activeTurnBehavior").and_then(Value::as_str)
+                        == Some("interrupt"),
+            ),
+            None => text,
+        };
         let at = now();
         agent.record.insert("lastUserMessageAt".into(), json!(at));
         agent.record.insert("lastActivityAt".into(), json!(at));
@@ -2631,7 +2661,10 @@ impl Hub {
         // Answering a prompt clears the prompts it supersedes; a steered one
         // denies them with its reason, as Node does.
         let answer = steer.then(|| json!({ "behavior": "deny", "message": STEER_DENIAL }));
-        self.clear_permissions(agent, &id, false, answer);
+        // Only the user's own message answers the user's pending question or approval.
+        if sender_agent.is_none() {
+            self.clear_permissions(agent, &id, false, answer);
+        }
         if steer {
             let queued = agent.queue.pop_back().expect("just queued");
             self.persist(agent);
