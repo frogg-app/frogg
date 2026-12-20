@@ -8,6 +8,7 @@ import {
 } from "./layout.js";
 import { resolveLoopbackHttpBase } from "../daemon-http.js";
 import type { ServiceManager } from "./service.js";
+import type { UpdateStatus } from "./status-server.js";
 import { waitForDaemonVersion, type DaemonProbe, type VerifyResult } from "./verify.js";
 
 /**
@@ -33,6 +34,8 @@ export interface ApplyDependencies {
   reportedListen?: () => string | null;
   probe?: DaemonProbe;
   log?: (line: string) => void;
+  /** The watchdog's live phase, served to clients while the daemon is down. */
+  status?: (phase: UpdateStatus["phase"], message: string | null) => void;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -54,6 +57,7 @@ async function restartAndVerify(
       reason: `restart failed: ${error instanceof Error ? error.message : error}`,
     };
   }
+  deps.status?.("health_check", `waiting for ${version} to answer`);
   // The service may bring the daemon up on its own configured address.
   const listen = deps.service.restartedListen?.() ?? null;
   const httpBase = (listen ? resolveLoopbackHttpBase(listen) : null) ?? plan.httpBase;
@@ -146,6 +150,7 @@ export async function applyUpdate(plan: ApplyPlan, deps: ApplyDependencies): Pro
   const now = deps.now ?? (() => new Date());
   const finish = (record: ApplyOutcome): ApplyOutcome => {
     writeLastUpdate(plan.installDir, record);
+    deps.status?.(record.status, record.reason);
     log(
       `${record.status}: ${record.from ?? "?"} -> ${record.to}${
         record.reason ? ` (${record.reason})` : ""
@@ -179,6 +184,7 @@ export async function applyUpdate(plan: ApplyPlan, deps: ApplyDependencies): Pro
 
   await retireConflicts(deps, log, false);
   log(`restarting daemon into ${plan.version}`);
+  deps.status?.("restart", `restarting into ${plan.version}`);
   let verified = await restartAndVerify(plan, deps, plan.version, log);
   if (!verified.ok && verified.kind === "foreign_listener") {
     log(`update to ${plan.version} blocked: ${verified.reason}`);
@@ -223,6 +229,7 @@ export async function applyUpdate(plan: ApplyPlan, deps: ApplyDependencies): Pro
   }
 
   log(`rolling back to ${previous}`);
+  deps.status?.("rolling_back", `${verified.reason}; rolling back to ${previous}`);
   try {
     setCurrentVersion(plan.installDir, previous);
   } catch (error) {
