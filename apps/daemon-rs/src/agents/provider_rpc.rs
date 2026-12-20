@@ -336,6 +336,73 @@ pub fn account_launch(home: &Path, user_home: &Path, account_id: &str) -> Option
     })
 }
 
+/// `assertTransferableProviderAccount` + `resolveProviderAccountConfigDir` for both ends
+/// of `agent.provider_account.transfer`. `from`: None = absent (the active account),
+/// Some(None) = the primary dir. `to`: None = the primary dir.
+pub fn transfer_config_dirs(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    from: Option<Option<&str>>,
+    to: Option<&str>,
+) -> Res<(PathBuf, PathBuf)> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    let cap = store
+        .capability(provider)
+        .filter(|c| c["enabled"] == true)
+        .ok_or_else(|| format!("Provider accounts are not enabled for \"{provider}\"."))?;
+    if let Some(id) = to {
+        let known = parse_default_id(id) == Some(provider)
+            || store
+                .find_account(id)
+                .is_some_and(|a| a["provider"] == provider);
+        if !known {
+            return Err(format!(
+                "Unknown provider account \"{id}\" for provider \"{provider}\"."
+            ));
+        }
+    }
+    let resolve = |id: Option<Option<&str>>| -> PathBuf {
+        let primary = store.primary_dir(&cap);
+        let config_dir_of = |dir: &str| {
+            if home_mode(&cap) {
+                Path::new(dir).join(cap["primaryDirName"].as_str().unwrap_or(""))
+            } else {
+                PathBuf::from(dir)
+            }
+        };
+        let active = || {
+            store
+                .active_ids()
+                .get(provider)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let resolved = match id {
+            None => active(),
+            Some(id) => id.map(str::to_owned),
+        };
+        let Some(id) = resolved else { return primary };
+        if parse_default_id(&id) == Some(provider) {
+            return primary;
+        }
+        let dir_of = |id: &str| {
+            store
+                .find_account(id)
+                .filter(|a| a["provider"] == provider)
+                .and_then(|a| a["configDir"].as_str().map(str::to_owned))
+        };
+        dir_of(&id)
+            .or_else(|| active().and_then(|a| dir_of(&a)))
+            .map(|d| config_dir_of(&d))
+            .unwrap_or(primary)
+    };
+    Ok((resolve(from), resolve(Some(to))))
+}
+
 /// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
 /// `account_id` None = the provider's active account, Some(None) = its implicit default.
 pub fn account_system_prompt(

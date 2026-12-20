@@ -436,14 +436,8 @@ async fn account_transfer_and_unsupported_rewind() {
         "requestId": "a", "agentId": id, "providerAccountId": "work" }),
     )
     .await;
-    assert_eq!(moved["payload"]["accepted"], true);
-    let f = call(
-        &hub,
-        &c,
-        json!({ "type": "fetch_agent_request", "requestId": "f", "agentId": id }),
-    )
-    .await;
-    assert_eq!(f["payload"]["agent"]["providerAccountId"], "work");
+    // No accounts capability for the mock provider: refused, nothing written.
+    assert_eq!(moved["payload"]["accepted"], false, "{moved}");
     let rewound = call(
         &hub,
         &c,
@@ -1980,4 +1974,64 @@ fn every_claimed_type_passes_the_raw_prefilter() {
         let raw = json!({ "type": "session", "message": { "type": kind, "requestId": "r" } });
         assert!(may_claim(&raw.to_string()), "{kind} never reaches the hub");
     }
+}
+
+#[tokio::test]
+async fn account_transfer_relocates_the_claude_transcript() {
+    let home = temp_home();
+    let cwd = home.join("proj");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().unwrap().to_string();
+    let (dir_a, dir_b) = (home.join("acct-a"), home.join("acct-b"));
+    std::fs::write(
+        home.join("config.json"),
+        json!({ "providerAccounts": { "claude": { "enabled": true, "accounts": [
+            { "id": "a", "provider": "claude", "name": "A", "configDir": dir_a },
+            { "id": "b", "provider": "claude", "name": "B", "configDir": dir_b },
+        ]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let source = claude_history::project_dir(&dir_a, &cwd).join("sess-1.jsonl");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "{}\n").unwrap();
+
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, &cwd).await;
+    hub.mutate_with(&id, false, |agent| {
+        agent.record.insert("provider".into(), json!("claude"));
+        agent.record.insert(
+            "persistence".into(),
+            json!({ "provider": "claude", "sessionId": "sess-1" }),
+        );
+        agent.record["config"]["providerAccountId"] = json!("a");
+        Ok(())
+    })
+    .unwrap();
+
+    let send = |account: Value| {
+        json!({ "type": "agent.provider_account.transfer.request",
+            "requestId": "t", "agentId": id, "providerAccountId": account })
+    };
+    let unknown = call(&hub, &c, send(json!("nope"))).await;
+    assert_eq!(unknown["payload"]["accepted"], false, "{unknown}");
+
+    let moved = call(&hub, &c, send(json!("b"))).await;
+    assert_eq!(moved["payload"]["accepted"], true, "{moved}");
+    let dest = claude_history::project_dir(&dir_b, &cwd).join("sess-1.jsonl");
+    assert_eq!(std::fs::read_to_string(dest).unwrap(), "{}\n");
+    let f = call(
+        &hub,
+        &c,
+        json!({ "type": "fetch_agent_request", "requestId": "f", "agentId": id }),
+    )
+    .await;
+    assert_eq!(f["payload"]["agent"]["providerAccountId"], "b");
+
+    // Back to "a" again after its transcript is gone: refused, account unchanged.
+    std::fs::remove_dir_all(&dir_b).unwrap();
+    let back = call(&hub, &c, send(json!("a"))).await;
+    assert_eq!(back["payload"]["accepted"], false, "{back}");
+    std::fs::remove_dir_all(home).ok();
 }
