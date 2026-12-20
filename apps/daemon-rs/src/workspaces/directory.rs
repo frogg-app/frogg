@@ -31,6 +31,8 @@ struct Sub {
     filter: Value,
     push: mpsc::Sender<Value>,
     last: HashMap<String, Value>,
+    /// Last `checkout_status_update` payload sent per cwd (Node's fingerprint dedupe).
+    status: HashMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -124,6 +126,7 @@ pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Regi
                 .map(|w| w.workspace_id)
                 .collect();
             d.mark(ids);
+            d.push_checkout_status(&cwds);
             super::merge_archive::on_change(&cwds, &d.registry, &d.hub);
         },
     );
@@ -308,7 +311,76 @@ fn placement_checkout(w: &WorkspaceRecord, git: Option<&Value>) -> Value {
         "isGit": true, "isFroggOwnedWorktree": frogg, "mainRepoRoot": w.main_repo_root })
 }
 
+/// `buildCheckoutStatusPayloadFromSnapshot` + `buildCheckoutPrStatusPayloadFromSnapshot`
+/// under `requestId: "subscription:<cwd>"`.
+fn checkout_status_update_payload(cwd: &str, snap: &super::git_runtime::Snapshot) -> Value {
+    let request_id = format!("subscription:{cwd}");
+    let g = &snap.git;
+    let mut status = if g["isGit"] == true {
+        let pick = |k: &str| g.get(k).cloned().unwrap_or(Value::Null);
+        json!({ "cwd": cwd, "isGit": true, "repoRoot": pick("repoRoot"),
+            "mainRepoRoot": pick("mainRepoRoot"), "currentBranch": pick("currentBranch"),
+            "isDirty": pick("isDirty"), "baseRef": pick("baseRef"),
+            "aheadBehind": pick("aheadBehind"), "upstreamRef": pick("upstreamRef"),
+            "aheadOfOrigin": pick("aheadOfOrigin"), "behindOfOrigin": pick("behindOfOrigin"),
+            "hasRemote": g["hasRemote"] == true, "remoteUrl": pick("remoteUrl"),
+            "isFroggOwnedWorktree": g["isFroggOwnedWorktree"] == true,
+            "error": null, "requestId": request_id })
+    } else {
+        json!({ "cwd": cwd, "isGit": false, "repoRoot": null, "currentBranch": null,
+            "isDirty": null, "baseRef": null, "aheadBehind": null, "upstreamRef": null,
+            "aheadOfOrigin": null, "behindOfOrigin": null, "hasRemote": false,
+            "remoteUrl": null, "isFroggOwnedWorktree": false, "error": null,
+            "requestId": request_id })
+    };
+    let f = &snap.forge;
+    let mut pr = json!({ "cwd": cwd,
+        "status": f.get("pullRequest").cloned().unwrap_or(Value::Null),
+        "githubFeaturesEnabled": f["featuresEnabled"] == true,
+        "error": f["error"]["message"].as_str()
+            .map_or(Value::Null, |m| json!({ "code": "UNKNOWN", "message": m })),
+        "requestId": request_id });
+    if let Some(forge) = f["forge"].as_str() {
+        pr["forge"] = json!(forge);
+    }
+    status["prStatus"] = pr;
+    status
+}
+
 impl Directory {
+    /// `CheckoutSession.emitStatusUpdate`: push each subscribed connection a
+    /// `checkout_status_update` for every changed checkout, skipping repeats.
+    fn push_checkout_status(&self, cwds: &[String]) {
+        let mut outgoing: Vec<(mpsc::Sender<Value>, Value)> = Vec::new();
+        {
+            let mut subs = self.subs.lock().unwrap();
+            for cwd in cwds {
+                let Some(snap) = super::git_runtime::peek(cwd) else {
+                    continue;
+                };
+                let payload = checkout_status_update_payload(cwd, &snap);
+                for sub in subs.values_mut() {
+                    if sub.status.get(cwd) == Some(&payload) {
+                        continue;
+                    }
+                    sub.status.insert(cwd.clone(), payload.clone());
+                    outgoing.push((sub.push.clone(), payload.clone()));
+                }
+            }
+        }
+        if outgoing.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            for (push, payload) in outgoing {
+                let _ = push
+                    .send(json!({ "type": "session", "message": {
+                        "type": "checkout_status_update", "payload": payload } }))
+                    .await;
+            }
+        });
+    }
+
     fn mark<I: IntoIterator<Item = String>>(&self, ids: I) {
         self.dirty.lock().unwrap().ids.extend(ids);
         self.wake.notify_one();
@@ -964,6 +1036,7 @@ impl Directory {
                     filter,
                     push: push.clone(),
                     last,
+                    status: HashMap::new(),
                 },
             );
         }
@@ -1138,6 +1211,39 @@ fn decode_cursor(token: &str, sort: &[(String, bool)]) -> Result<Cursor, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_status_update_projects_the_snapshot() {
+        let snap = super::super::git_runtime::Snapshot {
+            git: json!({ "isGit": true, "repoRoot": "/r", "mainRepoRoot": null,
+                "currentBranch": "main", "isDirty": false, "baseRef": "main",
+                "aheadBehind": null, "upstreamRef": null, "aheadOfOrigin": null,
+                "behindOfOrigin": null, "hasRemote": true, "remoteUrl": "u",
+                "isFroggOwnedWorktree": false, "diffStat": null, "error": null, "requestId": "" }),
+            forge: json!({ "featuresEnabled": true, "forge": "github",
+                "pullRequest": { "number": 3 }, "error": { "message": "x" } }),
+        };
+        let p = checkout_status_update_payload("/r", &snap);
+        assert_eq!(p["requestId"], "subscription:/r");
+        assert_eq!(p["cwd"], "/r");
+        assert!(p.get("diffStat").is_none());
+        assert_eq!(p["currentBranch"], "main");
+        assert_eq!(p["prStatus"]["status"]["number"], 3);
+        assert_eq!(p["prStatus"]["githubFeaturesEnabled"], true);
+        assert_eq!(p["prStatus"]["forge"], "github");
+        assert_eq!(p["prStatus"]["error"]["message"], "x");
+        assert_eq!(p["prStatus"]["requestId"], "subscription:/r");
+
+        let not_git = super::super::git_runtime::Snapshot {
+            git: json!({ "isGit": false }),
+            forge: json!({ "featuresEnabled": false, "pullRequest": null, "error": null }),
+        };
+        let p = checkout_status_update_payload("/n", &not_git);
+        assert_eq!(p["isGit"], false);
+        assert_eq!(p["hasRemote"], false);
+        assert!(p["prStatus"]["status"].is_null());
+        assert!(p["prStatus"]["error"].is_null());
+    }
 
     #[test]
     fn buckets_follow_the_protocol() {
