@@ -97,6 +97,7 @@ fn native_reply(text: &str, permissions: &[String]) -> Option<String> {
                 voice: Some(crate::voice::mode::capability(
                     &crate::voice::service::shared(),
                 )),
+                spoken_notifications: crate::hostsvc::hello::spoken_notifications(),
             });
             Some(frame.to_string())
         }
