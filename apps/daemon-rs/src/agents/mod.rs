@@ -48,7 +48,7 @@ pub mod usage_limit;
 mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1617,20 +1617,9 @@ impl Hub {
             "agent.provider_account.transfer.request" => {
                 let account = message
                     .get("providerAccountId")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let result = self.mutate(&agent_key, |agent| {
-                    if agent.status == "running" {
-                        return Err(
-                            "Wait for the agent to finish its turn before moving it.".into()
-                        );
-                    }
-                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
-                    if let Some(config) = config.as_object_mut() {
-                        config.insert("providerAccountId".into(), account.clone());
-                    }
-                    Ok(())
-                });
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let result = self.transfer_provider_account(&agent_key, account);
                 reply(action_response(
                     "agent.provider_account.transfer.response",
                     &request_id,
@@ -1885,6 +1874,91 @@ impl Hub {
             "success": errors.is_empty(),
             "error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) },
         }})
+    }
+
+    /// `transferAgentProviderAccount`: validates the target account, copies the Claude
+    /// transcript into the target config dir, then rebinds the agent (a live provider
+    /// process is released so the next turn launches on the new sign-in).
+    fn transfer_provider_account(
+        &self,
+        key: &str,
+        account: Option<String>,
+    ) -> Result<String, String> {
+        let (provider, current, session, cwd, running) = {
+            let state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key)?;
+            let agent = &state.agents[&id];
+            let current = agent
+                .record
+                .get("config")
+                .and_then(|c| c.get("providerAccountId"))
+                .map(|v| v.as_str().map(str::to_owned));
+            let persistence = agent.record.get("persistence").filter(|p| p.is_object());
+            let session = persistence.and_then(|p| {
+                p.get("nativeHandle")
+                    .or_else(|| p.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+            (
+                agent.str("provider").unwrap_or("").to_string(),
+                current,
+                persistence.map(|_| session),
+                agent.str("cwd").unwrap_or("").to_string(),
+                agent.status == "running",
+            )
+        };
+        if current.as_ref() == Some(&account) {
+            return self.mutate_with(key, false, |_| Ok(()));
+        }
+        if running {
+            return Err("Wait for the agent to finish its turn before moving it.".into());
+        }
+        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let (from, to) = provider_rpc::transfer_config_dirs(
+            &self.home,
+            &user_home,
+            &provider,
+            current.as_ref().map(|c| c.as_deref()),
+            account.as_deref(),
+        )?;
+        if provider != "claude" {
+            return Err(format!(
+                "Conversations cannot be moved between \"{provider}\" accounts: the provider has no way to carry its history across."
+            ));
+        }
+        let Some(session) = session else {
+            return Err(
+                "This agent has no provider session yet, so there is nothing to move.".into(),
+            );
+        };
+        if cwd.is_empty() {
+            return Err(
+                "This agent has no working directory, so its history cannot be located.".into(),
+            );
+        }
+        if from != to {
+            relocate_claude_session(&cwd, session.as_deref(), &from, &to)?;
+        }
+        tracing::info!(agent = key, provider, from = %from.display(), to = %to.display(),
+            "transferring agent to another provider account");
+        self.mutate(key, |agent| {
+            if agent.status == "running" {
+                return Err("Wait for the agent to finish its turn before moving it.".into());
+            }
+            let config = agent.record.entry("config").or_insert_with(|| json!({}));
+            if let Some(config) = config.as_object_mut() {
+                config.insert("providerAccountId".into(), json!(account));
+            }
+            if agent.process_live {
+                self.release(agent);
+                agent.process_live = false;
+                agent.process_since_ms = None;
+                agent.idle_since_ms = None;
+            }
+            Ok(())
+        })
     }
 
     /// Applies `change` to one agent, bumps `updatedAt`, persists and publishes.
@@ -5697,4 +5771,31 @@ pub(crate) fn join_system_prompt_parts(parts: &[&str]) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Claude `relocateNativeSession`: copies the session's transcript from one config dir's
+/// project folder into the other's, so a resume on the new account finds its history.
+fn relocate_claude_session(
+    cwd: &str,
+    session: Option<&str>,
+    from: &Path,
+    to: &Path,
+) -> Result<(), String> {
+    let session = session.ok_or("This conversation has no Claude session id to move.")?;
+    let source = claude_history::find_transcript(&[from.to_path_buf()], cwd, session)
+        .ok_or_else(|| {
+            format!(
+                "No Claude transcript for session {session} under {}. The conversation has to have been saved before it can be moved to another account.",
+                from.display()
+            )
+        })?;
+    let destination = claude_history::project_dir(to, cwd).join(format!("{session}.jsonl"));
+    if source == destination {
+        return Ok(());
+    }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&source, &destination).map_err(|e| e.to_string())?;
+    Ok(())
 }
