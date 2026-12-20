@@ -110,6 +110,14 @@ pub struct Facts<'a> {
     pub permissions: Option<&'a [String]>,
     /// `capabilities.voice` (`voice::mode::capability`); absent when speech is not loaded.
     pub voice: Option<Value>,
+    /// Alerts can be spoken (`spokenAlerts.isAvailable()`): see [`spoken_notifications`].
+    pub spoken_notifications: bool,
+}
+
+/// `spokenAlerts.isAvailable()`: native voice is on, spoken notifications are enabled and a
+/// TTS route is servable. Read at each hello so config changes show on reconnect.
+pub fn spoken_notifications() -> bool {
+    crate::voice::conn::enabled() && crate::voice::alerts::Alerts::shared().available()
 }
 
 /// This daemon's identity and native modules, for sessions served away from a
@@ -190,7 +198,11 @@ pub fn server_info(facts: &Facts) -> Value {
     payload.insert("chatProviders".into(), json!(["claude"]));
     payload.insert(
         "features".into(),
-        Value::Object(features(&facts.native, facts.role)),
+        Value::Object(features(
+            &facts.native,
+            facts.role,
+            facts.spoken_notifications,
+        )),
     );
     json!({ "type": "session", "message": { "type": "status", "payload": payload } })
 }
@@ -199,7 +211,7 @@ pub fn server_info(facts: &Facts) -> Value {
 /// get `unsupported` errors, so they stay off until the handler lands (drop the key then).
 pub const NOT_SERVED: &[&str] = &[];
 
-fn features(n: &Native, role: Role) -> Map<String, Value> {
+fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     let mut f = Map::new();
     let mut on = |key: &str, cond: bool| {
         if cond && !NOT_SERVED.contains(&key) {
@@ -207,6 +219,8 @@ fn features(n: &Native, role: Role) -> Map<String, Value> {
         }
     };
     on("deviceRoles", true);
+    // COMPAT(spokenNotifications): added in v0.1.14; `spokenAlerts.isAvailable()`.
+    on("spokenNotifications", spoken);
     on("deviceAccess", n.devices);
     // Only the owner can set roles, so only an owner is told it can.
     on("deviceRoleManagement", n.devices && role == Role::Owner);
@@ -391,6 +405,32 @@ mod tests {
     }
 
     #[test]
+    fn spoken_notifications_follow_alert_availability() {
+        let facts = |spoken| Facts {
+            server_id: "srv",
+            hostname: "h",
+            version: "1",
+            role: Role::Owner,
+            client_id: "c",
+            native: Native::default(),
+            device: None,
+            security: None,
+            permissions: None,
+            voice: None,
+            spoken_notifications: spoken,
+        };
+        let on = server_info(&facts(true));
+        assert_eq!(
+            on["message"]["payload"]["features"]["spokenNotifications"],
+            true
+        );
+        let off = server_info(&facts(false));
+        assert!(off["message"]["payload"]["features"]
+            .get("spokenNotifications")
+            .is_none());
+    }
+
+    #[test]
     fn server_info_follows_role_and_flags() {
         let facts = Facts {
             server_id: "srv",
@@ -411,6 +451,7 @@ mod tests {
             security: Some(json!({ "findings": [] })),
             permissions: None,
             voice: Some(json!({ "dictation": { "enabled": false, "reason": "d" } })),
+            spoken_notifications: false,
         };
         let frame = server_info(&facts);
         let p = &frame["message"]["payload"];
