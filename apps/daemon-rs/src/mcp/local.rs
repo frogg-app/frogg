@@ -20,9 +20,17 @@ pub struct LocalMcp {
 }
 
 impl LocalMcp {
-    /// `daemon.mcp.enabled` (default on), `daemon.mcp.injectIntoAgents` (default off) and
-    /// `daemon.browserTools.enabled` (default off), as config.ts resolves them.
+    /// [`LocalMcp::load_with`] against this process's arguments.
     pub fn load(home: Option<&Path>) -> Self {
+        let args: Vec<String> = std::env::args().collect();
+        Self::load_with(home, &args)
+    }
+
+    /// `daemon.mcp.enabled` (default on), `daemon.mcp.injectIntoAgents` (default off) and
+    /// `daemon.browserTools.enabled` (default off), as config.ts resolves them, with the
+    /// `--no-mcp` / `--no-inject-mcp` launch flags winning (daemon-cli-overrides.ts).
+    pub fn load_with(home: Option<&Path>, args: &[String]) -> Self {
+        let has = |f: &str| args.iter().any(|a| a == f);
         let config: Value = home
             .map(|h| h.join("config.json"))
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -36,8 +44,8 @@ impl LocalMcp {
         };
         LocalMcp {
             token: uuid::Uuid::new_v4().to_string(),
-            enabled: flag("/daemon/mcp/enabled", true),
-            inject: flag("/daemon/mcp/injectIntoAgents", false),
+            enabled: !has("--no-mcp") && flag("/daemon/mcp/enabled", true),
+            inject: !has("--no-inject-mcp") && flag("/daemon/mcp/injectIntoAgents", false),
             browser: flag("/daemon/browserTools/enabled", false),
             url: OnceLock::new(),
         }
@@ -97,6 +105,14 @@ mod tests {
         let bare = LocalMcp::load(None);
         assert!(bare.bind("[::]:1".parse().unwrap()).is_none());
         assert_eq!(bare.info()["injectUrl"], Value::Null);
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let no_inject = LocalMcp::load_with(Some(&dir), &args(&["--no-inject-mcp"]));
+        assert!(no_inject.enabled);
+        assert!(no_inject.bind("127.0.0.1:1".parse().unwrap()).is_none());
+        let no_mcp = LocalMcp::load_with(Some(&dir), &args(&["--no-mcp"]));
+        assert!(!no_mcp.enabled);
+        assert!(no_mcp.bind("127.0.0.1:1".parse().unwrap()).is_none());
+        assert_eq!(no_mcp.info()["enabled"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
