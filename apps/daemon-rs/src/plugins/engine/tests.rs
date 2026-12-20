@@ -372,3 +372,22 @@ export function activate(ctx) {
     assert_eq!(e["agent"]["provider"], "claude");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn failed_jobs_report_their_error_and_the_queue_continues() {
+    // A bare context: the prelude's queueMicrotask turns throws into promise rejections.
+    let rt = Runtime::new().unwrap();
+    let ctx = Context::full(&rt).unwrap();
+    ctx.with(|ctx| {
+        ctx.eval::<(), _>(
+            "queueMicrotask(() => { throw new Error('job boom'); });
+             queueMicrotask(() => { globalThis.after = 1; });",
+        )
+        .unwrap();
+        let message = run_pending_job(&ctx).unwrap_err();
+        assert!(message.starts_with("job boom"), "{message}");
+        assert_eq!(run_pending_job(&ctx), Ok(true));
+        assert_eq!(ctx.eval::<i32, _>("globalThis.after").unwrap(), 1);
+        assert_eq!(run_pending_job(&ctx), Ok(false));
+    });
+}

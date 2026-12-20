@@ -84,7 +84,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 notify = "8"
 # Identity store (identity/): users and device keys in $FROGG_HOME/identity/identity.db.
 rusqlite = { version = "0.38", features = ["bundled"] }
-rquickjs = { version = "0.10", features = ["loader", "classes", "properties"] }
+rquickjs = { version = "0.15", features = ["loader", "classes", "properties"] }
 
 [build-dependencies]
 # The C++ exception guard for native speech (src/voice/sherpa_guard.cc).

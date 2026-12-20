@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use rquickjs::loader::{Loader, Resolver, ScriptLoader};
+use rquickjs::loader::{ImportAttributes, Loader, Resolver, ScriptLoader};
 use rquickjs::{Context, Ctx, Function, Module, Runtime};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc as tmpsc, oneshot};
@@ -281,6 +281,7 @@ impl Resolver for PluginResolver {
         _ctx: &Ctx<'js>,
         base: &str,
         name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
         let unsupported = || {
             rquickjs::Error::new_resolving_message(
@@ -318,14 +319,19 @@ impl Resolver for PluginResolver {
 struct PluginLoader(ScriptLoader);
 
 impl Loader for PluginLoader {
-    fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Module<'js>> {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js>> {
         if name.ends_with(".cjs") || name.ends_with(".node") {
             return Err(rquickjs::Error::new_loading_message(
                 name,
                 format!("{NEEDS_NODE}: {name} is not an ES module"),
             ));
         }
-        self.0.load(ctx, name)
+        self.0.load(ctx, name, attributes)
     }
 }
 
@@ -469,16 +475,12 @@ fn run(
         // Drain the microtask queue (promise reactions, module evaluation).
         *slice_start.borrow_mut() = Some(Instant::now());
         loop {
-            match rt.execute_pending_job() {
+            match ctx.with(|ctx| run_pending_job(&ctx)) {
                 Ok(true) => {
                     *slice_start.borrow_mut() = Some(Instant::now());
                 }
                 Ok(false) => break,
-                Err(e) => {
-                    // rquickjs 0.10 wraps the job's borrowed context as if owned; dropping it
-                    // would free the context twice. Read the exception from ours instead.
-                    std::mem::forget(e);
-                    let message = ctx.with(|ctx| js_error(&ctx, rquickjs::Error::Exception));
+                Err(message) => {
                     let _ = out.send(Outbound::Log {
                         level: "warn".into(),
                         message: format!("plugin job failed: {message}"),
@@ -623,6 +625,21 @@ fn outbound(
         }
         _ => {}
     }
+}
+
+/// Runs one queued job: `Ok(false)` when the queue is empty, `Err` with the message when it threw.
+/// rquickjs only drains the whole queue at once, which would put every job in one interrupt slice.
+fn run_pending_job(ctx: &Ctx<'_>) -> Result<bool, String> {
+    let mut job_ctx = std::ptr::null_mut();
+    // SAFETY: `ctx` is live and holds the runtime lock; `job_ctx` is borrowed and never read.
+    let ran = unsafe {
+        let rt = rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+        rquickjs::qjs::JS_ExecutePendingJob(rt, &mut job_ctx)
+    };
+    if ran < 0 {
+        return Err(js_error(ctx, rquickjs::Error::Exception));
+    }
+    Ok(ran > 0)
 }
 
 /// The pending exception's message (and stack), for logs and activation errors.

@@ -289,6 +289,11 @@ jobs:
                 # cargo-xwin's clang mode and the runner's LLVM tools.
                 llvm="$(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V | tail -n1)"
                 if [ -n "$llvm" ]; then export PATH="$llvm:$PATH"; fi
+                # sqlite3.c (rusqlite) includes <Windows.h>; the sysroot only has windows.h, and
+                # Linux is case-sensitive.
+                mkdir -p "$RUNNER_TEMP/xwin-case"
+                echo '#include <windows.h>' > "$RUNNER_TEMP/xwin-case/Windows.h"
+                export CPATH="$RUNNER_TEMP/xwin-case${CPATH:+:$CPATH}"
                 cargo xwin build --cross-compiler clang --release --locked --target "$TRIPLE"
               fi
               ;;
