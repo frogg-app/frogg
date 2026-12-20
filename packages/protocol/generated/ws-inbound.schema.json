@@ -3808,6 +3808,9 @@
                 },
                 "refresh": {
                   "type": "boolean"
+                },
+                "skipWorktrees": {
+                  "type": "boolean"
                 }
               },
               "required": [

@@ -486,7 +486,6 @@ struct Merged<'a> {
     root: &'a str,
     bases: &'a [String],
     sets: &'a [Option<HashSet<String>>],
-    upstream: &'a storage::UpstreamPatchIds,
 }
 
 impl Merged<'_> {
@@ -508,7 +507,7 @@ impl Merged<'_> {
             }
         }
         for b in self.bases {
-            if storage::is_squash_or_rebase_merged(self.root, &head, b, Some(self.upstream)).await {
+            if storage::is_squash_or_rebase_merged(self.root, &head, b).await {
                 return Some(b.clone());
             }
         }
@@ -635,12 +634,10 @@ pub async fn report_with_progress(
             }
         }))
         .await;
-    let upstream: storage::UpstreamPatchIds = Default::default();
     let merged = Merged {
         root,
         bases: &bases,
         sets: &merged_sets,
-        upstream: &upstream,
     };
     let worktrees = parse_worktrees(&out(root, &["worktree", "list", "--porcelain"]).await?);
     let checked_out: HashSet<String> = worktrees.iter().filter_map(|w| w.branch.clone()).collect();

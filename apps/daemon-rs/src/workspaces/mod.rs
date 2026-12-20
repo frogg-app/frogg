@@ -20,6 +20,7 @@ pub mod commits;
 pub mod create;
 pub mod diff;
 pub mod directory;
+mod disk_walk;
 pub mod forge;
 pub mod git;
 pub mod git_metadata;

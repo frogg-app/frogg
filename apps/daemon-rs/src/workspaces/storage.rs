@@ -14,13 +14,15 @@
 //!   can only mark more trees in use, never fewer.
 //! - `daemon.storage.list` / `.clean` (owned-storage categories) live in `owned_storage.rs`.
 
+use super::disk_walk::{self, Mark};
 use super::git::{self, Opts};
 use super::Outcome;
-use futures_util::future::join_all;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -38,12 +40,15 @@ const GIT_PROBE: Opts<'static> = Opts {
     accept: &[0, 1],
 };
 const SIZE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-const REPORT_REUSE: Duration = Duration::from_secs(10 * 60);
+/// How old a report may be for the default preview to answer from it. Analyse scans, then asks;
+/// removal re-validates every target either way.
+const REPORT_REUSE: Duration = Duration::from_secs(60);
 const RECENT_ACTIVITY_MS: i64 = 30 * 60 * 1000;
 const GIT_STATE_DEADLINE: Duration = Duration::from_secs(90);
-const MEASURE_CONCURRENCY: usize = 4;
+const HEARTBEAT: Duration = Duration::from_millis(250);
 const DESCRIBE_CONCURRENCY: usize = 6;
-const GIT_CONCURRENCY: usize = 3;
+const GIT_CONCURRENCY: usize = 6;
+const PATCH_BATCH: usize = 100;
 const CACHE_SEARCH_DEPTH: usize = 4;
 const CACHE_SEARCH_MAX_DIRS: usize = 5_000;
 const SQUASH_MAX_AHEAD: i64 = 200;
@@ -97,16 +102,8 @@ pub fn claims(message: &Value) -> bool {
 }
 
 /// `mapLimit`: runs `futs` at most `n` at a time, results in order.
-async fn bounded<F: Future>(futs: Vec<F>, n: usize) -> Vec<F::Output> {
-    let mut out = Vec::with_capacity(futs.len());
-    let mut it = futs.into_iter();
-    loop {
-        let chunk: Vec<F> = it.by_ref().take(n).collect();
-        if chunk.is_empty() {
-            return out;
-        }
-        out.extend(join_all(chunk).await);
-    }
+pub(super) async fn bounded<F: Future>(futs: Vec<F>, n: usize) -> Vec<F::Output> {
+    futures_util::stream::iter(futs).buffered(n).collect().await
 }
 
 // ---- inputs ----------------------------------------------------------------
@@ -539,16 +536,31 @@ pub(super) async fn measure_bytes(target: &Path) -> u64 {
 }
 
 pub(super) async fn size_of(target: &Path, refresh: bool) -> u64 {
-    let mtime = std::fs::metadata(target).map_or(-1, |m| mtime_ms(&m));
     if !refresh {
-        let map = sizes().lock().unwrap();
-        if let Some(e) = map.get(target) {
-            if e.at.elapsed() < SIZE_CACHE_TTL && e.mtime == mtime {
-                return e.bytes;
-            }
+        if let Some(bytes) = unchanged_size(target) {
+            return bytes;
         }
     }
+    let mtime = dir_mtime(target);
     let bytes = measure_bytes(target).await;
+    remember_size(target, bytes, mtime);
+    bytes
+}
+
+fn dir_mtime(target: &Path) -> i64 {
+    std::fs::metadata(target).map_or(-1, |m| mtime_ms(&m))
+}
+
+/// The cached size while the directory's own mtime still matches.
+fn unchanged_size(target: &Path) -> Option<u64> {
+    let mtime = dir_mtime(target);
+    let map = sizes().lock().unwrap();
+    map.get(target)
+        .filter(|e| e.at.elapsed() < SIZE_CACHE_TTL && e.mtime == mtime)
+        .map(|e| e.bytes)
+}
+
+fn remember_size(target: &Path, bytes: u64, mtime: i64) {
     let mut map = sizes().lock().unwrap();
     if map.len() > 10_000 {
         map.clear();
@@ -561,7 +573,6 @@ pub(super) async fn size_of(target: &Path, refresh: bool) -> u64 {
             mtime,
         },
     );
-    bytes
 }
 
 // ---- git -------------------------------------------------------------------
@@ -789,22 +800,12 @@ async fn uncommitted_count(worktree: &Path) -> i64 {
     }
 }
 
-/// `git <args> | git patch-id --stable`, the ids only.
-async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
-    let work = async {
-        let mut full = vec!["--no-pager"];
-        full.extend_from_slice(args);
-        let produced = tokio::process::Command::new("git")
-            .args(&full)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
+/// `git <args> | git patch-id --stable`: (patch id, commit) pairs. `input` is git's stdin. None
+/// when git failed or took too long.
+async fn patch_ids(cwd: &str, args: &[&str], input: String) -> Option<Vec<(String, String)>> {
+    async fn piped(cwd: &str, args: &[&str], input: Vec<u8>) -> Option<Vec<u8>> {
         let mut child = tokio::process::Command::new("git")
-            .args(["patch-id", "--stable"])
+            .args(args)
             .current_dir(cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -813,76 +814,141 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
             .spawn()
             .ok()?;
         let mut stdin = child.stdin.take()?;
-        let data = produced.stdout;
         let writer = tokio::spawn(async move {
-            let _ = stdin.write_all(&data).await;
+            let _ = stdin.write_all(&input).await;
         });
         let out = child.wait_with_output().await.ok()?;
         let _ = writer.await;
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status.success().then_some(out.stdout)
+    }
+    let work = async {
+        let mut full = vec!["--no-pager"];
+        full.extend_from_slice(args);
+        let diff = piped(cwd, &full, input.into_bytes()).await?;
+        piped(cwd, &["patch-id", "--stable"], diff).await
     };
     let out = tokio::time::timeout(Duration::from_secs(30), work)
         .await
         .ok()
-        .flatten()
-        .unwrap_or_default();
-    out.lines()
-        .filter_map(|l| l.split(' ').next())
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .collect()
+        .flatten()?;
+    Some(
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(id, commit)| (id.to_owned(), commit.trim().to_owned()))
+            .collect(),
+    )
 }
 
-/// Upstream patch ids per `<base>..<ref>` range, shared across one report's heads.
-pub(super) type UpstreamPatchIds = Mutex<HashMap<String, Vec<String>>>;
+/// Patch id per upstream commit ("" for an empty patch). A commit never changes, so entries are
+/// good for the daemon's lifetime; the lock is held while filling so one caller does the work.
+fn commit_patches() -> &'static tokio::sync::Mutex<HashMap<String, String>> {
+    static IDS: std::sync::OnceLock<tokio::sync::Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    IDS.get_or_init(Default::default)
+}
 
-pub(super) async fn is_squash_or_rebase_merged(
-    repo: &str,
-    head: &str,
-    r: &str,
-    cache: Option<&UpstreamPatchIds>,
-) -> bool {
-    let base = match git::run(repo, &["merge-base", r, head], GIT_PROBE).await {
-        Ok(o) if o.code == 0 => o.stdout.trim().to_string(),
-        _ => return false,
-    };
-    if base.is_empty() {
+/// Whether one of `commits` is the patch `id`. None when a patch could not be read.
+async fn any_commit_has_patch(repo: &str, commits: &[&str], id: &str) -> Option<bool> {
+    let mut known = commit_patches().lock().await;
+    if known.len() > 50_000 {
+        known.clear();
+    }
+    let missing: Vec<&str> = commits
+        .iter()
+        .copied()
+        .filter(|c| !known.contains_key(*c))
+        .collect();
+    for batch in missing.chunks(PATCH_BATCH) {
+        let args = [
+            "log",
+            "-p",
+            "--pretty=medium",
+            "--no-walk=unsorted",
+            "--stdin",
+        ];
+        let found = patch_ids(repo, &args, batch.join("\n") + "\n").await?;
+        for c in batch {
+            known.insert((*c).to_owned(), String::new());
+        }
+        for (patch, commit) in found {
+            known.insert(commit, patch);
+        }
+    }
+    Some(
+        commits
+            .iter()
+            .any(|c| known.get(*c).is_some_and(|p| p == id)),
+    )
+}
+
+/// Whether `head`'s changes are in `r` as rebased, cherry-picked or squashed commits.
+pub(super) async fn is_squash_or_rebase_merged(repo: &str, head: &str, r: &str) -> bool {
+    // (head commit, base commit) → answer: both sides are immutable.
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<(String, String), bool>>> =
+        std::sync::OnceLock::new();
+    let specs = [head, r].map(|x| format!("{x}^{{commit}}"));
+    let Ok(o) = git::run(repo, &["rev-parse", &specs[0], &specs[1]], GIT).await else {
         return false;
+    };
+    let mut lines = o.stdout.lines().map(|l| l.trim().to_owned());
+    let (Some(head), Some(base)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let seen = SEEN.get_or_init(Mutex::default);
+    let key = (head, base);
+    if let Some(hit) = seen.lock().unwrap().get(&key) {
+        return *hit;
+    }
+    let Some(hit) = patch_merged(repo, &key.0, &key.1).await else {
+        return false;
+    };
+    let mut seen = seen.lock().unwrap();
+    if seen.len() > 20_000 {
+        seen.clear();
+    }
+    seen.insert(key, hit);
+    hit
+}
+
+/// `is_squash_or_rebase_merged` over commits; None when git could not answer.
+async fn patch_merged(repo: &str, head: &str, r: &str) -> Option<bool> {
+    let o = git::run(repo, &["merge-base", r, head], GIT_PROBE)
+        .await
+        .ok()?;
+    let base = o.stdout.trim().to_string();
+    if o.code != 0 || base.is_empty() {
+        return Some(false);
     }
     let range = format!("{base}..{head}");
     let ahead = git::run(repo, &["rev-list", "--count", &range], GIT)
         .await
-        .ok()
-        .and_then(|o| o.stdout.trim().parse::<i64>().ok());
-    match ahead {
-        Some(n) if n > 0 && n <= SQUASH_MAX_AHEAD => {}
-        _ => return false,
+        .ok()?
+        .stdout
+        .trim()
+        .parse::<i64>()
+        .ok()?;
+    if ahead <= 0 || ahead > SQUASH_MAX_AHEAD {
+        return Some(false);
     }
-    let Ok(cherry) = git::run(repo, &["cherry", r, head, &base], GIT).await else {
-        return false;
-    };
+    let cherry = git::run(repo, &["cherry", r, head, &base], GIT)
+        .await
+        .ok()?;
     let lines: Vec<&str> = cherry.stdout.lines().filter(|l| !l.is_empty()).collect();
     if !lines.is_empty() && lines.iter().all(|l| l.starts_with('-')) {
-        return true;
+        return Some(true);
     }
-    let Some(branch_id) = patch_ids(repo, &["diff", &base, head])
-        .await
-        .into_iter()
-        .next()
-    else {
-        return false;
+    let diff = patch_ids(repo, &["diff", &base, head], String::new()).await?;
+    let Some((branch_id, _)) = diff.into_iter().next() else {
+        return Some(false);
     };
     let max = format!("--max-count={SQUASH_MAX_BASE_COMMITS}");
     let up_range = format!("{base}..{r}");
-    if let Some(ids) = cache.and_then(|c| c.lock().unwrap().get(&up_range).cloned()) {
-        return ids.contains(&branch_id);
-    }
-    let ids = patch_ids(repo, &["log", "-p", "--no-merges", &max, &up_range]).await;
-    let hit = ids.contains(&branch_id);
-    if let Some(c) = cache {
-        c.lock().unwrap().insert(up_range, ids);
-    }
-    hit
+    let upstream = git::run(repo, &["rev-list", "--no-merges", &max, &up_range], GIT)
+        .await
+        .ok()?;
+    let commits: Vec<&str> = upstream.stdout.split_whitespace().collect();
+    any_commit_has_patch(repo, &commits, &branch_id).await
 }
 
 pub(super) async fn find_merged_into(
@@ -900,7 +966,7 @@ pub(super) async fn find_merged_into(
         }
     }
     for r in bases {
-        if is_squash_or_rebase_merged(repo, head, r, None).await {
+        if is_squash_or_rebase_merged(repo, head, r).await {
             return Some(r.clone());
         }
     }
@@ -924,9 +990,12 @@ fn unknown_state() -> GitState {
 
 async fn git_state(repo: &Path, raw: &RawWorktree, bases: &[String]) -> GitState {
     let work = async {
-        let last_activity_at = last_activity(&raw.path).await;
-        let uncommitted = uncommitted_count(&raw.path).await;
-        let merged_into = find_merged_into(&s(repo), raw.head.as_deref(), bases).await;
+        let repo = s(repo);
+        let (last_activity_at, uncommitted, merged_into) = tokio::join!(
+            last_activity(&raw.path),
+            uncommitted_count(&raw.path),
+            find_merged_into(&repo, raw.head.as_deref(), bases),
+        );
         GitState {
             last_activity_at,
             uncommitted,
@@ -1081,12 +1150,18 @@ fn lite(repo_root: &Path, raw: RawWorktree, deps: &Deps, referenced: &[PathBuf])
 }
 
 async fn list_worktrees(deps: &Deps, referenced: &[PathBuf]) -> Vec<Described> {
+    let repos = discover_repo_roots(deps);
+    let lists = bounded(
+        repos.iter().map(|r| list_linked(r)).collect(),
+        DESCRIBE_CONCURRENCY,
+    )
+    .await;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for repo in discover_repo_roots(deps) {
-        for raw in list_linked(&repo).await {
+    for (repo, list) in repos.iter().zip(lists) {
+        for raw in list {
             if seen.insert(raw.path.clone()) {
-                out.push(lite(&repo, raw, deps, referenced));
+                out.push(lite(repo, raw, deps, referenced));
             }
         }
     }
@@ -1314,9 +1389,8 @@ async fn tick(
     let Some(sink) = sink else { return };
     let payload = {
         let mut c = counter.lock().unwrap();
-        if let Some(n) = &node {
+        if node.is_some() {
             c.completed += 1;
-            c.scanned += n["bytes"].as_u64().unwrap_or(0);
         }
         let mut p = json!({ "phase": phase, "node": node, "scannedBytes": c.scanned,
                             "completed": c.completed, "total": c.total });
@@ -1338,6 +1412,57 @@ fn node(
 ) -> Value {
     json!({ "id": id, "parentId": parent, "kind": kind, "label": label, "path": path,
             "bytes": bytes })
+}
+
+/// The walk behind a scan, running on its own threads.
+struct Sizing {
+    /// Each path with its size as it completes; closed when the walk ends.
+    done: mpsc::UnboundedReceiver<(PathBuf, u64)>,
+    measured: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Sizing {
+    /// Sizes `paths`, keeping cached sizes of unchanged directories unless `refresh`.
+    fn start<'a>(paths: impl Iterator<Item = &'a PathBuf>, refresh: bool) -> Self {
+        let mut seen = HashSet::new();
+        let marks: Vec<Mark> = paths
+            .filter(|p| seen.insert(*p))
+            .map(|p| Mark {
+                path: p.clone(),
+                known: (!refresh).then(|| unchanged_size(p)).flatten(),
+            })
+            .collect();
+        let (tx, done) = mpsc::unbounded_channel();
+        let measured = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (m, st) = (measured.clone(), stop.clone());
+        tokio::task::spawn_blocking(move || {
+            let mtimes: Vec<i64> = marks.iter().map(|m| dir_mtime(&m.path)).collect();
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+            disk_walk::walk(&marks, threads, &m, &st, &|i, bytes| {
+                if st.load(Ordering::Relaxed) {
+                    return;
+                }
+                if marks[i].known.is_none() {
+                    remember_size(&marks[i].path, bytes, mtimes[i]);
+                }
+                let _ = tx.send((marks[i].path.clone(), bytes));
+            });
+        });
+        Self {
+            done,
+            measured,
+            stop,
+        }
+    }
+}
+
+impl Drop for Sizing {
+    /// The client went away: stop reading the disk for it.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Result<Value> {
@@ -1384,28 +1509,30 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
         .map(|&i| (worktrees[i].raw.path.clone(), Some(worktrees[i].in_use)))
         .chain(checkouts.iter().map(|r| (r.clone(), None)))
         .collect();
-    for (root, wt_in_use) in &trees {
-        let nested: Vec<PathBuf> = present_paths
-            .iter()
-            .filter(|w| *w != root && inside(root, w))
-            .cloned()
-            .collect();
-        let in_use = wt_in_use.unwrap_or_else(|| tree_in_use(root, &nested, &live_cwds));
-        let skip: HashSet<PathBuf> = nested.into_iter().collect();
-        let r = root.clone();
-        let found = tokio::task::spawn_blocking(move || find_build_caches(&r, &skip))
-            .await
-            .unwrap_or_default();
+    let finds = trees
+        .iter()
+        .map(|(root, wt_in_use)| {
+            let nested: Vec<PathBuf> = present_paths
+                .iter()
+                .filter(|w| *w != root && inside(root, w))
+                .cloned()
+                .collect();
+            let in_use = wt_in_use.unwrap_or_else(|| tree_in_use(root, &nested, &live_cwds));
+            let skip: HashSet<PathBuf> = nested.into_iter().collect();
+            let r = root.clone();
+            let found = tokio::task::spawn_blocking(move || find_build_caches(&r, &skip));
+            async move { (in_use, found.await.unwrap_or_default()) }
+        })
+        .collect();
+    for ((root, wt_in_use), (in_use, found)) in
+        trees.iter().zip(bounded(finds, DESCRIBE_CONCURRENCY).await)
+    {
         for (path, kind) in found {
             caches.push(Cache {
                 path,
                 kind,
                 worktree: wt_in_use.map(|_| root.clone()),
-                project: if wt_in_use.is_some() {
-                    None
-                } else {
-                    Some(root.clone())
-                },
+                project: wt_in_use.is_none().then(|| root.clone()),
                 in_use,
                 bytes: 0,
             });
@@ -1423,129 +1550,145 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
     );
     tick(sink, &counter, "discovering", None, None).await;
 
-    // Worktrees.
-    let sizes: Vec<u64> = bounded(
-        present
+    // One walk sizes everything; git reads each worktree meanwhile. A worktree's verdict is sent
+    // as soon as both are in.
+    let home = resolve(&s(&deps.home));
+    let mut sizing = Sizing::start(
+        present_paths
             .iter()
-            .map(|&i| {
-                let w = &worktrees[i];
-                let counter = &counter;
+            .chain(&checkouts)
+            .chain(caches.iter().map(|c| &c.path))
+            .chain([&home]),
+        refresh,
+    );
+    let (git_tx, mut git_rx) = mpsc::unbounded_channel::<(usize, GitState)>();
+    let jobs: Vec<(usize, PathBuf, RawWorktree)> = present
+        .iter()
+        .map(|&i| (i, worktrees[i].repo_root.clone(), worktrees[i].raw.clone()))
+        .collect();
+    let read_git = async move {
+        let mut repos: Vec<PathBuf> = jobs.iter().map(|j| j.1.clone()).collect();
+        repos.sort();
+        repos.dedup();
+        let refs = repos
+            .iter()
+            .map(|r| base_refs(r, &deps.workspaces))
+            .collect();
+        let refs = bounded(refs, DESCRIBE_CONCURRENCY).await;
+        let bases: HashMap<&PathBuf, Vec<String>> = repos.iter().zip(refs).collect();
+        futures_util::stream::iter(&jobs)
+            .for_each_concurrent(GIT_CONCURRENCY, |(i, repo, raw)| {
+                let (bases, tx) = (&bases[repo], &git_tx);
                 async move {
-                    let bytes = size_of(&w.raw.path, refresh).await;
-                    let label = w
-                        .raw
-                        .branch
-                        .clone()
-                        .unwrap_or_else(|| basename(&w.raw.path));
-                    tick(
-                        sink,
-                        counter,
-                        "worktrees",
-                        Some(node(
-                            format!("worktree:{}", s(&w.raw.path)),
-                            Some(format!("project:{}", s(&w.repo_root))),
-                            "worktree",
-                            label,
-                            Some(s(&w.raw.path)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    bytes
+                    let _ = tx.send((*i, git_state(repo, raw, bases).await));
                 }
             })
-            .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await;
-    for (&i, b) in present.iter().zip(sizes) {
-        worktrees[i].bytes = b;
-    }
-
-    // Checkouts, minus nested worktrees.
-    let checkout_bytes: HashMap<PathBuf, u64> = bounded::<_>(
-        checkouts
-            .iter()
-            .map(|root| {
-                let worktrees = &worktrees;
-                let counter = &counter;
-                let projects = &projects;
-                async move {
-                    let gross = size_of(root, refresh).await;
-                    let nested: u64 = worktrees
-                        .iter()
-                        .filter(|w| inside(root, &w.raw.path))
-                        .map(|w| w.bytes)
-                        .sum();
-                    let bytes = gross.saturating_sub(nested);
-                    let label = projects
-                        .iter()
-                        .find(|(r, _)| r == root)
-                        .map_or_else(|| basename(root), |(_, p)| p.name.clone());
-                    tick(
-                        sink,
-                        counter,
-                        "projects",
-                        Some(node(
-                            format!("project:{}", s(root)),
-                            None,
-                            "project",
-                            label,
-                            Some(s(root)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    (root.clone(), bytes)
+            .await;
+    };
+    let worktree_at: HashMap<PathBuf, usize> = present
+        .iter()
+        .map(|&i| (worktrees[i].raw.path.clone(), i))
+        .collect();
+    let names: HashMap<&Path, &str> = projects
+        .iter()
+        .map(|(r, p)| (r.as_path(), p.name.as_str()))
+        .collect();
+    let cache_at: HashMap<PathBuf, usize> = caches
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.path.clone(), i))
+        .collect();
+    let mut checkout_bytes: HashMap<PathBuf, u64> = HashMap::new();
+    let mut home_gross = 0;
+    let collect = async {
+        let (mut sizes_open, mut git_open) = (true, true);
+        let mut states: HashMap<usize, GitState> = HashMap::new();
+        let mut sized: HashSet<usize> = HashSet::new();
+        let mut beat = tokio::time::interval(HEARTBEAT);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        while sizes_open || git_open {
+            let mut ready = None;
+            tokio::select! {
+                next = sizing.done.recv(), if sizes_open => match next {
+                    None => sizes_open = false,
+                    Some((path, bytes)) => {
+                        if let Some(&i) = cache_at.get(&path) {
+                            caches[i].bytes = bytes;
+                            let c = &caches[i];
+                            let parent = c
+                                .worktree
+                                .as_ref()
+                                .map(|w| format!("worktree:{}", s(w)))
+                                .or_else(|| c.project.as_ref().map(|p| format!("project:{}", s(p))));
+                            let n = node(format!("cache:{}", s(&path)), parent, "build_cache",
+                                         c.kind.into(), Some(s(&path)), bytes);
+                            tick(sink, &counter, "build_caches", Some(n), None).await;
+                        }
+                        if let Some(&i) = worktree_at.get(&path) {
+                            let w = &mut worktrees[i];
+                            w.bytes = bytes;
+                            let label = w.raw.branch.clone().unwrap_or_else(|| basename(&path));
+                            let n = node(format!("worktree:{}", s(&path)),
+                                         Some(format!("project:{}", s(&w.repo_root))), "worktree",
+                                         label, Some(s(&path)), bytes);
+                            tick(sink, &counter, "worktrees", Some(n), None).await;
+                            sized.insert(i);
+                            ready = Some(i);
+                        }
+                        if checkouts.contains(&path) {
+                            // The walk finishes nested worktrees first, so their sizes are in.
+                            let nested: u64 = worktrees
+                                .iter()
+                                .filter(|w| inside(&path, &w.raw.path))
+                                .map(|w| w.bytes)
+                                .sum();
+                            let own = bytes.saturating_sub(nested);
+                            let label = names
+                                .get(path.as_path())
+                                .map_or_else(|| basename(&path), |n| n.to_string());
+                            let n = node(format!("project:{}", s(&path)), None, "project", label,
+                                         Some(s(&path)), own);
+                            tick(sink, &counter, "projects", Some(n), None).await;
+                            checkout_bytes.insert(path.clone(), own);
+                        }
+                        if path == home {
+                            home_gross = bytes;
+                        }
+                    }
+                },
+                next = git_rx.recv(), if git_open => match next {
+                    None => git_open = false,
+                    Some((i, state)) => {
+                        states.insert(i, state);
+                        ready = Some(i);
+                    }
+                },
+                _ = beat.tick(), if sizes_open => {
+                    counter.lock().unwrap().scanned = sizing.measured.load(Ordering::Relaxed);
+                    tick(sink, &counter, "worktrees", None, None).await;
                 }
-            })
-            .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await
-    .into_iter()
-    .collect();
-
-    // Build caches.
-    let cache_sizes: Vec<u64> = bounded(
-        caches
-            .iter()
-            .map(|c| {
-                let counter = &counter;
-                async move {
-                    let bytes = size_of(&c.path, refresh).await;
-                    let parent = c
-                        .worktree
-                        .as_ref()
-                        .map(|w| format!("worktree:{}", s(w)))
-                        .or_else(|| c.project.as_ref().map(|p| format!("project:{}", s(p))));
-                    tick(
-                        sink,
-                        counter,
-                        "build_caches",
-                        Some(node(
-                            format!("cache:{}", s(&c.path)),
-                            parent,
-                            "build_cache",
-                            c.kind.into(),
-                            Some(s(&c.path)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    bytes
-                }
-            })
-            .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await;
-    for (c, b) in caches.iter_mut().zip(cache_sizes) {
-        c.bytes = b;
-    }
+            }
+            let Some(i) = ready.filter(|i| sized.contains(i)) else {
+                continue;
+            };
+            let Some(state) = states.remove(&i) else {
+                continue;
+            };
+            let w = &mut worktrees[i];
+            w.apply(state);
+            w.build_cache_bytes = caches
+                .iter()
+                .filter(|c| c.worktree.as_ref() == Some(&w.raw.path))
+                .map(|c| c.bytes)
+                .sum();
+            counter.lock().unwrap().completed += 1;
+            // Verdicts between sizes keep the measuring phase; `git` is what is left after it.
+            let phase = if sizes_open { "worktrees" } else { "git" };
+            tick(sink, &counter, phase, None, Some(worktrees[i].to_value())).await;
+        }
+    };
+    let (docker, (), ()) = tokio::join!(read_docker(deps), read_git, collect);
+    counter.lock().unwrap().scanned = sizing.measured.load(Ordering::Relaxed);
     for w in worktrees.iter_mut() {
         w.build_cache_bytes = caches
             .iter()
@@ -1592,14 +1735,12 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
     }
 
     // Frogg home, minus the worktrees under it.
-    let home = resolve(&s(&deps.home));
-    let gross = size_of(&home, refresh).await;
     let under: u64 = worktrees
         .iter()
         .filter(|w| inside(&home, &w.raw.path))
         .map(|w| w.bytes)
         .sum();
-    let home_bytes = gross.saturating_sub(under);
+    let home_bytes = home_gross.saturating_sub(under);
     tick(
         sink,
         &counter,
@@ -1617,7 +1758,6 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
     .await;
 
     // Docker.
-    let docker = read_docker(deps).await;
     let docker_total: u64 = docker.as_ref().map_or(0, |d| {
         [
             "imagesBytes",
@@ -1645,38 +1785,6 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
     )
     .await;
 
-    // Git state, streamed per worktree.
-    let mut bases: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for &i in &present {
-        let repo = worktrees[i].repo_root.clone();
-        if let std::collections::hash_map::Entry::Vacant(slot) = bases.entry(repo.clone()) {
-            slot.insert(base_refs(&repo, &deps.workspaces).await);
-        }
-    }
-    let states: Vec<GitState> = bounded(
-        present
-            .iter()
-            .map(|&i| {
-                let w = &worktrees[i];
-                let b = &bases[&w.repo_root];
-                async move { git_state(&w.repo_root, &w.raw, b).await }
-            })
-            .collect(),
-        GIT_CONCURRENCY,
-    )
-    .await;
-    for (&i, state) in present.iter().zip(states) {
-        worktrees[i].apply(state);
-        if let Some(sink) = sink {
-            let payload = {
-                let mut c = counter.lock().unwrap();
-                c.completed += 1;
-                json!({ "phase": "git", "node": null, "worktree": worktrees[i].to_value(),
-                        "scannedBytes": c.scanned, "completed": c.completed, "total": c.total })
-            };
-            sink.send(payload).await;
-        }
-    }
     for c in caches.iter_mut() {
         if let Some(w) = c
             .worktree
@@ -2022,39 +2130,37 @@ async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
     Ok(tree_in_use(owner, &nested, &deps.live_cwds()))
 }
 
-async fn default_targets(deps: &Deps) -> anyhow::Result<Vec<Target>> {
-    let cached = last_report()
+/// Everything safe to remove, from the last report when it is fresh, else from a new scan.
+async fn default_preview(deps: &Deps) -> anyhow::Result<Vec<Value>> {
+    let fresh = last_report()
         .lock()
         .unwrap()
         .as_ref()
         .filter(|r| r.at.elapsed() < REPORT_REUSE)
         .map(|r| r.report.clone());
-    let report = match cached {
+    let report = match fresh {
         Some(r) => r,
         None => scan(deps, false, None).await?,
     };
-    let mut out = Vec::new();
-    for w in report["worktrees"].as_array().into_iter().flatten() {
-        if w["cleanable"] == true {
-            out.push(Target {
-                kind: "worktree".into(),
-                path: w["path"].as_str().unwrap_or_default().into(),
-            });
-        }
-    }
-    for c in report["buildCaches"].as_array().into_iter().flatten() {
-        if c["inUse"] != true {
-            out.push(Target {
-                kind: "build_cache".into(),
-                path: c["path"].as_str().unwrap_or_default().into(),
-            });
-        }
-    }
-    if report["docker"]["buildCacheBytes"].as_u64().unwrap_or(0) > 0 {
-        out.push(Target {
-            kind: "docker_build_cache".into(),
-            path: "docker".into(),
-        });
+    let list = |key: &str| report[key].as_array().cloned().unwrap_or_default();
+    let row = |kind: &str, v: &Value| {
+        let path = v["path"].as_str().unwrap_or_default();
+        item(kind, path, v["bytes"].as_u64().unwrap_or(0), None)
+    };
+    let mut out: Vec<Value> = list("worktrees")
+        .iter()
+        .filter(|w| w["cleanable"] == true)
+        .map(|w| row("worktree", w))
+        .collect();
+    out.extend(
+        list("buildCaches")
+            .iter()
+            .filter(|c| c["inUse"] != true)
+            .map(|c| row("build_cache", c)),
+    );
+    let docker = report["docker"]["buildCacheBytes"].as_u64().unwrap_or(0);
+    if docker > 0 {
+        out.push(item("docker_build_cache", "docker", docker, None));
     }
     Ok(out)
 }
@@ -2063,9 +2169,8 @@ pub async fn preview_cleanup(
     deps: &Deps,
     targets: Option<Vec<Target>>,
 ) -> anyhow::Result<Vec<Value>> {
-    let targets = match targets {
-        Some(t) => t,
-        None => default_targets(deps).await?,
+    let Some(targets) = targets else {
+        return default_preview(deps).await;
     };
     Ok(bounded(
         targets
@@ -2280,8 +2385,10 @@ mod tests {
         let report = scan(&d, true, Some(&sink)).await.unwrap();
         drop(sink);
         let mut phases = Vec::new();
+        let mut verdicts = 0;
         while let Some(f) = rx.recv().await {
             assert_eq!(f["message"]["payload"]["scanId"], "s1");
+            verdicts += u32::from(f["message"]["payload"]["worktree"].is_object());
             phases.push(
                 f["message"]["payload"]["phase"]
                     .as_str()
@@ -2291,7 +2398,7 @@ mod tests {
         }
         assert_eq!(phases.first().map(String::as_str), Some("discovering"));
         assert_eq!(phases.last().map(String::as_str), Some("done"));
-        assert!(phases.iter().any(|p| p == "git"));
+        assert_eq!(verdicts, 2);
         let wts = report["worktrees"].as_array().unwrap();
         assert_eq!(wts.len(), 2);
         let find = |p: &Path| wts.iter().find(|w| w["path"] == s(p)).unwrap().clone();
@@ -2299,6 +2406,13 @@ mod tests {
         assert_eq!(find(&merged)["merged"], true);
         assert_eq!(find(&open)["cleanBlockedReason"], "in_use");
         assert_eq!(report["buildCaches"].as_array().unwrap().len(), 1);
+
+        // The default preview answers from that report: the idle checkout's cache only.
+        let safe = default_preview(&d).await.unwrap();
+        assert!(safe
+            .iter()
+            .any(|i| i["path"] == s(&repo.join("node_modules")) && i["safe"] == true));
+        assert!(!safe.iter().any(|i| i["path"] == s(&open)));
 
         // Tracked file, symlink, outside path, unmerged worktree: never removed.
         let outside = temp_dir().join("nope");
@@ -2360,5 +2474,93 @@ mod tests {
             .iter()
             .any(|e| e["name"] == "a.txt" && e["ignored"] == false));
         assert!(list_dir(&d, &s(&outside)).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use crate::workspaces::testutil::{sh, temp_repo};
+
+    #[tokio::test]
+    async fn finds_squash_merges_after_the_base_moves_on() {
+        let repo = temp_repo();
+        let r = s(&repo);
+        let commit = |msg: &str| {
+            sh(&repo, &["add", "."]);
+            sh(
+                &repo,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    msg,
+                ],
+            );
+        };
+        sh(&repo, &["branch", "-M", "main"]);
+        sh(&repo, &["checkout", "-q", "-b", "feat"]);
+        std::fs::write(repo.join("f1"), "1\n").unwrap();
+        commit("one");
+        std::fs::write(repo.join("f2"), "2\n").unwrap();
+        commit("two");
+        sh(&repo, &["checkout", "-q", "main"]);
+        std::fs::write(repo.join("other"), "x\n").unwrap();
+        commit("other");
+        assert!(!is_squash_or_rebase_merged(&r, "feat", "main").await);
+        sh(&repo, &["merge", "--squash", "-q", "feat"]);
+        commit("squashed");
+        // The earlier answer was for the old main, not for the name.
+        assert!(is_squash_or_rebase_merged(&r, "feat", "main").await);
+    }
+}
+
+/// What Analyse costs on this host: both requests at once, as the client sends them.
+/// `FROGG_HOME=~/.frogg-next cargo test --release bench_live_analyse -- --ignored --nocapture`
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn bench_live_analyse() {
+        let deps = Deps::live();
+        for round in ["first", "again"] {
+            let t = Instant::now();
+            let preview = async {
+                scan(&deps, false, None).await.unwrap();
+                let items = preview_cleanup(&deps, None).await.unwrap();
+                (items, t.elapsed())
+            };
+            let list = async {
+                let msg = json!({ "type": "daemon.storage.list.request", "requestId": "b",
+                                  "refresh": true, "skipWorktrees": true });
+                let r = super::super::owned_storage::handle(&msg, &deps, false).await;
+                (r, t.elapsed())
+            };
+            let ((items, p), (list, l)) = tokio::join!(preview, list);
+            eprintln!(
+                "{round}: total {:?} (preview {p:?}, list {l:?})",
+                t.elapsed()
+            );
+            for kind in ["worktree", "build_cache", "docker_build_cache"] {
+                let safe: Vec<u64> = items
+                    .iter()
+                    .filter(|i| i["kind"] == kind && i["safe"] == true)
+                    .filter_map(|i| i["bytes"].as_u64())
+                    .collect();
+                eprintln!(
+                    "  {kind}: {} safe, {} bytes",
+                    safe.len(),
+                    safe.iter().sum::<u64>()
+                );
+            }
+            for c in list["payload"]["categories"].as_array().unwrap() {
+                eprintln!("  {}: {} / {}", c["id"], c["bytes"], c["reclaimableBytes"]);
+            }
+        }
     }
 }

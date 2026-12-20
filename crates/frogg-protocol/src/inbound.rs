@@ -1936,6 +1936,8 @@ pub struct DaemonStorageListRequest {
     pub request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh: Option<bool>,
+    #[serde(rename = "skipWorktrees", skip_serializing_if = "Option::is_none")]
+    pub skip_worktrees: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

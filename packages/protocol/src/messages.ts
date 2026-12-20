@@ -1989,6 +1989,8 @@ export const DaemonStorageListRequestSchema = z.object({
   type: z.literal("daemon.storage.list.request"),
   requestId: z.string(),
   refresh: z.boolean().optional(),
+  /** Leave out the worktree categories, which need git and a full walk of every worktree. */
+  skipWorktrees: z.boolean().optional(),
 });
 export type DaemonStorageListRequest = z.infer<typeof DaemonStorageListRequestSchema>;
 
@@ -6567,8 +6569,9 @@ export const DaemonStorageScanProgressSchema = z.object({
     phase: z.string(),
     node: StorageNodeSchema.nullable(),
     /**
-     * `git` phase: one worktree's git, age and merge state, streamed after every size is in.
-     * Absent on older daemons, which read git state before measuring.
+     * One worktree's size, git, age and merge state, sent once both are known: during the
+     * measuring phases, or in the `git` phase for those still open when every size is in.
+     * Absent on older daemons.
      */
     worktree: StorageWorktreeSchema.nullable().optional(),
     scannedBytes: z.number(),

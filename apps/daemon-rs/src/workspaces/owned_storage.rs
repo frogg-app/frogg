@@ -16,8 +16,8 @@
 
 use super::git::{self, Opts};
 use super::storage::{
-    self, default_branch_refs, find_merged_into, inside, last_activity, list_linked, now_ms,
-    resolve, s, Deps,
+    self, bounded, default_branch_refs, find_merged_into, inside, last_activity, list_linked,
+    now_ms, resolve, s, Deps,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ const GIT_PROBE: Opts<'static> = Opts {
     read_only: true,
     accept: &[0, 1],
 };
+const CONCURRENCY: usize = 4;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEFAULT_RETENTION_DAYS: f64 = 7.0;
 /** Merged worktrees go sooner: their commits already live on the default branch. */
@@ -55,7 +56,9 @@ pub fn claims(message: &Value) -> bool {
         return false;
     }
     match message.get("type").and_then(Value::as_str) {
-        Some("daemon.storage.list.request") => super::opt_is(message, "refresh", Value::is_boolean),
+        Some("daemon.storage.list.request") => ["refresh", "skipWorktrees"]
+            .iter()
+            .all(|k| super::opt_is(message, k, Value::is_boolean)),
         Some("daemon.storage.clean.request") => message
             .get("categoryId")
             .and_then(Value::as_str)
@@ -76,8 +79,8 @@ pub async fn handle(message: &Value, deps: &Deps, can_manage: bool) -> Value {
                     "payload": { "requestId": request_id, "metrics": metrics, "error": null } })
         }
         "daemon.storage.list.request" => {
-            let refresh = message.get("refresh").and_then(Value::as_bool) == Some(true);
-            let report = list(deps, refresh).await;
+            let flag = |k: &str| message.get(k).and_then(Value::as_bool) == Some(true);
+            let report = list(deps, flag("refresh"), !flag("skipWorktrees")).await;
             let alert = evaluate_alert(&report, &alerts_config(&deps.home));
             json!({ "type": "daemon.storage.list.response",
                     "payload": { "requestId": request_id, "computedAt": report["computedAt"],
@@ -451,38 +454,47 @@ pub async fn inventory(deps: &Deps, measure_all: bool) -> Vec<StaleEntry> {
     let retention_ms = (retention_days(&deps.home) * DAY_MS as f64) as i64;
     let now = now_ms();
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut jobs = Vec::new();
     for repo in storage::discover_repo_roots(deps) {
-        let bases = default_branch_refs(&s(&repo)).await;
+        let bases = std::sync::Arc::new(default_branch_refs(&s(&repo)).await);
         for raw in list_linked(&repo).await {
-            if !seen.insert(raw.path.clone()) {
-                continue;
+            if seen.insert(raw.path.clone()) {
+                jobs.push((repo.clone(), raw, bases.clone()));
             }
-            let owner = if inside(&deps.worktrees_base, &raw.path) {
-                "frogg"
-            } else {
-                "external"
-            };
-            let is_ref = referenced.iter().any(|c| inside(&raw.path, c));
-            let mut e = StaleEntry {
-                path: raw.path.clone(),
-                repo_root: repo.clone(),
-                owner,
-                branch: raw.branch.clone(),
-                missing: false,
-                merged: false,
-                bytes: 0,
-                stale: false,
-            };
-            if raw.prunable || std::fs::symlink_metadata(&raw.path).is_err() {
-                e.missing = true;
-                e.stale = !raw.locked;
-            } else {
-                let activity = last_activity(&raw.path).await;
-                let dirty = is_dirty(&raw.path).await;
-                e.merged = find_merged_into(&s(&repo), raw.head.as_deref(), &bases)
-                    .await
-                    .is_some();
+        }
+    }
+    let describe =
+        |(repo, raw, bases): (PathBuf, storage::RawWorktree, std::sync::Arc<Vec<String>>)| {
+            let referenced = &referenced;
+            async move {
+                let owner = if inside(&deps.worktrees_base, &raw.path) {
+                    "frogg"
+                } else {
+                    "external"
+                };
+                let is_ref = referenced.iter().any(|c| inside(&raw.path, c));
+                let mut e = StaleEntry {
+                    path: raw.path.clone(),
+                    repo_root: repo.clone(),
+                    owner,
+                    branch: raw.branch.clone(),
+                    missing: false,
+                    merged: false,
+                    bytes: 0,
+                    stale: false,
+                };
+                if raw.prunable || std::fs::symlink_metadata(&raw.path).is_err() {
+                    e.missing = true;
+                    e.stale = !raw.locked;
+                    return e;
+                }
+                let root = s(&repo);
+                let (activity, dirty, merged) = tokio::join!(
+                    last_activity(&raw.path),
+                    is_dirty(&raw.path),
+                    find_merged_into(&root, raw.head.as_deref(), &bases),
+                );
+                e.merged = merged.is_some();
                 let idle = now - activity;
                 // A detached HEAD that is not merged holds commits no branch keeps.
                 let unreachable = raw.branch.is_none() && !e.merged;
@@ -498,11 +510,10 @@ pub async fn inventory(deps: &Deps, measure_all: bool) -> Vec<StaleEntry> {
                 if measure_all || e.stale {
                     e.bytes = storage::size_of(&raw.path, false).await;
                 }
+                e
             }
-            out.push(e);
-        }
-    }
-    out
+        };
+    bounded(jobs.into_iter().map(describe).collect(), CONCURRENCY).await
 }
 
 fn is_protected_branch(b: &str) -> bool {
@@ -669,8 +680,9 @@ fn queue() -> &'static tokio::sync::Mutex<()> {
     Q.get_or_init(Default::default)
 }
 
-/// `OwnedStorageService.list`: `{ computedAt, categories }`, cached for five minutes.
-pub async fn list(deps: &Deps, refresh: bool) -> Value {
+/// `OwnedStorageService.list`: `{ computedAt, categories }`, cached for five minutes. Without
+/// `with_worktrees` the two worktree categories are left out, with their git and disk reads.
+pub async fn list(deps: &Deps, refresh: bool, with_worktrees: bool) -> Value {
     if !refresh {
         if let Some(c) = cache().lock().unwrap().as_ref() {
             if c.at.elapsed() < LIST_TTL {
@@ -680,126 +692,172 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
     }
     let _guard = queue().lock().await;
     let home = resolve(&s(&deps.home));
-    let worktrees = inventory(deps, true).await;
-    let stale_bytes = |owner: &str| -> u64 {
-        worktrees
-            .iter()
-            .filter(|e| e.owner == owner && e.stale)
-            .map(|e| e.bytes)
-            .sum()
-    };
-
-    // logs
-    let top: Vec<PathBuf> = regular_files(&home)
-        .into_iter()
-        .filter(|f| {
-            let n = storage::basename(f);
-            n == "daemon.log" || is_rotated_log(&n)
-        })
-        .collect();
-    let logs_dir = measure(home.join("logs"), None).await;
-    let rotated = rotated_logs(&home);
-    let logs = json!({
-        "id": "logs", "path": s(&home), "exists": true,
-        "bytes": logs_dir.bytes + top.iter().map(|f| file_size(f)).sum::<u64>(),
-        "entryCount": top.len() as u64 + logs_dir.entries, "truncated": logs_dir.truncated,
-        "cleanable": true, "reclaimableBytes": rotated.iter().map(|f| file_size(f)).sum::<u64>(),
-    });
-
     let dir = |id: &'static str, p: PathBuf| async move {
         let m = measure(p.clone(), None).await;
-        category(id, Some(&p), m, None)
-    };
-    let worktrees_root = resolve(&s(&deps.worktrees_base));
-    let mut wt = measure(worktrees_root.clone(), None).await;
-    wt.exists = wt.exists || worktrees_root.exists();
-    let worktrees_cat = category(
-        "worktrees",
-        Some(&worktrees_root),
-        wt,
-        Some(stale_bytes("frogg")),
-    );
-    let external: Vec<&StaleEntry> = worktrees.iter().filter(|e| e.owner == "external").collect();
-    let agent_wt = json!({
-        "id": "agent_worktrees", "path": null, "exists": !external.is_empty(),
-        "bytes": external.iter().map(|e| e.bytes).sum::<u64>(), "entryCount": external.len(),
-        "truncated": false, "cleanable": true, "reclaimableBytes": stale_bytes("external"),
-    });
-
-    // provider accounts
-    let mut acc = Measurement::default();
-    for d in &deps.account_dirs {
-        let m = measure(d.clone(), None).await;
-        acc.exists |= m.exists;
-        acc.bytes += m.bytes;
-        acc.entries += m.entries;
-        acc.truncated |= m.truncated;
-    }
-    let acc_path = (deps.account_dirs.len() == 1).then(|| deps.account_dirs[0].clone());
-    let accounts = category("provider_accounts", acc_path.as_deref(), acc, None);
-
-    let tts_path = home.join("tts-cache");
-    let tts_m = measure(tts_path.clone(), None).await;
-    let tts = category("tts_cache", Some(&tts_path), tts_m, Some(tts_m.bytes));
-
-    let versions = match versions_dir() {
-        Some(v) => dir("daemon_versions", v).await,
-        None => category("daemon_versions", None, Measurement::default(), None),
+        vec![category(id, Some(&p), m, None)]
     };
 
-    // temp
-    let scan = DebrisScan::live(deps);
-    let mut temp_m = Measurement {
-        exists: true,
-        ..Default::default()
+    let logs = async {
+        let top: Vec<PathBuf> = regular_files(&home)
+            .into_iter()
+            .filter(|f| {
+                let n = storage::basename(f);
+                n == "daemon.log" || is_rotated_log(&n)
+            })
+            .collect();
+        let logs_dir = measure(home.join("logs"), None).await;
+        let rotated = rotated_logs(&home);
+        vec![json!({
+            "id": "logs", "path": s(&home), "exists": true,
+            "bytes": logs_dir.bytes + top.iter().map(|f| file_size(f)).sum::<u64>(),
+            "entryCount": top.len() as u64 + logs_dir.entries, "truncated": logs_dir.truncated,
+            "cleanable": true, "reclaimableBytes": rotated.iter().map(|f| file_size(f)).sum::<u64>(),
+        })]
     };
-    let user = scan.user.clone();
-    for e in std::fs::read_dir(&scan.tmp_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !is_frogg_temp_name(&name, user.as_deref()) || scan.owned(&e.path()).is_none() {
-            continue;
+
+    let worktrees = async {
+        if !with_worktrees {
+            return vec![];
         }
-        let m = measure(e.path(), Some(20_000)).await;
-        temp_m.bytes += m.bytes;
-        temp_m.entries += m.entries;
-        temp_m.truncated |= m.truncated;
-    }
-    let mut temp_reclaim = 0;
-    for p in scan.find() {
-        temp_reclaim += measure(p, Some(20_000)).await.bytes;
-    }
-    let temp = category("temp", Some(&scan.tmp_root), temp_m, Some(temp_reclaim));
+        let worktrees_root = resolve(&s(&deps.worktrees_base));
+        let (worktrees, mut wt) =
+            tokio::join!(inventory(deps, true), measure(worktrees_root.clone(), None));
+        let stale_bytes = |owner: &str| -> u64 {
+            worktrees
+                .iter()
+                .filter(|e| e.owner == owner && e.stale)
+                .map(|e| e.bytes)
+                .sum()
+        };
+        wt.exists = wt.exists || worktrees_root.exists();
+        let external: Vec<&StaleEntry> =
+            worktrees.iter().filter(|e| e.owner == "external").collect();
+        vec![
+            category(
+                "worktrees",
+                Some(&worktrees_root),
+                wt,
+                Some(stale_bytes("frogg")),
+            ),
+            json!({
+                "id": "agent_worktrees", "path": null, "exists": !external.is_empty(),
+                "bytes": external.iter().map(|e| e.bytes).sum::<u64>(),
+                "entryCount": external.len(), "truncated": false, "cleanable": true,
+                "reclaimableBytes": stale_bytes("external"),
+            }),
+        ]
+    };
 
-    let categories = vec![
+    let accounts = async {
+        let mut acc = Measurement::default();
+        let dirs = deps.account_dirs.iter().map(|d| measure(d.clone(), None));
+        for m in bounded(dirs.collect(), CONCURRENCY).await {
+            acc.exists |= m.exists;
+            acc.bytes += m.bytes;
+            acc.entries += m.entries;
+            acc.truncated |= m.truncated;
+        }
+        let path = (deps.account_dirs.len() == 1).then(|| deps.account_dirs[0].clone());
+        vec![category("provider_accounts", path.as_deref(), acc, None)]
+    };
+
+    let tts = async {
+        let p = home.join("tts-cache");
+        let m = measure(p.clone(), None).await;
+        vec![category("tts_cache", Some(&p), m, Some(m.bytes))]
+    };
+
+    let versions = async {
+        match versions_dir() {
+            Some(v) => dir("daemon_versions", v).await,
+            None => vec![category(
+                "daemon_versions",
+                None,
+                Measurement::default(),
+                None,
+            )],
+        }
+    };
+
+    let temp = async {
+        let scan = DebrisScan::live(deps);
+        let mut owned: Vec<PathBuf> = std::fs::read_dir(&scan.tmp_root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                is_frogg_temp_name(&name, scan.user.as_deref()) && scan.owned(&e.path()).is_some()
+            })
+            .map(|e| e.path())
+            .collect();
+        let in_temp = owned.len();
+        let removable: std::collections::HashSet<PathBuf> = scan.find().into_iter().collect();
+        // Debris outside the temp folder counts as reclaimable only.
+        let known: std::collections::HashSet<PathBuf> = owned.iter().cloned().collect();
+        owned.extend(removable.iter().filter(|p| !known.contains(*p)).cloned());
+        let sizes = owned.iter().map(|p| measure(p.clone(), Some(20_000)));
+        let sizes = bounded(sizes.collect(), CONCURRENCY).await;
+        let mut all = Measurement {
+            exists: true,
+            ..Default::default()
+        };
+        let mut reclaim = 0;
+        for (i, (p, m)) in owned.iter().zip(sizes).enumerate() {
+            if i < in_temp {
+                all.bytes += m.bytes;
+                all.entries += m.entries;
+                all.truncated |= m.truncated;
+            }
+            if removable.contains(p) {
+                reclaim += m.bytes;
+            }
+        }
+        vec![category("temp", Some(&scan.tmp_root), all, Some(reclaim))]
+    };
+
+    let (
         logs,
-        dir("agents", home.join("agents")).await,
-        dir("projects", home.join("projects")).await,
-        worktrees_cat,
-        agent_wt,
+        agents,
+        projects,
+        worktrees,
         accounts,
-        dir("uploads", home.join("uploads")).await,
-        dir(
-            "project_import_staging",
-            home.join("project-import-staging"),
-        )
-        .await,
+        uploads,
+        staging,
         tts,
-        dir("models", home.join("models")).await,
+        models,
         versions,
         temp,
-    ];
+    ) = tokio::join!(
+        logs,
+        dir("agents", home.join("agents")),
+        dir("projects", home.join("projects")),
+        worktrees,
+        accounts,
+        dir("uploads", home.join("uploads")),
+        dir(
+            "project_import_staging",
+            home.join("project-import-staging")
+        ),
+        tts,
+        dir("models", home.join("models")),
+        versions,
+        temp,
+    );
+    let categories: Vec<Value> = [
+        logs, agents, projects, worktrees, accounts, uploads, staging, tts, models, versions, temp,
+    ]
+    .concat();
     let report = json!({
         "computedAt": crate::push::time::format_iso_ms(now_ms()),
         "categories": categories,
     });
-    *cache().lock().unwrap() = Some(Cached {
-        at: Instant::now(),
-        report: report.clone(),
-    });
+    if with_worktrees {
+        *cache().lock().unwrap() = Some(Cached {
+            at: Instant::now(),
+            report: report.clone(),
+        });
+    }
     report
 }
 
@@ -884,7 +942,7 @@ async fn check_alert(deps: &Deps, refresh: bool) {
     let Some(previous) = alert_level().lock().unwrap().clone() else {
         return; // the monitor is not running (a Node worker broadcasts)
     };
-    let report = list(deps, refresh).await;
+    let report = list(deps, refresh, true).await;
     let alert = evaluate_alert(&report, &alerts_config(&deps.home));
     let level = alert["level"].as_str().unwrap_or("ok").to_string();
     *alert_level().lock().unwrap() = Some(level.clone());
@@ -1157,9 +1215,20 @@ mod tests {
             docker: false,
             account_dirs: Vec::new(),
         };
-        let report = list(&deps, true).await;
+        let report = list(&deps, true, true).await;
         let cats = report["categories"].as_array().unwrap();
         assert_eq!(cats.len(), 12);
+        let few = list(&deps, true, false).await;
+        let ids: Vec<&Value> = few["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["id"])
+            .collect();
+        assert_eq!(ids.len(), 10);
+        assert!(!ids
+            .iter()
+            .any(|i| *i == "worktrees" || *i == "agent_worktrees"));
         let logs = &cats[0];
         assert_eq!(logs["bytes"], 8);
         assert_eq!(logs["reclaimableBytes"], 4);
