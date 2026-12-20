@@ -92,6 +92,77 @@ pub fn restarting(phase: &str) -> bool {
     matches!(phase, "install" | "restart" | "health_check")
 }
 
+thread_local! {
+    static RESTARTING: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
+}
+
+/// The host whose daemon is restarting into an update. Host pages stay mounted for it while
+/// the link is down, so the update progress keeps showing instead of "Host offline".
+pub fn restarting_host() -> ArcRwSignal<Option<String>> {
+    RESTARTING.with(|r| r.clone())
+}
+
+/// The update watchdog's status URL for a directly reachable host: the supervisor listens
+/// one port above the daemon while it restarts it. None for relay and TLS hosts, which it
+/// cannot serve.
+pub fn watchdog_url(endpoint: &str, relay: bool, tls: bool) -> Option<String> {
+    if relay || tls {
+        return None;
+    }
+    let (host, port) = endpoint.trim().rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    Some(format!(
+        "http://{host}:{}/update-status",
+        port.checked_add(1)?
+    ))
+}
+
+/// Phase line for a watchdog status while the daemon is down.
+pub fn watchdog_line(status: &Value) -> Option<String> {
+    let phase = status.get("phase").and_then(Value::as_str)?;
+    let to = s(status, "to");
+    let msg = status
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty());
+    let head = match phase {
+        "restart" => format!("Watchdog: restarting into {to}"),
+        "health_check" => format!("Watchdog: waiting for {to} to answer"),
+        "rolling_back" => "Watchdog: health check failed, rolling back".to_owned(),
+        "applied" => format!("Watchdog: {to} is up, reconnecting"),
+        "rolled_back" => "Watchdog: rolled back to the previous version".to_owned(),
+        "failed" => "Watchdog: update failed".to_owned(),
+        _ => return None,
+    };
+    Some(match (msg, phase) {
+        (Some(m), "rolling_back" | "rolled_back" | "failed") => format!("{head} ({m})"),
+        _ => head,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_watchdog(url: String) -> Option<Value> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let res = JsFuture::from(web_sys::window()?.fetch_with_str(&url))
+        .await
+        .ok()?
+        .dyn_into::<web_sys::Response>()
+        .ok()?;
+    if !res.ok() {
+        return None;
+    }
+    let text = JsFuture::from(res.text().ok()?).await.ok()?.as_string()?;
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(|v| !v.is_null())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn fetch_watchdog(_url: String) -> Option<Value> {
+    None
+}
+
 /// "1m 05s" / "42s" for the reconnect countdown.
 pub fn fmt_remaining(secs: u32) -> String {
     if secs >= 60 {
@@ -131,6 +202,24 @@ pub fn RunProgress(#[prop(into)] run: Signal<Option<Value>>) -> impl IntoView {
         p
     });
     let down_since = RwSignal::new(None::<f64>);
+    let host = Memo::new(move |_| app.hosts.active_id.get());
+    // Hold this host's page open across the restart; a terminal phase or another host lets go.
+    Effect::new(move |_| {
+        let expected = phase.get().as_deref().is_some_and(restarting);
+        let id = host.get();
+        let flag = restarting_host();
+        if expected {
+            flag.set(id);
+        } else if flag.get_untracked() == id {
+            flag.set(None);
+        }
+    });
+    on_cleanup(move || {
+        let flag = restarting_host();
+        if flag.get_untracked() == host.get_untracked() {
+            flag.set(None);
+        }
+    });
     let tick = RwSignal::new(0u32);
     Effect::new(move |_| {
         let offline = app.conn.active_link().conn != Conn::Online;
@@ -143,10 +232,25 @@ pub fn RunProgress(#[prop(into)] run: Signal<Option<Value>>) -> impl IntoView {
             down_since.set(None);
         }
     });
+    let watchdog = RwSignal::new(None::<Value>);
+    let watch_url = Memo::new(move |_| {
+        app.hosts
+            .active()
+            .and_then(|h| watchdog_url(&h.endpoint, h.relay.is_some(), h.tls == Some(true)))
+    });
     if let Ok(h) = set_interval_with_handle(
         move || {
             if down_since.try_get_untracked().flatten().is_some() {
                 let _ = tick.try_update(|t| *t = t.wrapping_add(1));
+                if let Some(url) = watch_url.try_get_untracked().flatten() {
+                    leptos::task::spawn_local(async move {
+                        if let Some(v) = fetch_watchdog(url).await {
+                            let _ = watchdog.try_set(Some(v));
+                        }
+                    });
+                }
+            } else if watchdog.try_get_untracked().flatten().is_some() {
+                let _ = watchdog.try_set(None);
             }
         },
         std::time::Duration::from_millis(1000),
@@ -193,7 +297,11 @@ pub fn RunProgress(#[prop(into)] run: Signal<Option<Value>>) -> impl IntoView {
                     {move || down_since.get().map(|since| {
                         tick.track();
                         let elapsed = ((js_sys::Date::now() - since) / 1000.0).max(0.0) as u32;
-                        view! { <span class="set-row-hint">{countdown_line(elapsed)}</span> }
+                        let live = watchdog.get().as_ref().and_then(watchdog_line);
+                        view! {
+                            {live.map(|l| view! { <span class="set-row-hint t-mono">{l}</span> })}
+                            <span class="set-row-hint">{countdown_line(elapsed)}</span>
+                        }
                     })}
                 </Block>
             </Section>
@@ -254,6 +362,27 @@ pub fn HostVersions() -> impl IntoView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn watchdog_url_is_one_port_up_on_direct_hosts_only() {
+        assert_eq!(
+            watchdog_url("10.0.0.5:6767", false, false).as_deref(),
+            Some("http://10.0.0.5:6768/update-status")
+        );
+        assert_eq!(watchdog_url("10.0.0.5:6767", true, false), None);
+        assert_eq!(watchdog_url("10.0.0.5:6767", false, true), None);
+        assert_eq!(watchdog_url("nope", false, false), None);
+    }
+
+    #[test]
+    fn watchdog_line_names_the_phase() {
+        let v = json!({ "phase": "rolling_back", "to": "1.2.0", "message": "timed out" });
+        assert_eq!(
+            watchdog_line(&v).as_deref(),
+            Some("Watchdog: health check failed, rolling back (timed out)")
+        );
+        assert_eq!(watchdog_line(&json!({ "phase": "x" })), None);
+    }
 
     #[test]
     fn active_phase_marks_earlier_steps_done() {

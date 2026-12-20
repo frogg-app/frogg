@@ -5,7 +5,8 @@ import { resolveCliVersion } from "../../../version.js";
 import { getErrorMessage } from "../../../utils/errors.js";
 import { applyUpdate } from "./apply.js";
 import { resolveLocalDaemonState } from "../local-daemon.js";
-import { resolveInstallDir } from "./layout.js";
+import { appendSelfUpdateLog, readCurrentVersion, resolveInstallDir } from "./layout.js";
+import { startStatusServer, statusAddress } from "./status-server.js";
 import { isStableVersion } from "./semver.js";
 import type { UpdateChannel } from "./releases.js";
 import {
@@ -103,12 +104,17 @@ async function runApply(options: SelfUpdateCommandOptions): Promise<number> {
   // Let the spawning process exit so this one is re-parented away from the
   // daemon's process tree before the daemon is stopped.
   await new Promise((resolve) => setTimeout(resolve, 1000));
+  const listen = resolveSelfUpdateListen(process.env, options.home);
   const service = detectServiceManager({
     installDir,
     home: options.home,
-    listen: resolveSelfUpdateListen(process.env, options.home),
+    listen,
     platform: process.platform,
   });
+  const from = readCurrentVersion(installDir);
+  const watchdog = await startStatusServer(statusAddress(listen), (line) =>
+    appendSelfUpdateLog(installDir, line),
+  );
   const outcome = await applyUpdate(
     {
       installDir,
@@ -119,6 +125,8 @@ async function runApply(options: SelfUpdateCommandOptions): Promise<number> {
     },
     {
       service,
+      status: (phase, message) =>
+        watchdog.set({ phase, from, to: version, message, at: new Date().toISOString() }),
       // The restarted daemon records its real listen address in its pid lock.
       reportedListen: () => {
         try {
@@ -131,6 +139,8 @@ async function runApply(options: SelfUpdateCommandOptions): Promise<number> {
     },
   );
   console.log(JSON.stringify(outcome));
+  // Leave the outcome up long enough for a polling client to read it.
+  await watchdog.close(30_000);
   return exitCodeFor(outcome.status);
 }
 

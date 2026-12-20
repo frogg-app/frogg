@@ -97,8 +97,14 @@ pub fn body(page: &Page) -> AnyView {
 /// remounts the body so no draft carries over (ui-next `HostPage`).
 fn host_page(body: fn() -> AnyView) -> AnyView {
     let app = crate::state::get();
-    let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
     let host = Memo::new(move |_| app.hosts.active_id.get());
+    // A host restarting into an update keeps its page: the progress and its watchdog status
+    // stay on screen instead of flipping to the offline note.
+    let restarting = updates::restarting_host();
+    let online = Memo::new(move |_| {
+        app.conn.active_link().conn == Conn::Online
+            || (restarting.get().is_some() && restarting.get() == host.get())
+    });
     (move || {
         let _host = host.get();
         if online.get() {
