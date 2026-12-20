@@ -696,7 +696,11 @@ async fn clean_cut_uses_the_cheapest_model_and_cuts_children() {
     };
     assert_eq!(status_of(&child), "cut");
     assert_eq!(status_of(&idle_child), "skipped");
-    assert_eq!(subagents[1]["reason"], "nothing to summarise");
+    let idle = subagents
+        .iter()
+        .find(|s| s["agentId"] == json!(idle_child))
+        .unwrap();
+    assert_eq!(idle["reason"], "nothing to summarise");
     // The summary turns ran on the cheap model with its thinking option.
     let inputs = probe.inputs.lock().unwrap();
     let summaries: Vec<&TurnInput> = inputs
