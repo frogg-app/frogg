@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod alerts;
+pub mod callers;
 pub mod config;
 pub mod conn;
 pub mod dictation;

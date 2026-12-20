@@ -172,6 +172,9 @@ pub async fn call(
         Some(Value::Object(map)) => map,
         Some(_) => return None,
     };
+    if name == "speak" {
+        return speak_tool(caller, &Args(args)).await;
+    }
     if name.starts_with("browser_") {
         return browser_tool(services, node, caller, name, args).await;
     }
@@ -205,6 +208,31 @@ pub async fn call(
         _ => return None,
     };
     tracing::debug!(tool = name, "agent MCP tool served natively");
+    Some(to_result(outcome))
+}
+
+/// `speak`: plays through the caller's voice mode and returns once it has played.
+/// Arguments outside the schema (Node's validation error) are left to Node.
+async fn speak_tool(caller: Option<&str>, args: &Args<'_>) -> Option<Value> {
+    let text = args.required_string("text")?.trim();
+    if text.is_empty() || text.chars().count() > 4000 {
+        return None;
+    }
+    let outcome = match caller {
+        None => Outcome::Err("speak is only available to agent-scoped tool sessions".into()),
+        Some(caller) => {
+            match crate::voice::callers::speak(caller, text, crate::voice::callers::Source::Mcp) {
+                Some(done) => {
+                    done.await;
+                    tracing::debug!(tool = "speak", "agent MCP tool served natively");
+                    return Some(json!({ "content": [], "structuredContent": { "ok": true } }));
+                }
+                None => Outcome::Err(format!(
+                    "No speak handler registered for your session '{caller}'"
+                )),
+            }
+        }
+    };
     Some(to_result(outcome))
 }
 
@@ -412,7 +440,11 @@ async fn scoped_cwd(
     caller: Option<&str>,
     requested: Option<&str>,
 ) -> Option<Result<(String, Option<String>), String>> {
-    let requested = requested.map(str::trim).filter(|c| !c.is_empty());
+    // A voice caller's `allowCustomCwd: false`: the parent's cwd.
+    let requested = requested
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .filter(|_| !crate::voice::callers::locks_cwd(caller));
     let absolute = |path: &str| path.starts_with('/').then(|| normalize(path));
     match caller {
         Some(caller) => {
@@ -718,5 +750,42 @@ mod tests {
         let missing = call(services, top).await.unwrap();
         assert_eq!(missing["isError"], true);
         assert_eq!(missing["content"][0]["text"], "cwd is required");
+    }
+    #[tokio::test]
+    async fn speak_plays_through_the_voice_caller() {
+        let proxy = crate::http_proxy::HttpProxy::new();
+        let node = NodeHost {
+            proxy: &proxy,
+            upstream: "ws://127.0.0.1:1/ws",
+            secret: "s",
+        };
+        let services = Services::default();
+        let id = uuid::Uuid::new_v4().to_string();
+        let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = said.clone();
+        let speak = json!({ "name": "speak", "arguments": { "text": "  hello  " } });
+        let none = call(&services, &node, Some(&id), &speak).await.unwrap();
+        assert_eq!(
+            none["content"][0]["text"],
+            format!("No speak handler registered for your session '{id}'")
+        );
+        let top = call(&services, &node, None, &speak).await.unwrap();
+        assert_eq!(top["isError"], true);
+        let token = crate::voice::callers::register(
+            &id,
+            Arc::new(move |text| {
+                log.lock().unwrap().push(text);
+                Box::pin(async {})
+            }),
+        );
+        let ok = call(&services, &node, Some(&id), &speak).await.unwrap();
+        assert_eq!(
+            ok,
+            json!({ "content": [], "structuredContent": { "ok": true } })
+        );
+        assert_eq!(*said.lock().unwrap(), vec!["hello".to_string()]);
+        let blank = json!({ "name": "speak", "arguments": { "text": " " } });
+        assert!(call(&services, &node, Some(&id), &blank).await.is_none());
+        crate::voice::callers::unregister(&id, token);
     }
 }

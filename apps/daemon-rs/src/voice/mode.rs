@@ -342,6 +342,8 @@ struct Active {
     capturing: bool,
     capture: Vec<u8>,
     preroll: VecDeque<u8>,
+    /// The agent's voice-caller registration (`voice::callers`).
+    caller_token: u64,
 }
 
 struct Actor {
@@ -517,7 +519,30 @@ impl Actor {
             capturing: false,
             capture: Vec::new(),
             preroll: VecDeque::new(),
+            caller_token: 0,
         });
+        // `registerVoiceBridgeForAgent`: the agent's MCP session gets `speak`, and its
+        // calls play here.
+        let speaker = Speaker {
+            speech: self.speech.clone(),
+            emit: self.emit.clone(),
+            playbacks: self.playbacks.clone(),
+            epoch: self.epoch.subscribe(),
+        };
+        let speaker = Arc::new(speaker);
+        let token = super::callers::register(
+            &self.state.as_ref().unwrap().agent_id,
+            Arc::new(move |text: String| {
+                let speaker = speaker.clone();
+                Box::pin(async move {
+                    let started = *speaker.epoch.borrow();
+                    speaker.speak(&text, started).await;
+                })
+            }),
+        );
+        if let Some(state) = self.state.as_mut() {
+            state.caller_token = token;
+        }
         self.active.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -529,6 +554,7 @@ impl Actor {
         let Some(state) = self.state.take() else {
             return;
         };
+        super::callers::unregister(&state.agent_id, state.caller_token);
         if let Some(sidecar) = self.speech.sidecar() {
             sidecar.close_session(&state.vad_session).await;
         }
@@ -730,9 +756,35 @@ fn speak_call(frame: &str, agent_id: &str, seen: &mut HashSet<String>) -> Option
     (!text.is_empty() && seen.insert(call)).then_some(text)
 }
 
+/// What plays text to the client: shared by turns and the MCP `speak` handler.
+struct Speaker {
+    speech: Arc<Speech>,
+    emit: mpsc::Sender<Value>,
+    playbacks: Playbacks,
+    epoch: watch::Receiver<u64>,
+}
+
 impl TurnCtx {
-    fn cancelled(&self, started: u64) -> bool {
-        *self.epoch.borrow() != started
+    fn speaker(&self) -> Speaker {
+        Speaker {
+            speech: self.speech.clone(),
+            emit: self.emit.clone(),
+            playbacks: self.playbacks.clone(),
+            epoch: self.epoch.clone(),
+        }
+    }
+
+    async fn speak(&self, text: &str, started: u64) {
+        self.speaker().speak(text, started).await;
+    }
+
+    /// A `speak` tool call seen in the agent's events: played once, whether it is
+    /// this frame or the MCP call that reaches voice mode first.
+    async fn say(&self, text: &str, started: u64) {
+        match super::callers::speak(&self.agent_id, text, super::callers::Source::Frame) {
+            Some(done) => done.await,
+            None => self.speak(text, started).await,
+        }
     }
 
     async fn run(self, text: String) {
@@ -782,7 +834,7 @@ impl TurnCtx {
                     Ok(event) => {
                         if let Some(say) = speak_call(&event.frame, &self.agent_id, &mut seen) {
                             spoke = true;
-                            self.speak(&say, started).await;
+                            self.say(&say, started).await;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -794,7 +846,7 @@ impl TurnCtx {
         while let Ok(event) = events.try_recv() {
             if let Some(say) = speak_call(&event.frame, &self.agent_id, &mut seen) {
                 spoke = true;
-                self.speak(&say, started).await;
+                self.say(&say, started).await;
             }
         }
         if !spoke {
@@ -802,6 +854,12 @@ impl TurnCtx {
                 self.speak(&reply, started).await;
             }
         }
+    }
+}
+
+impl Speaker {
+    fn cancelled(&self, started: u64) -> bool {
+        *self.epoch.borrow() != started
     }
 
     /// `generateAndWaitForPlayback`: one `audio_output` per segment, each awaiting

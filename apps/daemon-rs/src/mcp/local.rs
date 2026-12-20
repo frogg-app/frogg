@@ -56,7 +56,7 @@ impl LocalMcp {
             "capabilityToken": self.token,
             "injectUrl": (self.enabled && self.inject).then(|| self.url.get().cloned()).flatten(),
             "toolGroups": { "browser": self.browser, "todos": true, "connectors": true },
-            "voiceCallers": [],
+            "voiceCallers": crate::voice::callers::ids(),
         })
     }
 }
