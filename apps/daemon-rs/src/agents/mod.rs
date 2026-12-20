@@ -3418,6 +3418,7 @@ impl Hub {
                     .and_then(|c| c.get("providerAccountId"))
                     .map(|v| v.as_str().map(str::to_owned)),
                 config: agent.record.get("config").cloned().unwrap_or(json!({})),
+                persistence: agent.record.get("persistence").cloned(),
                 ..TurnInput::default()
             };
             Ok::<_, String>((id, provider, session, target, message_id))

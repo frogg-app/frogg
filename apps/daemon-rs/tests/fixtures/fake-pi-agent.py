@@ -4,6 +4,8 @@ the Rust Pi provider tests. No model behind it.
 
 Flags: --mode, --session <file>, --model, --thinking (recorded in get_state).
 Messages persist as JSON in the session file, so --session resumes history.
+A JSONL session file is read as an entry tree instead: `branch` (OMP) and the
+"/frogg_tree <payload>" extension command (Pi) move its leaf for rewinds.
 
 Prompts:
 - contains "permission": asks an extension_ui_request (a confirm for pi, an OMP
@@ -86,9 +88,39 @@ def respond(cmd, data=None, ok=True, error=None):
     send(msg)
 
 
-def messages():
+def entries():
+    """A JSONL session file's entries (the tree format), else None."""
     with open(session_file) as f:
-        return json.load(f)
+        content = f.read()
+    try:
+        json.loads(content)
+        return None
+    except ValueError:
+        return [json.loads(line) for line in content.splitlines() if line.strip()]
+
+
+def messages():
+    tree = entries()
+    if tree is None:
+        with open(session_file) as f:
+            return json.load(f)
+    by_id = {e["id"]: e for e in tree}
+    leaf = state["leaf"] if "leaf" in state else (tree[-1]["id"] if tree else None)
+    chain = []
+    while leaf:
+        entry = by_id[leaf]
+        chain.append(entry)
+        leaf = entry.get("parentId")
+    return [e["message"] for e in reversed(chain) if e.get("type") == "message"]
+
+
+def move_leaf(target):
+    """Moves the branch leaf to the parent of user entry `target`."""
+    entry = next((e for e in entries() or [] if e["id"] == target), None)
+    if not entry:
+        return "Entry " + target + " not found"
+    state["leaf"] = entry.get("parentId")
+    return None
 
 
 def save(new):
@@ -119,6 +151,18 @@ def finish(user, reply):
 def run_prompt(cmd):
     prompt = cmd.get("message", "")
     state["last_prompt"] = cmd
+    if prompt.startswith("/frogg_tree "):
+        import base64
+        encoded = prompt.split(" ", 1)[1]
+        payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        respond(cmd)
+        error = move_leaf(payload["targetId"])
+        result = {"requestId": payload["requestId"], "ok": not error}
+        if error:
+            result["error"] = error
+        send({"type": "extension_ui_request", "id": "n-tree", "method": "notify",
+              "message": "FROGG_COMMAND_RESULT " + json.dumps(result)})
+        return
     if prompt.startswith("/hello"):
         send({"type": "command_output", "text": "\u001b[1mHello from command\u001b[0m"})
         respond(cmd, {})
@@ -331,6 +375,12 @@ def handle(cmd):
         state["steers"].append(kind + ":" + cmd["message"])
         if mode == "rpc" and "id" in cmd:
             respond(cmd)
+    elif kind == "branch":
+        error = move_leaf(cmd["entryId"])
+        if error:
+            respond(cmd, ok=False, error=error)
+        else:
+            respond(cmd, {"text": "restored", "cancelled": False})
     elif kind == "handoff":
         respond(cmd, ok=False, error="no plan")
     elif kind == "get_messages":
