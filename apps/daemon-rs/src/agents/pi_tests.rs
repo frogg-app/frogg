@@ -839,3 +839,145 @@ async fn pi_steers_the_running_turn() {
 async fn omp_steers_the_running_turn() {
     steer_into_turn(true).await;
 }
+
+/// A two-turn session in the JSONL entry-tree format, as Pi and OMP write it.
+fn tree_session(dir: &std::path::Path) -> String {
+    let file = dir.join("tree.jsonl");
+    let lines = [
+        json!({ "type": "session", "id": "s0" }),
+        json!({ "type": "message", "id": "u1", "parentId": "s0",
+            "message": { "role": "user", "content": "first" } }),
+        json!({ "type": "message", "id": "a1", "parentId": "u1",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "one" }] } }),
+        json!({ "type": "message", "id": "u2", "parentId": "a1",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "second" }] } }),
+        json!({ "type": "message", "id": "a2", "parentId": "u2",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "two" }] } }),
+    ];
+    let body: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(&file, body.join("\n") + "\n").unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+fn user_rows(history: &[Value]) -> Vec<(String, String)> {
+    history
+        .iter()
+        .filter(|i| i["type"] == "user_message")
+        .map(|i| {
+            (
+                i["text"].as_str().unwrap_or("").to_string(),
+                i["messageId"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+async fn rewind_moves_the_branch(omp: bool) {
+    let Some((provider, dir)) = fake(omp) else {
+        return;
+    };
+    assert_eq!(provider.capabilities()["supportsRewindConversation"], true);
+    let file = tree_session(&dir.0);
+    let persistence = json!({ "provider": provider.id(), "sessionId": "s", "nativeHandle": file });
+    // Stored history names each user message by its entry.
+    let history = provider.load_history(persistence.clone()).await;
+    assert_eq!(
+        user_rows(&history),
+        [
+            ("first".into(), "u1".into()),
+            ("second".into(), "u2".into())
+        ]
+    );
+    let mut agent = input("rw", "");
+    agent.persistence = Some(persistence.clone());
+    // Unknown targets and file rewinds are rejected.
+    let err = provider
+        .rewind("s", "nope", "conversation", &agent)
+        .await
+        .unwrap_err();
+    assert!(err.contains("was not found"), "{err}");
+    assert!(provider.rewind("s", "u2", "files", &agent).await.is_err());
+    provider
+        .rewind("s", "u2", "conversation", &agent)
+        .await
+        .unwrap();
+    let history = provider.load_history(persistence.clone()).await;
+    assert_eq!(user_rows(&history), [("first".into(), "u1".into())]);
+    assert!(history.iter().any(|i| i["text"] == "one"));
+    assert!(!history.iter().any(|i| i["text"] == "two"));
+    // Rewinding the first message empties the conversation.
+    provider
+        .rewind("s", "u1", "conversation", &agent)
+        .await
+        .unwrap();
+    assert!(provider.load_history(persistence).await.is_empty());
+    let _ = provider.close("rw").await;
+}
+
+#[tokio::test]
+async fn pi_rewinds_through_the_tree_extension() {
+    rewind_moves_the_branch(false).await;
+}
+
+#[tokio::test]
+async fn omp_rewinds_by_branching() {
+    rewind_moves_the_branch(true).await;
+}
+
+#[tokio::test]
+async fn rewind_needs_a_session() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let err = provider
+        .rewind("", "u1", "conversation", &input("none", ""))
+        .await
+        .unwrap_err();
+    assert!(err.contains("not ready"), "{err}");
+}
+
+#[test]
+fn live_user_messages_carry_their_entry_ids() {
+    let mut pi = TurnMapper::new(PiFlavor::pi(), "s");
+    let marker = format!(
+        "FROGG_SUBMITTED_USER_ENTRY {}",
+        json!({ "entry": { "id": "e1", "parentId": null, "text": "hi" } })
+    );
+    let notify = json!({ "type": "extension_ui_request", "id": "n", "method": "notify",
+        "message": marker });
+    let out = pi.on_event(&notify);
+    assert_eq!(
+        out[0]["item"],
+        json!({ "type": "user_message", "text": "hi", "messageId": "e1" })
+    );
+    assert!(pi.on_event(&notify).is_empty(), "each entry once");
+
+    let mut omp = TurnMapper::new(PiFlavor::omp(), "s");
+    let end = json!({ "type": "message_end",
+        "message": { "role": "user", "id": "o1", "content": [{ "type": "text", "text": "yo" }] } });
+    let out = omp.on_event(&end);
+    assert_eq!(
+        out[0]["item"],
+        json!({ "type": "user_message", "text": "yo", "messageId": "o1" })
+    );
+    assert!(omp.on_event(&end).is_empty());
+    let bare = json!({ "type": "message_end", "message": { "role": "user", "content": "x" } });
+    assert!(omp.on_event(&bare).is_empty());
+}
+
+#[test]
+fn user_ids_pair_from_the_end() {
+    let mut items = vec![
+        json!({ "type": "assistant_message", "text": "summary" }),
+        json!({ "type": "user_message", "text": "b" }),
+        json!({ "type": "user_message", "text": "c" }),
+    ];
+    let entries = vec![
+        json!({ "id": "a", "text": "a" }),
+        json!({ "id": "b", "text": "b" }),
+        json!({ "id": "c", "text": "c" }),
+    ];
+    attach_user_ids(&mut items, &entries);
+    assert_eq!(items[1]["messageId"], "b");
+    assert_eq!(items[2]["messageId"], "c");
+}

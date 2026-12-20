@@ -39,6 +39,15 @@ const EXTENSION_MARKERS: [&str; 3] = [
     "FROGG_SUBMITTED_USER_ENTRY",
     "FROGG_COMMAND_RESULT",
 ];
+/// The JSON after an extension `marker` (`parseExtensionMarkerPayload`).
+fn marker_payload(message: &str, marker: &str) -> Option<Value> {
+    let rest = message.strip_prefix(marker)?;
+    serde_json::from_str(rest.trim()).ok()
+}
+
+/// How long a Pi tree navigation may take before the rewind fails.
+const TREE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How often usage is polled while a turn runs (`PiUsagePoller`).
 const USAGE_POLL: Duration = Duration::from_secs(3);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1368,6 +1377,8 @@ pub struct TurnMapper {
     /// The last todo list shown, to drop repeats.
     pub last_todo: Option<Value>,
     saw_user_message: bool,
+    /// Native user entry ids already surfaced (`emittedUserMessageIds`).
+    user_ids: std::collections::HashSet<String>,
 }
 
 impl TurnMapper {
@@ -1390,7 +1401,20 @@ impl TurnMapper {
             subagent_index: HashMap::new(),
             last_todo: None,
             saw_user_message: false,
+            user_ids: Default::default(),
         }
+    }
+
+    /// The echo of a submitted user message with its native entry id, which the
+    /// manager records on the sent row so a rewind can name it.
+    fn user_entry(&mut self, id: Option<&str>, text: Option<&str>) -> Vec<Value> {
+        let (Some(id), Some(text)) = (id, text.filter(|t| !t.is_empty())) else {
+            return Vec::new();
+        };
+        if !self.user_ids.insert(id.to_string()) {
+            return Vec::new();
+        }
+        vec![self.timeline(json!({ "type": "user_message", "text": text, "messageId": id }))]
     }
 
     pub fn started(&self) -> bool {
@@ -1732,6 +1756,12 @@ impl TurnMapper {
                 let method = str_of(event, "method").unwrap_or("");
                 if method == "notify" {
                     if let Some(message) = non_empty(event, "message") {
+                        if let Some(entry) = marker_payload(message, "FROGG_SUBMITTED_USER_ENTRY")
+                            .and_then(|p| p.get("entry").cloned())
+                        {
+                            return self
+                                .user_entry(non_empty(&entry, "id"), str_of(&entry, "text"));
+                        }
                         if EXTENSION_MARKERS.iter().any(|m| message.starts_with(m)) {
                             return Vec::new();
                         }
@@ -1867,7 +1897,13 @@ impl TurnMapper {
                     }
                     Some("user") => {
                         self.saw_user_message = true;
-                        Vec::new()
+                        if !self.flavor.is_omp() {
+                            return Vec::new();
+                        }
+                        // `readNativeMessageId`: OMP names the entry on the message.
+                        let id = non_empty(message, "id").or_else(|| non_empty(message, "entryId"));
+                        let text = message_text(message.get("content").unwrap_or(&Value::Null));
+                        self.user_entry(id, Some(&text))
                     }
                     Some("custom") if self.flavor.is_omp() => {
                         let mut out = Vec::new();
@@ -2138,6 +2174,9 @@ struct Session {
     turn_active: AtomicBool,
     /// The MCP config and Frogg extension written for this process.
     temp_dir: Option<PathBuf>,
+    /// The branch leaf after a rewind, until the next prompt appends to it
+    /// (`currentLeafOverrideId`; Some(None) is the empty conversation).
+    leaf: Mutex<Option<Option<String>>>,
 }
 
 impl Drop for Session {
@@ -2491,6 +2530,7 @@ async fn open_session(
         pending_answer: Arc::default(),
         turn_active: AtomicBool::new(false),
         temp_dir,
+        leaf: Mutex::new(None),
     });
     if let Err(error) = refresh_state(&session).await {
         session.process.kill().await;
@@ -2834,6 +2874,7 @@ async fn run(
     }
     session.turn_active.store(true, Ordering::SeqCst);
     let active = Active(&session.turn_active);
+    *session.leaf.lock().unwrap() = None;
     // Events left over from an earlier, already-ended turn.
     while events.try_recv().is_ok() {}
     let session_id = session.session_id.lock().unwrap().clone();
@@ -2990,10 +3031,64 @@ async fn run(
     }
 }
 
-async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
+/// The user message entries (`{ id, parentId, text }`) on a session file's
+/// branch ending at `leaf`, oldest first (`getCapturedUserEntries`).
+fn user_entries(file: &std::path::Path, leaf: Option<Option<&str>>) -> Vec<Value> {
+    entry_chain(file, leaf)
+        .into_iter()
+        .filter(|e| {
+            str_of(e, "type") == Some("message")
+                && e.get("message").and_then(|m| str_of(m, "role")) == Some("user")
+        })
+        .map(|e| {
+            let text = message_text(e["message"].get("content").unwrap_or(&Value::Null));
+            json!({ "id": e["id"], "parentId": e.get("parentId").cloned().unwrap_or(Value::Null),
+                "text": text })
+        })
+        .collect()
+}
+
+/// Names each `user_message` item by its session entry (`messageId`), so a
+/// rewind can target it. Pairs from the end: compaction drops early messages.
+fn attach_user_ids(items: &mut [Value], entries: &[Value]) {
+    let ids = entries
+        .iter()
+        .filter(|e| !str_of(e, "text").unwrap_or("").is_empty())
+        .filter_map(|e| non_empty(e, "id"));
+    let users = items
+        .iter_mut()
+        .filter(|i| str_of(i, "type") == Some("user_message"));
+    for (item, id) in users.rev().zip(ids.rev()) {
+        item["messageId"] = json!(id);
+    }
+}
+
+async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) -> Vec<Value> {
     let Some(file) = non_empty(&persistence, "nativeHandle").map(str::to_owned) else {
         return Vec::new();
     };
+    // A live process holds the branch a rewind moved to (`getMessages`).
+    let live = sessions
+        .lock()
+        .unwrap()
+        .values()
+        .find(|s| s.process.is_alive() && s.session_file.lock().unwrap().as_deref() == Some(&file))
+        .cloned();
+    if let Some(session) = live {
+        let leaf = session.leaf.lock().unwrap().clone();
+        if let Ok(data) = session
+            .process
+            .request(json!({ "type": "get_messages" }), Some(RPC_TIMEOUT))
+            .await
+        {
+            let messages = data
+                .get("messages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            return history_with_ids(&flavor, &messages, &file, leaf);
+        }
+    }
     let cwd = persistence
         .get("metadata")
         .and_then(|m| non_empty(m, "cwd"))
@@ -3012,18 +3107,122 @@ async fn read_history(flavor: PiFlavor, persistence: Value) -> Vec<Value> {
         .ok()
         .and_then(|d| d.get("messages").and_then(Value::as_array).cloned())
         .unwrap_or_default();
-    let mut items = history_items(&messages, flavor.id);
+    history_with_ids(&flavor, &messages, &file, None)
+}
+
+fn history_with_ids(
+    flavor: &PiFlavor,
+    messages: &[Value],
+    file: &str,
+    leaf: Option<Option<String>>,
+) -> Vec<Value> {
+    let mut items = history_items(messages, flavor.id);
+    let entries = user_entries(
+        std::path::Path::new(file),
+        leaf.as_ref().map(Option::as_deref),
+    );
+    attach_user_ids(&mut items, &entries);
     if flavor.is_omp() {
-        let parent = PathBuf::from(&file);
+        let parent = PathBuf::from(file);
         let mut visited = std::collections::HashSet::from([parent.clone()]);
         items.extend(omp_subagent_history(
-            &messages,
+            messages,
             &parent,
             flavor.id,
             &mut visited,
         ));
     }
     items
+}
+
+async fn rewind_session(
+    flavor: &PiFlavor,
+    session: &Session,
+    message_id: &str,
+) -> Result<(), String> {
+    if session.turn_active.load(Ordering::SeqCst) {
+        return Err(format!(
+            "Cannot rewind the {} conversation while a turn is active",
+            flavor.label
+        ));
+    }
+    let _ = refresh_state(session).await;
+    let file = session
+        .session_file
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| format!("{} session has no session file", flavor.label))?;
+    let leaf = session.leaf.lock().unwrap().clone();
+    let entries = user_entries(
+        std::path::Path::new(&file),
+        leaf.as_ref().map(Option::as_deref),
+    );
+    let target = entries
+        .iter()
+        .find(|e| str_of(e, "id") == Some(message_id))
+        .ok_or_else(|| {
+            format!(
+                "{} rewind target {message_id} was not found in captured tree entries",
+                flavor.label
+            )
+        })?;
+    let parent = non_empty(target, "parentId").map(str::to_owned);
+    if flavor.is_omp() {
+        let data = session
+            .process
+            .request(
+                json!({ "type": "branch", "entryId": message_id }),
+                Some(TREE_TIMEOUT),
+            )
+            .await?;
+        if data.get("cancelled") == Some(&json!(true)) {
+            return Err("OMP branch was cancelled".into());
+        }
+    } else {
+        navigate_tree(session, message_id).await?;
+    }
+    *session.leaf.lock().unwrap() = Some(parent);
+    Ok(())
+}
+
+/// `runPiTreeExtensionCommand`: `/frogg_tree <payload>`, answered by the
+/// extension's `FROGG_COMMAND_RESULT` notify.
+async fn navigate_tree(session: &Session, target: &str) -> Result<(), String> {
+    use base64::Engine;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(json!({ "targetId": target, "requestId": request_id }).to_string());
+    let mut events = session.events.lock().await;
+    while events.try_recv().is_ok() {}
+    let frame = json!({ "type": "prompt", "message": format!("/frogg_tree {payload}") });
+    session.process.request(frame, Some(RPC_TIMEOUT)).await?;
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            if str_of(&event, "type") == Some("process_exit") {
+                return Err("Pi session closed".to_string());
+            }
+            if str_of(&event, "type") != Some("extension_ui_request") {
+                continue;
+            }
+            let Some(result) = str_of(&event, "message")
+                .and_then(|m| marker_payload(m, "FROGG_COMMAND_RESULT"))
+                .filter(|r| str_of(r, "requestId") == Some(request_id.as_str()))
+            else {
+                continue;
+            };
+            if result.get("ok") == Some(&json!(true)) {
+                return Ok(());
+            }
+            return Err(str_of(&result, "error")
+                .unwrap_or("Pi tree navigation failed")
+                .to_string());
+        }
+        Err("Pi session closed".to_string())
+    };
+    tokio::time::timeout(TREE_TIMEOUT, wait)
+        .await
+        .map_err(|_| format!("Pi extension result timed out for request {request_id}"))?
 }
 
 /// `normalizeProviderReplayTimestamp`.
@@ -3049,6 +3248,16 @@ fn replay_timestamp(value: Option<&Value>) -> Option<String> {
 /// `readActiveOmpEntryChain`: the entries of an OMP session file (JSONL) on the
 /// branch ending at its last leaf, oldest first. Empty when unreadable.
 fn omp_entry_chain(file: &std::path::Path) -> Vec<Value> {
+    entry_chain(file, None)
+}
+
+/// The entries of a Pi / OMP session file on the branch ending at `leaf`
+/// (`activeBranchEntryId`; Some(None) is the empty branch), else at its last
+/// leaf, oldest first.
+fn entry_chain(file: &std::path::Path, leaf: Option<Option<&str>>) -> Vec<Value> {
+    if leaf == Some(None) {
+        return Vec::new();
+    }
     let Ok(content) = std::fs::read_to_string(file) else {
         return Vec::new();
     };
@@ -3065,10 +3274,13 @@ fn omp_entry_chain(file: &std::path::Path) -> Vec<Value> {
         .iter()
         .filter_map(|e| non_empty(e, "parentId"))
         .collect();
-    let mut current = entries
-        .iter()
-        .rfind(|e| !parents.contains(e["id"].as_str().unwrap_or("")))
-        .or(entries.last());
+    let mut current = match leaf.flatten() {
+        Some(leaf) => by_id.get(leaf).copied(),
+        None => entries
+            .iter()
+            .rfind(|e| !parents.contains(e["id"].as_str().unwrap_or("")))
+            .or(entries.last()),
+    };
     let mut chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
     while let Some(entry) = current {
@@ -3396,7 +3608,7 @@ impl Provider for PiProvider {
             "supportsMcpServers": false,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
-            "supportsRewindConversation": false,
+            "supportsRewindConversation": true,
             "supportsRewindFiles": false,
             "supportsRewindBoth": false,
         })
@@ -3419,7 +3631,55 @@ impl Provider for PiProvider {
     }
 
     fn load_history(&self, persistence: Value) -> BoxHistory {
-        Box::pin(read_history(self.flavor.clone(), persistence))
+        Box::pin(read_history(
+            self.flavor.clone(),
+            self.sessions.clone(),
+            persistence,
+        ))
+    }
+
+    /// `revertConversation`: Pi navigates its session tree through the Frogg
+    /// extension's `frogg_tree` command, OMP branches with its `branch` RPC.
+    /// Either moves the branch leaf to the parent of the user message
+    /// `message_id`; the reloaded history then ends just before it.
+    fn rewind(
+        &self,
+        _session_id: &str,
+        message_id: &str,
+        mode: &str,
+        agent: &TurnInput,
+    ) -> BoxResult {
+        let (flavor, sessions) = (self.flavor.clone(), self.sessions.clone());
+        let (message_id, mode) = (message_id.trim().to_string(), mode.to_string());
+        let mut input = agent.clone();
+        if input.persistence.is_none() {
+            input.persistence = self.handles.lock().unwrap().get(&agent.agent_id).cloned();
+        }
+        Box::pin(async move {
+            if mode != "conversation" {
+                return Err(format!("{} can only rewind the conversation", flavor.label));
+            }
+            if message_id.is_empty() {
+                return Err(format!(
+                    "{} rewind requires a user message id",
+                    flavor.label
+                ));
+            }
+            let live = sessions
+                .lock()
+                .unwrap()
+                .get(&input.agent_id)
+                .is_some_and(|s| s.process.is_alive());
+            let stored = input
+                .persistence
+                .as_ref()
+                .is_some_and(|p| non_empty(p, "nativeHandle").is_some());
+            if !live && !stored {
+                return Err(format!("{} session is not ready for rewind", flavor.label));
+            }
+            let session = open_session(&flavor, &sessions, &input).await?;
+            rewind_session(&flavor, &session, &message_id).await
+        })
     }
 
     fn supports_steer(&self) -> bool {
