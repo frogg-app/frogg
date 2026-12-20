@@ -527,4 +527,44 @@ mod tests {
             McpAuth::Denied(StatusCode::UNAUTHORIZED)
         );
     }
+
+    /// bootstrap.ts mounts GET/DELETE, then (stateless transport) answers them 405 with a
+    /// JSON-RPC error after auth; unauthenticated callers still get 401 first (#297).
+    #[tokio::test]
+    async fn get_and_delete_answer_405_like_node() {
+        let auth = AuthConfig::default();
+        let limiter = AuthFailureLimiter::default();
+        let proxy = HttpProxy::new();
+        let local = LocalMcp::load(None);
+        let body = bytes_body::Bytes::new();
+        for method in [Method::GET, Method::DELETE] {
+            let ctx = || McpCtx {
+                auth: &auth,
+                limiter: &limiter,
+                client_ip: "1.2.3.4",
+                upstream: None,
+                secret: None,
+                proxy: &proxy,
+                services: Services::default(),
+                local: Some(&local),
+            };
+            let mut headers = HeaderMap::new();
+            let denied = handle(ctx(), &method, &headers, &body).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", local.token).parse().unwrap(),
+            );
+            let r = handle(ctx(), &method, &headers, &body).await.unwrap();
+            assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                v,
+                json!({ "jsonrpc": "2.0", "error": { "code": -32000, "message": "Method not allowed" }, "id": null })
+            );
+        }
+    }
 }
