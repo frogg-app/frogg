@@ -88,7 +88,6 @@ const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct AppState {
     server_id: String,
-    started: Instant,
     /// Where the Node daemon is. Fixed when `FROGG_RS_UPSTREAM` names one; `None` while a
     /// supervised worker is starting or restarting.
     upstream: watch::Receiver<Option<String>>,
@@ -247,7 +246,6 @@ async fn main() -> anyhow::Result<()> {
     let auth_required = persisted.auth.password_hash.is_some() || persisted.auth.is_claimed();
     let state = Arc::new(AppState {
         server_id: persisted.server_id.clone(),
-        started: Instant::now(),
         upstream,
         expects_upstream,
         auth: daemon_config::AuthStore::new(home.clone(), persisted.auth),
@@ -1591,12 +1589,18 @@ async fn status(
     ) {
         return rejection;
     }
-    Json(json!({
-        "status": "ok",
-        "uptimeMs": state.started.elapsed().as_millis() as u64,
-        "runtime": "rust",
-    }))
-    .into_response()
+    Json(status_body(&state)).into_response()
+}
+
+/// The `/api/status` body, as Node's `bootstrap.ts` sends it.
+fn status_body(state: &AppState) -> serde_json::Value {
+    json!({
+        "status": "server_info",
+        "serverId": state.server_id,
+        "hostname": state.hostname,
+        "version": DAEMON_VERSION,
+        "listen": state.listen,
+    })
 }
 
 /// `/api/notifications/:id/audio` (`notifications/audio-route.ts`): with native voice, alerts
@@ -4008,10 +4012,24 @@ mod tests {
     use super::*;
     use tower::ServiceExt;
 
+    #[test]
+    fn api_status_body_matches_node() {
+        let state = test_state(hostnames::Hostnames::default());
+        assert_eq!(
+            status_body(&state),
+            json!({
+                "status": "server_info",
+                "serverId": "test",
+                "hostname": state.hostname,
+                "version": DAEMON_VERSION,
+                "listen": "127.0.0.1:0",
+            })
+        );
+    }
+
     fn test_state(hostnames: hostnames::Hostnames) -> Arc<AppState> {
         Arc::new(AppState {
             server_id: "test".into(),
-            started: Instant::now(),
             upstream: watch::channel(None).1,
             expects_upstream: false,
             auth: daemon_config::AuthStore::fixed(auth::AuthConfig {
