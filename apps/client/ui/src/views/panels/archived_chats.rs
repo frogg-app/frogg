@@ -93,7 +93,20 @@ pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
         Some(Ok(m)) => m
             .into_iter()
             .map(|(role, text, _)| {
-                if role == "user" {
+                if role == "cut" {
+                    // The same divider live sessions show at a clean cut, expandable to the summary.
+                    view! {
+                        <details class="ac-cut">
+                            <summary class="tl-compaction">
+                                <span class="tl-compaction-line"></span>
+                                <span class="t-label">"Clean cut · a fresh conversation, primed with a summary"</span>
+                                <span class="tl-compaction-line"></span>
+                            </summary>
+                            <div class="ac-cut-body"><Markdown text=text /></div>
+                        </details>
+                    }
+                    .into_any()
+                } else if role == "user" {
                     view! { <div class="tl-user"><span class="tl-user-t"><AgentText text=text /></span></div> }
                         .into_any()
                 } else {

@@ -4674,6 +4674,22 @@ impl Hub {
         if reused {
             marker["reusedSummary"] = json!(true);
         }
+        // Kept on the record (timelines are not persisted) so an archived chat can walk back
+        // through every earlier provider session.
+        if marker
+            .get("previousSessionId")
+            .is_some_and(|s| s.is_string())
+        {
+            let mut link = marker.clone();
+            link["at"] = json!(now());
+            let chain = agent
+                .record
+                .entry("cleanCutChain")
+                .or_insert_with(|| json!([]));
+            if let Some(chain) = chain.as_array_mut() {
+                chain.push(link);
+            }
+        }
         let item = json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker });
         let frame = self.append_row(agent, &id, item, None);
         self.emit(&id, EventKind::Stream, frame);

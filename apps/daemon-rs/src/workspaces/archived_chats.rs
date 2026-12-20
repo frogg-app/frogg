@@ -199,7 +199,12 @@ fn snippet_around(text: &str, at: usize, length: usize) -> String {
 fn texts(session: &Value) -> Vec<&str> {
     session["messages"]
         .as_array()
-        .map(|m| m.iter().filter_map(|m| m["text"].as_str()).collect())
+        .map(|m| {
+            m.iter()
+                .filter(|m| m["role"] != "cut")
+                .filter_map(|m| m["text"].as_str())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
