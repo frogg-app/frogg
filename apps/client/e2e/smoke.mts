@@ -379,6 +379,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     if (typed !== "Smoke test: say hello.\n\n") {
       throw new Error(`modified Enter should add new lines, got ${JSON.stringify(typed)}`);
     }
+    if (shots) await page.screenshot({ path: path.join(shots, "new-session-newlines.png") });
     // Plain Enter creates the session.
     await prompt.press("Enter");
     await prompt.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
