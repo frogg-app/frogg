@@ -53,7 +53,7 @@ impl Ctx {
         }
     }
 
-    /// Boots a triage agent in the shared "Discord triage" workspace.
+    /// Boots a triage agent in the shared workspace, titled with the bot's name.
     pub async fn spawn(
         &self,
         prompt: &str,
@@ -62,6 +62,7 @@ impl Ctx {
         on_behalf_of: Option<Value>,
     ) -> Result<Value, String> {
         let d = self.daemon().await?;
+        let bot = self.bot_name().await;
         let mention = regex::Regex::new(r"<@!?\d+>").unwrap();
         let first = topic.unwrap_or("").split('\n').next().unwrap_or("");
         let short = crate::cards::cut(mention.replace_all(first, "").trim(), 40);
@@ -89,9 +90,9 @@ impl Ctx {
                 provider_account_id: self.settings.provider_account_id().map(Some),
                 feature_values: None,
                 title: Some(json!(if short.is_empty() {
-                    "Discord triage".to_owned()
+                    bot.clone()
                 } else {
-                    agent_name(&short)
+                    agent_name(&bot, &short)
                 })),
                 provider_options: None,
                 tool_policy: None,
@@ -136,7 +137,7 @@ impl Ctx {
                 let w = w.to_owned();
                 let w2 = w.clone();
                 self.store.mutate(move |s| s.workspace_id = Some(w2))?;
-                let _ = d.set_workspace_title(&w, "Discord triage").await;
+                let _ = d.set_workspace_title(&w, &bot).await;
             }
         }
         Ok(agent)

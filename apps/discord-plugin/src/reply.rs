@@ -326,7 +326,10 @@ impl Ctx {
 
     pub async fn rename(&self, agent_id: &str, name: &str) {
         let r = match self.daemon().await {
-            Ok(d) => d.update_agent_name(agent_id, &agent_name(name)).await,
+            Ok(d) => {
+                d.update_agent_name(agent_id, &agent_name(&self.bot_name().await, name))
+                    .await
+            }
             Err(e) => Err(e),
         };
         if let Err(e) = r {

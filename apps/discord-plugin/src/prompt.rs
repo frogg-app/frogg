@@ -10,40 +10,63 @@ use crate::ctx::Ctx;
 use crate::discord::{self, id_of};
 use crate::route::Job;
 
-const HOWTO: &str = "Answer with `scripts/discord/triage done -` (reply on stdin). It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.";
+/// The agent brief, built into the binary so the plugin works from any repo.
+pub(crate) const PLAYBOOK: &str = include_str!("triage-agent.md");
+
+/// The command agents answer with: this binary's absolute path plus `triage`, so it needs no
+/// wrapper script or PATH entry in the agent's repo.
+pub(crate) fn triage_cmd() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "frogg-discord".into());
+    if exe.contains(' ') {
+        format!("\"{exe}\" triage")
+    } else {
+        format!("{exe} triage")
+    }
+}
+
+fn howto() -> String {
+    format!(
+        "Answer with `{} done -` (reply on stdin); that command is `triage` in your brief. It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.",
+        triage_cmd()
+    )
+}
 
 pub(crate) fn wake(bodies: &[String]) -> String {
     let mut v = vec![
-        "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them."
+        "New messages in your Discord thread(s). Finish anything mid-edit, then handle them."
             .to_owned(),
         String::new(),
     ];
     v.extend(bodies.iter().cloned());
     v.push(String::new());
-    v.push(HOWTO.into());
+    v.push(howto());
     v.join("\n")
 }
 
-pub(crate) fn first_prompt(j: &Job, rules: Option<&str>) -> String {
+/// `bot` is the bot's Discord username: the agent speaks as it.
+pub(crate) fn first_prompt(j: &Job, rules: Option<&str>, bot: &str) -> String {
     let rules = rules.map(str::trim).filter(|r| !r.is_empty()).map(|r| {
         format!("Project rules (follow these for every message from this channel):\n{r}\n")
     });
     rules
         .into_iter()
         .chain([
-        "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.".to_owned(),
+        format!("Act as {bot}, this Discord channel's agent. Your brief:\n\n{}", PLAYBOOK.trim()),
+        String::new(),
         if j.posts.is_empty() {
-            "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.".to_owned()
+            "You now own an existing thread that an earlier agent answered; read it with `triage read` before replying.".to_owned()
         } else {
             format!(
-                "You own {} new #frogg-app post(s) and the thread you open for them.",
+                "You own {} new post(s) and the thread you open for them.",
                 j.posts.len()
             )
         },
         String::new(),
         j.body.clone(),
         String::new(),
-        HOWTO.into(),
+        howto(),
     ])
     .collect::<Vec<_>>()
     .join("\n")
@@ -279,11 +302,18 @@ mod rule_tests {
             body: "post".into(),
             ..Default::default()
         };
-        let p = first_prompt(&j, Some("  open a GitHub issue for every report \n"));
+        let p = first_prompt(
+            &j,
+            Some("  open a GitHub issue for every report \n"),
+            "FroggBot",
+        );
         assert!(p.starts_with("Project rules"));
         assert!(p.contains("open a GitHub issue for every report\n"));
         assert!(p.contains("post"));
-        assert!(first_prompt(&j, Some("  ")).starts_with("Act as"));
-        assert!(first_prompt(&j, None).starts_with("Act as"));
+        assert!(first_prompt(&j, Some("  "), "FroggBot").starts_with("Act as FroggBot"));
+        let p = first_prompt(&j, None, "FroggBot");
+        assert!(p.starts_with("Act as FroggBot"));
+        assert!(p.contains("# Discord triage"));
+        assert!(!p.contains(".claude/agents"));
     }
 }

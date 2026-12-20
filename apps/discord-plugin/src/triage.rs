@@ -8,9 +8,9 @@ use crate::reply::ReplyOpts;
 
 pub const TRIAGE_USAGE: &str = "triage phase|say|done|ask|skip|hold|read [--item <id>]";
 
-/// Triage sessions read "DISCORD: <topic>".
-pub fn agent_name(topic: &str) -> String {
-    cards::cut(&format!("DISCORD: {topic}"), 60)
+/// Triage sessions read "<bot>: <topic>", `bot` being the bot's Discord username.
+pub fn agent_name(bot: &str, topic: &str) -> String {
+    cards::cut(&format!("{bot}: {topic}"), 60)
 }
 
 impl Ctx {
