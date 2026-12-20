@@ -14,6 +14,15 @@ body {
   font: calc(13.5px * var(--text-scale))/1.4 var(--font-body);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+  /* App chrome is not text: no stray selection on click/right-click (macOS WebKit). Content opts back in. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 button {
   font: inherit;
