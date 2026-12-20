@@ -368,11 +368,19 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await chip(page, "Model", "Ten second stream");
     await prompt.fill("Smoke test: say hello.");
     await page.locator(".ns-title").fill(title);
-    // Submit the way the button's ⌘↵ hint says, with focus still in the prompt.
     if (!(await page.getByRole("button", { name: /^Create session/ }).isEnabled())) {
       throw new Error("Create session is disabled");
     }
+    // Shift+Enter and Ctrl/⌘+Enter are new lines, never a send.
+    await prompt.press("End");
+    await prompt.press("Shift+Enter");
     await prompt.press("ControlOrMeta+Enter");
+    const typed = await prompt.inputValue();
+    if (typed !== "Smoke test: say hello.\n\n") {
+      throw new Error(`modified Enter should add new lines, got ${JSON.stringify(typed)}`);
+    }
+    // Plain Enter creates the session.
+    await prompt.press("Enter");
     await prompt.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
   });
 
