@@ -47,7 +47,7 @@ export function statusLine(content, state, sinceMs) {
 }
 
 // Root posts still being worked on: the root, or a reply delivered in its thread, is open (delivered,
-// not done) or held (in-progress), or a reply was delivered after the thread's last mark. Closed
+// not done) or held (in-progress), or a reply was delivered after the thread's last mark or reply. Closed
 // threads are not.
 export function openRoots(state) {
   const ledger = state.ledger ?? {};
@@ -64,7 +64,9 @@ export function openRoots(state) {
     // An interim progress card with no outcome after it ("I'll post when it lands") is still open,
     // whatever an older item in the thread was marked.
     if (state.progressCard?.[e.threadId ?? r]) return true;
-    return time(e.deliveredAt) > Math.max(time(e.at), ...mine.map((x) => time(x?.at)));
+    return (
+      time(e.deliveredAt) > Math.max(time(e.at), time(e.repliedAt), ...mine.map((x) => time(x?.at)))
+    );
   };
   return Object.keys(ledger).filter(open);
 }
