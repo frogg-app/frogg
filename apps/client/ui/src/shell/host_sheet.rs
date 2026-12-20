@@ -154,6 +154,8 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let verify = RwSignal::new(None::<Verify>);
+    // Bumped by "Add and scan another" to reopen the camera once a host is added.
+    let rescan = RwSignal::new(0u32);
     Effect::new(move |_| {
         if let Some(link) = app.ui.pair_link.get() {
             input.set(link);
@@ -186,7 +188,7 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
             }
         });
     });
-    let run = move |as_owner: bool| {
+    let run = move |as_owner: bool, again: bool| {
         let Some(t) = target.get_untracked() else {
             error.set(Some(if is_code() {
                 "That's a pairing code. Add the host by address first; its page then asks for the code.".into()
@@ -210,10 +212,14 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
             busy.set(false);
             match result {
                 Ok(host) => {
-                    app.conn.activate(&host.id);
                     app.ui.pair_link.set(None);
                     input.set(String::new());
-                    app.ui.host_sheet_open.set(false);
+                    if again {
+                        rescan.update(|n| *n += 1);
+                    } else {
+                        app.conn.activate(&host.id);
+                        app.ui.host_sheet_open.set(false);
+                    }
                     app.toasts.push(
                         Toast::new(ToastKind::Ok, format!("Paired with {}", host.name))
                             .detail(host.endpoint),
@@ -251,9 +257,9 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
                     "Adds the host and authorizes this app in one step".to_string()
                 }))
             >
-                <TextInput value=input placeholder="frogg-next://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
+                <TextInput value=input placeholder="frogg-next://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false, false)) />
             </Field>
-            <ScanRow input=input error=error />
+            <ScanRow input=input error=error rescan=rescan />
             // ui-next `PairConfirm`: the confirm step every pairing route ends in.
             {move || {
                 let raw = input.get();
@@ -336,15 +342,23 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
             <div class="add-actions">
                 <Button label="Back" icon=Ico::ArrowLeft on_press=back />
                 <Show when=move || details().is_some_and(|d| d.can_claim)>
-                    <Button label="Claim as owner" disabled=Signal::derive(move || busy.get() || matches!(verify.get(), Some(Verify::Refused(_)))) on_press=Callback::new(move |_| run(true)) />
+                    <Button label="Claim as owner" disabled=Signal::derive(move || busy.get() || matches!(verify.get(), Some(Verify::Refused(_)))) on_press=Callback::new(move |_| run(true, false)) />
                 </Show>
                 <Button
                     label=Signal::derive(move || if busy.get() { "Adding…".to_string() } else { "Add and authorize".to_string() })
                     kind=ButtonKind::Primary
                     icon=Ico::Link2
                     disabled=Signal::derive(move || busy.get() || expired() || matches!(verify.get(), Some(Verify::Refused(_))))
-                    on_press=Callback::new(move |_| run(false))
+                    on_press=Callback::new(move |_| run(false, false))
                 />
+                {crate::native::scan::camera_available().then(|| view! {
+                    <Button
+                        label="Add and scan another"
+                        icon=Ico::QrCode
+                        disabled=Signal::derive(move || busy.get() || expired() || matches!(verify.get(), Some(Verify::Refused(_))))
+                        on_press=Callback::new(move |_| run(false, true))
+                    />
+                })}
             </div>
         </div>
     }
@@ -353,7 +367,11 @@ fn PairForm(back: Callback<()>) -> impl IntoView {
 /// Scan to pair (#125): the camera on Android, a picture of the QR code or the clipboard
 /// elsewhere. A scanned link is validated, then fills "Code or link" and runs the usual confirm.
 #[component]
-fn ScanRow(input: RwSignal<String>, error: RwSignal<Option<String>>) -> impl IntoView {
+fn ScanRow(
+    input: RwSignal<String>,
+    error: RwSignal<Option<String>>,
+    rescan: RwSignal<u32>,
+) -> impl IntoView {
     use crate::native::scan;
     let busy = RwSignal::new(false);
     let denied = RwSignal::new(false);
@@ -382,6 +400,12 @@ fn ScanRow(input: RwSignal<String>, error: RwSignal<Option<String>>) -> impl Int
                 }
             }
         });
+    });
+    // "Add and scan another" reopens the camera after each added host.
+    Effect::new(move |_| {
+        if rescan.get() > 0 {
+            camera.run(());
+        }
     });
     let picture = Callback::new(move |_| {
         if busy.get_untracked() {
