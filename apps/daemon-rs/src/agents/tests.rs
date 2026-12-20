@@ -735,6 +735,12 @@ async fn auto_archive_after_the_first_turn() {
     let id = probe_agent(&hub, home.to_str().unwrap(), json!({ "autoArchive": true })).await;
     run(&hub, &id, json!({ "text": "go" })).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
+    // Held for a grace period so a client can still read what the create made.
+    assert!(hub.state.lock().unwrap().agents[&id]
+        .record
+        .get("archivedAt")
+        .is_none_or(Value::is_null));
+    tokio::time::sleep(super::AUTO_ARCHIVE_GRACE).await;
     let state = hub.state.lock().unwrap();
     assert!(state.agents[&id].record["archivedAt"].is_string());
     std::fs::remove_dir_all(home).ok();
