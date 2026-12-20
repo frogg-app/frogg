@@ -320,6 +320,10 @@ pub async fn is_maximized() -> bool {
     invoke("window_is_maximized", ()).await.unwrap_or(false)
 }
 
+pub async fn is_fullscreen() -> bool {
+    invoke("window_is_fullscreen", ()).await.unwrap_or(false)
+}
+
 pub async fn close_window() {
     if is_tauri() {
         let _ = invoke::<()>("window_close", ()).await;

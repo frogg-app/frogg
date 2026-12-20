@@ -6,7 +6,7 @@
 //!
 //! Empty space drags the window and a double-click zooms (macOS) or maximises. Windows and
 //! Linux get minimise / maximise / close drawn here (Tauri has no native overlay); macOS keeps
-//! its traffic lights, so the strip leaves room on the left. Nothing outside the desktop shell.
+//! its traffic lights, so the strip leaves room on the left, and hides in full screen. Nothing outside the desktop shell.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -50,6 +50,24 @@ pub fn TitleBar() -> impl IntoView {
     spawn_local(async move { maximized.set(native::is_maximized().await) });
     let toggle = move || spawn_local(async move { maximized.set(native::toggle_maximize().await) });
     let mac = chrome == Chrome::Mac;
+    // macOS full screen hides the traffic lights, so the strip goes too and the shell takes the
+    // whole window (the sidebar's own host row shows again). Checked on every resize.
+    let full = RwSignal::new(false);
+    if mac {
+        let check = move || spawn_local(async move { full.set(native::is_fullscreen().await) });
+        check();
+        let _ = window_event_listener(leptos::ev::resize, move |_| check());
+        Effect::new(move |_| {
+            if let Some(body) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.body())
+            {
+                let _ = body
+                    .class_list()
+                    .toggle_with_force("has-title-bar", !full.get());
+            }
+        });
+    }
     let armed = RwSignal::new(false);
     // The host menu drops below the strip, so the strip rises over the shell while it's open.
     let menu = RwSignal::new(false);
@@ -62,6 +80,7 @@ pub fn TitleBar() -> impl IntoView {
         <div
             class=class
             class:menu-open=move || menu.get()
+            style:display=move || if full.get() { "none" } else { "" }
             on:mousedown=move |ev| {
                 // The drag starts on the first move, so a still double-click reaches `dblclick`.
                 armed.set(ev.button() == 0 && ev.detail() < 2 && on_bare_strip(ev.target()));

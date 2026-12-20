@@ -6,7 +6,7 @@
 //! Commands (all camelCase arguments on the JS side):
 //! - `native_info` → `{ platform, chrome, version, mobile, titleBarHeight, defaultDaemon }`
 //! - `window_minimize`, `window_toggle_maximize`, `window_close`, `window_start_drag`,
-//!   `window_is_maximized` (the calling window)
+//!   `window_is_maximized`, `window_is_fullscreen` (the calling window)
 //! - `set_window_theme { colors: { bg, faint, accent, symbols } }`
 //! - `open_session_window { sessionId, hostId? }` → bool
 //! - `open_external { url }` (http/https/mailto only)
@@ -146,6 +146,11 @@ fn window_toggle_maximize<R: Runtime>(window: WebviewWindow<R>) -> Result<bool, 
 #[tauri::command]
 fn window_is_maximized<R: Runtime>(window: WebviewWindow<R>) -> bool {
     window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_is_fullscreen<R: Runtime>(window: WebviewWindow<R>) -> bool {
+    window.is_fullscreen().unwrap_or(false)
 }
 
 #[tauri::command]
@@ -565,6 +570,7 @@ pub fn run() {
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
+            window_is_fullscreen,
             window_close,
             window_start_drag,
             set_window_theme,
