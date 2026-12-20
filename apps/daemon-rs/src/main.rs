@@ -882,6 +882,42 @@ fn log_path(home: &std::path::Path) -> std::path::PathBuf {
 
 /// Serves the bundled browser UI. Returns 404 when no dist directory is
 /// configured, which is the Node behaviour when the web UI is disabled.
+/// Serves `/public/*` from `public` under the working directory, as Node's `staticDir` does.
+async fn serve_public(request: axum::extract::Request) -> Response {
+    serve_static_under(std::path::Path::new("public"), "/public", request).await
+}
+
+async fn serve_static_under(
+    dir: &std::path::Path,
+    prefix: &str,
+    request: axum::extract::Request,
+) -> Response {
+    use tower::ServiceExt;
+    let (mut parts, body) = request.into_parts();
+    let rest = parts
+        .uri
+        .path()
+        .strip_prefix(prefix)
+        .unwrap_or("/")
+        .to_string();
+    let rest = if rest.is_empty() {
+        "/".to_string()
+    } else {
+        rest
+    };
+    let Ok(uri) = rest.parse::<axum::http::Uri>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    parts.uri = uri;
+    match tower_http::services::ServeDir::new(dir)
+        .oneshot(axum::extract::Request::from_parts(parts, body))
+        .await
+    {
+        Ok(response) => response.map(axum::body::Body::new),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn web_ui_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -927,6 +963,8 @@ async fn web_ui_handler(
             }
             // A supervised worker that is (re)starting: tell the client to retry.
             None if state.expects_upstream => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            // Node's `app.use("/public", express.static("public"))`, behind the same gate.
+            None if uri.path().starts_with("/public/") => serve_public(request).await,
             None => StatusCode::NOT_FOUND.into_response(),
         };
     }
@@ -3925,6 +3963,30 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn public_assets_are_served_from_the_static_dir() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        std::fs::write(tmp.path().join("logo.txt"), "hi").unwrap();
+        let get = |p: &str| {
+            axum::extract::Request::builder()
+                .uri(p)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let ok = super::serve_static_under(tmp.path(), "/public", get("/public/logo.txt")).await;
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        let body = http_body_util::BodyExt::collect(ok.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        assert_eq!(&body[..], b"hi");
+        let missing = super::serve_static_under(tmp.path(), "/public", get("/public/nope")).await;
+        assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
+        let escape =
+            super::serve_static_under(tmp.path(), "/public", get("/public/../Cargo.toml")).await;
+        assert_eq!(escape.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
     use super::*;
     use tower::ServiceExt;
 

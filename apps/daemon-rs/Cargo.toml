@@ -26,6 +26,7 @@ tokio = { version = "1", features = [
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.7", features = ["ws"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
@@ -107,7 +108,6 @@ panic = "unwind"
 
 [dev-dependencies]
 # `ServiceExt::oneshot`, so router-level tests drive the real middleware stack.
-tower = { version = "0.5", features = ["util"] }
 
 # The headless screen parses every byte of terminal output, and the pty reader
 # waits on it (as Node waits on xterm's parser). Unoptimized, vt100 parses ~4 MB/s,
