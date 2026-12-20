@@ -59,6 +59,7 @@ import {
   family,
   nudgeDue,
   fallbackDue,
+  threadEntry,
   openRoots,
   permKey,
   permPick,
@@ -1250,7 +1251,7 @@ async function watchChecks() {
     await cardStates(states);
     let woke = 0;
     for (const [rootId, st] of states) {
-      const e = loadState().ledger[rootId];
+      const e = threadEntry(loadState(), rootId);
       const due = nudgeDue(e, now, st);
       if (!due || woke >= NUDGE_CAP) continue;
       woke++;
@@ -1266,7 +1267,7 @@ async function watchChecks() {
       ]).catch((x) => console.error(`watch nudge ${e.agentId}: ${x.message}`));
     }
     for (const [rootId, st] of states) {
-      const e = loadState().ledger[rootId];
+      const e = threadEntry(loadState(), rootId);
       if (!fallbackDue(e, now, st)) continue;
       mutate((s) => {
         s.ledger[rootId] = { ...s.ledger[rootId], stopPostAt: new Date().toISOString() };

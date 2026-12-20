@@ -74,6 +74,17 @@ export function lastUpdate(e) {
   return Math.max(...[e.repliedAt, e.deliveredAt, e.at].map((t) => Date.parse(t ?? "") || 0));
 }
 
+// A root's ledger entry with repliedAt raised to the latest sign of life anywhere in its thread, so a
+// done or reply on a thread item (a Merge click, a follow-up) counts as an update for the root.
+export function threadEntry(state, rootId) {
+  const e = state.ledger?.[rootId] ?? {};
+  let last = lastUpdate(e);
+  for (const [id, it] of Object.entries(state.items ?? {}))
+    if (it.root === rootId && id !== rootId && state.ledger?.[id])
+      last = Math.max(last, lastUpdate(state.ledger[id]));
+  return last ? { ...e, repliedAt: new Date(last).toISOString() } : e;
+}
+
 // 10 or 30 when a stopped owner should be nudged now, else null. A nudge stamped before the last
 // update does not count. Windows close (30 and 60 min) so a long-quiet item is never nudged late.
 export function nudgeDue(e, now, state) {
