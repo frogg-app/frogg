@@ -51,7 +51,8 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   - Pushed, not merged: `Merge|Open PR`, plus `Review` if the change is risky, large or untested.
   - Needs a live check or review before it lands: `Open PR|Review` only; offer Merge once that is done.
   - Merged (or pushed straight to the line): `Clean up`. A `done` card with no `--actions` gets
-    `Clean up` by default, so every thread can be wrapped up from Discord.
+    `Clean up` by default, so every thread can be wrapped up from Discord. Pass `--open` when the
+    task is still running (a dev server, a live session, work you will continue): no Clean up then.
   - **Merge**: merge the branch into its line (`frogg-next`, or `main` for classic work), push, then
     `triage done --actions "Clean up"`. Never `stable`.
   - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.
