@@ -546,6 +546,7 @@ pub fn TimelineItem(
             view! { <div class="tl-error t-mono">{msg}</div> }.into_any()
         }
         "compaction" => {
+            let entry_for_summary = entry.clone();
             let label = move || {
                 entry.with(|e| {
                     let item = &e.item;
@@ -563,14 +564,36 @@ pub fn TimelineItem(
                     }
                 })
             };
-            view! {
-                <div class="tl-compaction">
-                    <span class="tl-compaction-line"></span>
-                    <span class="t-label">{label}</span>
-                    <span class="tl-compaction-line"></span>
-                </div>
+            // A clean cut that kept its summary expands to show it.
+            let summary = entry_for_summary.with_untracked(|e| {
+                e.item
+                    .get("cleanCut")
+                    .and_then(|c| c.get("summary"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+            });
+            match summary {
+                Some(text) => view! {
+                    <details class="ac-cut">
+                        <summary class="tl-compaction">
+                            <span class="tl-compaction-line"></span>
+                            <span class="t-label">{label}</span>
+                            <span class="tl-compaction-line"></span>
+                        </summary>
+                        <div class="ac-cut-body"><frogg_render::Markdown text=text /></div>
+                    </details>
+                }
+                .into_any(),
+                None => view! {
+                    <div class="tl-compaction">
+                        <span class="tl-compaction-line"></span>
+                        <span class="t-label">{label}</span>
+                        <span class="tl-compaction-line"></span>
+                    </div>
+                }
+                .into_any(),
             }
-            .into_any()
         }
         _ => ().into_any(),
     }

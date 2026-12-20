@@ -586,3 +586,113 @@ fn ChatHead(
         </div>
     }
 }
+
+/// What an archived chat's header shows, from its saved transcript.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArchivedHead {
+    pub title: String,
+    pub project: String,
+    pub branch: Option<String>,
+    pub status: String,
+    pub provider: String,
+    pub model: Option<String>,
+}
+
+/// An archived session's saved timeline (`entries`: `{seq, timestamp, item}` in conversation
+/// order), read only, through the same header and rows as the live [`Chat`]: user cards with
+/// their sender, tool rows, and clean cuts in place, expandable to their summary.
+#[component]
+pub fn ArchivedTimeline(
+    tl: timeline::Timeline,
+    head: ArchivedHead,
+    on_back: Callback<()>,
+) -> impl IntoView {
+    let provider = provider_label(&head.provider);
+    let bucket = match head.status.as_str() {
+        "error" | "failed" => Bucket::Failed,
+        "running" | "initializing" => Bucket::Working,
+        _ => Bucket::Review,
+    };
+    let rows = tl.rows.clone();
+    let rows_all = tl.rows.clone();
+    let shared = Memo::new(move |_| {
+        rows_all.with(|r| {
+            r.iter()
+                .any(|x| x.entry.with_untracked(|e| e.item.get("sender").is_some()))
+        })
+    });
+    let runs_src = tl.rows.clone();
+    provide_context(sender::SenderCtx {
+        // No viewer: every sender is "someone", shown with their name like the live view does
+        // for other people's messages.
+        viewer: Memo::new(move |_| Some(sender::Viewer::default())),
+        runs: Memo::new(move |_| runs_src.with(|r| sender::row_runs(r))),
+        shared,
+    });
+    let lock = scroll_lock::ScrollLock::new();
+    let scroller = lock.scroller;
+    let on_scroll = move |_| lock.on_scroll();
+    {
+        let tick = tl.tick.clone();
+        Effect::new(move |_| {
+            tick.track();
+            lock.settle();
+        });
+    }
+    let crumb = [Some(head.project.clone()), head.branch.clone()]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let provider_sig = Signal::derive({
+        let p = provider.clone();
+        move || p.clone()
+    });
+    let status_text = bucket_text(bucket);
+    let model = head
+        .model
+        .clone()
+        .filter(|m| !m.is_empty() && m != "default");
+    let title = head.title.clone();
+    view! {
+        <div class="chat archived">
+            <div class="chat-head">
+                <div class="chat-crumbs"><span class="t-mono chat-crumb">{crumb}</span></div>
+                <div class="chat-title-row">
+                    <button class="icon-btn" aria-label="Back to the archive" title="Back to the archive · esc" on:click=move |_| on_back.run(())>
+                        <Icon ico=Ico::ArrowLeft size=18.0 />
+                    </button>
+                    <span class="t-display chat-title" title=title.clone()>{title.clone()}</span>
+                </div>
+                <div class="chat-sub">
+                    <StatusGlyph bucket=bucket size=7.0 />
+                    <span class=format!("chat-bucket b-{}", bucket.id())>{status_text}</span>
+                    <span class="faint">"·"</span>
+                    <span class="chat-sub-t">{provider}</span>
+                    {model.map(|m| view! {
+                        <span class="faint">"·"</span>
+                        <span class="chat-sub-t">{m}</span>
+                    })}
+                    <span class="faint">"·"</span>
+                    <span class="chat-sub-t">"read only"</span>
+                </div>
+            </div>
+            <div class="chat-main">
+                <div class="chat-scroll-wrap">
+                    <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
+                        <div class="chat-body" on:click=lightbox::on_image_click>
+                            <For
+                                each=move || rows.get()
+                                key=|r| r.uid
+                                children=move |r| {
+                                    view! { <TimelineItem entry=r.entry provider=provider_sig streaming=false uid=r.uid /> }
+                                }
+                            />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}

@@ -183,9 +183,12 @@ fn transcript_file_name(record: &Value) -> String {
     }
 }
 
-/// `toMinimalSession`.
+/// `toMinimalSession`. Messages keep timeline order. `user` and `tool` messages carry their
+/// raw timeline `item` (sender, tool detail) so a reader renders them like a live timeline;
+/// `assistant` and `cut` are plain text.
 pub fn minimal_session(agent: &Value) -> Value {
-    let mut messages: Vec<(String, String, String)> = Vec::new();
+    // (role, text, timestamp, raw item)
+    let mut messages: Vec<(String, String, String, Option<Value>)> = Vec::new();
     let mut chunking = false;
     for row in rows(agent) {
         let item = &row["item"];
@@ -195,12 +198,23 @@ pub fn minimal_session(agent: &Value) -> Value {
                 "cut".into(),
                 s(&item["cleanCut"], "summary").into(),
                 s(row, "timestamp").into(),
+                None,
             ));
             continue;
         }
         let role = match s(item, "type") {
             "user_message" => "user",
             "assistant_message" => "assistant",
+            "tool_call" => {
+                chunking = false;
+                messages.push((
+                    "tool".into(),
+                    String::new(),
+                    s(row, "timestamp").into(),
+                    Some(item.clone()),
+                ));
+                continue;
+            }
             _ => {
                 chunking = false;
                 continue;
@@ -217,26 +231,43 @@ pub fn minimal_session(agent: &Value) -> Value {
             role.into(),
             s(item, "text").into(),
             s(row, "timestamp").into(),
+            (role == "user").then(|| item.clone()),
         ));
     }
     let messages: Vec<Value> = messages
         .into_iter()
-        .map(|(role, text, ts)| {
+        .map(|(role, text, ts, item)| {
             let text = if role == "user" {
                 strip_clean_cut_prompt(&text).trim().to_string()
             } else {
                 text.trim().to_string()
             };
-            (role, text, ts)
+            (role, text, ts, item)
         })
-        .filter(|(role, text, _)| role == "cut" || !text.is_empty())
-        .map(|(role, text, ts)| json!({ "role": role, "text": text, "timestamp": ts }))
+        .filter(|(role, text, _, _)| role == "cut" || role == "tool" || !text.is_empty())
+        .map(|(role, text, ts, item)| {
+            let mut m = json!({ "role": role, "text": text, "timestamp": ts });
+            if let Some(mut item) = item {
+                if role == "user" {
+                    item["text"] = json!(text);
+                }
+                m["item"] = item;
+            }
+            m
+        })
         .collect();
     let record = &agent["record"];
+    let model = record
+        .pointer("/runtimeInfo/model")
+        .or_else(|| record.get("model"))
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({
         "agentId": s(record, "id"),
         "title": record.get("title").cloned().unwrap_or(Value::Null),
         "provider": s(record, "provider"),
+        "model": model,
+        "status": record.get("status").cloned().unwrap_or(Value::Null),
         "createdAt": s(record, "createdAt"),
         "messages": messages,
     })
@@ -546,7 +577,14 @@ mod tests {
             .iter()
             .map(|m| m["text"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(texts, ["hi upload_abc.png", "Hello", "done"]);
+        assert_eq!(texts, ["hi upload_abc.png", "Hello", "", "done"]);
+        let roles: Vec<_> = minimal["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
     }
 
     #[test]
