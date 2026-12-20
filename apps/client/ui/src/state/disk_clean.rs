@@ -1,7 +1,9 @@
 //! The Storage tool's "Clean up" pass (CCleaner-style): Analyse asks the host what it could
 //! free, groups it into categories with a size and a reason, and Clean selected removes the
-//! ticked ones. Built on two existing contracts, no daemon change:
+//! ticked ones. Built on three contracts:
 //!
+//! - `daemon.storage.scan`: measures the host and streams `daemon.storage.scan_progress`, which
+//!   `Live` folds into the rows shown while Analyse runs. The preview reuses its report.
 //! - `daemon.storage.preview_cleanup` with no targets: every safe worktree, build cache and the
 //!   Docker build cache, each re-validated on the host (`run_cleanup` removes them).
 //! - `daemon.storage.list`: Frogg-owned categories; `logs`, `tts_cache` and `temp` clean by
@@ -17,7 +19,10 @@ use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
 use super::checkout::{detached, err_text};
-use super::disk::{Preview, PreviewItem, Target, CLEAN_TIMEOUT_MS};
+use super::disk::{
+    Node, Preview, PreviewItem, Progress, Target, Worktree, CLEAN_TIMEOUT_MS, PROGRESS,
+    SCAN_TIMEOUT_MS,
+};
 
 /// How a group is removed.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +69,147 @@ pub struct Outcome {
     pub failed: Vec<String>,
 }
 
+/// A category found so far while Analyse runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub bytes: f64,
+    pub count: usize,
+}
+
+/// What Analyse shows while it runs, folded from the scan's progress frames. It only counts what
+/// the host has already cleared for removal, so the total grows and the result never undercuts it
+/// by more than a tree that changed meanwhile.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Live {
+    phase: String,
+    /// The worktree or folder checked last.
+    pub current: Option<String>,
+    pub completed: u64,
+    pub total: Option<u64>,
+    /// Bytes measured so far.
+    pub scanned: f64,
+    worktrees: Vec<Worktree>,
+    /// Build caches by path: (owning worktree path, group, bytes).
+    caches: Vec<(String, Option<String>, &'static str, f64)>,
+    /// Owned-storage groups, known once `storage.list` answers.
+    owned: Vec<Found>,
+}
+
+impl Live {
+    pub fn apply(&mut self, p: Progress) {
+        self.phase = p.phase;
+        self.completed = self.completed.max(p.completed);
+        self.total = p.total.or(self.total);
+        self.scanned = self.scanned.max(p.scanned_bytes);
+        if let Some(n) = p.node {
+            self.node(n);
+        }
+        if let Some(w) = p.worktree {
+            self.current = Some(super::disk::tail(&w.path).to_owned());
+            super::disk::fold_worktree(&mut self.worktrees, w);
+        }
+    }
+
+    fn node(&mut self, n: Node) {
+        match (n.kind.as_str(), n.path) {
+            ("build_cache", Some(path)) => {
+                self.current = Some(cache_label(&path));
+                let tree = n
+                    .parent_id
+                    .as_deref()
+                    .and_then(|p| p.strip_prefix("worktree:"))
+                    .map(str::to_owned);
+                let group = cache_group(&path);
+                self.caches.retain(|c| c.0 != path);
+                self.caches.push((path, tree, group, n.bytes));
+            }
+            ("worktree" | "project", _) => self.current = Some(n.label),
+            _ => {}
+        }
+    }
+
+    /// Adds the categories `storage.list` can clean.
+    fn list(&mut self, list: &Value) {
+        self.owned = build(None, Some(list))
+            .groups
+            .into_iter()
+            .map(|g| Found {
+                id: g.id,
+                label: g.label,
+                bytes: g.bytes,
+                count: g.count,
+            })
+            .collect();
+    }
+
+    /// The categories found so far, in display order. A cache counts once its worktree is known
+    /// to be idle, and goes with a worktree that is itself removable.
+    pub fn found(&self) -> Vec<Found> {
+        let mut sums: Vec<(&'static str, f64)> = self
+            .worktrees
+            .iter()
+            .filter(|w| w.cleanable)
+            .map(|w| ("worktrees", w.bytes))
+            .collect();
+        for (_, tree, group, bytes) in &self.caches {
+            let idle = self
+                .worktrees
+                .iter()
+                .find(|w| Some(&w.path) == tree.as_ref())
+                .is_some_and(|w| !w.cleanable && !w.in_use);
+            if idle {
+                sums.push((group, *bytes));
+            }
+        }
+        GROUPS
+            .iter()
+            .filter_map(|(id, label, _)| {
+                let mine: Vec<f64> = sums.iter().filter(|s| s.0 == *id).map(|s| s.1).collect();
+                if mine.is_empty() {
+                    return self.owned.iter().find(|o| o.id == *id).cloned();
+                }
+                Some(Found {
+                    id,
+                    label,
+                    bytes: mine.iter().sum(),
+                    count: mine.len(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn reclaimable(&self) -> f64 {
+        self.found().iter().map(|f| f.bytes).sum()
+    }
+
+    pub fn fraction(&self) -> f64 {
+        match self.total {
+            Some(t) if t > 0 && self.phase != "discovering" => {
+                (self.completed as f64 / t as f64).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// What is being checked, in words.
+    pub fn step(&self) -> String {
+        let what = match self.phase.as_str() {
+            "" | "discovering" => return "Finding worktrees and build outputs".into(),
+            "done" => return "Checking what is safe to remove".into(),
+            "sessions" => return "Measuring Frogg's own storage".into(),
+            "docker" => return "Asking Docker for its build cache".into(),
+            "git" => "Checked",
+            _ => "Measured",
+        };
+        match &self.current {
+            Some(c) => format!("{what} {c}"),
+            None => "Measuring worktrees and build outputs".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
     Idle,
@@ -76,6 +222,8 @@ pub enum Phase {
 pub struct Cleaner {
     pub phase: RwSignal<Phase>,
     pub analysis: RwSignal<Option<Analysis>>,
+    /// Progress of the running Analyse.
+    pub live: RwSignal<Live>,
     /// Group ids ticked for Clean selected.
     pub picked: RwSignal<Vec<&'static str>>,
     pub outcome: RwSignal<Option<Outcome>>,
@@ -136,12 +284,26 @@ fn owned_label(id: &str) -> String {
     .to_owned()
 }
 
+fn cache_group(path: &str) -> &'static str {
+    if path.ends_with("/target") || path.ends_with("\\target") {
+        "target"
+    } else {
+        "node_modules"
+    }
+}
+
+/// "target in my-worktree": the folder name alone says nothing about which one.
+fn cache_label(path: &str) -> String {
+    let name = super::disk::tail(path);
+    let parent = path[..path.len() - name.len()].trim_end_matches(['/', '\\']);
+    format!("{name} in {}", super::disk::tail(parent))
+}
+
 fn group_of(i: &PreviewItem) -> &'static str {
     match i.kind.as_str() {
         "worktree" => "worktrees",
         "docker_build_cache" => "docker",
-        _ if i.path.ends_with("/target") || i.path.ends_with("\\target") => "target",
-        _ => "node_modules",
+        _ => cache_group(&i.path),
     }
 }
 
@@ -232,6 +394,7 @@ fn reset(c: Cleaner) {
     SEQ.with(|q| q.set(q.get() + 1));
     c.phase.set(Phase::Idle);
     c.analysis.set(None);
+    c.live.set(Live::default());
     c.picked.set(vec![]);
     c.outcome.set(None);
     c.error.set(None);
@@ -245,6 +408,7 @@ pub fn store() -> Cleaner {
         || Cleaner {
             phase: RwSignal::new(Phase::Idle),
             analysis: RwSignal::new(None),
+            live: RwSignal::new(Live::default()),
             picked: RwSignal::new(vec![]),
             outcome: RwSignal::new(None),
             error: RwSignal::new(None),
@@ -263,11 +427,45 @@ async fn list_owned(c: &frogg_client_core::DaemonClient) -> Result<Value, String
     super::config::call(
         c,
         "daemon.storage.list.request",
-        json!({ "refresh": true }),
+        // The preview itemises worktrees; skipping them here saves the host a second pass.
+        json!({ "refresh": true, "skipWorktrees": true }),
         "daemon.storage.list.response",
         Some(300_000),
     )
     .await
+}
+
+/// Scans with progress, so the preview that follows answers from the fresh report.
+async fn scan_live(
+    c: &frogg_client_core::DaemonClient,
+    cleaner: Cleaner,
+    seq: u64,
+) -> Result<(), String> {
+    let rid = format!("storage-analyse-{}", js_sys::Date::now() as u64);
+    let id = rid.clone();
+    let sub = c.subscribe(move |ev| {
+        let frogg_client_core::Event::Session(f) = ev else {
+            return;
+        };
+        if f.kind != PROGRESS || SEQ.with(|q| q.get()) != seq {
+            return;
+        }
+        let Some(p) = serde_json::from_str::<Value>(f.raw.get())
+            .ok()
+            .and_then(|v| serde_json::from_value::<Progress>(v["payload"].clone()).ok())
+        else {
+            return;
+        };
+        if p.scan_id == id {
+            cleaner.live.try_update(|l| l.apply(p));
+        }
+    });
+    let res = c.storage_scan(&rid, false, Some(SCAN_TIMEOUT_MS)).await;
+    c.unsubscribe(sub);
+    match res.map_err(err_text)?["error"].as_str() {
+        Some(e) => Err(e.to_owned()),
+        None => Ok(()),
+    }
 }
 
 async fn preview_all(c: &frogg_client_core::DaemonClient) -> Result<Preview, String> {
@@ -299,18 +497,32 @@ impl Cleaner {
             q.set(q.get() + 1);
             q.get()
         });
+        self.live.set(Live::default());
         self.phase.set(Phase::Analysing);
         self.error.set(None);
         if mock() {
             let p = super::disk_mock::preview(None, None);
             let a = build(Some(&p), Some(&super::disk_mock::owned_list()));
+            let frames = super::disk_mock::analyse_frames();
+            let n = frames.len() as u64;
+            let at = |i: u64| std::time::Duration::from_millis(300 + i * 5200 / n.max(1));
+            for (i, f) in frames.into_iter().enumerate() {
+                set_timeout(
+                    move || {
+                        if SEQ.with(|q| q.get()) == seq {
+                            self.live.update(|l| l.apply(f));
+                        }
+                    },
+                    at(i as u64),
+                );
+            }
             set_timeout(
                 move || {
                     if SEQ.with(|q| q.get()) == seq {
                         self.done_analysing(a);
                     }
                 },
-                std::time::Duration::from_millis(900),
+                at(n + 1),
             );
             return;
         }
@@ -327,12 +539,19 @@ impl Cleaner {
             let (p, l) = futures::join!(
                 async {
                     if scan {
+                        scan_live(&c, self, seq).await?;
                         preview_all(&c).await.map(Some)
                     } else {
                         Ok(None)
                     }
                 },
-                list_owned(&c)
+                async {
+                    let l = list_owned(&c).await;
+                    if let (Ok(l), true) = (&l, SEQ.with(|q| q.get()) == seq) {
+                        self.live.try_update(|x| x.list(l));
+                    }
+                    l
+                }
             );
             if SEQ.with(|q| q.get()) != seq {
                 return;
@@ -573,6 +792,46 @@ mod tests {
             }]
         );
         assert_eq!(a.groups[3].how, How::Category("logs".into()));
+    }
+
+    #[test]
+    fn live_counts_only_what_is_cleared() {
+        let frame = |v: Value| serde_json::from_value::<Progress>(v).unwrap();
+        let cache = |tree: &str, bytes: u64| {
+            frame(
+                json!({ "phase": "build_caches", "completed": 1, "total": 8, "scannedBytes": bytes,
+                "node": { "id": "c", "parentId": format!("worktree:{tree}"), "kind": "build_cache",
+                          "label": "target", "path": format!("{tree}/target"), "bytes": bytes } }),
+            )
+        };
+        let tree = |path: &str, cleanable: bool, in_use: bool| {
+            frame(
+                json!({ "phase": "git", "completed": 2, "total": 8, "worktree":
+                { "path": path, "bytes": 10, "cleanable": cleanable, "inUse": in_use } }),
+            )
+        };
+        let mut l = Live::default();
+        assert_eq!(l.fraction(), 0.0);
+        for t in ["/w/a", "/w/b", "/w/c"] {
+            l.apply(cache(t, 4));
+        }
+        assert_eq!(l.step(), "Measured target in c");
+        // No verdict yet, so nothing is promised.
+        assert_eq!(l.reclaimable(), 0.0);
+        l.apply(tree("/w/a", true, false));
+        l.apply(tree("/w/b", false, false));
+        l.apply(tree("/w/c", false, true));
+        l.list(&json!({ "categories": [
+            { "id": "logs", "exists": true, "bytes": 5, "cleanable": true, "reclaimableBytes": 3 },
+        ]}));
+        let found: Vec<_> = l.found().iter().map(|f| (f.id, f.bytes, f.count)).collect();
+        // a's cache goes with a; c is in use.
+        assert_eq!(
+            found,
+            vec![("worktrees", 10.0, 1), ("target", 4.0, 1), ("logs", 3.0, 0)]
+        );
+        assert_eq!(l.reclaimable(), 17.0);
+        assert_eq!(l.fraction(), 0.25);
     }
 
     #[test]

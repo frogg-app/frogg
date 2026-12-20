@@ -63,23 +63,18 @@ pub fn CleanUp() -> impl IntoView {
             {move || c.analysis.with(|a| a.as_ref().map(|a| a.errors.clone())).unwrap_or_default().into_iter().map(|e| view! {
                 <div class="pn-error-inline t-mono">{e}</div>
             }).collect_view()}
-            {move || (!has()).then(|| if c.phase.get() == Phase::Analysing {
-                view! {
-                    <div class="sto-an-empty">
-                        <span class="sto-wait-dot"></span>
-                        <b>"Analysing"</b>
-                        <span class="faint">"Checking worktrees, build outputs, caches, logs and temp files. Each worktree's git state is read on the host."</span>
-                    </div>
-                }.into_any()
-            } else {
+            {move || (!has() && c.phase.get() != Phase::Analysing).then(|| {
                 view! {
                     <div class="sto-an-empty">
                         <b>"What can Frogg remove safely?"</b>
                         <span class="faint">"Analyse lists finished worktrees, build outputs, caches, old logs and temp leftovers with their sizes. Nothing is deleted until you confirm."</span>
                         <Button label="Analyse" kind=ButtonKind::Primary icon=Ico::Search on_press=Callback::new(move |_| c.analyse()) />
                     </div>
-                }.into_any()
+                }
             })}
+            <Show when=move || c.phase.get() == Phase::Analysing>
+                <Progress rows=Signal::derive(move || !has()) />
+            </Show>
             <Show when=has>
                 <Outcome />
                 <div class="sto-an-list" class:busy=move || c.busy()>
@@ -154,6 +149,61 @@ pub fn CleanUp() -> impl IntoView {
                 <Owned />
             </Show>
         </div>
+    }
+}
+
+/// The running Analyse: what is being checked, how far it is, and (`rows`, the first time) the
+/// categories as they are found. A later run keeps the previous result below instead.
+#[component]
+fn Progress(rows: Signal<bool>) -> impl IntoView {
+    let live = store().live;
+    let found = Memo::new(move |_| live.with(|l| l.found()));
+    let total = move || found.with(|f| f.iter().map(|g| g.bytes).sum::<f64>());
+    view! {
+        <div class="sto-card cut cut-stroke sto-an-live">
+            <div class="sto-an-live-top">
+                <div>
+                    <div class="t-label">"Reclaimable so far"</div>
+                    <div class="sto-card-value">{move || short(total())}</div>
+                </div>
+                <span class="sp"></span>
+                <span class="t-mono faint sto-small">
+                    {move || live.with(|l| {
+                        let count = l.total.map(|t| format!("{} of {t} checked", l.completed.min(t)));
+                        let size = (l.scanned > 0.0).then(|| format!("{} measured", short(l.scanned)));
+                        [count, size].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+                    })}
+                </span>
+            </div>
+            <div class="sto-prog" class:wait=move || live.with(|l| l.fraction() == 0.0)>
+                <i style=move || format!("width:{:.1}%", live.with(|l| l.fraction()) * 100.0)></i>
+            </div>
+            <div class="sto-row sto-an-step" aria-live="off">
+                <span class="sto-wait-dot"></span>
+                <span class="t-mono faint sto-small sto-trunc">{move || live.with(|l| l.step())}</span>
+            </div>
+        </div>
+        <Show when=move || rows.get() && found.with(|f| !f.is_empty())>
+            <div class="sto-an-list">
+                <For each=move || found.get() key=|f| f.id let:f>
+                    {
+                        let id = f.id;
+                        let now = Memo::new(move |_| found.with(|v| v.iter().find(|x| x.id == id).map(|x| (x.bytes, x.count))).unwrap_or_default());
+                        view! {
+                            <div class="sto-an-row live">
+                                <span class="sto-an-text">
+                                    <span class="sto-an-name">
+                                        {f.label}
+                                        {move || (now.get().1 > 0).then(|| view! { <span class="sto-pill t-mono">{now.get().1}</span> })}
+                                    </span>
+                                </span>
+                                <span class="t-mono sto-an-size">{move || short(now.get().0)}</span>
+                            </div>
+                        }
+                    }
+                </For>
+            </div>
+        </Show>
     }
 }
 

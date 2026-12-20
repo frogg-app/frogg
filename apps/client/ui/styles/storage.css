@@ -654,11 +654,62 @@
   text-align: center;
   font-size: calc(13px * var(--text-scale));
   border: var(--bw) solid var(--line);
-  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+  background: var(--panel);
 }
 .sto-an-empty .faint {
   max-width: 420px;
   font-size: calc(12px * var(--text-scale));
+}
+/* The running Analyse: a stat card with the live total, its bar and the item being checked. */
+.sto-an-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sto-an-live-top {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.sto-an-live .sto-card-value {
+  color: var(--mint);
+}
+.sto-an-step {
+  min-width: 0;
+}
+.sto-an-step .sto-wait-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+}
+/* No count yet: a slow sweep instead of an empty bar. */
+.sto-prog.wait i {
+  width: 30% !important;
+  animation: sto-prog-sweep 1.4s var(--ease) infinite;
+}
+@keyframes sto-prog-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sto-prog.wait i {
+    animation: none;
+  }
+}
+.sto-an-row.live {
+  cursor: default;
+  animation: sto-an-in calc(0.25s * var(--motion)) var(--ease);
+}
+@keyframes sto-an-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 .sto-an-list {
   display: flex;

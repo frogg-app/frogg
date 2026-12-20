@@ -19,7 +19,7 @@ pub const FEATURE: &str = "storageScan";
 /// Drill-down (`list_dir`) and `path` cleanup targets.
 pub const FEATURE_LIST_DIR: &str = "storageListDir";
 pub const PROGRESS: &str = "daemon.storage.scan_progress";
-const SCAN_TIMEOUT_MS: u64 = 15 * 60_000;
+pub const SCAN_TIMEOUT_MS: u64 = 15 * 60_000;
 pub const CLEAN_TIMEOUT_MS: u64 = 10 * 60_000;
 
 // ---- wire types ---------------------------------------------------------------------------------

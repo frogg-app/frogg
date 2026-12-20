@@ -388,6 +388,50 @@ pub fn run_scan(s: Storage, seq: u64) {
     );
 }
 
+/// The progress frames a scan of the mock report streams: each worktree's caches and size, then
+/// its git verdict.
+pub fn analyse_frames() -> Vec<Progress> {
+    let r = report();
+    let nodes = nodes_from_report(&r);
+    let total = (nodes.len() + r.worktrees.len()) as u64;
+    let mut out: Vec<Progress> = Vec::new();
+    let mut scanned = 0.0;
+    let mut push = |phase: &str, node: Option<Node>, worktree: Option<Worktree>| {
+        scanned += node.as_ref().map_or(0.0, |n| n.bytes);
+        out.push(Progress {
+            scan_id: "mock".into(),
+            phase: phase.into(),
+            node,
+            worktree,
+            scanned_bytes: scanned,
+            completed: out.len() as u64 + 1,
+            total: Some(total),
+        });
+    };
+    for n in nodes {
+        let state = (n.kind == "worktree")
+            .then(|| {
+                r.worktrees
+                    .iter()
+                    .find(|w| Some(&w.path) == n.path.as_ref())
+            })
+            .flatten()
+            .cloned();
+        let phase = match n.kind.as_str() {
+            "build_cache" => "build_caches",
+            "session" => "sessions",
+            "docker" => "docker",
+            "project" => "projects",
+            _ => "worktrees",
+        };
+        push(phase, Some(n), None);
+        if state.is_some() {
+            push("git", None, state);
+        }
+    }
+    out
+}
+
 fn live(seq: u64) -> bool {
     store().scanning.get_untracked() && seq > 0
 }
