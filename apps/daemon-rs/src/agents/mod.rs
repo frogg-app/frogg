@@ -53,6 +53,37 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Delay before `autoArchive` runs after the first turn ends.
+/// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS` when it is a positive
+/// integer up to 2^31-1; else the native probe's 20 s.
+fn provider_refresh_timeout() -> Duration {
+    parse_refresh_timeout(std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok())
+}
+
+fn parse_refresh_timeout(raw: Option<String>) -> Duration {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| (1..=2_147_483_647).contains(ms))
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(20))
+}
+
+#[cfg(test)]
+#[test]
+fn provider_refresh_timeout_reads_node_env() {
+    assert_eq!(parse_refresh_timeout(None), Duration::from_secs(20));
+    assert_eq!(
+        parse_refresh_timeout(Some("90000".into())),
+        Duration::from_secs(90)
+    );
+    assert_eq!(
+        parse_refresh_timeout(Some("0".into())),
+        Duration::from_secs(20)
+    );
+    assert_eq!(
+        parse_refresh_timeout(Some("x".into())),
+        Duration::from_secs(20)
+    );
+}
+
 const AUTO_ARCHIVE_GRACE: Duration = Duration::from_millis(1500);
 
 use serde_json::{json, Map, Value};
@@ -3692,7 +3723,7 @@ impl Hub {
             let Some(provider) = provider else {
                 return entry;
             };
-            match tokio::time::timeout(Duration::from_secs(20), provider.models(cwd)).await {
+            match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
                 Ok(Ok(discovered)) => {
                     entry["status"] = json!("ready");
                     entry["models"] = json!(providers::effective_models(

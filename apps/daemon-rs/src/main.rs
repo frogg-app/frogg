@@ -23,6 +23,7 @@ mod envelope;
 mod fanout;
 mod files;
 mod frames;
+mod log_env;
 mod service_installer;
 mod standalone;
 use frogg_protocol as generated;
@@ -180,16 +181,32 @@ async fn main() -> anyhow::Result<()> {
         // Before anything reads them: with nothing to forward to, every area is native.
         standalone::apply_native_defaults();
     }
-    let filter =
-        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    match home.as_deref().filter(|_| no_worker) {
+    let log_cfg = log_env::persisted(home.as_deref());
+    let env_lookup = |k: &str| std::env::var(k).ok();
+    let log_file = home.as_deref().filter(|_| no_worker);
+    let sink = log_env::sink(&env_lookup, &log_cfg, log_file.is_some());
+    // RUST_LOG still wins for fine-grained filters; otherwise Node's LOG_* env and config.
+    let filter = || {
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| sink.level.into())
+    };
+    match (log_file, sink.json) {
         // Nothing else writes daemon.log without a worker: the front's own lines go there.
-        Some(home) => tracing_subscriber::fmt()
+        (Some(home), true) => tracing_subscriber::fmt()
+            .json()
+            .with_writer(standalone::LogWriter(open_log(home)))
+            .with_env_filter(filter())
+            .init(),
+        (Some(home), false) => tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(standalone::LogWriter(open_log(home)))
             .with_env_filter(filter())
             .init(),
-        None => tracing_subscriber::fmt()
+        (None, true) => tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::io::stderr)
+            .with_env_filter(filter())
+            .init(),
+        (None, false) => tracing_subscriber::fmt()
             .with_writer(std::io::stderr)
             .with_env_filter(filter())
             .init(),
@@ -742,17 +759,13 @@ fn exit(code: i32) -> ! {
 }
 
 fn open_log(home: &std::path::Path) -> supervisor::LogFile {
+    let env = |k: &str| std::env::var(k).ok();
+    let (size, count) = log_env::rotate(&env, &log_env::persisted(Some(home)));
     supervisor::LogFile::open(
         log_path(home),
-        std::env::var("FROGG_LOG_ROTATE_SIZE")
-            .ok()
-            .and_then(|v| supervisor::parse_size(&v))
+        size.and_then(|v| supervisor::parse_size(&v))
             .unwrap_or(10 << 20),
-        std::env::var("FROGG_LOG_ROTATE_COUNT")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(3),
+        count.unwrap_or(3),
     )
 }
 
@@ -886,19 +899,8 @@ impl Supervision {
 }
 
 fn log_path(home: &std::path::Path) -> std::path::PathBuf {
-    let configured = std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| {
-            v.pointer("/log/file/path")
-                .and_then(|p| p.as_str())
-                .map(str::to_owned)
-        });
-    match configured {
-        Some(path) if std::path::Path::new(&path).is_absolute() => path.into(),
-        Some(path) => home.join(path),
-        None => home.join("daemon.log"),
-    }
+    let env = |k: &str| std::env::var(k).ok();
+    log_env::file_path(&env, &log_env::persisted(Some(home)), home)
 }
 
 /// Serves the bundled browser UI. Returns 404 when no dist directory is
