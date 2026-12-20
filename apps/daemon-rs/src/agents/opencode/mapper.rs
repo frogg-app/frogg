@@ -546,6 +546,10 @@ pub struct Translator {
     children: HashMap<String, Translator>,
     /// Each known child's descriptor presentation, kept across turns.
     presentation: HashMap<String, Presentation>,
+    /// `pendingUserMessageText`: the prompt this turn sent, echoed once as a
+    /// `user_message` carrying OpenCode's message id (the rewind target).
+    pub pending_user_text: Option<String>,
+    echoed_users: HashSet<String>,
 }
 
 /// `OpenCodeSubagentPresentationState` plus the last status sent, for one
@@ -767,6 +771,8 @@ impl Translator {
             tasks: HashMap::new(),
             children: HashMap::new(),
             presentation: HashMap::new(),
+            pending_user_text: None,
+            echoed_users: HashSet::new(),
         }
     }
 
@@ -943,6 +949,22 @@ impl Translator {
         let id = s(info, "id").unwrap_or("").to_string();
         let role = s(info, "role").unwrap_or("").to_string();
         self.message_roles.insert(id.clone(), role.clone());
+        if role == "user" {
+            // `appendOpenCodeUserMessageUpdated`.
+            if !self.echoed_users.contains(&id) {
+                if let Some(text) = self
+                    .pending_user_text
+                    .take()
+                    .filter(|t| !t.trim().is_empty())
+                {
+                    self.echoed_users.insert(id.clone());
+                    out.push(Action::Stream(timeline(
+                        json!({ "type": "user_message", "text": text, "messageId": id }),
+                    )));
+                }
+            }
+            return;
+        }
         if role != "assistant" {
             return;
         }
@@ -1339,6 +1361,28 @@ fn structured_text(value: Option<&Value>) -> Option<String> {
 
 /// `buildOpenCodeReplayTimelineEvents` over `session.messages`: timeline items,
 /// oldest first (replay timestamps are not carried).
+/// `filterOpenCodeRevertedMessages`: the messages before a whole-message
+/// revert point (`session.revert`); all of them for none, a part revert or an
+/// unknown message.
+pub fn unreverted(messages: Value, revert: Option<&Value>) -> Value {
+    let Some(target) = revert
+        .filter(|r| r.get("partID").and_then(Value::as_str).is_none())
+        .and_then(|r| r.get("messageID"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return messages;
+    };
+    match messages.as_array().and_then(|list| {
+        list.iter()
+            .position(|m| m.pointer("/info/id").and_then(Value::as_str) == Some(target))
+            .map(|i| Value::Array(list[..i].to_vec()))
+    }) {
+        Some(kept) => kept,
+        None => messages,
+    }
+}
+
 pub fn history_items(messages: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for message in messages.as_array().into_iter().flatten() {

@@ -786,3 +786,80 @@ async fn steers_the_running_turn() {
         .await
         .unwrap());
 }
+
+#[tokio::test]
+async fn rewind_reverts_the_session_and_hides_rewound_messages() {
+    let provider = OpenCodeProvider::new(launch());
+    let caps = provider.capabilities();
+    assert_eq!(caps["supportsRewindBoth"], true);
+    assert_eq!(caps["supportsRewindConversation"], false);
+
+    let events = turn(&provider, input("rw", "made-up-uuid", "first"), None, None).await;
+    let session = session_of(&events);
+    // The prompt echoes once with OpenCode's message id, the rewind target.
+    let echoes: Vec<Value> = items(&events)
+        .into_iter()
+        .filter(|i| i["type"] == "user_message")
+        .collect();
+    assert_eq!(echoes.len(), 1);
+    assert_eq!(echoes[0]["text"], "first");
+    let events = turn(&provider, input("rw", &session, "second"), None, None).await;
+    let target = items(&events)
+        .into_iter()
+        .find(|i| i["type"] == "user_message")
+        .unwrap()["messageId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(target.starts_with("msg_"));
+
+    let agent = input("rw", &session, "");
+    let err = provider
+        .rewind(&session, &target, "conversation", &agent)
+        .await
+        .unwrap_err();
+    assert!(err.contains("together"), "{err}");
+    assert!(provider
+        .rewind(&session, "msg_nope", "both", &agent)
+        .await
+        .is_err());
+    provider
+        .rewind(&session, &target, "both", &agent)
+        .await
+        .unwrap();
+
+    let history = provider
+        .load_history(json!({ "provider": "opencode", "sessionId": session }))
+        .await;
+    let texts: Vec<&str> = history.iter().filter_map(|i| i["text"].as_str()).collect();
+    assert_eq!(texts, ["first", "ok"]);
+}
+
+#[test]
+fn unreverted_drops_messages_from_the_revert_point() {
+    let msgs =
+        json!([{ "info": { "id": "m1" } }, { "info": { "id": "m2" } }, { "info": { "id": "m3" } }]);
+    let ids = |v: Value| v.as_array().unwrap().len();
+    assert_eq!(ids(mapper::unreverted(msgs.clone(), None)), 3);
+    assert_eq!(
+        ids(mapper::unreverted(
+            msgs.clone(),
+            Some(&json!({ "messageID": "m2" }))
+        )),
+        1
+    );
+    assert_eq!(
+        ids(mapper::unreverted(
+            msgs.clone(),
+            Some(&json!({ "messageID": "m2", "partID": "p" }))
+        )),
+        3
+    );
+    assert_eq!(
+        ids(mapper::unreverted(
+            msgs,
+            Some(&json!({ "messageID": "zz" }))
+        )),
+        3
+    );
+}

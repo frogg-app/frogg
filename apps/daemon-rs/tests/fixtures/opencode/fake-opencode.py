@@ -73,6 +73,9 @@ PROVIDERS = {
 }
 
 
+REVERTS = {}
+
+
 def next_id(prefix):
     with LOCK:
         COUNTER[0] += 1
@@ -279,7 +282,16 @@ class Handler(BaseHTTPRequestHandler):
             if sid not in SESSIONS:
                 return self.reply(404, {"name": "NotFoundError", "data": {"message": "no session"}})
             if method == "GET" and len(parts) == 2:
-                return self.reply(200, {"id": sid})
+                info = {"id": sid}
+                if sid in REVERTS:
+                    info["revert"] = REVERTS[sid]
+                return self.reply(200, info)
+            if method == "POST" and parts[2:] == ["revert"]:
+                mid = body.get("messageID")
+                if not any(m["info"]["id"] == mid for m in SESSIONS[sid]):
+                    return self.reply(400, {"name": "BadRequest", "data": {"message": "no message"}})
+                REVERTS[sid] = {"messageID": mid}
+                return self.reply(200, {"id": sid, "revert": REVERTS[sid]})
             if method == "DELETE" and len(parts) == 2:
                 SESSIONS.pop(sid, None)
                 return self.reply(200, True)

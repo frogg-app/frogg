@@ -1290,6 +1290,9 @@ async fn run_inner(
         }
     }
     let mut translator = Translator::new(&session);
+    if matches!(dispatch, Dispatch::Prompt) {
+        translator.pending_user_text = Some(input.prompt.clone());
+    }
     // Children of earlier turns: discovered once per session, then followed
     // across turns, with a fresh status snapshot each turn.
     let mut known = shared
@@ -1466,8 +1469,8 @@ impl Provider for OpenCodeProvider {
         crate::agents::provider::on_path(&self.launch.command)
     }
 
-    /// `OPENCODE_CAPABILITIES`, less what is not ported (rewind, listing,
-    /// dynamic modes).
+    /// `OPENCODE_CAPABILITIES`, less what is not ported (listing, dynamic
+    /// modes).
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,
@@ -1478,7 +1481,7 @@ impl Provider for OpenCodeProvider {
             "supportsToolInvocations": true,
             "supportsRewindConversation": false,
             "supportsRewindFiles": false,
-            "supportsRewindBoth": false,
+            "supportsRewindBoth": true,
         })
     }
 
@@ -1630,6 +1633,45 @@ impl Provider for OpenCodeProvider {
         })
     }
 
+    /// `revertBoth` (`revertOpenCodeConversationAndFiles`): `session.revert`
+    /// to just before the user message, undoing its file edits too. OpenCode
+    /// rewinds conversation and files together only.
+    fn rewind(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        mode: &str,
+        agent: &TurnInput,
+    ) -> BoxResult {
+        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let (session, message, mode, cwd) = (
+            session_id.to_string(),
+            message_id.to_string(),
+            mode.to_string(),
+            agent.cwd.clone(),
+        );
+        Box::pin(async move {
+            if mode != "both" {
+                return Err("OpenCode can only rewind the conversation and files together.".into());
+            }
+            if session.is_empty() || message.is_empty() {
+                return Err("OpenCode session is not ready for rewind".into());
+            }
+            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let path = format!("/session/{}/revert", encode(&session));
+            server
+                .http
+                .ok(
+                    "POST",
+                    &path,
+                    Some(&cwd),
+                    Some(json!({ "messageID": message })),
+                )
+                .await
+                .map(|_| ())
+        })
+    }
+
     fn load_history(&self, persistence: Value) -> BoxHistory {
         let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
         let children = self.children.clone();
@@ -1649,6 +1691,18 @@ impl Provider for OpenCodeProvider {
             let Ok(server) = server_with_modes(&slot, &launch, &modes).await else {
                 return Vec::new();
             };
+            // The session's revert point hides the messages it rewound.
+            let revert = server
+                .http
+                .ok(
+                    "GET",
+                    &format!("/session/{}", encode(&session)),
+                    directory.as_deref(),
+                    None,
+                )
+                .await
+                .ok()
+                .and_then(|info| info.get("revert").cloned());
             let mut items = server
                 .http
                 .ok(
@@ -1658,7 +1712,7 @@ impl Provider for OpenCodeProvider {
                     None,
                 )
                 .await
-                .map(|m| mapper::history_items(&m))
+                .map(|m| mapper::history_items(&mapper::unreverted(m, revert.as_ref())))
                 .unwrap_or_default();
             // The session's sub-agents, as `provider_subagent` events the
             // manager restores beside the timeline. A fresh map: the manager's
