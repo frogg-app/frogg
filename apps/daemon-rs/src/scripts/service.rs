@@ -75,6 +75,67 @@ impl Settings {
     }
 }
 
+fn env_bool(value: Option<String>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Node's `resolveServiceProxyConfig` public base URL: `SERVICE_PROXY_PUBLIC_BASE_URL`, then
+/// `daemon.serviceProxy.publicBaseUrl`; `SERVICE_PROXY_ENABLED=false` (or the persisted
+/// `enabled: false`) suppresses it. An unparseable URL is dropped (Node refuses to start).
+pub fn resolve_public_base_url(
+    persisted: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let p = crate::branding::ENV_PREFIX;
+    let enabled = env_bool(env(&format!("{p}_SERVICE_PROXY_ENABLED"))).or_else(|| {
+        persisted
+            .pointer("/daemon/serviceProxy/enabled")
+            .and_then(Value::as_bool)
+    });
+    if enabled == Some(false) {
+        return None;
+    }
+    let raw = env(&format!("{p}_SERVICE_PROXY_PUBLIC_BASE_URL")).or_else(|| {
+        persisted
+            .pointer("/daemon/serviceProxy/publicBaseUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })?;
+    let raw = raw.trim();
+    let (scheme, rest) = raw.split_once("://")?;
+    let valid_scheme = scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    if !valid_scheme || rest.split(['/', '?', '#']).next().unwrap_or("").is_empty() {
+        return None;
+    }
+    Some(raw.trim_end_matches('/').to_string())
+}
+
+/// What Node's `/internal/front/scripts-config` answers, from `config.json` and the env.
+fn local_scripts_config(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Value {
+    let persisted = home
+        .and_then(|h| std::fs::read_to_string(h.join("config.json")).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    json!({
+        "publicBaseUrl": resolve_public_base_url(&persisted, env),
+        "bindHost": persisted.pointer("/daemon/workspaceServices/bindHost").cloned().unwrap_or(Value::Null),
+        "servicePorts": persisted.pointer("/worktrees/servicePorts").cloned().unwrap_or(Value::Null),
+    })
+}
+
 /// A workspace as the scripts see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
@@ -163,7 +224,11 @@ impl Scripts {
                     None => None,
                 }
             }
-            None => Some(json!({})),
+            // No Node to ask: resolve what `/internal/front/scripts-config` would answer.
+            None => Some(local_scripts_config(
+                crate::daemon_config::resolve_home().as_deref(),
+                &|key| std::env::var(key).ok(),
+            )),
         };
         let Some(body) = fetched else {
             // Node is not reachable yet: answer with what we know and ask again next time.
@@ -1176,6 +1241,34 @@ fn registered_urls(route: &RouteEntry, settings: &Settings) -> routes::UrlProjec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn standalone_scripts_config_reads_service_proxy_env_like_node() {
+        use super::{local_scripts_config, resolve_public_base_url};
+        let none = |_: &str| None;
+        let persisted = serde_json::json!({"daemon": {"serviceProxy": {"publicBaseUrl": "https://cfg.example/"}}});
+        assert_eq!(
+            resolve_public_base_url(&persisted, &none).as_deref(),
+            Some("https://cfg.example")
+        );
+        let env = |k: &str| {
+            (k == "FROGG_SERVICE_PROXY_PUBLIC_BASE_URL").then(|| "https://env.example/".to_string())
+        };
+        assert_eq!(
+            resolve_public_base_url(&persisted, &env).as_deref(),
+            Some("https://env.example")
+        );
+        let off = |k: &str| (k == "FROGG_SERVICE_PROXY_ENABLED").then(|| "false".to_string());
+        assert_eq!(resolve_public_base_url(&persisted, &off), None);
+        let bad =
+            |k: &str| (k == "FROGG_SERVICE_PROXY_PUBLIC_BASE_URL").then(|| "not a url".to_string());
+        assert_eq!(
+            resolve_public_base_url(&serde_json::Value::Null, &bad),
+            None
+        );
+        let body = local_scripts_config(None, &env);
+        assert_eq!(body["publicBaseUrl"], "https://env.example");
+    }
+
     use super::*;
 
     fn place() -> Place {
