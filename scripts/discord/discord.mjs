@@ -2221,6 +2221,11 @@ async function triage([verb, ...args]) {
             .map((x) => x.trim())
             .filter(Boolean),
         );
+      // Every closing done card gets Clean up at least, so the thread can always be wrapped up
+      // (archived) from Discord even when there is no branch or worktree left to remove.
+      const ck = args.indexOf("--card");
+      const kind = ck >= 0 ? args[ck + 1] : "done";
+      if (!acts.length && !args.includes("--plain") && kind === "done") acts.push("Clean up");
       const opts = [...new Set(acts)].map((x) => (x === "Clean up" ? "Clean up 🧹" : x));
       const extra = opts.length ? ["--ask", opts.join("|"), "--actions"] : [];
       return reply(withFlags([...extra, ...(cur.item ? ["--done", cur.item] : [])], "done"));

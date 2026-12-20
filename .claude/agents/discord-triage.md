@@ -50,7 +50,8 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   back as `[answer ...] picked <action>`. `--cleanup` is short for `--actions "Clean up"`.
   - Pushed, not merged: `Merge|Open PR`, plus `Review` if the change is risky, large or untested.
   - Needs a live check or review before it lands: `Open PR|Review` only; offer Merge once that is done.
-  - Merged (or pushed straight to the line): `Clean up` if a worktree or branch is left over.
+  - Merged (or pushed straight to the line): `Clean up`. A `done` card with no `--actions` gets
+    `Clean up` by default, so every thread can be wrapped up from Discord.
   - **Merge**: merge the branch into its line (`frogg-next`, or `main` for classic work), push, then
     `triage done --actions "Clean up"`. Never `stable`.
   - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.
@@ -59,6 +60,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   - **Clean up**: run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the
     branch locally and on origin only if merged into `frogg-next`/`main`, prunes merged local branches),
     then `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
+    With no branch or worktree to remove, skip the script: `triage done --plain "Wrapped up"`, then `triage close`.
 
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request). Never answer or ask
