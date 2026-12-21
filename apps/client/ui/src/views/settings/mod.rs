@@ -335,7 +335,7 @@ pub const SECTIONS: &[Section] = &[
     sec("voice", "Voice", D, &["voice"]),
     sec("usage", "Usage meter", D, &["usage"]),
     sec("desktop", "Desktop app", D, &["desktop"]),
-    sec("updates", "Updates & privacy", D, &["updates", "privacy"]),
+    sec("updates", "Updates", D, &["updates"]),
     sec("backup", "Backup & move to phone", D, &["backup"]),
     // Host
     sec("host", "Overview", H, &["overview", "resources", "daemon"]),
@@ -379,7 +379,7 @@ pub const ABOUT: Section = sec(
     "about-frogg",
     "About & help",
     Zone::About,
-    &["about", "onboarding", "developer", "design"],
+    &["about", "privacy", "onboarding", "developer", "design"],
 );
 
 fn all_sections() -> impl Iterator<Item = &'static Section> {
