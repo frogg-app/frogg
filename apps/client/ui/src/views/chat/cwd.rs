@@ -88,13 +88,19 @@ pub fn split_cd(cmd: &str) -> Option<(String, String)> {
     Some((dir.to_owned(), rest.to_owned()))
 }
 
-/// `(root, rest)`: the repo / worktree root segment (shown in violet) and the path under it.
-pub fn shorten(dir: &str, workspace: Option<&str>) -> (String, String) {
-    let dir = dir.trim_end_matches('/');
-    let split = |root_end: usize, root_start: usize| {
+/// `(head, root, rest)`: the full path split around the repo / worktree root segment (shown in
+/// violet). `root` is empty when no root is found; the three always join back to the full path.
+pub fn split_root(dir: &str, workspace: Option<&str>) -> (String, String, String) {
+    let dir = if dir.len() > 1 {
+        dir.trim_end_matches('/')
+    } else {
+        dir
+    };
+    let split = |start: usize, end: usize| {
         (
-            dir[root_start..root_end].to_owned(),
-            dir[root_end..].to_owned(),
+            dir[..start].to_owned(),
+            dir[start..end].to_owned(),
+            dir[end..].to_owned(),
         )
     };
     if let Some(ws) = workspace
@@ -103,7 +109,7 @@ pub fn shorten(dir: &str, workspace: Option<&str>) -> (String, String) {
     {
         if dir == ws || dir.starts_with(&format!("{ws}/")) {
             let start = ws.rfind('/').map_or(0, |i| i + 1);
-            return split(ws.len(), start);
+            return split(start, ws.len());
         }
     }
     // Heuristic: the last segment that names a worktree.
@@ -117,19 +123,9 @@ pub fn shorten(dir: &str, workspace: Option<&str>) -> (String, String) {
         pos = end + 1;
     }
     if let Some((s, e)) = root {
-        return split(e, s);
+        return split(s, e);
     }
-    // ~-relative.
-    for home in ["/home/", "/Users/"] {
-        if let Some(r) = dir.strip_prefix(home) {
-            let tail = r.find('/').map_or("", |i| &r[i..]);
-            return ("~".to_owned(), tail.to_owned());
-        }
-    }
-    if dir == "/root" || dir.starts_with("/root/") {
-        return ("~".to_owned(), dir[5..].to_owned());
-    }
-    (String::new(), dir.to_owned())
+    (dir.to_owned(), String::new(), String::new())
 }
 
 /// Where a call's directory shows.
@@ -216,9 +212,10 @@ pub fn provide(rows: Signal<Vec<Row>>, workspace: Signal<Option<String>>) {
 /// The directory as `root` (violet) + rest (faint).
 #[component]
 pub fn CwdPath(dir: String, workspace: Option<String>) -> impl IntoView {
-    let (root, rest) = shorten(&dir, workspace.as_deref());
+    let (head, root, rest) = split_root(&dir, workspace.as_deref());
     view! {
         <span class="cwd-path t-mono" title=dir>
+            <span class="cwd-rest">{head}</span>
             <span class="cwd-root">{root}</span>
             <span class="cwd-rest">{rest}</span>
         </span>
@@ -295,21 +292,26 @@ mod tests {
     }
 
     #[test]
-    fn shortens() {
+    fn splits_full_path() {
         let w = "/home/u/.frogg/wt-p3-registry";
+        let j = |p: (String, String, String)| (p.1.clone(), format!("{}{}{}", p.0, p.1, p.2));
         assert_eq!(
-            shorten("/home/u/.frogg/wt-p3-registry/packages/server/src", Some(w)),
-            ("wt-p3-registry".into(), "/packages/server/src".into())
+            split_root("/home/u/.frogg/wt-p3-registry/packages/server/src", Some(w)),
+            (
+                "/home/u/.frogg/".into(),
+                "wt-p3-registry".into(),
+                "/packages/server/src".into()
+            )
         );
         assert_eq!(
-            shorten("/home/u/x/wt-other/apps/", Some(w)),
-            ("wt-other".into(), "/apps".into())
+            j(split_root("/home/u/x/wt-other/apps/", Some(w))),
+            ("wt-other".into(), "/home/u/x/wt-other/apps".into())
         );
         assert_eq!(
-            shorten("/home/u/projects/foo/src", None),
-            ("~".into(), "/projects/foo/src".into())
+            split_root("/home/u/projects/foo/src", None),
+            ("/home/u/projects/foo/src".into(), "".into(), "".into())
         );
-        assert_eq!(shorten("/tmp/x", None), ("".into(), "/tmp/x".into()));
+        assert_eq!(split_root("/tmp/x", None).0, "/tmp/x");
     }
 
     #[test]
