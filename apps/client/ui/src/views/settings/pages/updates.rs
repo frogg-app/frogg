@@ -358,6 +358,82 @@ pub fn HostVersions() -> impl IntoView {
     }
 }
 
+/// The Updates page: this client, then every saved host with its daemon version and, for the
+/// active host, the latest its update check reports. Updating a host switches to it and opens
+/// its Daemon & updates page, like the Hosts panel.
+#[component]
+pub fn Updates() -> impl IntoView {
+    view! {
+        <super::app::ClientUpdates />
+        <HostUpdates />
+    }
+}
+
+#[component]
+fn HostUpdates() -> impl IntoView {
+    let app = crate::state::get();
+    let mine = env!("CARGO_PKG_VERSION");
+    let active = Memo::new(move |_| app.hosts.active_id.get());
+    let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
+    let check = crate::state::config::use_rpc(
+        |c: frogg_client_core::DaemonClient| async move {
+            crate::state::config::ns(&c, "daemon.update.check.request", serde_json::json!({})).await
+        },
+        Signal::derive(move || online.get()),
+        None,
+    );
+    view! {
+        <Section title="Hosts">
+            {move || {
+                let hosts = app.hosts.hosts.get();
+                if hosts.is_empty() {
+                    return view! { <Row label="No hosts" hint="Add a host to see its daemon version" /> }.into_any();
+                }
+                let active = active.get();
+                let report = check.data.get();
+                hosts.into_iter().map(|h| {
+                    let link = app.conn.link(&h.id);
+                    let is_online = link.conn == Conn::Online;
+                    let is_active = active.as_deref() == Some(h.id.as_str());
+                    let latest = report
+                        .as_ref()
+                        .filter(|_| is_active)
+                        .and_then(|r| r.get("latestVersion").and_then(Value::as_str).map(str::to_owned));
+                    let available = is_active
+                        && report.as_ref().and_then(|r| r.get("updateAvailable")) == Some(&Value::Bool(true));
+                    let differs = version_differs(link.version.as_deref(), mine);
+                    let current = match (&link.version, is_online) {
+                        (Some(v), true) => v.clone(),
+                        (Some(v), false) => format!("{v} · offline"),
+                        (None, true) => "Version unknown".to_owned(),
+                        (None, false) => "Offline".to_owned(),
+                    };
+                    let hint = match &latest {
+                        Some(l) if available => format!("{current} · {l} available"),
+                        Some(l) => format!("{current} · latest {l}"),
+                        None if differs => format!("{current} · differs from this app"),
+                        None => current,
+                    };
+                    let id = h.id.clone();
+                    view! {
+                        <Row label=h.name.clone() hint=hint>
+                            {(is_online && (available || differs)).then(|| view! {
+                                <Button
+                                    label="Update host"
+                                    on_press=Callback::new(move |_| {
+                                        app.conn.activate(&id);
+                                        app.ui.open_settings(Some("daemon".to_owned()));
+                                    })
+                                />
+                            })}
+                        </Row>
+                    }
+                }).collect_view().into_any()
+            }}
+        </Section>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

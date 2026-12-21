@@ -516,6 +516,30 @@ type UpdateCall = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), 
 #[component]
 pub fn AppUpdates() -> impl IntoView {
     let app = crate::state::get();
+    let host = Signal::derive(move || {
+        app.conn
+            .active_link()
+            .server_name
+            .unwrap_or_else(|| "No host connected".to_owned())
+    });
+    let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
+    view! {
+        <ClientUpdates />
+        <Section title="Hosts">
+            <Row label=host hint="Daemon updates are managed separately for each host">
+                <Button
+                    label="Daemon & updates"
+                    disabled=Signal::derive(move || !online.get())
+                    on_press=Callback::new(move |_| app.ui.open_settings(Some("daemon".to_owned())))
+                />
+            </Row>
+        </Section>
+    }
+}
+
+/// This client's version and its update check / download / install (the native updater).
+#[component]
+pub fn ClientUpdates() -> impl IntoView {
     let state = native::updates();
     let error = RwSignal::new(None::<String>);
     let run = move |f: fn() -> UpdateCall| {
@@ -532,17 +556,16 @@ pub fn AppUpdates() -> impl IntoView {
             state.set(Some(s));
         });
     };
-    let host = Signal::derive(move || {
-        app.conn
-            .active_link()
-            .server_name
-            .unwrap_or_else(|| "No host connected".to_owned())
-    });
-    let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
     let status = move || state.get().map(|s| s.status).unwrap_or_default();
     view! {
-        <Section title="Frogg Next">
-            <Row label="Version" hint=platform_name()>
+        <Section title="This client">
+            <Row
+                label="Version"
+                hint=Signal::derive(move || match state.get().and_then(|s| s.latest_version) {
+                    Some(l) => format!("{} · latest {l}", platform_name()),
+                    None => platform_name(),
+                })
+            >
                 <Value text=env!("CARGO_PKG_VERSION") />
             </Row>
             <Row label="App updates" hint=Signal::derive(move || state.get().map(|s| update_status(&s)).unwrap_or_default())>
@@ -591,18 +614,9 @@ pub fn AppUpdates() -> impl IntoView {
                 />
             </Row>
         </Section>
-        <Section title="Hosts">
-            <Row label=host hint="Daemon updates are managed separately for each host">
-                <Button
-                    label="Daemon & updates"
-                    disabled=Signal::derive(move || !online.get())
-                    on_press=Callback::new(move |_| app.ui.open_settings(Some("daemon".to_owned())))
-                />
-            </Row>
-        </Section>
     }
 }
 
-fn platform_name() -> String {
+pub fn platform_name() -> String {
     format!("{:?}", native::platform()).to_lowercase()
 }

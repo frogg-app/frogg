@@ -41,6 +41,16 @@
   padding: 14px 14px 10px;
   flex: none;
 }
+.set-nav-foot {
+  flex: none;
+  padding: 8px 14px 12px;
+  border-top: var(--bw) solid var(--line);
+  color: var(--muted);
+  font-size: calc(11px * var(--text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .set-nav-title {
   font-size: calc(15px * var(--text-scale));
 }

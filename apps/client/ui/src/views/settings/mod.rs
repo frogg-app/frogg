@@ -253,7 +253,7 @@ pub const PAGES: &[Page] = &[
         true,
     ),
     page("design", "Design options", Ico::Palette, Scope::App, true),
-    page("updates", "App updates", Ico::RefreshCw, Scope::App, true),
+    page("updates", "Updates", Ico::RefreshCw, Scope::App, true),
 ];
 
 /// Pages that exist only in the desktop shell (hidden on the web and Android).
@@ -748,6 +748,9 @@ pub fn SettingsNav() -> impl IntoView {
             <div class="panel-scroll set-nav-list">
                 <div class="set-nav-group t-label">{head}</div>
                 {list}
+            </div>
+            <div class="set-nav-foot t-mono">
+                {format!("Frogg Next {} · {}", env!("CARGO_PKG_VERSION"), pages::app::platform_name())}
             </div>
         </div>
     }

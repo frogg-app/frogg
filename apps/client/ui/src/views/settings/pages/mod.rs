@@ -77,7 +77,7 @@ pub fn body(page: &Page) -> AnyView {
         "privacy" => view! { <app::Privacy /> }.into_any(),
         "about" => view! { <app::About /> }.into_any(),
         "desktop" => view! { <desktop::DesktopApp /> }.into_any(),
-        "updates" => view! { <app::AppUpdates /> }.into_any(),
+        "updates" => view! { <updates::Updates /> }.into_any(),
         "terminals" => host_page(|| view! { <terminals::TerminalProfiles /> }.into_any()),
         "resources" => host_page(|| view! { <resources::ResourcesStorage /> }.into_any()),
         "worktrees" => view! { <worktrees::Worktrees /> }.into_any(),
