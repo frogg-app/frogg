@@ -19,6 +19,7 @@ pub mod account_mcp;
 pub(crate) mod accounts;
 pub mod acp;
 pub mod agent_message;
+mod auto_title;
 pub mod claude_history;
 pub mod claude_native;
 pub mod codex;
@@ -2775,6 +2776,25 @@ impl Hub {
             ),
             None => text,
         };
+        // First user prompt of an untitled session: title it in the background.
+        if agent
+            .record
+            .get("lastUserMessageAt")
+            .is_none_or(Value::is_null)
+            && sender_agent.is_none()
+            && agent.record.get("internal") != Some(&json!(true))
+            && agent.str("title").is_none_or(|t| t.trim().is_empty())
+            && !text.trim().is_empty()
+        {
+            self.spawn_auto_title(
+                id.clone(),
+                agent.str("provider").unwrap_or("").to_string(),
+                agent.str("cwd").unwrap_or("").to_string(),
+                agent.config_str("model").map(str::to_owned),
+                agent.config_str("providerAccountId").map(str::to_owned),
+                text.clone(),
+            );
+        }
         let at = now();
         agent.record.insert("lastUserMessageAt".into(), json!(at));
         agent.record.insert("lastActivityAt".into(), json!(at));
