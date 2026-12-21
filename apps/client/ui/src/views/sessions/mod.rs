@@ -1861,7 +1861,14 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
         app.ui.select(Some(p.clone()));
         app.ui.open_sub.set(Some((p, id)));
     };
+    // Right-click / long-press menu. The window blocks the webview's own menu, so a row
+    // without its own `contextmenu` handler showed nothing.
+    let menu = RwSignal::new(None::<At>);
+    let long_fired = StoredValue::new(false);
+    let press_timer = StoredValue::new(None::<TimeoutHandle>);
+    let sub_id = Signal::derive(move || sub.with(|s| s.id.clone()));
     view! {
+        <menus::SubRowMenu at=menu parent=parent.get_value() sub_id=sub_id open=Callback::new(move |_| open()) />
         <div
             class="srow2 nested srow2-sub"
             class:on=move || selected.get()
@@ -1869,8 +1876,36 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
             data-k=format!("{}/{}", parent.get_value(), sub.with_untracked(|s| s.id.clone()))
             role="button"
             tabindex="0"
-            on:click=move |_| open()
+            on:click=move |_| {
+                if long_fired.get_value() {
+                    long_fired.set_value(false);
+                    return;
+                }
+                open();
+            }
             on:keydown=move |ev| if ev.key() == "Enter" { open() }
+            on:contextmenu=move |ev| {
+                ev.prevent_default();
+                menu.set(Some(menus::pointer(&ev)));
+            }
+            on:touchstart=move |ev: web_sys::TouchEvent| {
+                let t = ev.touches().get(0);
+                let at = t.map(|t| At { x: t.client_x() as f64, y: t.client_y() as f64 });
+                long_fired.set_value(false);
+                let h = set_timeout_with_handle(
+                    move || {
+                        if let Some(at) = at {
+                            long_fired.set_value(true);
+                            menu.set(Some(at));
+                        }
+                    },
+                    std::time::Duration::from_millis(350),
+                )
+                .ok();
+                press_timer.set_value(h);
+            }
+            on:touchend=move |_| { if let Some(h) = press_timer.get_value() { h.clear(); } }
+            on:touchmove=move |_| { if let Some(h) = press_timer.get_value() { h.clear(); } }
         >
             <Brackets on=selected />
             // Clean look: status icon, title, then its latest activity (Tech hides these).

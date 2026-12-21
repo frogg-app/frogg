@@ -557,3 +557,32 @@ pub fn SubagentMenu(at: RwSignal<Option<At>>) -> impl IntoView {
 pub fn Toggle(#[prop(into)] value: Signal<bool>, on_change: Callback<bool>) -> impl IntoView {
     view! { <crate::components::Switch value=value on_change=on_change /> }
 }
+
+/// A subagent row's menu (right-click / long-press): open it, copy its `c_…` id and its
+/// session's `s_…` id.
+#[component]
+pub fn SubRowMenu(
+    at: RwSignal<Option<At>>,
+    parent: String,
+    sub_id: Signal<String>,
+    open: Callback<()>,
+) -> impl IntoView {
+    let parent = StoredValue::new(parent);
+    let entries = Signal::derive(move || {
+        let cid = crate::views::chat::mentions::child_id(&sub_id.get());
+        let c2 = cid.clone();
+        let sid = crate::views::chat::mentions::session_id(&parent.get_value());
+        let s2 = sid.clone();
+        vec![
+            Entry::item("Open", move || open.run(())).icon(Ico::MessageSquare),
+            Entry::Sep,
+            Entry::item("Copy subagent ID", move || copy(c2.clone()))
+                .hint(cid)
+                .icon(Ico::Copy),
+            Entry::item("Copy session ID", move || copy(s2.clone()))
+                .hint(sid)
+                .icon(Ico::Copy),
+        ]
+    });
+    view! { <PopMenu at=at entries=entries width=260.0 /> }
+}

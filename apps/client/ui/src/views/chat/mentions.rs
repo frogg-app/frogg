@@ -18,6 +18,8 @@ pub struct Known {
     pub id: String,
     pub title: String,
     pub workspace: Option<String>,
+    /// Set on a provider subagent of session `id`: its subagent id (named by `c_…`).
+    pub sub: Option<String>,
 }
 
 /// What a reference opens.
@@ -92,6 +94,11 @@ pub fn session_id(agent_id: &str) -> String {
     format!("s_{}", short_id(agent_id))
 }
 
+/// The `c_…` id of a provider subagent (child), derived from its subagent id.
+pub fn child_id(sub_id: &str) -> String {
+    format!("c_{}", short_id(sub_id))
+}
+
 /// The `w_…` workspace id (same derivation under its own prefix).
 pub fn workspace_short_id(workspace_id: &str) -> String {
     format!("w_{}", short_id(workspace_id))
@@ -117,7 +124,12 @@ pub fn resolve<'a>(token: &str, known: &'a [Known]) -> Option<&'a Known> {
     }
     let want = normalize_session(rest);
     match kind {
-        "s_" => known.iter().find(|k| short_id(&k.id) == want),
+        "s_" => known
+            .iter()
+            .find(|k| k.sub.is_none() && short_id(&k.id) == want),
+        "c_" => known
+            .iter()
+            .find(|k| k.sub.as_deref().is_some_and(|c| short_id(c) == want)),
         "w_" => known
             .iter()
             .find(|k| k.workspace.as_deref().is_some_and(|w| short_id(w) == want)),
@@ -129,7 +141,10 @@ const LINK_PREFIXES: [&str; 3] = ["frogg://h/", "frogg-next://h/", "https://frog
 
 /// Cheap check so text with nothing that could be a reference never reads the session list.
 pub fn has_candidate(text: &str) -> bool {
-    text.contains("frogg") || ["s_", "S_", "w_", "W_"].iter().any(|p| text.contains(p))
+    text.contains("frogg")
+        || ["s_", "S_", "w_", "W_", "c_", "C_"]
+            .iter()
+            .any(|p| text.contains(p))
 }
 
 /// Every reference in `text` that resolves, in order.
@@ -245,6 +260,7 @@ pub fn match_agents(known: &[Known], q: &str, limit: usize) -> Vec<Known> {
     let mut scored: Vec<(u8, usize, &Known)> = known
         .iter()
         .enumerate()
+        .filter(|(_, k)| k.sub.is_none())
         .filter_map(|(i, k)| {
             if q.is_empty() {
                 return Some((0, i, k));
@@ -307,9 +323,9 @@ pub fn utf16_of_byte(s: &str, b: usize) -> usize {
     s[..b.min(s.len())].encode_utf16().count()
 }
 
-/// The active host's sessions as [`Known`], newest first (reactive).
+/// The active host's sessions as [`Known`], newest first, then their subagents (reactive).
 pub fn known_sessions() -> Vec<Known> {
-    crate::state::get()
+    let mut out: Vec<Known> = crate::state::get()
         .sessions()
         .into_iter()
         .filter(|s| s.agent.archived_at.is_none())
@@ -317,8 +333,24 @@ pub fn known_sessions() -> Vec<Known> {
             title: s.agent.title_or_untitled(),
             workspace: s.workspace_id(),
             id: s.agent.id,
+            sub: None,
         })
-        .collect()
+        .collect();
+    let subs: Vec<Known> = out
+        .iter()
+        .flat_map(|k| {
+            crate::state::sessions::subwork::subagents_of(&k.id)
+                .into_iter()
+                .map(|it| Known {
+                    id: k.id.clone(),
+                    title: it.label.clone(),
+                    workspace: k.workspace.clone(),
+                    sub: Some(it.id),
+                })
+        })
+        .collect();
+    out.extend(subs);
+    out
 }
 
 /// Marks the note [`ref_note`] appends to a sent message; the timeline hides it.
@@ -343,6 +375,8 @@ pub fn ref_note(text: &str) -> Option<String> {
             .unwrap_or_default();
         let what = if raw.to_ascii_lowercase().starts_with("w_") {
             "workspace whose latest session is"
+        } else if k.sub.is_some() {
+            "subagent of the session; subagent"
         } else {
             "session"
         };
@@ -378,7 +412,14 @@ pub fn known_sessions_untracked() -> Vec<Known> {
 pub fn open(target: &Target) {
     let app = crate::state::get();
     match target {
-        Target::Local(k) => app.ui.open_chat(k.id.clone()),
+        Target::Local(k) => match &k.sub {
+            Some(sub) => {
+                app.ui.set_tool(crate::state::Tool::Sessions);
+                app.ui.select(Some(k.id.clone()));
+                app.ui.open_sub.set(Some((k.id.clone(), sub.clone())));
+            }
+            None => app.ui.open_chat(k.id.clone()),
+        },
         Target::Link(t) => agent_link::open(app, t.clone()),
     }
 }
@@ -565,7 +606,24 @@ mod tests {
             id: id.into(),
             title: title.into(),
             workspace: Some(ws.into()),
+            sub: None,
         }
+    }
+
+    #[test]
+    fn child_ids_resolve_to_their_subagent() {
+        let mut known = sample();
+        let mut c = k(G, "explore repo", "wks_one");
+        c.sub = Some("toolu_abc123".into());
+        known.push(c.clone());
+        let cid = child_id("toolu_abc123");
+        assert!(cid.starts_with("c_") && cid.len() == 10);
+        assert_eq!(resolve(&cid, &known), Some(&c));
+        assert_eq!(resolve(&cid.to_lowercase(), &known), Some(&c));
+        // The parent's s_ still names the parent, not its subagent.
+        assert_eq!(resolve(&session_id(G), &known).unwrap().sub, None);
+        assert!(match_agents(&known, "", 10).iter().all(|k| k.sub.is_none()));
+        assert_eq!(find_refs(&format!("see {cid}"), &known).len(), 1);
     }
 
     fn sample() -> Vec<Known> {
