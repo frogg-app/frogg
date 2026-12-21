@@ -1022,13 +1022,19 @@ pub fn DaemonUpdates() -> impl IntoView {
                         <Row label="Update automatically" hint="When idle">
                             <Toggle value=enabled on_change=Callback::new(move |v: bool| set_auto(json!({ "enabled": v }))) />
                         </Row>
-                        <Row label="Channel" hint="Release channel for this daemon">
-                            <Seg
-                                options=opts(&[("stable", "Stable"), ("beta", "Beta")])
-                                value=channel
-                                on_change=Callback::new(move |v: String| set_auto(json!({ "channel": v })))
-                            />
-                        </Row>
+                        {if is_next_daemon_version(version.get().as_deref()) {
+                            view! { <Row label="Channel" hint="Frogg Next ships as pre-releases until 2.0"><span class="set-row-hint">"Pre-release"</span></Row> }.into_any()
+                        } else {
+                            view! {
+                                <Row label="Channel" hint="Release channel for this daemon">
+                                    <Seg
+                                        options=opts(&[("stable", "Stable"), ("beta", "Beta")])
+                                        value=channel
+                                        on_change=Callback::new(move |v: String| set_auto(json!({ "channel": v })))
+                                    />
+                                </Row>
+                            }.into_any()
+                        }}
                         <Row label="Quiet hours" hint="Never applied inside this window (host’s local hours)">
                             <NumField
                                 value=q0
@@ -1148,8 +1154,13 @@ fn check_line(c: &Value) -> String {
     if let Some(e) = config::payload_error(c) {
         return e;
     }
-    let channel = s(c, "channel");
     let latest = c.get("latestVersion").and_then(Value::as_str);
+    // A Frogg Next daemon only gets -next builds, which are pre-releases whatever the channel.
+    let channel = if latest.is_some_and(|l| l.contains("-next")) {
+        "pre-release".to_owned()
+    } else {
+        s(c, "channel")
+    };
     if c.get("updatable") == Some(&Value::Bool(false)) {
         return c
             .get("reason")
@@ -1158,8 +1169,8 @@ fn check_line(c: &Value) -> String {
             .to_owned();
     }
     match (c.get("updateAvailable") == Some(&Value::Bool(true)), latest) {
-        (true, Some(l)) => format!("{l} available on {channel}"),
-        (false, Some(l)) => format!("Up to date on {channel} ({l})"),
+        (true, Some(l)) => format!("{l} available ({channel})"),
+        (false, Some(l)) => format!("Up to date: {l} ({channel})"),
         _ => "Up to date".to_owned(),
     }
 }
@@ -1243,7 +1254,14 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
     let version_options = Memo::new(move |_| {
         let ch = channel.get();
         let cur = current.get_value();
-        let mut opts = vec![SelectOption::new("", format!("Latest {ch}"))];
+        let mut opts = vec![SelectOption::new(
+            "",
+            if next_daemon {
+                "Latest pre-release".to_owned()
+            } else {
+                format!("Latest {ch}")
+            },
+        )];
         if let Some(Ok(rs)) = releases.get() {
             opts.extend(
                 daemon_versions(&rs, &ch, cur.as_deref())
@@ -1348,7 +1366,11 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
         <div class="hu">
             <div class="hu-line">
                 <span class="hu-label">"Channel"</span>
-                <Seg options=opts(&[("stable", "Stable"), ("beta", "Beta")]) value=channel on_change=Callback::new(move |v| channel.set(v)) />
+                {if next_daemon {
+                    view! { <span class="set-row-hint">"Pre-release"</span> }.into_any()
+                } else {
+                    view! { <Seg options=opts(&[("stable", "Stable"), ("beta", "Beta")]) value=channel on_change=Callback::new(move |v| channel.set(v)) /> }.into_any()
+                }}
             </div>
             <div class="hu-line">
                 <span class="hu-label">"Version"</span>
@@ -1370,7 +1392,7 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
                 <span class="set-row-hint">{format!("Could not list releases ({e}). Type a version instead.")}</span>
             })}
             {next_daemon.then(|| view! {
-                <span class="set-row-hint">"A Frogg Next daemon installs only Frogg Next (-next) releases, on either channel."</span>
+                <span class="set-row-hint">"Frogg Next ships as pre-releases until 2.0."</span>
             })}
             <div class="set-acts">
                 <Button
