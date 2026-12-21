@@ -1060,6 +1060,8 @@ async function archiveOwner(agentId) {
     spawnChild(process.execPath, [fileURLToPath(import.meta.url), "archive-when-idle", ME], {
       detached: true,
       stdio: "ignore",
+      // Pin the daemon: once this process exits the child is reparented and can't find it by ppid.
+      env: { ...process.env, FROGG_CLI_DIST: cliDist() },
     }).unref();
     return;
   }
