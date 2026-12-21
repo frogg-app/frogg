@@ -86,6 +86,7 @@
   word-break: break-word;
   font-size: calc(12px * var(--text-scale));
   color: var(--text);
+  -webkit-user-select: text;
   user-select: text;
   max-height: 360px;
   overflow: auto;
@@ -609,6 +610,7 @@
   font-size: calc(22px * var(--text-scale));
   letter-spacing: 0.08em;
   color: var(--text);
+  -webkit-user-select: all;
   user-select: all;
 }
 

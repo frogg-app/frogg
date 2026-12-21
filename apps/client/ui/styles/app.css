@@ -101,3 +101,15 @@ textarea {
   flex: none;
   display: block;
 }
+
+/* Chat messages are text: selectable (feeds the Reply / Fork selection chip). */
+[data-sel-msg],
+[data-sel-msg] * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+[data-sel-msg] button,
+[data-sel-msg] button * {
+  -webkit-user-select: none;
+  user-select: none;
+}

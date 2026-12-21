@@ -1260,6 +1260,7 @@
   color: var(--text);
   background: var(--wash);
   border: var(--bw, 1px) solid var(--line);
+  -webkit-user-select: text;
   user-select: text;
 }
 .pl-log-row {

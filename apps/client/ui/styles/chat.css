@@ -203,6 +203,7 @@
   line-height: 22px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
   user-select: text;
 }
 .tl-reply {
@@ -227,6 +228,7 @@
   font-weight: 500;
 }
 .tl-reply-body {
+  -webkit-user-select: text;
   user-select: text;
   overflow-wrap: anywhere;
 }
@@ -472,6 +474,7 @@
   color: var(--muted);
   white-space: pre;
   overflow-x: auto;
+  -webkit-user-select: text;
   user-select: text;
 }
 .tool-cmd {
@@ -2012,6 +2015,7 @@
   line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
   user-select: text;
 }
 /* No recorded sender (old rows, a subagent's prompt from its parent): a plain left-aligned
