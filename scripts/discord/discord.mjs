@@ -958,11 +958,16 @@ async function cardStatus(channelId, m, kind) {
   });
 }
 
-// Answered ask cards take the same status as the posts, so the card itself shows the agent has it.
-const answerHeads = (state, j) =>
-  (j.answers ?? [])
-    .map((a) => ({ channel: state.asks?.[a.askId]?.threadId, id: a.askId }))
-    .filter((h) => h.channel);
+// A clicked answer gets a new progress card in its thread, which takes over the answer's status so
+// later `say`/`done` edit it; the clicked card is left as it is.
+async function answerCards(state, j) {
+  for (const a of j.answers ?? []) {
+    if (!state.asks?.[a.askId]?.threadId) continue;
+    await reply([a.rootId, "--card", "progress", "--status", a.askId, `Working on: ${a.label}`]);
+    const on = loadState().statusOn?.[a.askId];
+    if (on) await setReact(on.channelId, on.msgId, "thinking");
+  }
+}
 
 async function setReact(channelId, msgId, kind) {
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
@@ -1663,10 +1668,13 @@ async function dispatchPass(dry, sweep) {
         commit(j, j.owner);
         const busy = live === "running" || live === "initializing";
         await Promise.all(
-          [...j.heads, ...answerHeads(state, j)].map((h) =>
+          j.heads.map((h) =>
             busy ? seen(h.channel, h.id) : setReact(h.channel, h.id, "thinking"),
           ),
         ).catch((e) => console.error(`${key}: react: ${e.message}`));
+        await answerCards(state, j).catch((e) =>
+          console.error(`${key}: answer card: ${e.message}`),
+        );
         return `${busy ? "steered" : "woke"} ${j.owner} (${key})`;
       }
       const topic =
@@ -1681,9 +1689,10 @@ async function dispatchPass(dry, sweep) {
       );
       await supersedeAsks(j).catch(() => {});
       commit(j, agent.id);
-      await Promise.all(
-        [...j.heads, ...answerHeads(state, j)].map((h) => setReact(h.channel, h.id, "thinking")),
-      ).catch((e) => console.error(`${key}: thinking react failed: ${e.message}`));
+      await Promise.all(j.heads.map((h) => setReact(h.channel, h.id, "thinking"))).catch((e) =>
+        console.error(`${key}: thinking react failed: ${e.message}`),
+      );
+      await answerCards(state, j).catch((e) => console.error(`${key}: answer card: ${e.message}`));
       return `spawned ${agent.id} (${key})`;
     }),
   );
@@ -1872,10 +1881,12 @@ function commit(j, agentId) {
     const last = j.heads.at(-1)?.id ?? null;
     const items = { ...s.items };
     for (const m of [...j.posts, ...j.replies.map(([, x]) => x)]) items[m.id] = { root, agentId };
+    // An answered ask card is an item in its thread, so `--item <askId>` looks it up there.
+    for (const a of j.answers) items[a.askId] = { root: a.rootId, agentId };
     s.items = Object.fromEntries(Object.entries(items).slice(-300));
     s.current = {
       ...s.current,
-      [agentId]: { root, item: last, inThread: !!j.roots[0] },
+      [agentId]: { root, item: last ?? j.answers.at(-1)?.askId ?? null, inThread: !!j.roots[0] },
     };
   });
 }
