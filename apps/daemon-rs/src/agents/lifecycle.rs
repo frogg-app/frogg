@@ -7,7 +7,7 @@
 //! provider session from the persisted id.
 //!
 //! config.json:
-//! - `daemon.agentProcessIdleUnloadMinutes` (default 20, 0 = off): close an idle agent's
+//! - `daemon.agentProcessIdleUnloadMinutes` (default 0 = off): close an idle agent's
 //!   provider session after this long. Idle: no running turn, no pending permission, nothing
 //!   queued. Internal agents are never unloaded.
 //! - `daemon.agentProcessWarnThreshold` (default 10, 0 = off): when more provider sessions
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::{now, Agent, EventKind, Hub};
 
-pub const DEFAULT_IDLE_UNLOAD_MINUTES: f64 = 20.0;
+pub const DEFAULT_IDLE_UNLOAD_MINUTES: f64 = 0.0;
 pub const DEFAULT_WARN_THRESHOLD: u64 = 10;
 /// How often idle agents are checked.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
