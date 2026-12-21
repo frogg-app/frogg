@@ -96,6 +96,11 @@ impl Hub {
         account: Option<String>,
         text: String,
     ) {
+        // Unit tests drive scripted fake providers that count sessions and turns;
+        // a background title one-shot would add to them.
+        if cfg!(test) {
+            return;
+        }
         let hub = self.clone();
         tokio::spawn(async move {
             let title = hub
