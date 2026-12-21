@@ -668,6 +668,11 @@ async function reply(args) {
         open = null;
       }
     }
+    // A second outcome card for the same commit (a session woken again after it already reported)
+    // edits the thread's earlier done card in place instead of posting a duplicate.
+    const commit = fields.find((f) => /^commit=/i.test(f))?.replace(/^commit=/i, "");
+    const prior = loadState().doneCard?.[tid];
+    if (!open && cardKind === "done" && commit && prior?.commit === commit) open = prior.id;
     // Progress steps are kept per thread: each progress card lists the steps before it, and the
     // outcome card that replaces it keeps them as a short log, so the updates are not lost.
     const steps = loadState().progressCard?.[tid] ? (loadState().progressLog?.[tid] ?? []) : [];
@@ -732,6 +737,8 @@ async function reply(args) {
         if (files.length) s1.progressImages[tid] = true;
         else delete s1.progressImages[tid];
       } else {
+        if (cardKind === "done" && commit)
+          s1.doneCard = { ...s1.doneCard, [tid]: { id: last.id, commit } };
         delete s1.progressCard[tid];
         delete s1.progressLog[tid];
         delete s1.progressImages[tid];
