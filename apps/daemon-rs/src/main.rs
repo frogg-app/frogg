@@ -2550,6 +2550,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         Link::Absent
     };
 
+    // A client frame read while a device event was waiting; handled right after the event.
+    let mut held: Option<Result<Message, axum::Error>> = None;
     loop {
         tokio::select! {
             _ = &mut hello_timeout, if !greeted => {
@@ -2896,8 +2898,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
-            // A revocation or a new role applies before anything the client sent after it.
-            incoming = socket.recv(), if bound.is_none() || device_events.is_empty() => {
+            incoming = async {
+                match held.take() {
+                    Some(frame) => Some(frame),
+                    None => socket.recv().await,
+                }
+            }, if bound.is_none() || device_events.is_empty() => {
+                // A revocation or a new role applies before anything the client sent after it.
+                // The condition above is only checked on entry: when an event and a frame both
+                // wake this loop either may be picked, so the frame waits for the event.
+                if bound.is_some() && !device_events.is_empty() {
+                    held = incoming;
+                    if held.is_none() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(Ok(msg)) = incoming else { break };
                 let keep = match msg {
                     Message::Text(text) => {

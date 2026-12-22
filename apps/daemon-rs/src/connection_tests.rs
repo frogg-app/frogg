@@ -495,3 +495,47 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     assert!(!appears("after", 1_500).await);
     assert!(!home.join("uploads/upload_u").exists());
 }
+
+/// A device event and a client frame that are both waiting when the connection loop wakes.
+/// One thread, so nothing runs between the steps that set this up.
+#[test]
+fn a_device_event_applies_before_a_frame_that_arrives_with_it() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        use device_rpc::{events, DeviceEvent};
+        let served = serve_devices(&[("crd_o", "owner"), ("crd_race", "owner")]).await;
+        // Without a home there is no audit trail, which needs more than one thread.
+        let served = serve_home_with(served.home.clone(), |app| app.home = None).await;
+        let role = |role| events().send(DeviceEvent::Role("crd_race".into(), role));
+        let read = json!({ "type": "daemon.get_pairing_offer.request", "requestId": "r" });
+        let (mut ws, _) = join(&served, "crd_race", "phone").await;
+        for round in 0..30 {
+            let _ = role(auth::Role::Owner);
+            let allowed = ask(&mut ws, read.clone()).await.unwrap();
+            assert_ne!(allowed["payload"]["code"], "access_denied", "{allowed}");
+            send(&mut ws, session_frame(read.clone())).await;
+            // Lets the socket become readable; this task then runs before the woken loop.
+            tokio::task::yield_now().await;
+            let _ = role(auth::Role::Viewer);
+            let reply = until(&mut ws, |v| v["message"]["payload"]["requestId"] == "r").await;
+            let reply = reply.unwrap();
+            let code = &reply["message"]["payload"]["code"];
+            assert_eq!(code, "access_denied", "round {round}: {reply}");
+        }
+        for round in 0..30 {
+            let (mut ws, _) = join(&served, "crd_race", "phone").await;
+            send(&mut ws, session_frame(read.clone())).await;
+            tokio::task::yield_now().await;
+            let _ = events().send(DeviceEvent::Revoked("crd_race".into()));
+            let closed = until(&mut ws, |v| v["message"]["payload"]["requestId"] == "r").await;
+            assert_eq!(closed.unwrap_err().0, 4401, "round {round}");
+        }
+    });
+    // Missed events count as waiting, so a lagged connection is closed or revoked first too.
+    let (tx, rx) = tokio::sync::broadcast::channel(1);
+    let _ = (tx.send(1), tx.send(2));
+    assert!(!rx.is_empty());
+}
