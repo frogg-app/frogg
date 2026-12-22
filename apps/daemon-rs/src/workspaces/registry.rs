@@ -132,6 +132,11 @@ impl Registry {
             .filter(|s| !s.is_empty())
     }
 
+    /// Whether there is a worker at all, up or not.
+    pub fn expects_node(&self) -> bool {
+        self.node.is_some()
+    }
+
     /// Whether a worker is linked (false in unit tests and before Node is up).
     pub fn has_node(&self) -> bool {
         self.node

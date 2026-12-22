@@ -239,9 +239,9 @@ fn roots_fingerprint(registry: &Registry) -> Vec<(String, Option<SystemTime>, bo
 pub fn spawn(registry: Arc<Registry>) {
     tokio::spawn(async move {
         let ctx = Ctx::for_home(registry.home().to_path_buf());
-        // Let the worker come up so the startup pass can publish.
+        // Let the worker, if there is one, come up so the startup pass can publish.
         for _ in 0..60 {
-            if registry.has_node() {
+            if !registry.expects_node() || registry.has_node() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
