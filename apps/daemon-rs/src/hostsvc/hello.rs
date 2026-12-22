@@ -251,8 +251,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // presence.report / presence.get / presence.update (session_presence.rs), set up at the
     // native hello this server_info answers.
     on("sessionPresence", true);
-    // COMPAT(bugReport): the team "Report bug" button; only where config.json sets
-    // `teamBugReports` (bug_report.rs).
+    // COMPAT(bugReport): the "Report bug" button; only when a destination is configured
+    // (config.json `bugReports` or the brand's `services.bugReports`, bug_report.rs).
     on("bugReport", crate::bug_report::enabled());
     // presence.list_connections, from the same connections (session_presence.rs).
     on("connectedClients", true);

@@ -1,5 +1,5 @@
 //! `POST /api/report`: a team bug report from the Frogg client, forwarded by the daemon
-//! (`daemon.bug_report.submit`, gated on the daemon's `teamBugReports` config). Posted to the
+//! (`daemon.bug_report.submit`, when the daemon's `bugReports` config picks `discord`). Posted to the
 //! configured channel as an embed with the diagnostics the reporter chose to include.
 
 use serde_json::{json, Value};
@@ -10,18 +10,38 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("").trim()
 }
 
+/// Discord measures text in UTF-16 code units.
+fn units(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// At most `max` UTF-16 units, with an ellipsis when cut.
 fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if units(s) <= max {
         return s.to_owned();
     }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    let mut out = String::new();
+    let mut n = 0;
+    for c in s.chars() {
+        if n + c.len_utf16() > max.saturating_sub(1) {
+            break;
+        }
+        n += c.len_utf16();
+        out.push(c);
+    }
     out.push('…');
     out
 }
 
+/// Discord's cap on all of an embed's text: title, description, field names and values, footer.
+const EMBED_TOTAL: usize = 6000;
+
 /// A fenced block that cannot be closed early by the text inside it.
 fn fenced(text: &str, max: usize) -> String {
-    format!("```\n{}\n```", clip(&text.replace("```", "ˋˋˋ"), max - 8))
+    format!(
+        "```\n{}\n```",
+        clip(&text.replace("```", "ˋˋˋ"), max.saturating_sub(8))
+    )
 }
 
 /// The Discord message body for a report.
@@ -35,38 +55,52 @@ pub fn message(r: &Value) -> Result<Value, String> {
         "performance" => ("Performance issue", 0xfaa61a),
         _ => ("Bug report", 0xed4245),
     };
-    let mut desc = clip(s(r, "description"), 3000);
+    let mut desc = clip(s(r, "description"), 2600);
     let steps = s(r, "steps");
     if !steps.is_empty() {
         if !desc.is_empty() {
             desc.push_str("\n\n");
         }
         desc.push_str("**Steps**\n");
-        desc.push_str(&clip(steps, 900));
+        desc.push_str(&clip(steps, 1200));
     }
-    // Discord: at most 25 fields, 1024 chars per value, 6000 chars per embed.
-    let fields: Vec<Value> = r
+    let mut footer = format!("Sent from the app by {}", clip(s(r, "reporter"), 40));
+    let dv = s(r, "daemonVersion");
+    if !dv.is_empty() {
+        footer.push_str(&format!(" · daemon {}", clip(dv, 40)));
+    }
+    let title = clip(&format!("{label}: {title}"), 256);
+    // The user's own words come first; diagnostics share what is left of the total budget.
+    let mut budget = EMBED_TOTAL - 50 - units(&title) - units(&desc) - units(&footer);
+    // Discord: at most 25 fields, 1024 units per value.
+    let mut fields: Vec<Value> = Vec::new();
+    for d in r
         .get("diagnostics")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|d| !s(d, "text").is_empty())
         .take(8)
-        .map(|d| {
-            json!({
-                "name": clip(if s(d, "label").is_empty() { "Info" } else { s(d, "label") }, 60),
-                "value": fenced(s(d, "text"), 500),
-            })
-        })
-        .collect();
-    let mut footer = format!("Sent from the Frogg app by {}", clip(s(r, "reporter"), 40));
-    let dv = s(r, "daemonVersion");
-    if !dv.is_empty() {
-        footer.push_str(&format!(" · daemon {dv}"));
+    {
+        let name = clip(
+            if s(d, "label").is_empty() {
+                "Info"
+            } else {
+                s(d, "label")
+            },
+            60,
+        );
+        let room = budget.saturating_sub(units(&name)).min(560);
+        if room < 60 {
+            break;
+        }
+        let value = fenced(s(d, "text"), room);
+        budget -= units(&name) + units(&value);
+        fields.push(json!({ "name": name, "value": value }));
     }
     Ok(json!({
         "embeds": [{
-            "title": clip(&format!("{label}: {title}"), 256),
+            "title": title,
             "description": desc,
             "color": color,
             "fields": fields,
@@ -130,6 +164,42 @@ mod tests {
         assert_eq!(m["allowed_mentions"]["parse"], json!([]));
     }
 
+    fn embed_units(m: &Value) -> usize {
+        let e = &m["embeds"][0];
+        let mut n = units(e["title"].as_str().unwrap())
+            + units(e["description"].as_str().unwrap())
+            + units(e["footer"]["text"].as_str().unwrap());
+        for f in e["fields"].as_array().unwrap() {
+            n += units(f["name"].as_str().unwrap()) + units(f["value"].as_str().unwrap());
+        }
+        n
+    }
+
+    #[test]
+    fn every_part_at_max_stays_under_the_embed_total() {
+        for unit in ["x", "😀"] {
+            let big = |n: usize| unit.repeat(n);
+            let diags: Vec<Value> = (0..12)
+                .map(|_| json!({ "label": big(200), "text": big(5000) }))
+                .collect();
+            let m = message(&json!({
+                "kind": "bug", "title": big(500), "description": big(5000), "steps": big(5000),
+                "reporter": big(200), "daemonVersion": big(200), "diagnostics": diags,
+            }))
+            .unwrap();
+            let total = embed_units(&m);
+            assert!(total <= EMBED_TOTAL, "{unit}: {total}");
+            let e = &m["embeds"][0];
+            assert!(units(e["title"].as_str().unwrap()) <= 256);
+            assert!(units(e["description"].as_str().unwrap()) <= 4096);
+            assert!(!e["fields"].as_array().unwrap().is_empty());
+            for f in e["fields"].as_array().unwrap() {
+                assert!(units(f["name"].as_str().unwrap()) <= 256);
+                assert!(units(f["value"].as_str().unwrap()) <= 1024);
+            }
+        }
+    }
+
     #[test]
     fn clips_long_text() {
         let m = message(&json!({ "title": "t", "description": "x".repeat(5000),
@@ -149,7 +219,7 @@ mod tests {
                 .unwrap()
                 .chars()
                 .count()
-                <= 500
+                <= 560
         );
     }
 }

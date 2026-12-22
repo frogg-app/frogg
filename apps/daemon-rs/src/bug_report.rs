@@ -13,10 +13,13 @@
 //! - `{ "type": "discord", "url"?, "key"? }`: POST to the triage service (`apps/discord-plugin`,
 //!   `/api/report`, default `http://127.0.0.1:7464/api/report`), which holds the bot token and
 //!   posts to its channel. `key` is the service's `uiKey` when it is not on loopback.
-//! - `{ "type": "gitlab", "baseUrl", "project", "labels"?, "token"? }`: creates an issue through
+//! - `{ "type": "gitlab", "baseUrl", "project", "labels"?, "token"?, "caFile"? }`: creates an issue through
 //!   the GitLab issues API (`POST /api/v4/projects/:id/issues`). The token comes from
 //!   `<PREFIX>_BUG_REPORTS_TOKEN`, else config.json `token`; never from brand.json.
-//! - `{ "type": "webhook", "url", "headers"? }`: POSTs the report as JSON.
+//! - `{ "type": "webhook", "url", "headers"?, "caFile"? }`: POSTs the report as JSON.
+//!
+//! HTTPS trusts the bundled web roots, the OS certificate store and, when set, the PEM
+//! certificates in `caFile` (a private CA). There is no way to skip verification.
 //!
 //! Secrets (`token`, `key`, `headers`) stay in the daemon: they are never sent to clients,
 //! put in server_info, or included in error messages.
@@ -42,10 +45,13 @@ pub enum Destination {
         project: String,
         labels: Vec<String>,
         token: Option<String>,
+        /// Extra PEM CA certificates to trust (a private CA), besides the OS store.
+        ca_file: Option<String>,
     },
     Webhook {
         url: String,
         headers: Vec<(String, String)>,
+        ca_file: Option<String>,
     },
 }
 
@@ -88,6 +94,7 @@ pub fn parse(v: &Value) -> Option<Destination> {
                     })
                     .unwrap_or_default(),
                 token: str_of(v, "token"),
+                ca_file: str_of(v, "caFile"),
             })
         }
         "webhook" => {
@@ -104,6 +111,7 @@ pub fn parse(v: &Value) -> Option<Destination> {
                             .collect()
                     })
                     .unwrap_or_default(),
+                ca_file: str_of(v, "caFile"),
             })
         }
         _ => None,
@@ -217,17 +225,39 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// GitLab runs quick actions (`/close`, `/assign @x`, `/label ~y`) from description lines that
+/// start with `/`, with the token's rights. Indent such lines so they render as text instead.
+fn defuse_quick_actions(text: &str) -> String {
+    text.lines()
+        .map(|l| {
+            if l.trim_start().starts_with('/') {
+                format!("\u{200b}{l}")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// A GitLab issue (title, Markdown description, labels) for a report.
 pub fn gitlab_issue(r: &Value, labels: &[String]) -> Value {
     let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
     let mut md = String::new();
     if !s("description").is_empty() {
-        md.push_str(s("description"));
+        md.push_str(&defuse_quick_actions(s("description")));
         md.push_str("\n\n");
     }
     if !s("steps").is_empty() {
         md.push_str("### Steps to reproduce\n\n");
-        md.push_str(s("steps"));
+        md.push_str(&defuse_quick_actions(s("steps")));
         md.push_str("\n\n");
     }
     for d in r["diagnostics"].as_array().into_iter().flatten() {
@@ -237,14 +267,14 @@ pub fn gitlab_issue(r: &Value, labels: &[String]) -> Value {
         }
         md.push_str(&format!(
             "<details><summary>{}</summary>\n\n```\n{}\n```\n\n</details>\n\n",
-            d["label"].as_str().unwrap_or("Info"),
+            html_escape(d["label"].as_str().unwrap_or("Info")),
             text.replace("```", "ˋˋˋ")
         ));
     }
     md.push_str(&format!(
         "_Sent from the app by {} · daemon {}_",
-        s("reporter"),
-        s("daemonVersion")
+        html_escape(s("reporter")),
+        html_escape(s("daemonVersion"))
     ));
     let mut all: Vec<String> = labels.to_vec();
     all.push(s("kind").to_owned());
@@ -266,18 +296,142 @@ fn enc_path(s: &str) -> String {
         .collect()
 }
 
+/// Why a send failed, for the user; the full cause goes to the daemon log.
+#[derive(Debug, PartialEq)]
+pub enum SendError {
+    /// The server's certificate did not verify (unknown CA, wrong name, expired).
+    Certificate,
+    Unreachable,
+    Other(String),
+}
+
+fn tls_config(ca_file: Option<&str>) -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    if !native.errors.is_empty() {
+        tracing::debug!(
+            errors = native.errors.len(),
+            "bug report: some OS certificates did not load"
+        );
+    }
+    roots.add_parsable_certificates(native.certs);
+    if let Some(path) = ca_file {
+        use rustls_pki_types::pem::PemObject;
+        let certs: Vec<_> = rustls_pki_types::CertificateDer::pem_file_iter(path)
+            .map_err(|e| format!("caFile {path}: {e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("caFile {path}: {e}"))?;
+        if certs.is_empty() {
+            return Err(format!("caFile {path}: no certificates"));
+        }
+        let (added, _) = roots.add_parsable_certificates(certs);
+        if added == 0 {
+            return Err(format!("caFile {path}: no usable certificates"));
+        }
+    }
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
+/// Whether an error chain bottoms out in a certificate verification failure.
+fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = cur {
+        if let Some(r) = err.downcast_ref::<rustls::Error>() {
+            return matches!(
+                r,
+                rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented
+            );
+        }
+        // rustls errors arrive wrapped in (possibly nested) io::Errors, which hide them from
+        // `source()`: follow `get_ref` instead.
+        if let Some(inner) = err
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            cur = Some(inner);
+            continue;
+        }
+        cur = err.source();
+    }
+    false
+}
+
 async fn post_json(
     url: &str,
     headers: Vec<(&str, String)>,
     body: &Value,
-) -> Result<(u16, Value), String> {
-    let mut h = headers;
-    h.push(("content-type", "application/json".into()));
-    let res = crate::agents::usage::http::send("POST", url, &h, Some(body.to_string()))
+    ca_file: Option<&str>,
+) -> Result<(u16, Value), SendError> {
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Bytes;
+    let uri: hyper::Uri = url
+        .parse()
+        .map_err(|_| SendError::Other("The destination URL is not valid".into()))?;
+    let tls = tls_config(ca_file).map_err(|e| {
+        tracing::warn!(error = %e, "bug report: TLS setup failed");
+        SendError::Other(e)
+    })?;
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1()
+        .build();
+    let client: hyper_util::client::legacy::Client<_, Full<Bytes>> =
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build(https);
+    let mut req = hyper::Request::post(uri).header("content-type", "application/json");
+    for (k, v) in &headers {
+        req = req.header(*k, v.as_str());
+    }
+    let req = req
+        .body(Full::new(Bytes::from(body.to_string())))
+        .map_err(|_| SendError::Other("A configured header is not valid".into()))?;
+    let host = url.split('/').nth(2).unwrap_or("").to_owned();
+    let work = async {
+        let res = client.request(req).await.map_err(|e| {
+            // Headers (tokens) are never part of a connection error, so the chain is safe to log.
+            tracing::warn!(host = %host, error = ?e, "bug report: send failed");
+            if is_certificate_error(&e) {
+                SendError::Certificate
+            } else {
+                SendError::Unreachable
+            }
+        })?;
+        let status = res.status().as_u16();
+        let bytes = res
+            .into_body()
+            .collect()
+            .await
+            .map_err(|_| SendError::Unreachable)?
+            .to_bytes();
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), work)
         .await
-        .map_err(|e| e.message())?;
-    let v = serde_json::from_str(&res.body).unwrap_or(Value::Null);
-    Ok((res.status, v))
+        .unwrap_or_else(|_| {
+            tracing::warn!(host = %host, "bug report: send timed out");
+            Err(SendError::Unreachable)
+        })
+}
+
+fn explain(what: &str, e: SendError) -> String {
+    match e {
+        SendError::Certificate => format!(
+            "The {what}'s TLS certificate is not trusted. Add its CA to the OS store or set caFile in bugReports"
+        ),
+        SendError::Unreachable => format!("The {what} is not reachable"),
+        SendError::Other(m) => m,
+    }
 }
 
 fn failed(what: &str, status: u16, v: &Value) -> String {
@@ -302,9 +456,9 @@ pub async fn send(d: &Destination, report: &Value) -> Result<Option<String>, Str
     match d {
         Destination::Discord { url, key } => {
             let headers = key.iter().map(|k| ("x-frogg-key", k.clone())).collect();
-            let (status, v) = post_json(url, headers, report)
+            let (status, v) = post_json(url, headers, report, None)
                 .await
-                .map_err(|_| "The bug report service is not reachable".to_string())?;
+                .map_err(|e| explain("bug report service", e))?;
             if !(200..300).contains(&status) {
                 return Err(failed("bug report service", status, &v));
             }
@@ -315,6 +469,7 @@ pub async fn send(d: &Destination, report: &Value) -> Result<Option<String>, Str
             project,
             labels,
             token,
+            ca_file,
         } => {
             let token = token
                 .clone()
@@ -324,22 +479,27 @@ pub async fn send(d: &Destination, report: &Value) -> Result<Option<String>, Str
                 &url,
                 vec![("private-token", token)],
                 &gitlab_issue(report, labels),
+                ca_file.as_deref(),
             )
             .await
-            .map_err(|_| "The issue tracker is not reachable".to_string())?;
+            .map_err(|e| explain("issue tracker", e))?;
             if !(200..300).contains(&status) {
                 return Err(failed("issue tracker", status, &v));
             }
             Ok(url_of(&v, "web_url"))
         }
-        Destination::Webhook { url, headers } => {
+        Destination::Webhook {
+            url,
+            headers,
+            ca_file,
+        } => {
             let h = headers
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.clone()))
                 .collect();
-            let (status, v) = post_json(url, h, report)
+            let (status, v) = post_json(url, h, report, ca_file.as_deref())
                 .await
-                .map_err(|_| "The bug report webhook is not reachable".to_string())?;
+                .map_err(|e| explain("bug report webhook", e))?;
             if !(200..300).contains(&status) {
                 return Err(failed("bug report webhook", status, &v));
             }
@@ -499,6 +659,7 @@ mod tests {
             project: "team/app".into(),
             labels: vec!["from-app".into()],
             token: Some("tok-123".into()),
+            ca_file: None,
         };
         let url = send(&d, &report()).await.unwrap();
         assert_eq!(
@@ -525,6 +686,7 @@ mod tests {
             project: "1".into(),
             labels: vec![],
             token: Some("tok-secret".into()),
+            ca_file: None,
         };
         let e = send(&d, &report()).await.unwrap_err();
         assert!(e.contains("401") && !e.contains("tok-secret"), "{e}");
@@ -533,6 +695,7 @@ mod tests {
             project: "1".into(),
             labels: vec![],
             token: None,
+            ca_file: None,
         };
         assert!(send(&none, &report()).await.unwrap_err().contains("token"));
     }
@@ -560,9 +723,102 @@ mod tests {
         let d = Destination::Webhook {
             url: format!("{base}/hook"),
             headers: vec![("authorization".into(), "Bearer s".into())],
+            ca_file: None,
         };
         assert_eq!(send(&d, &report()).await.unwrap(), None);
         let req = req.await.unwrap();
         assert!(req.contains("\"title\":\"Slow\"") && req.contains("authorization: Bearer s"));
+    }
+
+    #[test]
+    fn gitlab_text_cannot_run_quick_actions_or_inject_html() {
+        let r = body(
+            &json!({ "title": "t", "description": "hi\n/close\n  /assign @me",
+                     "steps": "/label ~x\n1. ok",
+                     "diagnostics": [{ "label": "<img src=x onerror=1>", "text": "a" }] }),
+            "<b>me</b>",
+            "1",
+        )
+        .unwrap();
+        let md = gitlab_issue(&r, &[])["description"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for line in md.lines() {
+            assert!(!line.starts_with('/'), "{line:?}");
+        }
+        assert!(md.contains("\u{200b}/close") && md.contains("\u{200b}  /assign @me"));
+        assert!(md.contains("\u{200b}/label ~x\n1. ok"));
+        assert!(md.contains("<summary>&lt;img src=x onerror=1&gt;</summary>"));
+        assert!(md.contains("&lt;b&gt;me&lt;/b&gt;"));
+    }
+
+    const CA: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/bug-report-tls/ca.pem"
+    );
+
+    /// An HTTPS mock signed by the throwaway CA in tests/fixtures/bug-report-tls.
+    async fn tls_mock() -> String {
+        use rustls_pki_types::pem::PemObject;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bug-report-tls");
+        let certs = rustls_pki_types::CertificateDer::pem_file_iter(format!("{dir}/server.pem"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pki_types::PrivateKeyDer::from_pem_file(format!("{dir}/server.pk8.pem"))
+            .unwrap();
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = l.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut s) = acceptor.accept(sock).await else {
+                        return;
+                    };
+                    let mut buf = [0u8; 8192];
+                    let _ = s.read(&mut buf).await;
+                    let body = r#"{"web_url":"https://localhost/i/1"}"#;
+                    let _ = s
+                        .write_all(format!("HTTP/1.1 201 Created\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes())
+                        .await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        format!("https://localhost:{port}")
+    }
+
+    #[tokio::test]
+    async fn private_ca_needs_ca_file_and_says_so() {
+        let base = tls_mock().await;
+        let gl = |ca: Option<&str>| Destination::GitLab {
+            base_url: base.clone(),
+            project: "1".into(),
+            labels: vec![],
+            token: Some("tok".into()),
+            ca_file: ca.map(str::to_owned),
+        };
+        let e = send(&gl(None), &report()).await.unwrap_err();
+        assert!(
+            e.contains("certificate is not trusted") && e.contains("caFile"),
+            "{e}"
+        );
+        let url = send(&gl(Some(CA)), &report()).await.unwrap();
+        assert_eq!(url.as_deref(), Some("https://localhost/i/1"));
+        let bad = send(&gl(Some("/nonexistent/ca.pem")), &report())
+            .await
+            .unwrap_err();
+        assert!(bad.contains("caFile"), "{bad}");
     }
 }
