@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-daemon"
-version = "1.8.0-next.19"
+version = "1.8.0-next.20"
 dependencies = [
  "anyhow",
  "axum",
