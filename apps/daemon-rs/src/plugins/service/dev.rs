@@ -9,7 +9,7 @@ use std::time::Duration;
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 
-use super::{err, read_manifest, s, str_list, Fail, Loaded, PluginService};
+use super::{err, read_manifest, read_new_manifest, s, str_list, Fail, Loaded, PluginService};
 use crate::plugins::state::{DevLink, InstalledRecord};
 
 /// `devReloadDebounceMs` default.
@@ -135,7 +135,12 @@ impl PluginService {
         dir: &Path,
         strict: bool,
     ) -> Result<(String, bool), Fail> {
-        let manifest = read_manifest(dir).map_err(|(_, e)| {
+        let read = if strict {
+            read_new_manifest
+        } else {
+            read_manifest
+        };
+        let manifest = read(dir).map_err(|(_, e)| {
             tracing::warn!(dir = %dir.display(), error = %e, "dev-linked plugin has an invalid manifest");
             err("invalid_request", e)
         })?;
@@ -224,7 +229,7 @@ impl PluginService {
             else {
                 return;
             };
-            match read_manifest(&dir) {
+            match read_new_manifest(&dir) {
                 Ok(manifest) if s(&manifest, "id") != id => {
                     self.drop_dev(id).await;
                     let _ = self.load_dev_link(&dir, false).await;

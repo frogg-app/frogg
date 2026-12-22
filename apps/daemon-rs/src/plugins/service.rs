@@ -273,7 +273,22 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `readPluginManifest`, with the checks the service relies on.
+/// `readPluginManifest`: for a plugin about to be added, or one its author is working on.
+pub fn read_new_manifest(dir: &Path) -> Result<Value, (bool, String)> {
+    let manifest = read_manifest(dir)?;
+    let issues = super::manifest::issues(&manifest);
+    if issues.is_empty() {
+        return Ok(manifest);
+    }
+    let file = dir.join(MANIFEST_FILENAME);
+    let issues = issues.join("; ");
+    Err((
+        false,
+        format!("{}: invalid manifest: {issues}", file.display()),
+    ))
+}
+
+/// The checks the service relies on, for a plugin that is here already.
 pub fn read_manifest(dir: &Path) -> Result<Value, (bool, String)> {
     let file = dir.join(MANIFEST_FILENAME);
     let text = std::fs::read_to_string(&file)
@@ -789,17 +804,23 @@ impl PluginService {
         }
         let root = self.plugins_dir.join(&record.id).join(&record.version);
         let mut p = match read_manifest(&root) {
-            Ok(manifest) => Loaded {
-                dev: None,
-                manifest,
-                root,
-                record,
-                engine: None,
-                status: "inactive".into(),
-                error: None,
-                node: false,
-                badges: Arc::new(Mutex::new(json!({}))),
-            },
+            Ok(manifest) => {
+                let issues = super::manifest::issues(&manifest);
+                if !issues.is_empty() {
+                    tracing::warn!(plugin = %record.id, ?issues, "installed plugin has an invalid manifest");
+                }
+                Loaded {
+                    dev: None,
+                    manifest,
+                    root,
+                    record,
+                    engine: None,
+                    status: "inactive".into(),
+                    error: None,
+                    node: false,
+                    badges: Arc::new(Mutex::new(json!({}))),
+                }
+            }
             Err((incompatible, message)) => {
                 tracing::warn!(plugin = %record.id, error = %message, "installed plugin is unreadable");
                 // A placeholder so the user can see and uninstall it.

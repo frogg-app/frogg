@@ -725,8 +725,13 @@ fn check_manifest(id: &str, v: &IndexVersion, entries: &[tar::TarEntry]) -> Resu
             problems.join("; ")
         )));
     }
+    let issues = crate::plugins::manifest::issues(&manifest);
     match api {
-        Some(a) if API_VERSIONS.contains(&a) => Ok(()),
+        Some(a) if API_VERSIONS.contains(&a) && issues.is_empty() => Ok(()),
+        Some(a) if API_VERSIONS.contains(&a) => Err(mismatch(format!(
+            "{where_}: invalid manifest: {}",
+            issues.join("; ")
+        ))),
         Some(a) => Err(err("incompatible", format!("{id} needs plugin API v{a}"))),
         None => Err(mismatch(format!("{where_}: apiVersion is required"))),
     }

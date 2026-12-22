@@ -26,7 +26,7 @@ pub const OFFICIAL_NAME: &str = "Frogg plugins";
 pub const OFFICIAL_URL: &str = "https://frogg-app.github.io/frogg-plugins/index.json";
 pub const OFFICIAL_KEY: &str = "6NkzNDGG54fvBJE/dDlQGmPD2ZZRiA9bKo6alMU+2H4=";
 
-const CAPABILITIES: [&str; 19] = [
+pub(super) const CAPABILITIES: [&str; 19] = [
     "network",
     "filesystem.workspace",
     "process.spawn",
@@ -286,7 +286,7 @@ pub fn parse_index(raw: &Value) -> Option<Index> {
 }
 
 /// `PLUGIN_ID_PATTERN`: `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 128 characters.
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     let mut segs = id.split('.');
     let first = segs.next().unwrap_or("");
     let lower_digit = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
