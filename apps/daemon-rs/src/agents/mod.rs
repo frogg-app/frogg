@@ -3283,12 +3283,12 @@ impl Hub {
                 self.emit(id, EventKind::Stream, frame);
             }
             // A provider that owns its conversation ids (ACP `session/new`)
-            // reports the id; later turns and restarts resume it.
+            // reports the id; later turns and restarts resume it. Saved at once: a restart
+            // during the first turn must find the session.
             "thread_started" => {
                 if let Some(session) = event.get("sessionId").and_then(Value::as_str) {
-                    if let Some(Value::Object(persistence)) = agent.record.get_mut("persistence") {
-                        persistence.insert("sessionId".into(), json!(session));
-                        persistence.insert("nativeHandle".into(), json!(session));
+                    if self.note_session(agent, session) {
+                        self.persist(agent);
                     }
                 }
             }
@@ -4914,6 +4914,38 @@ impl Hub {
         self.persist(agent);
         self.publish(&mut state, &id);
         respond(&id, None)
+    }
+
+    /// Records the provider's session id in the agent's handle, making one when the agent
+    /// has none yet. True when the handle changed.
+    fn note_session(&self, agent: &mut Agent, session: &str) -> bool {
+        if session.is_empty() {
+            return false;
+        }
+        let before = agent.record.get("persistence").cloned();
+        // The provider's own handle when it is already this session's (Pi's names a file).
+        let own = agent
+            .str("id")
+            .and_then(|id| {
+                self.provider(agent.str("provider")?)?
+                    .persistence_handle(id)
+            })
+            .filter(|h| h.get("sessionId").and_then(Value::as_str) == Some(session));
+        let handle = match (own, before.clone()) {
+            (Some(own), _) => own,
+            (None, Some(Value::Object(mut handle))) => {
+                handle.insert("sessionId".into(), json!(session));
+                handle.insert("nativeHandle".into(), json!(session));
+                Value::Object(handle)
+            }
+            (None, _) => json!({
+                "provider": agent.str("provider"), "sessionId": session, "nativeHandle": session,
+                "metadata": { "conversationId": session, "cwd": agent.str("cwd") },
+            }),
+        };
+        let changed = before.as_ref() != Some(&handle);
+        agent.record.insert("persistence".into(), handle);
+        changed
     }
 
     /// Merges what the provider reports about its conversation into the handle.

@@ -790,6 +790,53 @@ mod tests {
         std::fs::remove_dir_all(home).ok();
     }
 
+    /// Assigns its own session ids, like Claude: reports one, then runs until canceled.
+    struct Assigning;
+
+    impl Provider for Assigning {
+        fn id(&self) -> &str {
+            "assigning"
+        }
+        fn assigns_session_id(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _input: TurnInput,
+            out: mpsc::Sender<ProviderEvent>,
+            mut cancel: watch::Receiver<bool>,
+        ) -> provider::BoxFut {
+            Box::pin(async move {
+                let started = json!({ "type": "thread_started", "sessionId": "real-1" });
+                let _ = out.send(ProviderEvent::Stream(started)).await;
+                let _ = cancel.wait_for(|c| *c).await;
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_during_the_first_turn_keeps_the_session() {
+        let home = home();
+        let hub = Hub::load_with(&home, vec![Arc::new(Assigning)]);
+        let reply = call(
+            &hub,
+            json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "go",
+                "config": { "provider": "assigning", "cwd": home.to_str().unwrap() } }),
+        )
+        .await;
+        let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+        let session =
+            |hub: &Arc<Hub>| hub.state.lock().unwrap().agents[&id].record["persistence"].clone();
+        until(|| session(&hub).is_object()).await;
+        // On disk already, so a crash keeps it too.
+        let crashed = Hub::load_with(&home, vec![Arc::new(Assigning)]);
+        let handle = session(&crashed);
+        assert_eq!(handle["sessionId"], "real-1");
+        assert_eq!(handle["metadata"]["cwd"], home.to_str().unwrap());
+        assert_eq!(hub.mark_interrupted_turns(), vec![id.clone()]);
+        std::fs::remove_dir_all(home).ok();
+    }
+
     #[tokio::test]
     async fn a_stale_interrupted_turn_is_cleared_but_not_resumed() {
         let home = home();
