@@ -103,6 +103,21 @@ impl ConnVoice {
         };
         if kind == "dictation_stream_start" {
             let config = self.speech.config();
+            let blocked = self.speech.models_blocked(&[super::models::Use::Dictation]);
+            if let Some(why) = blocked {
+                self.native.remove(id);
+                let _ = self.emit.try_send(json!({
+                    "type": "dictation_stream_error",
+                    "payload": {
+                        "dictationId": id,
+                        "error": why.message,
+                        "retryable": why.retryable,
+                        "reasonCode": why.code,
+                        "missingModelIds": why.missing,
+                    },
+                }));
+                return true;
+            }
             if self.speech.servable(config.dictation_route()).is_some() {
                 tracing::debug!(dictation_id = id, "dictation served natively");
                 self.native.insert(id.to_owned());

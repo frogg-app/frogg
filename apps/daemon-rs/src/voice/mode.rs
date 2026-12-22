@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::config::ProviderKind;
+use super::models::{self, Unavailable, Use};
 use super::openai::STT_SAMPLE_RATE;
 use super::resample::{parse_pcm_rate_from_format, Pcm16MonoResampler};
 use super::service::{Speech, Transcript};
@@ -171,14 +172,33 @@ fn activity(kind: &str, content: &str) -> Value {
 /// `capabilities.voice` of `server_info` (`buildServerCapabilities` with
 /// `buildDictationReadiness` / `buildRealtimeVoiceReadiness` of speech-runtime.ts).
 pub fn capability(speech: &Speech) -> Value {
-    capability_for(&speech.config(), |local| {
+    let models = speech.models_changed().borrow().clone();
+    capability_for(&speech.config(), &models, |local| {
         !local || speech.sidecar().is_some()
     })
+}
+
+/// Restates `capabilities.voice` on a `server_info` frame.
+pub fn patch_server_info(speech: &Speech, text: &str) -> Option<String> {
+    let mut frame: Value = serde_json::from_str(text).ok()?;
+    let voice = frame.pointer_mut("/message/payload/capabilities/voice")?;
+    *voice = capability(speech);
+    Some(frame.to_string())
+}
+
+/// What a client shows while a feature waits for its models (`resolveCapabilityReason`).
+fn models_reason(why: Unavailable) -> String {
+    if why.code == "model_download_in_progress" {
+        format!("{} Try again in a few minutes.", why.message)
+    } else {
+        why.message
+    }
 }
 
 /// `served(is_local)`: whether a route of that kind can be served.
 pub(crate) fn capability_for(
     c: &super::config::SpeechConfig,
+    models: &models::State,
     served: impl Fn(bool) -> bool,
 ) -> Value {
     let ready = |route_local: Option<bool>| route_local.is_some_and(&served);
@@ -194,6 +214,8 @@ pub(crate) fn capability_for(
             true,
             "Dictation is unavailable: speech-to-text service is not ready.",
         )
+    } else if let Some(why) = models.blocked(c, &[Use::Dictation]) {
+        state(true, &models_reason(why))
     } else {
         state(true, "")
     };
@@ -225,6 +247,15 @@ pub(crate) fn capability_for(
             true,
             "Realtime voice is unavailable: text-to-speech service is not ready.",
         )
+    } else if let Some(why) = models.blocked(
+        c,
+        if tts.enabled {
+            &[Use::VoiceStt, Use::Tts]
+        } else {
+            &[Use::VoiceStt]
+        },
+    ) {
+        state(true, &models_reason(why))
     } else {
         state(true, "")
     };
@@ -232,32 +263,40 @@ pub(crate) fn capability_for(
 }
 
 /// Why voice mode cannot start (`SpeechReadinessState` of `speech-runtime.ts`).
-pub(crate) fn readiness_error(speech: &Speech) -> Option<(&'static str, &'static str)> {
+pub(crate) fn readiness_error(speech: &Speech) -> Option<Unavailable> {
+    let no = |(code, message): (&'static str, &str)| {
+        Some(Unavailable {
+            code,
+            message: message.into(),
+            retryable: false,
+            missing: Vec::new(),
+        })
+    };
     let c = speech.config();
     let (td, stt, tts) = (c.voice_turn_detection, c.voice_stt, c.voice_tts);
     if !td.enabled && !stt.enabled && !tts.enabled {
-        return Some(("disabled", "Realtime voice is disabled in daemon config."));
+        return no(("disabled", "Realtime voice is disabled in daemon config."));
     }
     // Turn detection is local only (Silero VAD in the sidecar).
     if !td.enabled || td.provider != ProviderKind::Local || speech.sidecar().is_none() {
-        return Some((
+        return no((
             "turn_detection_unavailable",
             "Realtime voice is unavailable: turn-detection service is not ready.",
         ));
     }
     if speech.servable(c.voice_stt_route()).is_none() {
-        return Some((
+        return no((
             "stt_unavailable",
             "Realtime voice is unavailable: speech-to-text service is not ready.",
         ));
     }
     if speech.servable(c.voice_tts_route()).is_none() {
-        return Some((
+        return no((
             "tts_unavailable",
             "Realtime voice is unavailable: text-to-speech service is not ready.",
         ));
     }
-    None
+    speech.models_blocked(&[Use::VoiceStt, Use::Tts])
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -426,7 +465,7 @@ impl Actor {
         request_id: Option<String>,
         accepted: bool,
         error: Option<String>,
-        reason: Option<&str>,
+        reason: Option<Unavailable>,
     ) {
         let Some(request_id) = request_id else { return };
         let mut payload = json!({
@@ -436,10 +475,10 @@ impl Actor {
             "accepted": accepted,
             "error": error,
         });
-        if let Some(code) = reason {
-            payload["reasonCode"] = json!(code);
-            payload["retryable"] = json!(false);
-            payload["missingModelIds"] = json!([]);
+        if let Some(why) = reason {
+            payload["reasonCode"] = json!(why.code);
+            payload["retryable"] = json!(why.retryable);
+            payload["missingModelIds"] = json!(why.missing);
         }
         self.send(json!({ "type": "set_voice_mode_response", "payload": payload }))
             .await;
@@ -451,8 +490,8 @@ impl Actor {
             self.respond(request_id, true, None, None).await;
             return;
         }
-        if let Some((code, message)) = readiness_error(&self.speech) {
-            self.respond(request_id, false, Some(message.into()), Some(code))
+        if let Some(why) = readiness_error(&self.speech) {
+            self.respond(request_id, false, Some(why.message.clone()), Some(why))
                 .await;
             return;
         }
@@ -935,7 +974,7 @@ mod tests {
         ] {
             r.enabled = false;
         }
-        let v = capability_for(&c, |_| true);
+        let v = capability_for(&c, &models::State::default(), |_| true);
         assert_eq!(
             v,
             json!({
@@ -953,7 +992,7 @@ mod tests {
             r.provider = ProviderKind::Local;
         }
         // Local routes with no sidecar are not ready.
-        let v = capability_for(&c, |local| !local);
+        let v = capability_for(&c, &models::State::default(), |local| !local);
         assert_eq!(
             v["dictation"]["reason"],
             "Dictation is unavailable: speech-to-text service is not ready."
@@ -962,7 +1001,7 @@ mod tests {
             v["voice"]["reason"],
             "Realtime voice is unavailable: turn-detection service is not ready."
         );
-        let v = capability_for(&c, |_| true);
+        let v = capability_for(&c, &models::State::default(), |_| true);
         assert_eq!(v["dictation"], json!({ "enabled": true, "reason": "" }));
         assert_eq!(v["voice"], json!({ "enabled": true, "reason": "" }));
     }

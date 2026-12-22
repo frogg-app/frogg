@@ -636,6 +636,11 @@ async fn main() -> anyhow::Result<()> {
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
 
+        // Local speech models the voice settings need, downloaded in the background.
+        if voice::conn::enabled() {
+            voice::models::spawn_watch(&voice::service::shared());
+        }
+
         // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.
         let agents = state.agents.clone();
         daemon_auto_update::AutoUpdater::new(
@@ -2442,6 +2447,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     // Native server_info host facts (FROGG_RS_NATIVE_SERVER_INFO).
     let host_facts = hostsvc::server_info::facts();
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
+    // Speech models that finish downloading (or fail) change what voice can do.
+    let speech = (!state.expects_upstream && voice::conn::enabled()).then(voice::service::shared);
+    let mut speech_rx = speech.as_ref().map(|s| s.models_changed());
     let mut last_server_info: Option<String> = None;
     // The server_info this connection last received, so an unchanged one is not re-sent.
     let mut sent_server_info: Option<String> = None;
@@ -2760,6 +2768,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
                 let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
                 // Only a change the client has not seen is re-sent.
+                if sent_server_info.as_deref() != Some(text.as_str()) {
+                    sent_server_info = Some(text.clone());
+                    if socket.send(Message::Text(text)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            // The speech models changed: likewise.
+            Ok(()) = async { speech_rx.as_mut().unwrap().changed().await }, if speech_rx.is_some() && last_server_info.is_some() => {
+                let text = last_server_info.take().unwrap_or_default();
+                let text = speech.as_ref().and_then(|s| voice::mode::patch_server_info(s, &text)).unwrap_or(text);
+                last_server_info = Some(text.clone());
+                let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
+                let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
                 if sent_server_info.as_deref() != Some(text.as_str()) {
                     sent_server_info = Some(text.clone());
                     if socket.send(Message::Text(text)).await.is_err() {

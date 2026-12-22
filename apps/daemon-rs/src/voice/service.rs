@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::config::{self, Route, SpeechConfig};
+use super::models::{self, Unavailable, Use};
 use super::openai::{self, SttConfig, TtsConfig};
 use super::sidecar::{self, Sidecar};
 
@@ -28,6 +29,7 @@ pub struct Speech {
     home: Option<PathBuf>,
     config: watch::Receiver<Arc<SpeechConfig>>,
     sidecar: Option<Arc<Sidecar>>,
+    models: watch::Sender<models::State>,
 }
 
 static SHARED: OnceLock<Arc<Speech>> = OnceLock::new();
@@ -63,6 +65,7 @@ impl Speech {
             home: home.clone(),
             config: rx,
             sidecar: sidecar.clone(),
+            models: watch::channel(models::State::default()).0,
         });
         tokio::spawn(async move {
             let mut local_runtime: Option<bool> = None;
@@ -103,6 +106,26 @@ impl Speech {
         self.sidecar.as_ref()
     }
 
+    /// For the task that keeps the models present (`models::spawn_watch`).
+    pub(super) fn model_channels(
+        &self,
+    ) -> (
+        watch::Receiver<Arc<SpeechConfig>>,
+        watch::Sender<models::State>,
+    ) {
+        (self.config.clone(), self.models.clone())
+    }
+
+    /// Changes when a voice feature may have become available or stopped being so.
+    pub fn models_changed(&self) -> watch::Receiver<models::State> {
+        self.models.subscribe()
+    }
+
+    /// Why the local models behind `uses` cannot serve yet, if they cannot.
+    pub fn models_blocked(&self, uses: &[Use]) -> Option<Unavailable> {
+        self.models.borrow().blocked(&self.config(), uses)
+    }
+
     /// A route the front can serve: OpenAI always, local only with a sidecar.
     pub fn servable<T>(&self, route: Option<Route<T>>) -> Option<Route<T>> {
         match route? {
@@ -139,6 +162,14 @@ impl Speech {
                     .sidecar
                     .as_ref()
                     .ok_or("Local speech is not available")?;
+                let what = if model == "voice" {
+                    Use::VoiceStt
+                } else {
+                    Use::Dictation
+                };
+                if let Some(why) = self.models_blocked(&[what]) {
+                    return Err(why.message);
+                }
                 let local = self.config().local.to_json();
                 let v = sc.transcribe(&local, model, pcm, rate).await?;
                 Ok(Transcript {
@@ -183,6 +214,9 @@ impl Speech {
                     .sidecar
                     .as_ref()
                     .ok_or("Local speech is not available")?;
+                if let Some(why) = self.models_blocked(&[Use::Tts]) {
+                    return Err(why.message);
+                }
                 sc.synthesize(&self.config().local.to_json(), text).await
             }
         }

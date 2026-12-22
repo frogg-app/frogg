@@ -79,6 +79,9 @@ form_urlencoded = "1"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 # Workspace archive bundles (session.zip, as fflate writes it; legacy session.json.gz).
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Speech model archives (voice/models.rs), .tar.bz2 and too big to unpack in memory.
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Worktree and git-dir watches (workspaces/watch.rs).
 notify = "8"

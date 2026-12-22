@@ -22,19 +22,6 @@ pub const DEFAULT_TTS_MODEL: &str = "kitten-nano-en-v0_8-fp32";
 const STT_SAMPLE_RATE: u32 = 16_000;
 const SILENCE_PEAK_THRESHOLD: u32 = 300;
 
-/// `extractedDir` from `sherpa/model-catalog.ts`.
-pub fn model_dir_name(model: &str) -> Option<&'static str> {
-    Some(match model {
-        "parakeet-tdt-0.6b-v2-int8" => "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
-        "parakeet-tdt-0.6b-v3-int8" => "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-        "kitten-nano-en-v0_8-fp32" => "kitten-nano-en-v0_8-fp32",
-        "kokoro-int8-multi-lang-v1_0" => "kokoro-int8-multi-lang-v1_0",
-        "piper-ljspeech-medium" => "vits-piper-en_US-ljspeech-medium",
-        "kokoro-en-v0_19" => "kokoro-en-v0_19",
-        _ => return None,
-    })
-}
-
 /// `defaultTtsSpeakerId` from the model catalog.
 fn default_speaker(model: &str) -> i32 {
     match model {
@@ -77,7 +64,8 @@ impl LocalSpeech {
     }
 
     fn model_dir(&self, model: &str) -> Result<PathBuf, String> {
-        let dir = model_dir_name(model).ok_or_else(|| format!("Unknown local model {model}"))?;
+        let dir =
+            super::models::dir_name(model).ok_or_else(|| format!("Unknown local model {model}"))?;
         Ok(self.models_dir.join(dir))
     }
 }
