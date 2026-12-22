@@ -232,8 +232,8 @@ impl Hub {
     }
 
     /// `removeAgentsForWorkspace` (archive delete): archived agents whose cwd is
-    /// `root` or inside it.
-    pub fn remove_archived_under(&self, root: &str) {
+    /// `root` or inside it; only `workspace`'s own when given.
+    pub fn remove_archived_under(&self, root: &str, workspace: Option<&str>) {
         let inside = |cwd: &str| crate::workspaces::placement::relative_inside(root, cwd).is_some();
         let ids: Vec<String> = {
             let state = self.state.lock().unwrap();
@@ -241,6 +241,7 @@ impl Hub {
                 .agents
                 .iter()
                 .filter(|(_, a)| a.str("archivedAt").is_some() && a.str("cwd").is_some_and(inside))
+                .filter(|(_, a)| workspace.is_none() || a.str("workspaceId") == workspace)
                 .map(|(id, _)| id.clone())
                 .collect()
         };

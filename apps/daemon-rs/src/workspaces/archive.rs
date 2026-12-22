@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use super::archive_bundle;
 use super::archive_disk::{self, Ownership};
 use super::git::{self, Ctx};
-use super::placement::{resolve, same_path_real};
+use super::placement::{relative_inside, resolve, same_path_real};
 use super::registry::Registry;
 use super::{has_str, Outcome};
 use crate::store::registry::{WorkspaceKind, WorkspaceRecord};
@@ -130,6 +130,21 @@ fn active(registry: &Registry) -> Vec<WorkspaceRecord> {
         .into_iter()
         .filter(|w| w.archived_at.is_none())
         .collect()
+}
+
+/// Whether an active workspace other than `except` works in the checkout at `path`.
+pub(super) async fn used_by_active(deps: &Deps, path: &str, except: &[String]) -> bool {
+    for w in active(&deps.registry) {
+        if except.contains(&w.workspace_id) {
+            continue;
+        }
+        if relative_inside(path, &w.cwd).is_some()
+            || same_path_real(path, &workspace_backing(&w, &deps.ctx).await.path)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn resolve_target(deps: &Deps, scope: &Scope) -> Target {
@@ -472,13 +487,8 @@ async fn maybe_remove_directory(
             return false;
         }
     }
-    for w in active(&deps.registry) {
-        if archived.contains(&w.workspace_id) {
-            continue;
-        }
-        if same_path_real(&backing.path, &workspace_backing(&w, &deps.ctx).await.path) {
-            return false;
-        }
+    if used_by_active(deps, &backing.path, archived).await {
+        return false;
     }
     if let Some(id) = archived.first() {
         if let Err(error) = archive_disk::snapshot_worktree(&backing.path, id).await {
