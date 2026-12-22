@@ -6,10 +6,11 @@
 //! be sent a snapshot instead of replaying the whole scrollback.
 
 use crate::term_state::{self, Events, InputModes, Parser, StateOptions};
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use portable_pty::{CommandBuilder, NativePtySystem, PtyPair, PtySize, PtySystem};
 use serde_json::Value;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{broadcast, watch};
 
@@ -36,7 +37,7 @@ pub type Chunk = (u64, Arc<Vec<u8>>);
 
 pub struct PtySession {
     pair: Mutex<PtyPair>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    input: InputQueue,
     screen: Arc<Mutex<Screen>>,
     output: broadcast::Sender<Chunk>,
     /// Sequence number of the last chunk broadcast; the lock orders
@@ -99,6 +100,126 @@ impl Throttle {
     }
 }
 
+/// Waits on the pty, which does not block where that can be: a write to a pty nobody reads any
+/// more can block for good, even once its program is gone.
+struct Ready {
+    #[cfg(unix)]
+    fd: Option<std::os::fd::OwnedFd>,
+}
+
+impl Ready {
+    #[cfg(unix)]
+    fn new(master: &dyn portable_pty::MasterPty) -> Self {
+        use std::os::fd::{AsRawFd, BorrowedFd};
+        let fd = master.as_raw_fd().and_then(|raw| {
+            // SAFETY: `master` keeps `raw` open for the length of this call.
+            let fd = unsafe { BorrowedFd::borrow_raw(raw) }
+                .try_clone_to_owned()
+                .ok()?;
+            // SAFETY: plain flag changes on an open descriptor.
+            let set = unsafe {
+                let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+                flags >= 0
+                    && libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+            };
+            set.then_some(fd)
+        });
+        Self { fd }
+    }
+
+    #[cfg(not(unix))]
+    fn new(_master: &dyn portable_pty::MasterPty) -> Self {
+        Self {}
+    }
+
+    #[cfg(unix)]
+    fn wait(&self, events: libc::c_short, timeout_ms: i32) {
+        use std::os::fd::AsRawFd;
+        let Some(fd) = &self.fd else { return };
+        let mut poll = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        unsafe { libc::poll(&mut poll, 1, timeout_ms) };
+    }
+
+    fn to_read(&self) {
+        #[cfg(unix)]
+        self.wait(libc::POLLIN, -1);
+    }
+
+    /// Returns now and then, to notice a closed terminal.
+    fn to_write(&self) {
+        #[cfg(unix)]
+        self.wait(libc::POLLOUT, 200);
+    }
+}
+
+/// Input the program has not read yet before more is refused. One write of any size is taken
+/// while nothing waits.
+const INPUT_BACKLOG: usize = 8 * 1024 * 1024;
+
+/// Input on its way to the pty. Writing blocks for as long as the program does not read, so a
+/// thread of its own does it, in order; it ends with the session.
+#[derive(Clone)]
+struct InputQueue {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    waiting: Arc<AtomicUsize>,
+    /// The terminal is closed: what waits is dropped.
+    closed: Arc<AtomicBool>,
+}
+
+impl InputQueue {
+    fn new(mut writer: Box<dyn Write + Send>, ready: Ready) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let queue = Self {
+            tx,
+            waiting: waiting.clone(),
+            closed: closed.clone(),
+        };
+        std::thread::spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                let mut left = &bytes[..];
+                while !left.is_empty() {
+                    if closed.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match writer.write(left) {
+                        Ok(0) => return,
+                        Ok(n) => left = &left[n..],
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => ready.to_write(),
+                        Err(_) => return,
+                    }
+                }
+                let _ = writer.flush();
+                waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
+            }
+        });
+        queue
+    }
+
+    fn push(&self, bytes: &[u8]) -> Result<()> {
+        let waiting = self.waiting.fetch_add(bytes.len(), Ordering::Relaxed);
+        let sent = if waiting > 0 && waiting + bytes.len() > INPUT_BACKLOG {
+            Err(anyhow!(
+                "the program in the terminal is not reading its input"
+            ))
+        } else {
+            let closed = |_| anyhow!("the terminal is closed");
+            self.tx.send(bytes.to_vec()).map_err(closed)
+        };
+        if sent.is_err() {
+            self.waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
+        }
+        sent
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -135,9 +256,11 @@ impl PtySession {
             .master
             .try_clone_reader()
             .context("cloning the pty reader")?;
-        let writer = Arc::new(Mutex::new(
+        let readable = Ready::new(&*pair.master);
+        let input = InputQueue::new(
             pair.master.take_writer().context("taking the pty writer")?,
-        ));
+            Ready::new(&*pair.master),
+        );
 
         let (output, _) = broadcast::channel(OUTPUT_BACKLOG);
         let screen = Arc::new(Mutex::new(Screen {
@@ -155,7 +278,7 @@ impl PtySession {
 
         let session = Arc::new(Self {
             pair: Mutex::new(pair),
-            writer: writer.clone(),
+            input: input.clone(),
             screen: screen.clone(),
             output: output.clone(),
             sent: sent.clone(),
@@ -178,12 +301,8 @@ impl PtySession {
                 if let Some(title) = title {
                     let _ = title_tx.send(Some(title));
                 }
-                if !replies.is_empty() {
-                    let mut w = lock(&writer);
-                    for reply in replies {
-                        let _ = w.write_all(&reply);
-                    }
-                    let _ = w.flush();
+                for reply in replies {
+                    let _ = input.push(&reply);
                 }
             }
         });
@@ -197,6 +316,7 @@ impl PtySession {
             loop {
                 throttle.wait(&output);
                 match reader.read(&mut buffer) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => readable.to_read(),
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let chunk = Arc::new(buffer[..n].to_vec());
@@ -258,11 +378,9 @@ impl PtySession {
         self.titles.clone()
     }
 
+    /// Queues input for the program; never waits for it to read.
     pub fn write_input(&self, bytes: &[u8]) -> Result<()> {
-        let mut writer = lock(&self.writer);
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        self.input.push(bytes)
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
@@ -324,9 +442,16 @@ impl PtySession {
     }
 
     pub fn kill(&self) {
+        self.input.closed.store(true, Ordering::Relaxed);
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
         }
+    }
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        self.input.closed.store(true, Ordering::Relaxed);
     }
 }
 
@@ -482,6 +607,49 @@ mod tests {
             "got: {:?}",
             session.visible_text()
         );
+    }
+
+    #[test]
+    fn input_a_program_does_not_read_waits_without_blocking() {
+        // Raw, so the terminal does not cut the line short.
+        let session = sh("stty raw -echo; echo READY; sleep 1; head -c 600000 | cksum; sleep 5");
+        assert!(wait_for(&session, "READY"));
+        let sent: Vec<u8> = (0..600_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+        let started = Instant::now();
+        for part in sent.chunks(1000) {
+            session.write_input(part).unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_millis(500));
+        // All of it arrives, in order: the sum is the one `cksum` gives for `sent`.
+        let mut sum = std::process::Command::new("cksum")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        sum.stdin.take().unwrap().write_all(&sent).unwrap();
+        let sum = String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap();
+        assert!(wait_for(&session, sum.trim()), "{}", session.visible_text());
+        session.kill();
+    }
+
+    #[test]
+    fn input_nobody_reads_is_refused_past_the_backlog_and_goes_with_the_terminal() {
+        let session = sh("stty raw -echo; echo READY; sleep 30");
+        assert!(wait_for(&session, "READY"));
+        let mib = vec![b'x'; 1024 * 1024];
+        let taken = (0..20)
+            .take_while(|_| session.write_input(&mib).is_ok())
+            .count();
+        assert_eq!(taken, INPUT_BACKLOG / mib.len());
+        // The thread holds the counter until it ends.
+        let waiting = Arc::downgrade(&session.input.waiting);
+        session.kill();
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while waiting.upgrade().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(waiting.upgrade().is_none(), "the writer is still blocked");
     }
 
     #[test]
