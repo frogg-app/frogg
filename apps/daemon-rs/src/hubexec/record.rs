@@ -453,9 +453,7 @@ fn migrate_legacy(value: &Value) -> Option<Value> {
 
 /// `writePrivateFileAtomicSync`: 0600, atomic.
 pub fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    crate::store::atomic::write_file_atomic(path, text.as_bytes())?;
-    ensure_private(path);
-    Ok(())
+    crate::store::atomic::write_private_atomic(path, text.as_bytes())
 }
 
 pub fn ensure_private(path: &std::path::Path) {

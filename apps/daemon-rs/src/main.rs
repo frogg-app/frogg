@@ -163,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
         daemon_config::resolve_home()
     };
     if let Some(home) = home.as_deref() {
+        store::atomic::secure_home(home);
         // `startupPersisted`, for `daemon.config.reload`'s restart-required paths.
         daemon_config_store::snapshot_startup(home);
     }
@@ -215,7 +216,10 @@ async fn main() -> anyhow::Result<()> {
         // The stateless pairing-page service: no home, no config, no worker.
         return pair_page::run_standalone().await;
     }
-    let persisted = daemon_config::load(home.as_deref());
+    let persisted = daemon_config::load(home.as_deref())
+        // stderr alone is easy to miss when the log goes to daemon.log.
+        .inspect_err(|error| tracing::error!("{error}. The daemon does not start"))
+        .map_err(anyhow::Error::msg)?;
     let config = config::Config::from_env(persisted.listen.as_deref())?;
     if let Some(home) = home.as_deref() {
         store::startup_check(home);
@@ -259,7 +263,7 @@ async fn main() -> anyhow::Result<()> {
     std::env::remove_var("FROGG_RS_CHANNEL_SECRET");
 
     // Re-read so a token the supervisor just created is honoured.
-    let persisted = daemon_config::load(home.as_deref());
+    let persisted = daemon_config::load(home.as_deref()).map_err(anyhow::Error::msg)?;
     let auth_required = persisted.auth.password_hash.is_some() || persisted.auth.is_claimed();
     let state = Arc::new(AppState {
         server_id: persisted.server_id.clone(),

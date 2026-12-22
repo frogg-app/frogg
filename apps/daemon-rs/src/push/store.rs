@@ -117,18 +117,8 @@ impl TokenStore {
             })).collect::<Vec<_>>(),
         });
         let text = crate::store::atomic::to_json_pretty(&body) + "\n";
-        match crate::store::atomic::write_file_atomic(&self.path, text.as_bytes()) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &self.path,
-                        std::fs::Permissions::from_mode(0o600),
-                    );
-                }
-                self.subscriptions = next;
-            }
+        match crate::store::atomic::write_private_atomic(&self.path, text.as_bytes()) {
+            Ok(()) => self.subscriptions = next,
             Err(error) => tracing::warn!(%error, "Failed to persist push tokens"),
         }
     }

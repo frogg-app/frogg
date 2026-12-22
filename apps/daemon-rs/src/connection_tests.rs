@@ -46,8 +46,10 @@ async fn serve_home(home: std::path::PathBuf) -> Served {
     ));
     let mut state = test_state(hostnames::Hostnames::default());
     let app = Arc::get_mut(&mut state).unwrap();
-    app.auth =
-        daemon_config::AuthStore::new(Some(home.clone()), daemon_config::load(Some(&home)).auth);
+    app.auth = daemon_config::AuthStore::new(
+        Some(home.clone()),
+        daemon_config::load(Some(&home)).unwrap().auth,
+    );
     app.home = Some(home.clone());
     app.devices = Some(devices.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

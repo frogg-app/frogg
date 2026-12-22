@@ -176,7 +176,9 @@ pub fn config_for_write(home: &Path) -> Result<Value, String> {
 
 pub fn save_config(home: &Path, config: &Value) -> Result<(), String> {
     let path = home.join("config.json");
-    crate::store::atomic::write_json_atomic(&path, config).map_err(|e| e.to_string())?;
+    let text = crate::store::atomic::to_json_pretty(config) + "\n";
+    crate::store::atomic::write_private_atomic(&path, text.as_bytes())
+        .map_err(|e| e.to_string())?;
     guarded::wrote(&path, config);
     Ok(())
 }
@@ -209,25 +211,14 @@ fn daemon_section(home: Option<&Path>) -> (DaemonSection, bool) {
     (section, unknown)
 }
 
-pub fn load(home: Option<&Path>) -> Loaded {
+/// Err when config.json is damaged and was never seen whole: run on defaults, the daemon
+/// would drop its password, listen address and allowed hosts, so it must not start.
+pub fn load(home: Option<&Path>) -> Result<Loaded, String> {
+    if let Some(state) = home.map(config_state).filter(FileState::is_unknown) {
+        state.for_write()?;
+    }
     let (daemon, unknown) = daemon_section(home);
-    let mut auth = build_auth(
-        home,
-        daemon.auth.as_ref(),
-        daemon.trust_lan,
-        env_password_hash(),
-    );
-    auth.claimed_at |= unknown;
-    // `resolveTrustedProxiesConfig`: the env, then config.json, then loopback.
-    auth.trusted_proxies =
-        TrustedProxies::parse_env(std::env::var("FROGG_TRUSTED_PROXIES").ok().as_deref())
-            .or(match daemon.trusted_proxies.clone() {
-                Some(TrustedProxiesSection::Any(true)) => Some(TrustedProxies::All),
-                Some(TrustedProxiesSection::Any(false)) => None,
-                Some(TrustedProxiesSection::List(list)) => Some(TrustedProxies::List(list)),
-                None => None,
-            })
-            .unwrap_or_default();
+    let auth = build_auth(home, &daemon, unknown, env_password_hash());
 
     // `mergeHostnames`: config.json and the env append rather than replace, so
     // a launch-time value does not silence a persisted entry.
@@ -250,14 +241,25 @@ pub fn load(home: Option<&Path>) -> Loaded {
             .or(daemon.allow_pairing_hostname)
             .unwrap_or(true);
 
-    Loaded {
+    Ok(Loaded {
         listen: daemon.listen,
         hostnames,
         allow_pairing_hostname,
         server_id: read_or_create_server_id(home),
         allowed_origins: daemon.cors.map(|c| c.allowed_origins).unwrap_or_default(),
         auth,
-    }
+    })
+}
+
+/// `resolveTrustedProxiesConfig`: the env, then config.json, then loopback.
+fn trusted_proxies(section: Option<&TrustedProxiesSection>) -> TrustedProxies {
+    TrustedProxies::parse_env(std::env::var("FROGG_TRUSTED_PROXIES").ok().as_deref())
+        .or(match section {
+            Some(TrustedProxiesSection::Any(true)) => Some(TrustedProxies::All),
+            Some(TrustedProxiesSection::List(list)) => Some(TrustedProxies::List(list.clone())),
+            Some(TrustedProxiesSection::Any(false)) | None => None,
+        })
+        .unwrap_or_default()
 }
 
 /// FROGG_PASSWORD is plaintext in the env; the Node daemon bcrypts it at load.
@@ -269,10 +271,11 @@ fn env_password_hash() -> Option<String> {
 
 fn build_auth(
     home: Option<&Path>,
-    section: Option<&AuthSection>,
-    legacy_trust_lan: Option<bool>,
+    daemon: &DaemonSection,
+    config_unknown: bool,
     env_password_hash: Option<String>,
 ) -> AuthConfig {
+    let section = daemon.auth.as_ref();
     let state = home.map(principals_state).unwrap_or(FileState::Missing);
     // Who owns the daemon is not known: it is not up for claiming.
     let unknown = state.is_unknown();
@@ -311,15 +314,15 @@ fn build_auth(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     AuthConfig {
-        trusted_proxies: Default::default(),
+        trusted_proxies: trusted_proxies(daemon.trusted_proxies.as_ref()),
         password_hash: env_password_hash.or_else(|| section.and_then(|a| a.password.clone())),
         devices,
-        claimed_at: principals.claimed_at.is_some() || unknown,
+        claimed_at: principals.claimed_at.is_some() || unknown || config_unknown,
         local_token,
         // `<BRAND>_TRUST_LAN` / `<BRAND>_CLAIM_MODE` win over config.json (config.ts).
         trust_lan: parse_boolean_env(crate::branding::env_value("TRUST_LAN"))
             .or(section.and_then(|a| a.trust_lan))
-            .or(legacy_trust_lan)
+            .or(daemon.trust_lan)
             .unwrap_or(crate::branding::DEFAULT_TRUST_LAN),
         claim_mode: parse_boolean_env(crate::branding::env_value("CLAIM_MODE"))
             .or(section.and_then(|a| a.claim_mode))
@@ -378,13 +381,12 @@ impl AuthStore {
         let stamps = Self::stamps(self.home.as_deref());
         if stamps != cache.0 {
             let (daemon, unknown) = daemon_section(self.home.as_deref());
-            let mut auth = build_auth(
+            let auth = build_auth(
                 self.home.as_deref(),
-                daemon.auth.as_ref(),
-                daemon.trust_lan,
+                &daemon,
+                unknown,
                 self.env_password_hash.clone(),
             );
-            auth.claimed_at |= unknown;
             *cache = (stamps, Arc::new(auth));
         }
         cache.1.clone()
@@ -455,7 +457,7 @@ mod tests {
         .unwrap();
 
         std::fs::write(dir.join("server-id"), "srv_fromdisk\n").unwrap();
-        let loaded = load(Some(&dir));
+        let loaded = load(Some(&dir)).unwrap();
         assert_eq!(
             loaded.server_id, "srv_fromdisk",
             "must reuse the Node daemon's id"
@@ -490,7 +492,7 @@ mod tests {
             principals(r#"{"id":"c","sha256":"aa","createdAt":"t","name":"n"}"#),
         )
         .unwrap();
-        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).auth);
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).unwrap().auth);
         assert_eq!(store.current().devices.len(), 1);
         // Revoke; make sure the mtime moves even on coarse-grained filesystems.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -521,7 +523,7 @@ mod tests {
         let config = r#"{"daemon":{"auth":{"password":"$2b$12$abc"}}}"#;
         std::fs::write(dir.join("principals.json"), principals).unwrap();
         std::fs::write(dir.join("config.json"), config).unwrap();
-        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).auth);
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).unwrap().auth);
         let mut tick = 0;
         for bad in [
             "",
@@ -560,29 +562,55 @@ mod tests {
 
     #[test]
     fn a_file_damaged_from_the_start_counts_as_claimed() {
-        for (name, text) in [
-            ("principals.json", "{"),
-            ("principals.json", "{}"),
-            ("config.json", "{ not json"),
-        ] {
+        for text in ["{", "{}"] {
             let dir = tempdir();
-            std::fs::write(dir.join(name), text).unwrap();
+            std::fs::write(dir.join("principals.json"), text).unwrap();
             std::fs::write(dir.join("local-token"), "tok").unwrap();
-            let auth = load(Some(&dir)).auth;
-            assert!(auth.is_claimed(), "{name}");
+            let auth = load(Some(&dir)).unwrap().auth;
+            assert!(auth.is_claimed(), "{text}");
             assert!(auth.devices.is_empty());
             assert_eq!(auth.local_token.as_deref(), Some("tok"), "the host gets in");
             std::fs::remove_dir_all(&dir).ok();
         }
+        // A config.json that is damaged when it first appears may hold a password.
+        let dir = tempdir();
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).unwrap().auth);
+        assert!(!store.current().is_claimed());
+        rewrite(dir.join("config.json"), "{ not json", 5);
+        assert!(store.current().is_claimed());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn trusted_proxies_survive_a_reload_and_follow_the_file() {
+        let dir = tempdir();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"daemon":{"trustedProxies":["10.1.1.1"]}}"#).unwrap();
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).unwrap().auth);
+        let trusts = |ip: &str| store.current().trusted_proxies.trusts(ip);
+        assert!(trusts("10.1.1.1") && !trusts("127.0.0.1"));
+        // An unrelated change keeps the list.
+        let edited = r#"{"daemon":{"trustedProxies":["10.1.1.1"],"usageStats":true}}"#;
+        rewrite(path.clone(), edited, 5);
+        assert!(trusts("10.1.1.1") && !trusts("127.0.0.1"));
+        rewrite(
+            path.clone(),
+            r#"{"daemon":{"trustedProxies":["10.2.2.2"]}}"#,
+            10,
+        );
+        assert!(trusts("10.2.2.2") && !trusts("10.1.1.1"));
+        rewrite(path, "{}", 15);
+        assert!(trusts("127.0.0.1") && !trusts("10.2.2.2"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn generates_and_persists_a_server_id_when_none_exists() {
         let dir = tempdir();
-        let first = load(Some(&dir)).server_id;
+        let first = load(Some(&dir)).unwrap().server_id;
         assert!(first.starts_with("srv_"));
         assert_eq!(
-            load(Some(&dir)).server_id,
+            load(Some(&dir)).unwrap().server_id,
             first,
             "must be stable across restarts"
         );
@@ -590,8 +618,8 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_malformed_home_yields_defaults_rather_than_failing() {
-        let loaded = load(Some(Path::new("/nonexistent-frogg-home")));
+    fn a_missing_home_yields_defaults_but_a_damaged_config_fails() {
+        let loaded = load(Some(Path::new("/nonexistent-frogg-home"))).unwrap();
         assert!(loaded.listen.is_none());
         assert!(loaded.auth.password_hash.is_none());
         assert_eq!(
@@ -601,8 +629,24 @@ mod tests {
         );
 
         let dir = tempdir();
-        std::fs::write(dir.join("config.json"), "{ not json").unwrap();
-        assert!(load(Some(&dir)).listen.is_none());
+        let path = dir.join("config.json");
+        for bad in [
+            "",
+            "{ not json",
+            "[]",
+            r#"{"daemon":{"listen":7}}"#,
+            r#"{"daemon":{"trustedProxies":"10.0.0.1"}}"#,
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let error = load(Some(&dir)).err().expect(bad);
+            assert!(error.contains("config.json"), "{error}");
+        }
+        std::fs::write(&path, r#"{"daemon":{"listen":"1.2.3.4:5"},"other":1}"#).unwrap();
+        let listen = || load(Some(&dir)).unwrap().listen;
+        assert_eq!(listen().as_deref(), Some("1.2.3.4:5"));
+        // Damaged while running: the last good copy stays in force.
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(listen().as_deref(), Some("1.2.3.4:5"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

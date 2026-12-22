@@ -468,8 +468,7 @@ impl Principals {
             set_private(&self.backup);
         }
         let text = crate::store::atomic::to_json_pretty(value) + "\n";
-        crate::store::atomic::write_file_atomic(&self.path, text.as_bytes())?;
-        set_private(&self.path);
+        crate::store::atomic::write_private_atomic(&self.path, text.as_bytes())?;
         crate::store::guarded::wrote(&self.path, value);
         Ok(())
     }

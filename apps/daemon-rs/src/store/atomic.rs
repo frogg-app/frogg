@@ -24,12 +24,48 @@ fn temp_path_for(path: &Path) -> PathBuf {
 }
 
 pub fn write_file_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomic(path, data, std::fs::File::options())
+}
+
+/// `writePrivateFileAtomicSync`: for files with secrets. Only the owner may read the result,
+/// whatever the umask or the mode of the file it replaces.
+pub fn write_private_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_atomic(path, data, options)
+}
+
+/// The daemon home and the secrets in it are the owner's alone (`frogg-home.ts`,
+/// `ensurePrivateFile`), also when an older daemon left them open. Best effort: not every
+/// filesystem has modes.
+pub fn secure_home(home: &Path) {
+    let _ = std::fs::create_dir_all(home);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let chmod = |path: &Path, mode| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        };
+        chmod(home, 0o700);
+        for name in ["config.json", "principals.json", "local-token"] {
+            chmod(&home.join(name), 0o600);
+        }
+    }
+}
+
+fn write_atomic(
+    path: &Path,
+    data: &[u8],
+    mut options: std::fs::OpenOptions,
+) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let temp = temp_path_for(path);
     let result = (|| {
-        let mut file = std::fs::File::create(&temp)?;
+        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
@@ -77,6 +113,31 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_and_the_home_are_the_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open =
+            |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let config = dir.join("config.json");
+        // New, and in place of a file others could read.
+        for _ in 0..2 {
+            crate::daemon_config::save_config(&dir, &serde_json::json!({})).unwrap();
+            assert_eq!(mode(&config), 0o600);
+            open(&config, 0o664);
+        }
+        open(&dir, 0o775);
+        secure_home(&dir);
+        assert_eq!((mode(&dir), mode(&config)), (0o700, 0o600));
+        let fresh = dir.join("fresh");
+        secure_home(&fresh);
+        assert_eq!(mode(&fresh), 0o700);
+        assert!(!fresh.join("config.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
