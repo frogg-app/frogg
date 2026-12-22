@@ -93,6 +93,7 @@ const AUTO_ARCHIVE_GRACE: Duration = Duration::from_millis(1500);
 use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+use crate::pager;
 use crate::store::{self, atomic, timeline};
 use provider::{ImageInput, Provider, ProviderEvent, TurnInput};
 
@@ -362,7 +363,45 @@ struct AutoResume {
     timer: tokio::task::JoinHandle<()>,
 }
 
+/// `agentsPager`.
+const AGENTS_PAGER: pager::Pager = pager::Pager {
+    keys: &["status_priority", "created_at", "updated_at", "title"],
+    default_sort: ("updated_at", false),
+    label: "fetch_agents",
+};
+
 impl Agent {
+    /// The agent's value for one of [`AGENTS_PAGER`]'s keys (`getSortValue`).
+    fn sort_value(&self, key: &str) -> Value {
+        let ms = |key: &str| {
+            let at = self.str(key);
+            json!(at.and_then(crate::workspaces::archive_bundle::parse_iso_ms))
+        };
+        match key {
+            "status_priority" => {
+                let reason = self.str("attentionReason");
+                let status = self.last_status();
+                // `getAgentStatusPriority`.
+                json!(
+                    if !self.permissions.is_empty() || reason == Some("permission") {
+                        0
+                    } else if status == "error" || reason == Some("error") {
+                        1
+                    } else if status == "running" {
+                        2
+                    } else if status == "initializing" {
+                        3
+                    } else {
+                        4
+                    }
+                )
+            }
+            "created_at" => ms("createdAt"),
+            "title" => json!(self.str("title").unwrap_or("").to_lowercase()),
+            _ => ms("updatedAt"),
+        }
+    }
+
     fn str(&self, key: &str) -> Option<&str> {
         self.record.get(key).and_then(Value::as_str)
     }
@@ -2771,7 +2810,24 @@ impl Hub {
                 })
         };
         let in_text = |a: &Agent| a.str("id").and_then(|id| text.get(id));
-        let mut list: Vec<&Agent> = state
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        let invalid_cursor = |error: &str| {
+            json!({ "type": "rpc_error", "payload": { "requestId": request_id,
+                "requestType": kind, "error": error, "code": "invalid_cursor" } })
+        };
+        let sort = AGENTS_PAGER.sort(&message["sort"]);
+        let cursor = message
+            .pointer("/page/cursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty());
+        if search.is_some() && cursor.is_some() {
+            return invalid_cursor("A history search returns one page; it has no cursor.");
+        }
+        let after = match cursor.map(|c| AGENTS_PAGER.decode(c, &sort)).transpose() {
+            Ok(after) => after,
+            Err(error) => return invalid_cursor(&error),
+        };
+        let mut list: Vec<(pager::Position, &Agent)> = state
             .agents
             .values()
             .filter(|a| include_archived || a.record.get("archivedAt").map_or(true, Value::is_null))
@@ -2797,35 +2853,50 @@ impl Hub {
                     .as_ref()
                     .map_or(true, |q| in_text(a).is_some() || in_names(a, q))
             })
+            .map(|a| {
+                let id = a.str("id").unwrap_or("");
+                let at = pager::Position::new(id, &sort, |key| a.sort_value(key));
+                (at, a)
+            })
+            .filter(|(at, _)| after.as_ref().is_none_or(|c| at.compare(c, &sort).is_gt()))
             .collect();
-        list.sort_by(|a, b| b.str("updatedAt").cmp(&a.str("updatedAt")));
+        list.sort_by(|(a, _), (b, _)| a.compare(b, &sort));
+        // A sync reads the whole directory, whatever the page (`readAgentDirectorySync`).
         let limit = message
             .pointer("/page/limit")
             .and_then(Value::as_u64)
-            .map(|l| l as usize);
-        let has_more = limit.is_some_and(|l| list.len() > l);
-        if let Some(l) = limit {
-            list.truncate(l);
-        }
-        let entries: Vec<Value> = list
-            .iter()
-            .filter_map(|a| {
-                let project = Self::placement(a, &registry)?;
-                let mut entry = json!({ "agent": self.snapshot(a), "project": project });
-                if let Some(q) = &search {
-                    let title = a.str("title").unwrap_or("");
-                    let ranges = text_index::ranges(title, std::slice::from_ref(q));
-                    if !ranges.is_empty() {
-                        entry["searchMatches"] = json!([{ "field": "title", "ranges": ranges }]);
-                    }
-                    if let Some(matches) = in_text(a) {
-                        entry["textMatches"] = json!(matches);
-                    }
+            .filter(|_| message.get("sync").is_none())
+            .map_or(usize::MAX, |l| l as usize);
+        let mut has_more = false;
+        let mut last = None;
+        let mut entries: Vec<Value> = Vec::new();
+        for (at, a) in &list {
+            // An agent whose workspace is gone is not listed, so it takes no place on the page.
+            let Some(project) = Self::placement(a, &registry) else {
+                continue;
+            };
+            if entries.len() == limit {
+                has_more = true;
+                break;
+            }
+            let mut entry = json!({ "agent": self.snapshot(a), "project": project });
+            if let Some(q) = &search {
+                let title = a.str("title").unwrap_or("");
+                let ranges = text_index::ranges(title, std::slice::from_ref(q));
+                if !ranges.is_empty() {
+                    entry["searchMatches"] = json!([{ "field": "title", "ranges": ranges }]);
                 }
-                Some(entry)
-            })
-            .collect();
-        let page_info = json!({ "nextCursor": null, "prevCursor": null, "hasMore": has_more });
+                if let Some(matches) = in_text(a) {
+                    entry["textMatches"] = json!(matches);
+                }
+            }
+            entries.push(entry);
+            last = Some(at);
+        }
+        // A search is one page: what it leaves out is reported as `searchTruncated`.
+        let more_pages = has_more && search.is_none();
+        let next = last.filter(|_| more_pages).map(|at| at.encode(&sort));
+        let page_info = json!({ "nextCursor": next, "prevCursor": cursor, "hasMore": more_pages });
         if history {
             let mut payload = json!({
                 "requestId": request_id, "entries": entries, "pageInfo": page_info,

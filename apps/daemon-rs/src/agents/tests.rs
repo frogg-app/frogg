@@ -3065,3 +3065,79 @@ async fn archiving_an_agent_releases_its_todo_claims() {
     );
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn session_lists_page_with_a_cursor() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let mut all = Vec::new();
+    for n in 0..5 {
+        let id = create(&hub, home.to_str().unwrap()).await;
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&id).unwrap().record;
+        record.insert("title".into(), json!(format!("Chat {}", 4 - n)));
+        // Two share a time: the id decides.
+        let at = format!("2026-01-0{}T00:00:00.000Z", 1 + n / 2);
+        record.insert("updatedAt".into(), json!(at));
+        all.push(id);
+    }
+    let ask = |kind: &str, more: Value| {
+        let mut request = json!({ "type": kind, "requestId": "l" });
+        for (k, v) in more.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let hub = hub.clone();
+        async move { call(&hub, &conn(), request).await }
+    };
+    let ids = |reply: &Value| -> Vec<String> {
+        let entries = reply["payload"]["entries"].as_array().unwrap().iter();
+        entries
+            .map(|e| e["agent"]["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for kind in ["fetch_agents_request", "fetch_agent_history_request"] {
+        let whole = ids(&ask(kind, json!({})).await);
+        assert_eq!(whole.len(), 5);
+        assert_eq!(whole[0], all[4]);
+        let (mut walked, mut cursor) = (Vec::new(), Value::Null);
+        for _ in 0..3 {
+            let mut page = json!({ "limit": 2 });
+            if !cursor.is_null() {
+                page["cursor"] = cursor.clone();
+            }
+            let reply = ask(kind, json!({ "page": page })).await;
+            walked.extend(ids(&reply));
+            assert_eq!(reply["payload"]["pageInfo"]["prevCursor"], cursor);
+            cursor = reply["payload"]["pageInfo"]["nextCursor"].clone();
+        }
+        assert_eq!(walked, whole);
+        assert_eq!(cursor, Value::Null, "the last page names no next one");
+    }
+
+    let sort = json!([{ "key": "title", "direction": "asc" }]);
+    let kind = "fetch_agents_request";
+    let first = ask(kind, json!({ "sort": sort, "page": { "limit": 1 } })).await;
+    assert_eq!(ids(&first), [all[4].clone()]);
+    let cursor = first["payload"]["pageInfo"]["nextCursor"].clone();
+    for (cursor, search) in [
+        (json!("!!"), None),
+        (cursor.clone(), None),
+        (cursor, Some("x")),
+    ] {
+        let mut more = json!({ "page": { "limit": 1, "cursor": cursor } });
+        if let Some(search) = search {
+            more["search"] = json!(search);
+        }
+        let refused = ask("fetch_agent_history_request", more).await;
+        assert_eq!(refused["type"], "rpc_error", "{refused}");
+        assert_eq!(refused["payload"]["code"], "invalid_cursor");
+    }
+
+    let synced = ask(kind, json!({ "sync": {}, "page": { "limit": 2 } })).await;
+    assert_eq!(ids(&synced).len(), 5);
+    let found = json!({ "search": "chat", "page": { "limit": 2 } });
+    let found = ask("fetch_agent_history_request", found).await;
+    assert_eq!(found["payload"]["searchTruncated"], true);
+    assert_eq!(found["payload"]["pageInfo"]["hasMore"], false);
+    std::fs::remove_dir_all(home).ok();
+}

@@ -14,6 +14,7 @@
 //! seconds to catch what no trigger reports (Node terminal activity).
 
 use super::project_sync::Collection;
+use crate::pager::{Pager, Position};
 use crate::store::registry::{ProjectRecord, WorkspaceRecord};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1048,30 +1049,35 @@ impl Directory {
         message: &Value,
         filter: &Value,
     ) -> Result<Value, (&'static str, String)> {
-        let sort = normalize_sort(&message["sort"]);
-        let mut entries: Vec<Value> = self
+        let sort = PAGER.sort(&message["sort"]);
+        let mut entries: Vec<(Position, Value)> = self
             .build(None)
             .await
             .into_values()
             .filter(|d| filter.is_null() || Self::matches(filter, d))
+            .map(|d| {
+                let id = d["id"].as_str().unwrap_or("");
+                (Position::new(id, &sort, |key| sort_value(&d, key)), d)
+            })
             .collect();
-        entries.sort_by(|a, b| compare(a, b, &sort));
+        entries.sort_by(|(a, _), (b, _)| a.compare(b, &sort));
         let cursor = message["page"]["cursor"].as_str().filter(|c| !c.is_empty());
         if let Some(token) = cursor {
-            let decoded = decode_cursor(token, &sort).map_err(|e| ("invalid_cursor", e))?;
-            entries
-                .retain(|e| compare_with_cursor(e, &decoded, &sort) == std::cmp::Ordering::Greater);
+            let after = PAGER
+                .decode(token, &sort)
+                .map_err(|e| ("invalid_cursor", e))?;
+            entries.retain(|(at, _)| at.compare(&after, &sort).is_gt());
         }
         let limit = message["page"]["limit"]
             .as_u64()
             .map_or(DEFAULT_LIMIT, |l| l as usize);
         let has_more = entries.len() > limit;
         entries.truncate(limit);
-        let next = if has_more {
-            entries.last().map(|e| encode_cursor(e, &sort))
-        } else {
-            None
-        };
+        let next = entries
+            .last()
+            .filter(|_| has_more)
+            .map(|(at, _)| at.encode(&sort));
+        let entries: Vec<Value> = entries.into_iter().map(|(_, d)| d).collect();
         let project_filter = filter["projectId"].as_str().map(str::trim);
         let empty = if cursor.is_some() {
             Vec::new()
@@ -1087,26 +1093,13 @@ impl Directory {
 }
 
 // ---------------------------------------------------------------------------
-// `SortablePager` for fetch_workspaces.
+// Sorting for fetch_workspaces.
 
-const SORT_KEYS: [&str; 4] = ["status_priority", "activity_at", "name", "project_id"];
-
-fn normalize_sort(raw: &Value) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    for entry in raw.as_array().into_iter().flatten() {
-        let (Some(key), dir) = (entry["key"].as_str(), entry["direction"].as_str()) else {
-            continue;
-        };
-        if out.iter().any(|(k, _)| k == key) {
-            continue;
-        }
-        out.push((key.to_string(), dir == Some("asc")));
-    }
-    if out.is_empty() {
-        out.push(("activity_at".into(), false));
-    }
-    out
-}
+const PAGER: Pager = Pager {
+    keys: &["status_priority", "activity_at", "name", "project_id"],
+    default_sort: ("activity_at", false),
+    label: "fetch_workspaces",
+};
 
 fn sort_value(d: &Value, key: &str) -> Value {
     match key {
@@ -1118,94 +1111,6 @@ fn sort_value(d: &Value, key: &str) -> Value {
         "name" => json!(d["name"].as_str().unwrap_or("").to_lowercase()),
         _ => json!(d["projectId"].as_str().unwrap_or("").to_lowercase()),
     }
-}
-
-/// `compareValues`.
-fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
-    use std::cmp::Ordering::*;
-    match (a, b) {
-        _ if a == b => Equal,
-        (Value::Null, _) => Less,
-        (_, Value::Null) => Greater,
-        (Value::Number(x), Value::Number(y)) => {
-            x.as_f64().partial_cmp(&y.as_f64()).unwrap_or(Equal)
-        }
-        _ => {
-            let s = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-            s(a).cmp(&s(b))
-        }
-    }
-}
-
-fn compare(a: &Value, b: &Value, sort: &[(String, bool)]) -> std::cmp::Ordering {
-    for (key, asc) in sort {
-        let base = compare_values(&sort_value(a, key), &sort_value(b, key));
-        if base != std::cmp::Ordering::Equal {
-            return if *asc { base } else { base.reverse() };
-        }
-    }
-    a["id"].as_str().cmp(&b["id"].as_str())
-}
-
-struct Cursor {
-    values: Value,
-    id: String,
-}
-
-fn compare_with_cursor(item: &Value, c: &Cursor, sort: &[(String, bool)]) -> std::cmp::Ordering {
-    for (key, asc) in sort {
-        let base = compare_values(&sort_value(item, key), &c.values[key]);
-        if base != std::cmp::Ordering::Equal {
-            return if *asc { base } else { base.reverse() };
-        }
-    }
-    item["id"].as_str().unwrap_or("").cmp(c.id.as_str())
-}
-
-fn encode_cursor(item: &Value, sort: &[(String, bool)]) -> String {
-    use base64::Engine;
-    let mut values = Map::new();
-    for (key, _) in sort {
-        values.insert(key.clone(), sort_value(item, key));
-    }
-    let sort: Vec<Value> = sort
-        .iter()
-        .map(|(k, asc)| json!({ "key": k, "direction": if *asc { "asc" } else { "desc" } }))
-        .collect();
-    let text = json!({ "sort": sort, "values": values, "id": item["id"] }).to_string();
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
-}
-
-fn decode_cursor(token: &str, sort: &[(String, bool)]) -> Result<Cursor, String> {
-    use base64::Engine;
-    let invalid = || "Invalid fetch_workspaces cursor".to_string();
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(token.trim_end_matches('='))
-        .map_err(|_| invalid())?;
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let (Some(raw), Some(id)) = (parsed["sort"].as_array(), parsed["id"].as_str()) else {
-        return Err(invalid());
-    };
-    if !parsed["values"].is_object() {
-        return Err(invalid());
-    }
-    let mut cursor_sort = Vec::new();
-    for entry in raw {
-        let (Some(key), Some(dir)) = (entry["key"].as_str(), entry["direction"].as_str()) else {
-            return Err(invalid());
-        };
-        if !SORT_KEYS.contains(&key) || !(dir == "asc" || dir == "desc") {
-            return Err(invalid());
-        }
-        cursor_sort.push((key.to_string(), dir == "asc"));
-    }
-    if cursor_sort != sort {
-        return Err("fetch_workspaces cursor does not match current sort".into());
-    }
-    Ok(Cursor {
-        values: parsed["values"].clone(),
-        id: id.to_string(),
-    })
 }
 
 #[cfg(test)]
@@ -1279,23 +1184,5 @@ mod tests {
         .into();
         assert_eq!(root_agent(&child, &by_id).unwrap()["id"], "p");
         assert_eq!(root_agent(&other, &by_id).unwrap()["id"], "o");
-    }
-
-    #[test]
-    fn cursors_round_trip_and_page() {
-        let sort = normalize_sort(&json!([{ "key": "name", "direction": "asc" }]));
-        let a = json!({ "id": "a", "name": "Alpha", "projectId": "p", "status": "done",
-            "activityAt": null });
-        let b = json!({ "id": "b", "name": "beta", "projectId": "p", "status": "done",
-            "activityAt": null });
-        assert_eq!(compare(&a, &b, &sort), std::cmp::Ordering::Less);
-        let token = encode_cursor(&a, &sort);
-        let c = decode_cursor(&token, &sort).unwrap();
-        assert_eq!(
-            compare_with_cursor(&b, &c, &sort),
-            std::cmp::Ordering::Greater
-        );
-        assert!(decode_cursor(&token, &normalize_sort(&Value::Null)).is_err());
-        assert!(decode_cursor("!!", &sort).is_err());
     }
 }

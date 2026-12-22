@@ -46,6 +46,7 @@ mod live;
 mod local_token;
 mod mcp;
 mod netclass;
+mod pager;
 mod pair_page;
 mod pairing_qr;
 mod pidlock;
