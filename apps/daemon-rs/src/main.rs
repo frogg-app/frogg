@@ -1584,8 +1584,20 @@ async fn setup_request_poll(
     }
 }
 
-/// `GET /api/files/download`: native with the store flag (Rust issued the
-/// token), otherwise proxied to Node, which issued it.
+/// Whether a request comes from this machine itself: a loopback peer (which is also what a Unix
+/// socket or named pipe reports), and not one a proxy here passes on for someone else.
+fn from_this_machine(peer: SocketAddr, headers: &HeaderMap) -> bool {
+    netclass::is_loopback_ip(&peer.ip().to_string())
+        && ![
+            "x-forwarded-for",
+            "forwarded",
+            "x-real-ip",
+            "cf-connecting-ip",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
 /// `createTerminalActivityRouteHandler`: an agent hook inside one of our terminals
 /// reports working/idle/needs-input. Loopback and token gated, no daemon auth;
 /// ids we don't own go on to Node.
@@ -1594,6 +1606,9 @@ async fn terminal_activity(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
+    if !from_this_machine(peer, request.headers()) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Forbidden"}))).into_response();
+    }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
         return (
@@ -1637,6 +1652,8 @@ async fn terminal_activity(
     }
 }
 
+/// `GET /api/files/download`: native with the store flag (Rust issued the
+/// token), otherwise proxied to Node, which issued it.
 async fn files_download(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -4676,6 +4693,39 @@ mod tests {
             .into_make_service_with_connect_info::<SocketAddr>()
             .oneshot(SocketAddr::from(([127, 0, 0, 1], 40000)))
             .await
+    #[tokio::test]
+    async fn terminal_activity_is_only_taken_from_this_machine() {
+        let post = |peer: &str, forwarded: bool| {
+            let mut request = axum::http::Request::post("/api/terminal-activity")
+                .header("host", "127.0.0.1:9999");
+            if forwarded {
+                request = request.header("x-forwarded-for", "203.0.113.9");
+            }
+            let request = request.body(axum::body::Body::empty()).unwrap();
+            let peer: SocketAddr = peer.parse().unwrap();
+            async move {
+                build_router(test_state(hostnames::Hostnames::default()))
+                    .into_make_service_with_connect_info::<SocketAddr>()
+                    .oneshot(peer)
+                    .await
+                    .unwrap()
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        // Let through, and only then found to be no report.
+        for local in ["127.0.0.1:4000", "[::1]:4000", "[::ffff:127.0.0.1]:4000"] {
+            assert_eq!(post(local, false).await, StatusCode::BAD_REQUEST, "{local}");
+        }
+        assert_eq!(
+            post("192.168.1.20:4000", false).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(post("127.0.0.1:4000", true).await, StatusCode::FORBIDDEN);
+    }
+
             .unwrap()
             .oneshot(request)
             .await
