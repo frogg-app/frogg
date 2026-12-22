@@ -153,7 +153,7 @@ fn parse_records(text: &str) -> Vec<Value> {
 }
 
 /// `normalizeProviderReplayTimestamp`.
-fn replay_timestamp(value: Option<&Value>) -> Option<String> {
+pub(super) fn replay_timestamp(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => {
             let text = text.trim();

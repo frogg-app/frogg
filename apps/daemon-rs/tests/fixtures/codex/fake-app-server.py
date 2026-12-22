@@ -218,6 +218,22 @@ while True:
         send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
     elif method in ("thread/goal/set", "thread/goal/clear"):
         send({"id": fid, "result": {}})
+    elif method == "thread/read" and str(params.get("threadId")).startswith("spawned"):
+        items = {
+            "spawned": [
+                {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "spawn"}]},
+                {"type": "collabAgentToolCall", "id": "sa-1", "tool": "spawnAgent", "status": "completed",
+                 "prompt": "Fix tests", "receiverThreadIds": ["spawned-1", "gone"]}],
+            "spawned-1": [
+                {"type": "agentMessage", "id": "c1", "text": "child"},
+                {"type": "collabAgentToolCall", "id": "sa-2", "tool": "spawnAgent", "status": "completed",
+                 "prompt": "Deeper", "receiverThreadIds": ["spawned-2"]}],
+            "spawned-2": [{"type": "agentMessage", "id": "c2", "text": "grandchild"}],
+        }[params["threadId"]]
+        send({"id": fid, "result": {"thread": {"id": params["threadId"], "turns": [
+            {"id": "t1", "startedAt": 1767225600, "completedAt": 1767225660, "items": items}]}}})
+    elif method == "thread/read" and params.get("threadId") == "gone":
+        send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
     elif method == "thread/read":
         send({"id": fid, "result": {"thread": {"id": params.get("threadId"), "turns": [{"id": "t1", "items": [
             {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hi"}]},

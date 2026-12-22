@@ -27,8 +27,9 @@
 //! and auto-review version gating.
 
 pub mod commands;
+pub mod history;
 pub mod mapper;
-pub mod subagents;
+mod subagents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -2332,6 +2333,7 @@ async fn read_history(
     launch: CodexLaunch,
     thread_id: String,
     account: Option<Option<String>>,
+    sub_agents: bool,
 ) -> Result<Vec<Value>, String> {
     // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
     // thread ids are v7, so only those are worth an app-server round trip.
@@ -2343,36 +2345,10 @@ async fn read_history(
     let session = tokio::time::timeout(HISTORY_TIMEOUT, connect(&launch, "", env, false))
         .await
         .map_err(|_| "Codex app-server did not start in time")??;
-    let response = session
-        .rpc
-        .request(
-            "thread/read",
-            json!({ "threadId": thread_id, "includeTurns": true }),
-            Some(HISTORY_TIMEOUT),
-        )
-        .await;
+    let items = history::load(&session.rpc, &launch, &thread_id, sub_agents).await;
     session.rpc.kill().await;
-    Ok(history_items(&response?))
+    items
 }
-/// `loadCodexThreadHistoryTimeline` without sub-agent folding.
-pub fn history_items(response: &Value) -> Vec<Value> {
-    let turns = response
-        .pointer("/thread/turns")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    turns
-        .iter()
-        .flat_map(|turn| {
-            turn.get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|item| mapper::thread_item_to_timeline(&item, true, None))
-        .collect()
-}
-
 /// A short-lived app-server for one-off requests (models, draft commands).
 async fn with_scratch<T>(
     launch: &CodexLaunch,
@@ -2641,7 +2617,7 @@ impl Provider for CodexProvider {
             if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
                 return Ok(Vec::new());
             }
-            read_history(launch, thread, account).await
+            read_history(launch, thread, account, false).await
         })
     }
 
@@ -2652,7 +2628,7 @@ impl Provider for CodexProvider {
     fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
         let account = super::provider::handle_account(&persistence);
-        Box::pin(read_history(self.launch.clone(), thread, account))
+        Box::pin(read_history(self.launch.clone(), thread, account, true))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {

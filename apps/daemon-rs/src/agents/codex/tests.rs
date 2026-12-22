@@ -378,6 +378,49 @@ async fn history_is_read_on_the_chats_account() {
     std::fs::remove_file(log).ok();
 }
 
+#[tokio::test]
+async fn history_brings_times_and_sub_agents() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let handle = json!({ "sessionId": "spawned" });
+    let history = provider.load_history(handle.clone()).await.unwrap();
+    let (subs, rows): (Vec<Value>, Vec<Value>) = history
+        .into_iter()
+        .partition(|i| i["type"] == "provider_subagent");
+    let ended = "2026-01-01T00:01:00.000Z";
+    assert_eq!(rows[0]["_ts"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(rows[1]["_ts"], ended);
+    let said: Vec<(&str, &str)> = subs
+        .iter()
+        .map(|e| &e["event"])
+        .filter(|e| e["item"]["type"] == "assistant_message" && e["timestamp"] == ended)
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap(),
+                e["item"]["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(said, [("spawned-1", "child"), ("spawned-2", "grandchild")]);
+    let opened: Vec<_> = subs
+        .iter()
+        .map(|e| &e["event"])
+        .filter(|e| e["type"] == "upsert")
+        .map(|e| (e["id"].as_str().unwrap(), e["toolCallId"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            ("spawned-1", "sa-1"),
+            ("gone", "sa-1"),
+            ("spawned-2", "sa-2")
+        ]
+    );
+    std::fs::remove_file(log).ok();
+}
+
 /// A provider on the fixture that logs to its own file (through the launch
 /// env, so parallel tests do not share it), with a configured id and env.
 pub(crate) fn logged(id: &str, env: &[(&str, &str)]) -> (CodexProvider, std::path::PathBuf) {

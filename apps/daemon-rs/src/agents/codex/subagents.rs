@@ -472,7 +472,7 @@ impl TurnMapper {
         })
     }
 
-    fn subagent_timeline(&self, thread: &str, item: Value) -> Value {
+    pub(super) fn subagent_timeline(&self, thread: &str, item: Value) -> Value {
         json!({
             "type": "provider_subagent", "provider": self.provider,
             "event": { "type": "timeline", "id": thread, "item": item },
