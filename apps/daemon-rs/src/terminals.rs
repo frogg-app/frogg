@@ -535,6 +535,11 @@ impl Registry {
         })
     }
 
+    /// Whether this shell says by itself how each command ended.
+    pub fn reports_commands(&self, shell: &str) -> bool {
+        !zsh_env(self.home.as_deref(), shell).is_empty()
+    }
+
     /// Terminals that now need the user.
     pub fn attention(&self) -> broadcast::Receiver<TerminalAttention> {
         self.attention.subscribe()

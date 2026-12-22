@@ -2,13 +2,17 @@
 //! `service-proxy.ts`): a registered service host goes to its loopback port with the
 //! authority forwarded, upgrades (a dev server's HMR socket) spliced through.
 
-use std::sync::OnceLock;
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::TokioExecutor;
+
+use super::routes::HostClass;
 
 /// `HOP_BY_HOP_HEADERS`.
 const HOP_BY_HOP: [&str; 8] = [
@@ -121,6 +125,27 @@ pub async fn forward(
                 .unwrap_or_default()
         }
     }
+}
+
+/// The separate listener (`startStandalone`), for an operator's own reverse proxy: it decides who
+/// gets in and what the forwarded headers say, so nothing is checked here and nothing but a
+/// registered service answers. No daemon route may be added to it.
+pub fn separate_app(scripts: Arc<super::service::Scripts>) -> axum::Router {
+    axum::Router::new().fallback(
+        move |ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request<Body>| async move {
+            let (class, https) = {
+                let header = |name: &str| request.headers().get(name)?.to_str().ok();
+                let proto = header("x-forwarded-proto").and_then(|v| v.split(',').next());
+                let https = proto.is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+                (scripts.classify(header("host")), https)
+            };
+            let HostClass::Registered { port, .. } = class else {
+                return not_found();
+            };
+            let scheme = if https { "https" } else { "http" };
+            forward(request, port, &peer.ip().to_string(), scheme, None).await
+        },
+    )
 }
 
 /// Resolves once `device` is revoked, or once events that may have said so were missed.

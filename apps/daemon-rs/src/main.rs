@@ -464,7 +464,14 @@ async fn run() -> anyhow::Result<()> {
                     config.listen.port(),
                 ));
                 scripts::service::install(scripts.clone());
-                scripts::service::spawn(scripts);
+                scripts::service::spawn(scripts.clone());
+                // A Node daemon behind this front opens it itself.
+                let env = |key: &str| std::env::var(key).ok();
+                if let Some(listen) = scripts::service::separate_listen(home, &env)
+                    .filter(|_| !state.expects_upstream)
+                {
+                    tokio::spawn(serve_services(listen, scripts));
+                }
             }
             if let Some(terminals) = state.terminal_registry.as_ref() {
                 workspaces::archive::install_terminals(terminals.clone());
@@ -806,6 +813,21 @@ async fn run() -> anyhow::Result<()> {
     listen::serve(listener, app, stopped).await?;
     drop(fixed_upstream);
     exit(code_rx.await.unwrap_or(0));
+}
+
+/// Serves the workspace services on `daemon.serviceProxy.listen`. The daemon runs without it when
+/// the address is taken, says so, and keeps trying.
+async fn serve_services(listen: String, scripts: Arc<scripts::service::Scripts>) {
+    let served = async {
+        let delay = std::time::Duration::from_secs(1);
+        let listener = listen::Target::parse(&listen)?.bind(true, delay).await?;
+        tracing::info!(%listen, "service proxy listening");
+        let app = scripts::proxy::separate_app(scripts);
+        anyhow::Ok(listen::serve(listener, app, std::future::pending()).await?)
+    };
+    if let Err(error) = served.await {
+        tracing::error!(%listen, %error, "services are not published on daemon.serviceProxy.listen");
+    }
 }
 
 /// Leaves the daemon; a standalone run releases its PID lock (and re-executes on restart).

@@ -236,7 +236,7 @@ pub async fn end_workspace_processes(workspace_id: &str) {
 }
 
 /// Scripts first: they run in the terminals, and end as stopped rather than as failed.
-async fn end_processes(
+pub async fn end_processes(
     scripts: Option<&crate::scripts::service::Scripts>,
     terminals: Option<&crate::terminals::Registry>,
     workspace_id: &str,
