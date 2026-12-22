@@ -733,3 +733,29 @@ fn system_prompt_parts_join_in_order() {
         "daemon\n\naccount\n\nconnectors"
     );
 }
+
+#[test]
+fn an_account_that_cannot_be_used_is_an_error() {
+    let d = Dirs::new();
+    let write = |enabled: bool| {
+        let config = json!({ "providerAccounts": { "copilot": { "enabled": enabled,
+            "activeAccountId": "work", "accounts": [{ "id": "work", "name": "Work",
+                "provider": "copilot", "configDir": "/acc/work" }] } } });
+        std::fs::write(d.home.join("config.json"), config.to_string()).unwrap();
+    };
+    let get = |provider: &str, id| account_env(Some(&d.home), provider, &id);
+    let some = |id: &str| Some(Some(id.to_string()));
+    let work = vec![("COPILOT_CONFIG_DIR".to_string(), "/acc/work".to_string())];
+    write(true);
+    assert_eq!(get("copilot", None), Ok(work.clone()));
+    assert_eq!(get("copilot", some("work")), Ok(work));
+    assert_eq!(get("copilot", Some(None)), Ok(vec![]));
+    assert_eq!(get("copilot", some("default:copilot")), Ok(vec![]));
+    assert!(get("copilot", some("gone")).is_err());
+    assert!(get("pi", some("work")).is_err());
+    assert_eq!(get("pi", None), Ok(vec![]));
+    assert_eq!(get("my-acp", None), Ok(vec![]));
+    write(false);
+    assert_eq!(get("copilot", None), Ok(vec![]));
+    assert!(get("copilot", some("work")).is_err());
+}

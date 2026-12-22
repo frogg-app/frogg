@@ -748,6 +748,33 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn a_chat_runs_on_the_account_chosen_for_it() {
+        let home = std::env::temp_dir().join(format!("frogg-acp-acc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let config = json!({ "providerAccounts": { "copilot": { "enabled": true, "accounts": [
+            { "id": "work", "name": "Work", "provider": "copilot", "configDir": "/acc/work" },
+        ] } } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        let provider = AcpProvider::new(AcpConfig {
+            id: "copilot".into(),
+            frogg_home: Some(home.clone()),
+            ..fake_config()
+        });
+        let on = |agent: &str, account: &str| TurnInput {
+            provider_account_id: Some(Some(account.into())),
+            ..input(agent, "", "account")
+        };
+        let events = turn(&provider, on("a", "work"), None, false).await;
+        assert_eq!(texts(&events), [json!("/acc/work")]);
+        let events = turn(&provider, on("b", "deleted"), None, false).await;
+        let failed = events.last().unwrap();
+        assert_eq!(failed["type"], "turn_failed");
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains("no longer exists"), "{error}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
     async fn the_agent_knows_which_one_it_is() {
         let provider = provider();
         let events = turn(&provider, input("who-1", "", "whoami"), None, false).await;

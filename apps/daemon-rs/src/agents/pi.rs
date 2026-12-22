@@ -71,6 +71,8 @@ pub struct PiFlavor {
     pub default_thinking: Option<&'static str>,
     /// Extra process environment (`agents.providers.<id>.env`).
     pub env: Vec<(String, String)>,
+    /// Where the sign-in accounts are read.
+    pub frogg_home: Option<PathBuf>,
 }
 
 impl PiFlavor {
@@ -85,6 +87,7 @@ impl PiFlavor {
             mode: "rpc",
             default_thinking: Some("medium"),
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
         }
     }
 
@@ -97,7 +100,19 @@ impl PiFlavor {
             mode: "rpc-ui",
             default_thinking: None,
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
         }
+    }
+
+    /// This one signed in with `account`. The provider's own env setting wins over it.
+    fn for_account(&self, account: &Option<Option<String>>) -> Result<Self, String> {
+        let home = self.frogg_home.as_deref();
+        let mut env = super::provider_rpc::account_env(home, self.id, account)?;
+        env.extend(self.env.iter().cloned());
+        Ok(Self {
+            env,
+            ..self.clone()
+        })
     }
 
     fn is_omp(&self) -> bool {
@@ -2620,6 +2635,7 @@ async fn open_session(
         sessions.lock().unwrap().remove(&input.agent_id);
         session.process.kill().await;
     }
+    let flavor = &flavor.for_account(&input.provider_account_id)?;
     let (mut launch, temp_dir) = prepare_launch(flavor, input).await?;
     launch.approval = approval.map(|(_, flag)| flag);
     launch.session_file = resumed.or(launch.session_file);
@@ -3426,6 +3442,7 @@ async fn read_history(
         .and_then(|m| non_empty(m, "cwd"))
         .unwrap_or("")
         .to_string();
+    let flavor = flavor.for_account(&super::provider::handle_account(&persistence))?;
     let mut argv = flavor.probe_argv();
     argv.extend(["--session".into(), file.clone()]);
     let (process, _events) =
@@ -3890,11 +3907,15 @@ async fn list_commands(
     flavor: PiFlavor,
     live: Option<Arc<Session>>,
     cwd: String,
+    account: Option<Option<String>>,
 ) -> Result<Value, String> {
     let command = json!({ "type": flavor.commands_rpc() });
     let data = match live {
         Some(session) => session.process.request(command, Some(RPC_TIMEOUT)).await?,
-        None => probe(&flavor, &cwd, command, RPC_TIMEOUT).await?,
+        None => {
+            let flavor = flavor.for_account(&account)?;
+            probe(&flavor, &cwd, command, RPC_TIMEOUT).await?
+        }
     };
     let raw = data
         .get("commands")
@@ -3905,6 +3926,7 @@ async fn list_commands(
 }
 
 async fn list_models(flavor: PiFlavor, cwd: String) -> Result<Value, String> {
+    let flavor = flavor.for_account(&None)?;
     let data = probe(
         &flavor,
         &cwd,
@@ -4155,11 +4177,13 @@ impl Provider for PiProvider {
         })
     }
 
-    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, _config: Value) -> BoxValue {
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
         let live = agent_id
             .and_then(|id| self.sessions.lock().unwrap().get(id).cloned())
             .filter(|s| s.process.is_alive());
-        Box::pin(list_commands(self.flavor.clone(), live, cwd.to_string()))
+        let account = super::provider::handle_account(&config);
+        let (flavor, cwd) = (self.flavor.clone(), cwd.to_string());
+        Box::pin(list_commands(flavor, live, cwd, account))
     }
 
     fn models(&self, cwd: &str) -> BoxValue {

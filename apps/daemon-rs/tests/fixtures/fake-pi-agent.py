@@ -218,6 +218,7 @@ def run_prompt(cmd):
         mcp = json.load(open(mcp_path)) if mcp_path else None
         ext = flag("--extension")
         finish(user, json.dumps({"argv": args, "mcp": mcp, "agent": os.environ.get("FROGG_AGENT_ID"),
+                                 "account": os.environ.get("PI_CONFIG_DIR"),
                                  "extension": bool(ext and os.path.exists(ext)),
                                  "message": prompt, "images": cmd.get("images"),
                                  "steers": state["steers"]}, sort_keys=True))

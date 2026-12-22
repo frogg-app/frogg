@@ -119,6 +119,11 @@ def prompt(rid, params):
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-late-2",
                      "content": {"type": "text", "text": "chose " + str(resp["result"]["outcome"].get("optionId"))}})
         return
+    if "account" in text:
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-account",
+                     "content": {"type": "text", "text": str(os.environ.get("COPILOT_CONFIG_DIR"))}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "whoami" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-who",
                      "content": {"type": "text", "text": "%s in %s" % (

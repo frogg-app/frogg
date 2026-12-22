@@ -15,7 +15,20 @@ fn launch() -> OpenCodeLaunch {
         )],
         home: std::env::temp_dir().join("frogg-rs-opencode-test"),
         env: Vec::new(),
+        frogg_home: None,
     }
+}
+
+/// The server for OpenCode's own sign-in.
+async fn own_server(provider: &OpenCodeProvider) -> Option<Arc<Server>> {
+    let slot = provider
+        .servers
+        .slots
+        .lock()
+        .unwrap()
+        .get(&Vec::new())
+        .cloned();
+    slot?.lock().await.clone()
 }
 
 fn input(agent: &str, session: &str, prompt: &str) -> TurnInput {
@@ -267,6 +280,7 @@ async fn missing_binary_fails_the_turn() {
         args: Vec::new(),
         home: std::env::temp_dir(),
         env: Vec::new(),
+        frogg_home: None,
     });
     let events = turn(&provider, input("m1", "", "hello"), None, None).await;
     assert_eq!(last(&events)["type"], "turn_failed");
@@ -434,7 +448,7 @@ async fn registers_mcp_servers_once() {
         ),
         json!({ "type": "local", "command": ["srv", "-v"], "environment": { "A": "1" }, "enabled": true })
     );
-    let server = provider.server.lock().await.clone().unwrap();
+    let server = own_server(&provider).await.unwrap();
     assert!(server.mcp_agents.lock().unwrap().contains("mcp1"));
 }
 
@@ -634,7 +648,7 @@ async fn close_releases_sessions_and_stops_the_server() {
     let provider = OpenCodeProvider::new(launch());
     turn(&provider, input("x1", "", "hello"), None, None).await;
     turn(&provider, input("internal-x2", "", "hello"), None, None).await;
-    let server = provider.server.lock().await.clone().unwrap();
+    let server = own_server(&provider).await.unwrap();
     let internal = provider.sessions.lock().unwrap()["internal-x2"].clone();
     provider.close("internal-x2").await.unwrap();
     let (status, _) = server
@@ -645,7 +659,7 @@ async fn close_releases_sessions_and_stops_the_server() {
     assert_eq!(status, 404, "internal sessions are deleted");
     assert!(server.alive().await, "x1 still holds the server");
     provider.close("x1").await.unwrap();
-    assert!(provider.server.lock().await.is_none());
+    assert!(own_server(&provider).await.is_none());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!server.alive().await);
     provider.close("x1").await.unwrap();
@@ -1010,7 +1024,7 @@ async fn a_dead_server_fails_the_turn() {
     })
     .await
     .unwrap();
-    let server = provider.server.lock().await.clone().unwrap();
+    let server = own_server(&provider).await.unwrap();
     server.child.lock().await.kill().await.unwrap();
     let mut end = Value::Null;
     while let Ok(Some(ProviderEvent::Stream(e))) =
@@ -1067,4 +1081,46 @@ async fn lists_past_sessions_and_what_they_ran_with() {
     let session = json!({ "agent": "build", "model": { "providerID": "c", "id": "m" } });
     let known = import_config(&session, &messages);
     assert_eq!(known, json!({ "model": "c/m", "modeId": "build" }));
+}
+
+#[tokio::test]
+async fn each_account_has_its_own_server() {
+    let home = std::env::temp_dir().join(format!("frogg-oc-acc-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = json!({ "providerAccounts": { "opencode": { "enabled": true, "accounts": [
+        { "id": "work", "name": "Work", "provider": "opencode", "configDir": "/acc/work" },
+    ] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let mut own = launch();
+    own.frogg_home = Some(home.clone());
+    let provider = OpenCodeProvider::new(own);
+    let on = |agent: &str, account: Option<&str>| TurnInput {
+        provider_account_id: Some(account.map(str::to_owned)),
+        ..input(agent, "", "hello")
+    };
+    turn(&provider, on("own", None), None, None).await;
+    turn(&provider, on("work", Some("work")), None, None).await;
+    let key = vec![("OPENCODE_CONFIG_DIR".to_string(), "/acc/work".to_string())];
+    let slot = provider.servers.slots.lock().unwrap()[&key].clone();
+    let work = slot.lock().await.clone().unwrap();
+    let own = own_server(&provider).await.unwrap();
+    assert_ne!(own.http.base, work.http.base);
+    #[cfg(target_os = "linux")]
+    for (server, expected) in [(&own, false), (&work, true)] {
+        let pid = server.child.lock().await.id().unwrap();
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let env = String::from_utf8_lossy(&env).into_owned();
+        assert_eq!(env.contains("OPENCODE_CONFIG_DIR=/acc/work"), expected);
+    }
+
+    let events = turn(&provider, on("gone", Some("deleted")), None, None).await;
+    assert_eq!(last(&events)["type"], "turn_failed");
+    let error = last(&events)["error"].as_str().unwrap();
+    assert!(error.contains("no longer exists"), "{error}");
+
+    provider.close("work").await.unwrap();
+    assert!(slot.lock().await.is_none());
+    assert!(own.alive().await, "the other account's server goes on");
+    provider.close("own").await.unwrap();
+    let _ = std::fs::remove_dir_all(&home);
 }

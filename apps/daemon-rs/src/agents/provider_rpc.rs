@@ -403,6 +403,58 @@ pub fn transfer_config_dirs(
     Ok((resolve(from), resolve(Some(to))))
 }
 
+/// `resolveAgentProviderAccountEnv` for one process of `provider`: what points its CLI at
+/// `account` (None: the active one, Some(None): the provider's own sign-in). An account that
+/// cannot be used is an error, never another account's sign-in. This may set HOME, so it goes on
+/// that process only.
+pub fn account_env(
+    home: Option<&Path>,
+    provider: &str,
+    account: &Option<Option<String>>,
+) -> Res<Vec<(String, String)>> {
+    let named = account.as_ref().and_then(Option::as_deref);
+    let named = named.filter(|id| parse_default_id(id) != Some(provider));
+    if account.is_some() && named.is_none() {
+        return Ok(Vec::new());
+    }
+    let unusable = |why: &str| {
+        let id = named.unwrap_or_default();
+        format!("The account \"{id}\" chosen for {provider} cannot be used: {why}. Choose another account for this chat.")
+    };
+    let Some(home) = home else {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("there is no Frogg folder"))
+        });
+    };
+    let store = Store {
+        home: home.to_path_buf(),
+        user: PathBuf::new(),
+    };
+    let Some(cap) = store.capability(provider) else {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("this provider has no accounts"))
+        });
+    };
+    let entry = store.read_for_change()?.remove(provider);
+    if cap["enabled"] != true {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("accounts are turned off for this provider"))
+        });
+    }
+    let active = store.active_ids().remove(provider);
+    let Some(id) = named.or(active.as_ref().and_then(Value::as_str)) else {
+        return Ok(Vec::new());
+    };
+    let accounts = entry.as_ref().map(accounts_of).unwrap_or_default();
+    let dir = accounts
+        .iter()
+        .find(|a| a["id"] == id)
+        .and_then(|a| a["configDir"].as_str())
+        .ok_or_else(|| unusable("it no longer exists"))?;
+    let key = cap["configDirEnv"].as_str().unwrap_or_default();
+    Ok(vec![(key.to_string(), dir.to_string())])
+}
+
 /// The account a session of `provider` without one runs on: the active one, Some(None) for the
 /// primary dir. None when the provider has no accounts, or config.json cannot be read.
 pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<Option<String>> {

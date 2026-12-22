@@ -28,7 +28,8 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use super::features;
 use super::provider::{
-    Background, BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+    handle_account, Background, BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent,
+    TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -168,12 +169,17 @@ pub fn default_capabilities() -> Value {
     })
 }
 
+/// [`TurnInput::provider_account_id`].
+type Account = Option<Option<String>>;
+
 /// One configured ACP provider (a TS wrapper class).
 #[derive(Debug, Clone)]
 pub struct AcpConfig {
     pub id: String,
     pub command: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Where the sign-in accounts are read.
+    pub frogg_home: Option<std::path::PathBuf>,
     /// `defaultModes`, used until the agent reports its own.
     pub modes: Value,
     pub capabilities: Value,
@@ -206,6 +212,7 @@ impl AcpConfig {
             id: id.into(),
             command,
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
             modes: json!([]),
             capabilities: default_capabilities(),
             client_meta: None,
@@ -225,6 +232,7 @@ impl AcpConfig {
             id: "copilot".into(),
             command: vec!["copilot".into(), "--acp".into()],
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
             modes: json!([
                 { "id": COPILOT_AGENT_MODE_ID, "label": "Agent",
                   "description": "Default agent mode for conversational interactions" },
@@ -1728,7 +1736,13 @@ impl Inner {
             Vec::new()
         };
         let (session, fresh, _) = self
-            .new_session(&input.cwd, mcp, input.resume_id(), input.agent_env())
+            .new_session(
+                &input.cwd,
+                mcp,
+                input.resume_id(),
+                &input.provider_account_id,
+                input.agent_env(),
+            )
             .await?;
         session
             .auto_accept
@@ -1740,6 +1754,7 @@ impl Inner {
     async fn connect(
         &self,
         cwd: &str,
+        account: &Account,
         agent_env: Vec<(String, String)>,
     ) -> Result<(Arc<RpcProcess>, mpsc::UnboundedReceiver<Incoming>, Value), String> {
         let (command, args) = self
@@ -1747,11 +1762,14 @@ impl Inner {
             .command
             .split_first()
             .ok_or_else(|| format!("{} has no command", self.cfg.id))?;
+        let home = self.cfg.frogg_home.as_deref();
+        let account = super::provider_rpc::account_env(home, &self.cfg.id, account)?;
         let launch = Launch {
             command: command.clone(),
             args: args.to_vec(),
             cwd: cwd.into(),
-            env: [self.cfg.env.clone(), agent_env].concat(),
+            // The provider's own env setting wins over the account.
+            env: [account, self.cfg.env.clone(), agent_env].concat(),
             tagged: true,
             own: false,
         };
@@ -1800,7 +1818,7 @@ impl Inner {
     ) -> Result<Value, String> {
         let home = super::user_home();
         let (rpc, _incoming, caps) = self
-            .connect(cwd.as_deref().unwrap_or(&home), Vec::new())
+            .connect(cwd.as_deref().unwrap_or(&home), &None, Vec::new())
             .await?;
         let lists = caps.pointer("/sessionCapabilities/list");
         let mut sessions = Vec::new();
@@ -1859,7 +1877,9 @@ impl Inner {
             .pointer("/metadata/cwd")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let (rpc, mut incoming, caps) = self.connect(cwd, Vec::new()).await?;
+        let (rpc, mut incoming, caps) = self
+            .connect(cwd, &handle_account(&persistence), Vec::new())
+            .await?;
         if reopen_method(&caps) != Some("session/load") {
             rpc.kill().await;
             return Ok(Vec::new());
@@ -1893,9 +1913,10 @@ impl Inner {
         cwd: &str,
         mcp: Vec<Value>,
         resume_id: &str,
+        account: &Account,
         agent_env: Vec<(String, String)>,
     ) -> Result<(Arc<Session>, bool, Value), String> {
-        let (rpc, mut incoming, caps) = self.connect(cwd, agent_env).await?;
+        let (rpc, mut incoming, caps) = self.connect(cwd, account, agent_env).await?;
         let mut translator = Translator::new(&self.cfg.id, self.cfg.copilot);
         // cwd and mcpServers must be present even when empty (see TS).
         let base = json!({ "cwd": cwd, "mcpServers": mcp });
@@ -2018,8 +2039,10 @@ impl Inner {
     }
 
     /// A throwaway session for catalog and draft queries (`PROBE_ENV` session).
-    async fn probe(&self, cwd: &str) -> Result<(Arc<Session>, Value), String> {
-        let (session, _, response) = self.new_session(cwd, Vec::new(), "", Vec::new()).await?;
+    async fn probe(&self, cwd: &str, account: &Account) -> Result<(Arc<Session>, Value), String> {
+        let (session, _, response) = self
+            .new_session(cwd, Vec::new(), "", account, Vec::new())
+            .await?;
         Ok((session, response))
     }
 
@@ -2043,7 +2066,7 @@ impl Inner {
         if agent_id.is_none() && !has_model {
             return Ok(json!([]));
         }
-        let (session, _) = self.probe(&cwd).await?;
+        let (session, _) = self.probe(&cwd, &handle_account(&config)).await?;
         let commands = self.session_commands(&session).await;
         session.shutdown().await;
         Ok(commands)
@@ -2052,7 +2075,7 @@ impl Inner {
     /// `fetchCatalog`: the models a fresh session offers. Its modes are kept for
     /// [`Provider::modes`].
     async fn models(self: Arc<Self>, cwd: String) -> Result<Value, String> {
-        let (session, response) = self.probe(&cwd).await?;
+        let (session, response) = self.probe(&cwd, &None).await?;
         *self.probed_modes.lock().unwrap() = session.reported_modes();
         let options = session.state.lock().unwrap().config_options.clone();
         let models = derive_models(&self.cfg.id, response.get("models"), &options);
@@ -2064,7 +2087,7 @@ impl Inner {
     async fn draft_features(self: Arc<Self>, cwd: String, config: Value) -> Result<Value, String> {
         let mut options = Vec::new();
         if self.cfg.feature.is_some() {
-            let (session, _) = self.probe(&cwd).await?;
+            let (session, _) = self.probe(&cwd, &handle_account(&config)).await?;
             options = session.state.lock().unwrap().config_options.clone();
             session.shutdown().await;
         }

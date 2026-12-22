@@ -1146,3 +1146,35 @@ fn user_ids_pair_from_the_end() {
     assert_eq!(items[1]["messageId"], "b");
     assert_eq!(items[2]["messageId"], "c");
 }
+
+#[tokio::test]
+async fn a_chat_runs_on_the_account_chosen_for_it() {
+    let Some((mut provider, dir)) = fake(false) else {
+        return;
+    };
+    let config = json!({ "providerAccounts": { "pi": { "enabled": true, "accounts": [
+        { "id": "work", "name": "Work", "provider": "pi", "configDir": "/acc/work" },
+    ] } } });
+    std::fs::write(dir.0.join("config.json"), config.to_string()).unwrap();
+    provider.flavor.frogg_home = Some(dir.0.clone());
+    let on = |agent: &str, account: &str| TurnInput {
+        provider_account_id: Some(Some(account.into())),
+        ..input(agent, "launch")
+    };
+    let events = collect(&provider, on("a", "work"), Value::Null, None).await;
+    assert_eq!(launch_reply(&events)["account"], "/acc/work");
+    let events = collect(&provider, on("b", "deleted"), Value::Null, None).await;
+    let failed = events.last().unwrap();
+    assert_eq!(failed["type"], "turn_failed");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("no longer exists"));
+    // The provider's own setting wins.
+    provider
+        .flavor
+        .env
+        .push(("PI_CONFIG_DIR".into(), "/set".into()));
+    let events = collect(&provider, on("c", "work"), Value::Null, None).await;
+    assert_eq!(launch_reply(&events)["account"], "/set");
+}

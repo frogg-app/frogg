@@ -57,8 +57,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::features;
 use super::provider::{
-    Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
-    ProviderEvent, TurnInput,
+    handle_account, Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput,
+    Provider, ProviderEvent, TurnInput,
 };
 use events::{Followed, FollowedAgents, TurnGuard};
 use mapper::{Action, ContextWindows, Presentation, Translator};
@@ -86,6 +86,8 @@ pub struct OpenCodeLaunch {
     pub home: PathBuf,
     /// Merged over the daemon's environment (`agents.providers.<id>.env`).
     pub env: Vec<(String, String)>,
+    /// Where the sign-in accounts are read.
+    pub frogg_home: Option<PathBuf>,
 }
 
 impl OpenCodeLaunch {
@@ -103,6 +105,7 @@ impl OpenCodeLaunch {
             args: Vec::new(),
             home,
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
         }
     }
 }
@@ -450,6 +453,45 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
 
 type ServerSlot = Arc<tokio::sync::Mutex<Option<Arc<Server>>>>;
 
+/// The running servers. Chats share one, but each sign-in account has its own.
+#[derive(Default)]
+struct Servers {
+    /// By the account's environment, empty for OpenCode's own sign-in.
+    slots: Mutex<HashMap<Vec<(String, String)>, ServerSlot>>,
+    /// The slot each agent's last turn ran on.
+    agents: Mutex<HashMap<String, ServerSlot>>,
+}
+
+impl Servers {
+    /// The slot for `account`, with `launch` set to sign in as it. The provider's own env setting
+    /// wins over the account.
+    fn slot(
+        &self,
+        launch: &mut OpenCodeLaunch,
+        id: &str,
+        account: &Option<Option<String>>,
+    ) -> Result<ServerSlot, String> {
+        let home = launch.frogg_home.as_deref();
+        let account = crate::agents::provider_rpc::account_env(home, id, account)?;
+        launch.env = [account.clone(), std::mem::take(&mut launch.env)].concat();
+        Ok(self
+            .slots
+            .lock()
+            .unwrap()
+            .entry(account)
+            .or_default()
+            .clone())
+    }
+
+    /// The slots no agent uses.
+    fn unused(&self) -> Vec<ServerSlot> {
+        let agents = self.agents.lock().unwrap();
+        let slots = self.slots.lock().unwrap();
+        let used = |slot: &ServerSlot| agents.values().any(|s| Arc::ptr_eq(s, slot));
+        slots.values().filter(|s| !used(s)).cloned().collect()
+    }
+}
+
 async fn ensure_server(slot: &ServerSlot, launch: &OpenCodeLaunch) -> Result<Arc<Server>, String> {
     let mut guard = slot.lock().await;
     if let Some(s) = guard.as_ref() {
@@ -468,7 +510,7 @@ async fn ensure_server(slot: &ServerSlot, launch: &OpenCodeLaunch) -> Result<Arc
 pub struct OpenCodeProvider {
     id: String,
     launch: OpenCodeLaunch,
-    server: ServerSlot,
+    servers: Arc<Servers>,
     /// Agent id to its OpenCode session id.
     sessions: Arc<Mutex<HashMap<String, String>>>,
     /// `AgentMode[]` the server reported (`GET /agent`).
@@ -516,11 +558,21 @@ impl OpenCodeProvider {
         provider
     }
 
+    /// The server for `account`, started when needed.
+    fn server(
+        &self,
+        account: &Option<Option<String>>,
+    ) -> impl std::future::Future<Output = Result<Arc<Server>, String>> + Send + 'static {
+        let (mut launch, modes) = (self.launch.clone(), self.modes.clone());
+        let slot = self.servers.slot(&mut launch, &self.id, account);
+        async move { server_with_modes(&slot?, &launch, &modes).await }
+    }
+
     pub fn new(launch: OpenCodeLaunch) -> Self {
         Self {
             id: PROVIDER.into(),
             launch,
-            server: Arc::new(tokio::sync::Mutex::new(None)),
+            servers: Arc::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modes: Arc::default(),
             active: Arc::default(),
@@ -1285,7 +1337,7 @@ fn canceled() -> Value {
 struct TurnCtx {
     id: String,
     launch: OpenCodeLaunch,
-    slot: ServerSlot,
+    servers: Arc<Servers>,
     sessions: Arc<Mutex<HashMap<String, String>>>,
     modes: Arc<Mutex<Option<Value>>>,
     children: Children,
@@ -1363,7 +1415,13 @@ async fn run_inner(
     out: mpsc::Sender<ProviderEvent>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let server = server_with_modes(&ctx.slot, &ctx.launch, &ctx.modes).await?;
+    let mut launch = ctx.launch.clone();
+    let slot = ctx
+        .servers
+        .slot(&mut launch, &ctx.id, &input.provider_account_id)?;
+    let agents = || ctx.servers.agents.lock().unwrap();
+    agents().insert(input.agent_id.clone(), slot.clone());
+    let server = server_with_modes(&slot, &launch, &ctx.modes).await?;
     let http = server.http.clone();
     server.learn_windows(&input.cwd);
     let session = ensure_session(&http, &ctx.sessions, &input).await?;
@@ -1595,19 +1653,14 @@ impl Provider for OpenCodeProvider {
     }
 
     fn models(&self, cwd: &str) -> BoxValue {
-        let (slot, launch, modes, id) = (
-            self.server.clone(),
-            self.launch.clone(),
-            self.modes.clone(),
-            self.id.clone(),
-        );
+        let (server, id) = (self.server(&None), self.id.clone());
         let directory = if cwd.is_empty() {
-            launch.home.to_string_lossy().into_owned()
+            self.launch.home.to_string_lossy().into_owned()
         } else {
             cwd.to_string()
         };
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             let providers = server.providers(&directory).await?;
             server_models(&id, &providers)
         })
@@ -1622,19 +1675,19 @@ impl Provider for OpenCodeProvider {
         if agent_id.is_none() && !has_model {
             return Box::pin(async { Ok(json!([])) });
         }
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&handle_account(&config));
         let cwd = cwd.to_string();
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             Ok(list_server_commands(&server.http, &cwd).await)
         })
     }
 
     /// Aborts the agent's session (deleting an internal one-shot agent's),
-    /// then stops the server once no agent or turn holds it.
+    /// then stops the servers no agent or turn holds.
     fn close(&self, agent_id: &str) -> BoxResult {
-        let (slot, sessions, active) = (
-            self.server.clone(),
+        let (servers, sessions, active) = (
+            self.servers.clone(),
             self.sessions.clone(),
             self.active.clone(),
         );
@@ -1646,7 +1699,11 @@ impl Provider for OpenCodeProvider {
             if let Some(session) = &session {
                 agent_env::unbind(&home, session);
             }
-            let server = slot.lock().await.clone();
+            let slot = servers.agents.lock().unwrap().remove(&agent_id);
+            let server = match slot {
+                Some(slot) => slot.lock().await.clone(),
+                None => None,
+            };
             if let (Some(session), Some(server)) = (session, server.as_ref()) {
                 server.mcp_agents.lock().unwrap().remove(&agent_id);
                 if server.alive().await {
@@ -1659,14 +1716,16 @@ impl Provider for OpenCodeProvider {
                     }
                 }
             }
-            if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
+            for slot in servers.unused() {
                 let mut guard = slot.lock().await;
-                if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
-                    if let Some(server) = guard.take() {
-                        let mut child = server.child.lock().await;
-                        crate::agents::procs::kill(&mut child).await;
-                        let _ = child.wait().await;
-                    }
+                let used = || servers.unused().iter().all(|s| !Arc::ptr_eq(s, &slot));
+                if active.load(Ordering::SeqCst) > 0 || used() {
+                    continue;
+                }
+                if let Some(server) = guard.take() {
+                    let mut child = server.child.lock().await;
+                    crate::agents::procs::kill(&mut child).await;
+                    let _ = child.wait().await;
                 }
             }
             Ok(())
@@ -1746,7 +1805,7 @@ impl Provider for OpenCodeProvider {
         mode: &str,
         agent: &TurnInput,
     ) -> BoxResult {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&agent.provider_account_id);
         let (session, message, mode, cwd) = (
             session_id.to_string(),
             message_id.to_string(),
@@ -1760,7 +1819,7 @@ impl Provider for OpenCodeProvider {
             if session.is_empty() || message.is_empty() {
                 return Err("OpenCode session is not ready for rewind".into());
             }
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             let path = format!("/session/{}/revert", encode(&session));
             server
                 .http
@@ -1777,9 +1836,9 @@ impl Provider for OpenCodeProvider {
 
     /// `collectOpenCodeImportableSessionsFromSdk`.
     fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&None);
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             // The server filters by folder as it is spelled there; the caller checks again.
             let limit = limit.max(cwd.as_ref().map_or(0, |_| LISTED_SESSIONS));
             let path = format!("/experimental/session?archived=true&roots=true&limit={limit}");
@@ -1800,11 +1859,11 @@ impl Provider for OpenCodeProvider {
     }
 
     fn import_config(&self, handle: &str, cwd: &str) -> BoxValue {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&None);
         let (path, cwd) = (format!("/session/{}", encode(handle)), cwd.to_string());
         let missing = format!("Failed to load OpenCode session {handle}");
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             let get = |path: String| {
                 let (http, cwd) = (server.http.clone(), cwd.clone());
                 async move { http.ok("GET", &path, Some(&cwd), None).await }
@@ -1816,7 +1875,7 @@ impl Provider for OpenCodeProvider {
     }
 
     fn load_history(&self, persistence: Value) -> BoxHistory {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&handle_account(&persistence));
         let children = self.children.clone();
         Box::pin(async move {
             let Some(session) = persistence
@@ -1831,7 +1890,7 @@ impl Provider for OpenCodeProvider {
                 .pointer("/metadata/cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             // The session's revert point hides the messages it rewound.
             let revert = server
                 .http
@@ -1878,7 +1937,7 @@ impl Provider for OpenCodeProvider {
         let ctx = TurnCtx {
             id: self.id.clone(),
             launch: self.launch.clone(),
-            slot: self.server.clone(),
+            servers: self.servers.clone(),
             sessions: self.sessions.clone(),
             modes: self.modes.clone(),
             children: self.children.clone(),
