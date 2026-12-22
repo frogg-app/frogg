@@ -1025,6 +1025,52 @@ fn a_daemon_in_use_has_no_mock_provider() {
 }
 
 #[tokio::test]
+async fn archiving_an_agent_archives_the_agents_it_started() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let cwd = home.to_str().unwrap();
+    let mut ids: Vec<String> = Vec::new();
+    for (parent, workspace, tab) in [
+        (None, "w1", false),
+        (Some(0), "w1", false),
+        (Some(1), "w1", false),
+        (Some(0), "w2", false),
+        (Some(0), "w1", true),
+        (None, "w1", false),
+    ] {
+        let id = create(&hub, cwd).await;
+        let parent = parent.map(|p: usize| ids[p].clone());
+        let labels = |agent: &mut Agent| {
+            let mut labels = json!({ "kept": "yes" });
+            if let Some(parent) = parent {
+                labels[PARENT_AGENT_ID_LABEL] = json!(parent);
+            }
+            if tab {
+                labels["frogg.open-agent-tab.c1"] = json!("true");
+            }
+            agent.record.insert("labels".into(), labels);
+            agent.record.insert("workspaceId".into(), json!(workspace));
+            Ok(())
+        };
+        hub.mutate(&id, labels).unwrap();
+        ids.push(id);
+    }
+    let archive = json!({ "type": "archive_agent_request", "requestId": "a", "agentId": ids[0] });
+    call(&hub, &conn(), archive).await;
+    let state = hub.state.lock().unwrap();
+    let archived: Vec<bool> = ids
+        .iter()
+        .map(|id| state.agents[id].str("archivedAt").is_some())
+        .collect();
+    assert_eq!(archived, [true, true, true, false, false, false]);
+    for id in &ids[3..5] {
+        assert_eq!(state.agents[id].record["labels"], json!({ "kept": "yes" }));
+    }
+    drop(state);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn auto_archive_after_the_first_turn() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());

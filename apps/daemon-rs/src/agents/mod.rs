@@ -2170,24 +2170,8 @@ impl Hub {
                 reply(self.list_prompts(&request_id, &agent_key))
             }
             "agent.detach.request" => {
-                // `detachedAgentLabelPatch`: drop the parent link and any open-tab labels.
                 let result = self.mutate_with(&agent_key, false, |agent| {
-                    let has_parent = agent
-                        .record
-                        .get("labels")
-                        .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| !p.trim().is_empty());
-                    if let Some(labels) = agent
-                        .record
-                        .get_mut("labels")
-                        .and_then(Value::as_object_mut)
-                        .filter(|_| has_parent)
-                    {
-                        labels.retain(|k, _| {
-                            k != PARENT_AGENT_ID_LABEL && !k.starts_with("frogg.open-agent-tab.")
-                        });
-                    }
+                    agent.detach();
                     Ok(())
                 });
                 reply(action_response(
@@ -4257,11 +4241,7 @@ impl Hub {
                     .agents
                     .values()
                     .filter(|a| {
-                        a.record
-                            .get("labels")
-                            .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
-                            .and_then(Value::as_str)
-                            == Some(parent.as_str())
+                        a.parent() == Some(parent.as_str())
                             && a.record.get("archivedAt").is_none_or(Value::is_null)
                             && a.record.get("internal") != Some(&Value::Bool(true))
                     })
@@ -5960,7 +5940,54 @@ impl Hub {
         self.archive(key)
     }
 
+    /// Archives an agent and the agents it started (`archiveAgent`), so none of them goes on
+    /// working unseen.
     fn archive(&self, key: &str) -> Result<(String, String), String> {
+        let (id, at) = self.archive_one(key)?;
+        self.archive_children(&id);
+        Ok((id, at))
+    }
+
+    /// `cascadeArchiveChildren`: archives the children of an archived agent, and theirs. One in
+    /// another workspace, or open in someone's tab, becomes an agent of its own instead.
+    fn archive_children(&self, root: &str) {
+        let mut parents = VecDeque::from([root.to_string()]);
+        while let Some(parent) = parents.pop_front() {
+            let children: Vec<(String, bool)> = {
+                let state = self.state.lock().unwrap();
+                let workspace = state.agents.get(&parent).and_then(|a| a.str("workspaceId"));
+                let children = state.agents.iter().filter(|(_, a)| {
+                    a.parent() == Some(parent.as_str())
+                        && a.record.get("archivedAt").is_none_or(Value::is_null)
+                });
+                children
+                    .map(|(id, a)| {
+                        let own = a.str("workspaceId");
+                        let elsewhere = own.is_some() && workspace.is_some() && own != workspace;
+                        (id.clone(), elsewhere || a.has_open_tab())
+                    })
+                    .collect()
+            };
+            for (child, detach) in children {
+                let done = if detach {
+                    self.mutate_with(&child, false, |agent| {
+                        agent.detach();
+                        Ok(())
+                    })
+                    .map(|_| ())
+                } else {
+                    // An archived one is not listed again, so a loop of parents ends.
+                    parents.push_back(child.clone());
+                    self.archive_one(&child).map(|_| ())
+                };
+                if let Err(error) = done {
+                    tracing::warn!(agent = %child, %parent, %error, "could not archive a child agent");
+                }
+            }
+        }
+    }
+
+    fn archive_one(&self, key: &str) -> Result<(String, String), String> {
         let at = now();
         let id = self.mutate(key, |agent| {
             if let Some(cancel) = &agent.cancel {
@@ -6249,6 +6276,33 @@ impl Agent {
         // Open prompts do not survive a restart.
         agent.drop_permission_attention();
         agent
+    }
+
+    /// The agent that started this one (`getParentAgentIdFromLabels`).
+    fn parent(&self) -> Option<&str> {
+        let label = self.record.get("labels")?.get(PARENT_AGENT_ID_LABEL)?;
+        label.as_str().map(str::trim).filter(|p| !p.is_empty())
+    }
+
+    /// `hasOpenAgentTab`.
+    fn has_open_tab(&self) -> bool {
+        let labels = self.record.get("labels").and_then(Value::as_object);
+        labels.is_some_and(|labels| {
+            labels
+                .iter()
+                .any(|(k, v)| k.starts_with(OPEN_AGENT_TAB_PREFIX) && v == "true")
+        })
+    }
+
+    /// `detachedAgentLabelPatch`: drops the parent link and any open-tab labels.
+    fn detach(&mut self) {
+        if self.parent().is_none() {
+            return;
+        }
+        if let Some(Value::Object(labels)) = self.record.get_mut("labels") {
+            labels
+                .retain(|k, _| k != PARENT_AGENT_ID_LABEL && !k.starts_with(OPEN_AGENT_TAB_PREFIX));
+        }
     }
 
     /// The provider holds no session for this agent any more.
@@ -6659,6 +6713,7 @@ fn mcp_injection(info: &Value) -> Option<(String, String)> {
 }
 
 const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
+const OPEN_AGENT_TAB_PREFIX: &str = "frogg.open-agent-tab.";
 
 /// `promptPreview`: whitespace collapsed, at most 120 UTF-16 units with an ellipsis.
 fn prompt_preview(text: &str) -> String {
