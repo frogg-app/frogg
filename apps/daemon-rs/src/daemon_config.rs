@@ -9,6 +9,7 @@ use crate::hostnames::{merge_hostnames, parse_hostnames_env, Hostnames};
 use crate::netclass::TrustedProxies;
 use crate::store::guarded::{self, Loaded as FileState};
 use serde::Deserialize;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -156,6 +157,28 @@ pub fn config_state(home: &Path) -> FileState {
             .map(|_| ())
             .map_err(|e| e.to_string())
     })
+}
+
+/// config.json as readers see it: `{}` when missing, the last good copy while damaged.
+pub fn config_value(home: &Path) -> Value {
+    config_state(home)
+        .usable()
+        .map_or_else(|| Value::Object(Default::default()), |v| (*v).clone())
+}
+
+/// config.json to change and hand to [`save_config`]. Err while it is damaged: written back,
+/// the change would replace everything the file holds.
+pub fn config_for_write(home: &Path) -> Result<Value, String> {
+    Ok(config_state(home)
+        .for_write()?
+        .map_or_else(|| Value::Object(Default::default()), |v| (*v).clone()))
+}
+
+pub fn save_config(home: &Path, config: &Value) -> Result<(), String> {
+    let path = home.join("config.json");
+    crate::store::atomic::write_json_atomic(&path, config).map_err(|e| e.to_string())?;
+    guarded::wrote(&path, config);
+    Ok(())
 }
 
 /// `principals.json`, version 1 or 2. Anything else is damaged: read leniently, it would
