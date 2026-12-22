@@ -418,14 +418,12 @@ pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<O
     Some(active.and_then(|id| id.as_str().map(str::to_owned)))
 }
 
-/// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
-/// `account_id` None = the provider's active account, Some(None) = its implicit default.
-pub fn account_system_prompt(
+fn account_of(
     home: &Path,
     user_home: &Path,
     provider: &str,
     account_id: Option<Option<String>>,
-) -> Option<String> {
+) -> Option<Value> {
     let store = Store {
         home: home.to_path_buf(),
         user: user_home.to_path_buf(),
@@ -441,6 +439,37 @@ pub fn account_system_prompt(
     if account["provider"] != provider {
         return None;
     }
+    Some(account)
+}
+
+/// `ProviderAccountStore.allowedModelsFor`: the only models a session on this account may run,
+/// None when it is not restricted (or the config cannot be read). `account_id` as in
+/// [`account_system_prompt`].
+pub fn account_allowed_models(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    account_id: Option<Option<String>>,
+) -> Option<Vec<String>> {
+    let account = account_of(home, user_home, provider, account_id)?;
+    let models = account.get("allowedModels")?.as_array()?;
+    Some(
+        models
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
+/// `account_id` None = the provider's active account, Some(None) = its implicit default.
+pub fn account_system_prompt(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    account_id: Option<Option<String>>,
+) -> Option<String> {
+    let account = account_of(home, user_home, provider, account_id)?;
     account["preferences"]["systemPrompt"]
         .as_str()
         .map(str::to_owned)

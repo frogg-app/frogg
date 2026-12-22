@@ -941,6 +941,81 @@ impl Hub {
         true
     }
 
+    /// `assertModelAllowedForProviderAccount`: refuses a config whose model its account may not
+    /// run. Returns the account's list when the config names no model and one still has to be
+    /// checked.
+    fn check_account_model(
+        &self,
+        provider: &str,
+        account: Option<Option<String>>,
+        model: Option<&str>,
+    ) -> Result<Option<Vec<String>>, String> {
+        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let Some(allowed) =
+            provider_rpc::account_allowed_models(&self.home, &user_home, provider, account)
+        else {
+            return Ok(None);
+        };
+        if allowed.is_empty() {
+            return Err(format!(
+                "The provider account selected for '{provider}' permits no models"
+            ));
+        }
+        match model {
+            Some(model) if !allowed.iter().any(|a| a == model) => {
+                Err(model_not_permitted(model, provider))
+            }
+            Some(_) => Ok(None),
+            None => Ok(Some(allowed)),
+        }
+    }
+
+    /// [`Self::check_account_model`] for a stored `config`.
+    fn check_config_model(&self, provider: &str, config: &Value) -> Result<(), String> {
+        let account = config
+            .get("providerAccountId")
+            .map(|v| v.as_str().map(str::to_owned));
+        let model = config.get("model").and_then(Value::as_str);
+        self.check_account_model(provider, account, model)
+            .map(|_| ())
+    }
+
+    /// The same for a model someone picks for an existing agent; null goes back to the default.
+    fn check_new_model(&self, agent: &Agent, model: &Value) -> Result<(), String> {
+        if !model.is_string() {
+            return Ok(());
+        }
+        let config = agent.record.get("config");
+        let mut config = config.cloned().unwrap_or_else(|| json!({}));
+        config["model"] = model.clone();
+        self.check_config_model(agent.str("provider").unwrap_or(""), &config)
+    }
+
+    /// The same for a turn about to start, also for the model the provider picks when the chat
+    /// names none.
+    async fn check_launch_model(&self, provider: &str, input: &TurnInput) -> Result<(), String> {
+        let account = input.provider_account_id.clone();
+        let model = input.model.as_deref();
+        let Some(allowed) = self.check_account_model(provider, account, model)? else {
+            return Ok(());
+        };
+        let models = self
+            .catalog(&mut HashMap::new(), &input.cwd, provider)
+            .await;
+        let default = models.iter().find(|m| m["isDefault"] == true);
+        let Some(default) = default.or(models.first()) else {
+            return Ok(());
+        };
+        let id = default["id"].as_str().unwrap_or("");
+        let aliases = default["aliases"].as_array().into_iter().flatten();
+        let mut names = aliases.filter_map(Value::as_str).chain([id]);
+        if names.any(|name| allowed.iter().any(|a| a == name)) {
+            Ok(())
+        } else {
+            Err(model_not_permitted(id, provider))
+        }
+    }
+
     /// Gives a config without a permission mode the one its provider starts in.
     fn default_mode(&self, provider: &str, config: &mut Map<String, Value>) {
         if config.get("modeId").is_some_and(Value::is_string) {
@@ -2277,6 +2352,9 @@ impl Hub {
                 };
                 let value = message.get(value_key).cloned().unwrap_or(Value::Null);
                 let result = self.mutate(&agent_key, |agent| {
+                    if field == "model" {
+                        self.check_new_model(agent, &value)?;
+                    }
                     let config = agent.record.entry("config").or_insert_with(|| json!({}));
                     if let Some(obj) = config.as_object_mut() {
                         if value.is_null() {
@@ -2480,7 +2558,7 @@ impl Hub {
         key: &str,
         account: Option<String>,
     ) -> Result<String, String> {
-        let (provider, current, session, cwd, running) = {
+        let (provider, current, model, session, cwd, running) = {
             let state = self.state.lock().unwrap();
             let id = Self::resolve(&state, key)?;
             let agent = &state.agents[&id];
@@ -2500,6 +2578,7 @@ impl Hub {
             (
                 agent.str("provider").unwrap_or("").to_string(),
                 current,
+                agent.config_str("model").map(str::to_owned),
                 persistence.map(|_| session),
                 agent.str("cwd").unwrap_or("").to_string(),
                 agent.status == "running",
@@ -2524,6 +2603,7 @@ impl Hub {
                 "Conversations cannot be moved between \"{provider}\" accounts: the provider has no way to carry its history across."
             ));
         }
+        self.check_account_model(&provider, Some(account.clone()), model.as_deref())?;
         let Some(session) = session else {
             return Err(
                 "This agent has no provider session yet, so there is nothing to move.".into(),
@@ -2668,6 +2748,10 @@ impl Hub {
             self.default_mode(provider_id, &mut stored_config);
         }
         self.pin_account(provider_id, &mut stored_config);
+        let stored_config = Value::Object(stored_config);
+        if let Err(error) = self.check_config_model(provider_id, &stored_config) {
+            return failed(error);
+        }
         let session_id = resume
             .and_then(|h| h.get("sessionId"))
             .and_then(Value::as_str)
@@ -2704,7 +2788,7 @@ impl Hub {
         if let Some(mode) = stored_config.get("modeId") {
             record.insert("lastModeId".into(), mode.clone());
         }
-        record.insert("config".into(), Value::Object(stored_config));
+        record.insert("config".into(), stored_config);
         let mut persistence = resume
             .cloned()
             .unwrap_or_else(|| json!({ "provider": provider_id, "sessionId": session_id }));
@@ -2994,6 +3078,9 @@ impl Hub {
         let config = message.get("config").cloned().unwrap_or_else(|| json!({}));
         let mut failure: Option<String> = None;
         let result = self.mutate(key, |agent| {
+            if let Some(model) = config.get("modelId") {
+                self.check_new_model(agent, model)?;
+            }
             let provider = self.provider_of(agent);
             let stored = agent.record.entry("config").or_insert_with(|| json!({}));
             if !stored.is_object() {
@@ -3657,7 +3744,12 @@ impl Hub {
                 );
                 return;
             };
-            if let Err(error) = self.prepare_launch(&*provider, &mut input).await {
+            let allowed = self.check_launch_model(provider.id(), &input).await;
+            let ready = match allowed {
+                Ok(()) => self.prepare_launch(&*provider, &mut input).await,
+                refused => refused,
+            };
+            if let Err(error) = ready {
                 let failure = json!({ "type": "turn_failed", "error": error });
                 self.finish(&id, &turn_id, Some(failure));
                 continue;
@@ -5271,6 +5363,13 @@ impl Hub {
             {
                 return Err(chat::unsupported(&provider));
             }
+            let account = message.get("providerAccountId").or_else(|| {
+                let same = provider == agent.str("provider").unwrap_or("");
+                let config = agent.record.get("config").filter(|_| same);
+                config.and_then(|c| c.get("providerAccountId"))
+            });
+            let account = account.map(|v| v.as_str().map(str::to_owned));
+            self.check_account_model(&provider, account, model.as_deref())?;
             let transcript = has_new.then(|| clean_cut_transcript(selected));
             let moves = message.get("provider").is_some()
                 || message.get("providerAccountId").is_some()
@@ -6330,6 +6429,10 @@ impl Agent {
             status => status,
         }
     }
+}
+
+fn model_not_permitted(model: &str, provider: &str) -> String {
+    format!("Model '{model}' is not permitted for the provider account selected for '{provider}'")
 }
 
 /// Runs one hidden turn on a fresh session and returns the assistant's reply.

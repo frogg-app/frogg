@@ -2714,6 +2714,104 @@ async fn account_transfer_relocates_the_claude_transcript() {
     std::fs::remove_dir_all(home).ok();
 }
 
+#[tokio::test]
+async fn an_account_runs_only_the_models_it_allows() {
+    let home = temp_home();
+    let cwd = home.to_str().unwrap().to_string();
+    let write = |a: Value| {
+        std::fs::write(
+            home.join("config.json"),
+            json!({ "providerAccounts": { "claude": { "enabled": true, "activeAccountId": "a",
+            "accounts": [
+                { "id": "a", "provider": "claude", "name": "A", "configDir": home.join("a"),
+                  "allowedModels": a },
+                { "id": "b", "provider": "claude", "name": "B", "configDir": home.join("b"),
+                  "allowedModels": [] },
+                { "id": "c", "provider": "claude", "name": "C", "configDir": home.join("c") },
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write(json!(["opus"]));
+    let probe = Arc::new(Probe {
+        named: Some("claude"),
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let c = conn();
+    let open = |config: Value| {
+        let mut full = json!({ "provider": "claude", "cwd": cwd });
+        for (k, v) in config.as_object().unwrap() {
+            full[k] = v.clone();
+        }
+        json!({ "type": "create_agent_request", "requestId": "c", "config": full })
+    };
+    let error = |reply: &Value| reply["payload"]["error"].as_str().unwrap_or("").to_string();
+    let refused = call(&hub, &c, open(json!({ "model": "haiku" }))).await;
+    assert!(
+        error(&refused).contains("'haiku' is not permitted"),
+        "{refused}"
+    );
+    let refused = call(&hub, &c, open(json!({ "providerAccountId": "b" }))).await;
+    assert!(error(&refused).contains("permits no models"), "{refused}");
+    let free = open(json!({ "model": "haiku", "providerAccountId": "c" }));
+    let free = call(&hub, &c, free).await;
+    assert_eq!(free["payload"]["status"], "agent_created", "{free}");
+
+    let made = call(&hub, &c, open(json!({ "model": "opus" }))).await;
+    let id = made["payload"]["agentId"].as_str().unwrap().to_string();
+    for change in [
+        json!({ "type": "set_agent_model_request", "modelId": "haiku" }),
+        json!({ "type": "agent.config.apply.request",
+            "config": { "modeId": "plan", "modelId": "haiku" } }),
+    ] {
+        let mut change = change;
+        change["requestId"] = json!("m");
+        change["agentId"] = json!(id);
+        let reply = call(&hub, &c, change).await;
+        assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+        let state = hub.state.lock().unwrap();
+        assert_eq!(state.agents[&id].config_str("model"), Some("opus"));
+        assert_ne!(state.agents[&id].config_str("modeId"), Some("plan"));
+    }
+    // A list that got shorter stops the next turn of a chat that is already there.
+    write(json!(["sonnet"]));
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": "hi" }),
+    )
+    .await;
+    until_status(&hub, &id, "error").await;
+    assert!(probe.inputs.lock().unwrap().is_empty());
+    {
+        let state = hub.state.lock().unwrap();
+        let error = state.agents[&id].str("lastError").unwrap_or("").to_string();
+        assert!(error.contains("'opus' is not permitted"), "{error}");
+    }
+    // Without a model the provider's default counts ("big").
+    hub.mutate_with(&id, false, |agent| {
+        agent.record["config"]["model"] = Value::Null;
+        Ok(())
+    })
+    .unwrap();
+    for (allowed, status, turns) in [("sonnet", "error", 0), ("big", "idle", 1)] {
+        write(json!([allowed]));
+        call(
+            &hub,
+            &c,
+            json!({ "type": "send_agent_message_request", "requestId": "s",
+                "agentId": id, "text": "hi" }),
+        )
+        .await;
+        until_status(&hub, &id, status).await;
+        assert_eq!(probe.inputs.lock().unwrap().len(), turns);
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// Reads its history from a process that can hang or fail; each turn adds to it.
 #[derive(Default)]
 pub(crate) struct SlowHistory {
