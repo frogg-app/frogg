@@ -2798,6 +2798,64 @@ async fn a_clean_cut_survives_a_restart() {
     std::fs::remove_dir_all(home).ok();
 }
 
+#[tokio::test]
+async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
+    let home = temp_home();
+    let fakes = ["claude", "codex"].map(|id| {
+        let fake: Arc<dyn Provider> = Arc::new(mock::MockProvider::new(id));
+        fake
+    });
+    let hub = Hub::load_with(&home, fakes.to_vec());
+    let start = |config: Value| {
+        let hub = hub.clone();
+        async move {
+            let create = json!({ "type": "create_agent_request", "requestId": "c",
+                "initialPrompt": "Respond with exactly: ONE", "config": config });
+            let reply = call(&hub, &conn(), create).await;
+            let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+            finished(&hub, &id).await;
+            (id, reply["payload"]["agent"]["currentModeId"].clone())
+        }
+    };
+    let cwd = home.to_str().unwrap();
+    assert_eq!(
+        start(json!({ "provider": "claude", "cwd": cwd })).await.1,
+        "auto"
+    );
+    let (id, mode) = start(
+        json!({ "provider": "claude", "cwd": cwd, "modeId": "acceptEdits",
+        "thinkingOptionId": "high", "featureValues": { "fast_mode": true },
+        "providerOptions": { "a": 1 } }),
+    )
+    .await;
+    assert_eq!(mode, "acceptEdits");
+    let cut = |extra: Value| {
+        let mut cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+        cut.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (hub, id) = (hub.clone(), id.clone());
+        async move {
+            let reply = call(&hub, &conn(), cut).await;
+            assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+            hub.state.lock().unwrap().agents[&id].record["config"].clone()
+        }
+    };
+    // On the same provider the settings stay.
+    let config = cut(json!({ "model": "m" })).await;
+    assert_eq!(config["modeId"], "acceptEdits");
+    assert_eq!(config["thinkingOptionId"], "high");
+    let config = cut(json!({ "provider": "codex" })).await;
+    assert_eq!(config["modeId"], "auto-review");
+    for key in ["thinkingOptionId", "featureValues", "providerOptions"] {
+        assert!(config.get(key).is_none(), "{key}: {config}");
+    }
+    let config = cut(json!({ "provider": "mock", "thinkingOptionId": "low" })).await;
+    assert_eq!(config["thinkingOptionId"], "low");
+    assert!(config.get("modeId").is_none());
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// A provider whose rewinds move the conversation: to a fork, or to nothing at "first".
 #[derive(Default)]
 struct Rewinder {

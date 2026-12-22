@@ -930,6 +930,19 @@ impl Hub {
         true
     }
 
+    /// Gives a config without a permission mode the one its provider starts in.
+    fn default_mode(&self, provider: &str, config: &mut Map<String, Value>) {
+        if config.get("modeId").is_some_and(Value::is_string) {
+            return;
+        }
+        let listed = providers::listing(&self.home)
+            .into_iter()
+            .find(|l| l.id == provider);
+        if let Some(mode) = listed.and_then(|l| l.default_mode) {
+            config.insert("modeId".into(), json!(mode));
+        }
+    }
+
     fn pin_agent_account(&self, agent: &mut Agent) -> bool {
         let provider = agent.str("provider").unwrap_or("").to_string();
         let config = agent.record.entry("config").or_insert_with(|| json!({}));
@@ -2654,6 +2667,13 @@ impl Hub {
         }
         if is_chat {
             chat::sanitize(&mut stored_config);
+        } else {
+            // A resumed conversation goes on in the mode its handle names.
+            let resumed = resume.and_then(|h| h.pointer("/metadata/modeId"));
+            if let Some(mode) = resumed.filter(|m| m.is_string()) {
+                stored_config.entry("modeId").or_insert(mode.clone());
+            }
+            self.default_mode(provider_id, &mut stored_config);
         }
         self.pin_account(provider_id, &mut stored_config);
         let session_id = resume
@@ -5370,6 +5390,9 @@ impl Hub {
             .cloned();
         let previous_provider = agent.str("provider").unwrap_or("").to_string();
         let previous_model = agent.config_str("model").map(str::to_owned);
+        let moved = provider_id != previous_provider;
+        // What the old session ran with (records Node wrote keep it).
+        agent.record.remove("runtimeInfo");
         let config = agent.record.entry("config").or_insert_with(|| json!({}));
         if let Some(config) = config.as_object_mut() {
             for (field, key) in [
@@ -5384,12 +5407,26 @@ impl Hub {
                     Some(v) => {
                         config.insert(field.into(), v.clone());
                     }
-                    None if provider_id != previous_provider && field != "thinkingOptionId" => {
+                    None if moved => {
                         config.remove(field);
                     }
                     None => {}
                 }
             }
+            // These ids belong to the provider that defined them (`startFreshAgentSession`).
+            if moved {
+                for field in ["modeId", "featureValues", "providerOptions"] {
+                    config.remove(field);
+                }
+                if !chat::is_chat(&self.home, &cwd) {
+                    self.default_mode(&provider_id, config);
+                }
+            }
+        }
+        if moved {
+            let mode = agent.config_str("modeId").map(str::to_owned);
+            agent.record.insert("lastModeId".into(), json!(mode));
+            agent.record.remove("features");
         }
         agent.record.insert("provider".into(), json!(provider_id));
         self.pin_agent_account(agent);
