@@ -165,6 +165,25 @@ pub fn resolve_sync(cwd: &Path) -> Resolution {
     }
 }
 
+/// [`resolve_sync`], waiting for the probe of a host not seen before (`resolve` in TS).
+pub async fn resolve(cwd: &Path) -> Resolution {
+    let first = resolve_sync(cwd);
+    if first != Resolution::Unknown {
+        return first;
+    }
+    let url = origin_url_sync(cwd);
+    let Some((host, _)) = url.as_deref().and_then(remote_host_and_path) else {
+        return first;
+    };
+    // `ssh -G`, the logins, then the Gitea family check.
+    let deadline = Instant::now() + PROBE_TIMEOUT * 3;
+    let probing = || in_flight().lock().unwrap().contains(&host);
+    while probing() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    resolve_sync(cwd)
+}
+
 fn start_probe(url: &str, host: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;

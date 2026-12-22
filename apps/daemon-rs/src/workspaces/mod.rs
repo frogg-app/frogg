@@ -280,10 +280,11 @@ pub async fn handle(
     if archive_view::claims(message) {
         return archive_view::handle(message, archive_deps(generator, conn)?).await;
     }
-    if let Some(hub) = generator
-        .clone()
-        .filter(|_| git_metadata::needs_text(message))
-    {
+    let writes_text = git_metadata::needs_text(message)
+        // No forge to open the PR on: say so rather than write its text first.
+        && !(message["type"] == "checkout_pr_create_request"
+            && forge::lacks_forge(message["cwd"].as_str().unwrap_or_default()).await);
+    if let Some(hub) = generator.clone().filter(|_| writes_text) {
         let ctx = git::Ctx::load();
         let filled = match git_metadata::fill(message, &ctx, &hub, focus.as_deref()).await {
             Ok(filled) => filled,

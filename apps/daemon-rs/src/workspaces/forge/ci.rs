@@ -50,11 +50,6 @@ pub(super) fn ci_config(repo_root: &Path) -> Value {
     }
 }
 
-/// Whether the checkout is a git worktree (Jenkins and GitHub Actions are both native).
-pub fn claimable(cwd: &str) -> bool {
-    worktree_root_sync(Path::new(cwd)).is_some()
-}
-
 fn err_message(e: &GhError) -> String {
     e.to_string()
 }
@@ -813,6 +808,58 @@ mod tests {
             p["error"]["message"],
             "No supported forge remote is configured for this workspace"
         );
+        // A plain folder and a host no forge CLI knows answer alike.
+        let plain = temp_dir();
+        let unknown = temp_repo();
+        super::super::resolve::remember("git.no-forge.invalid", None);
+        let origin = "https://git.no-forge.invalid/o/r.git";
+        crate::workspaces::testutil::sh(&unknown, &["remote", "add", "origin", origin]);
+        for dir in [&repo, &plain, &unknown] {
+            let cwd = dir.to_string_lossy().to_string();
+            let refusal = format!("No supported forge remote is configured for {cwd}");
+            for (kind, fields) in [
+                ("checkout_pr_status_request", json!({})),
+                ("forge.search.request", json!({ "query": "x" })),
+                ("checkout.ci.list_runs.request", json!({})),
+                (
+                    "checkout_pr_create_request",
+                    json!({ "title": "T", "body": "B" }),
+                ),
+                (
+                    "checkout_pr_merge_request",
+                    json!({ "mergeMethod": "squash" }),
+                ),
+                (
+                    "checkout.forge.set_auto_merge.request",
+                    json!({ "enabled": false }),
+                ),
+                (
+                    "checkout.github.get_check_details.request",
+                    json!({ "checkRunId": 1 }),
+                ),
+            ] {
+                let msg = request(kind, dir, fields);
+                assert!(super::super::claims(&msg), "{kind} in {cwd}");
+                let out = super::super::handle(&msg, &ctx, "/nonexistent/gh").await;
+                let out = out.unwrap();
+                let p = payload(&out);
+                assert_eq!(p["requestId"], "r1");
+                match kind {
+                    "checkout_pr_status_request" => {
+                        assert_eq!(p["authState"], "no_remote");
+                        assert_eq!((&p["status"], &p["error"]), (&Value::Null, &Value::Null));
+                    }
+                    "forge.search.request" => assert_eq!(p["authState"], "no_remote"),
+                    "checkout.ci.list_runs.request" => assert_eq!(p["error"], Value::Null),
+                    _ => assert_eq!(p["error"]["message"], refusal, "{kind}"),
+                }
+            }
+            // The older search asks GitHub whatever the checkout is.
+            let msg = request("github_search_request", dir, json!({ "query": "x" }));
+            assert!(super::super::claims(&msg));
+            let out = super::super::handle(&msg, &ctx, "/nonexistent/gh").await;
+            assert_eq!(payload(&out.unwrap())["authState"], "cli_missing");
+        }
         // Bad config drops the whole ci block: no providers at all.
         std::fs::write(repo.join("frogg.json"), r#"{"ci":{"githubActions":"yes"}}"#).unwrap();
         let msg = request("checkout.ci.list_runs.request", &repo, json!({}));
