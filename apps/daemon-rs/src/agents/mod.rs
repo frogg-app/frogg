@@ -27,6 +27,7 @@ pub mod claude_native;
 mod claude_tasks;
 pub mod codex;
 mod diagnostics;
+mod features;
 mod idle;
 mod legacy;
 pub mod lifecycle;

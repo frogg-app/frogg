@@ -55,6 +55,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::features;
 use super::provider::{
     Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
     ProviderEvent, TurnInput,
@@ -72,7 +73,6 @@ const CHILD_LIMIT: usize = 100;
 const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for OpenCode's own terminal event.
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
-const AUTO_ACCEPT: &str = "auto_accept";
 /// `MCP_ALREADY_PRESENT_ERROR_TOKENS`.
 const MCP_ALREADY_PRESENT: [&str; 3] = ["already", "exists", "connected"];
 /// `OPENCODE_DEFAULT_VARIANT_ID`.
@@ -688,7 +688,7 @@ pub fn server_modes(agents: &Value) -> Value {
         })
         .filter_map(|a| {
             let name = a.get("name").and_then(Value::as_str)?;
-            if name == "full-access" {
+            if name == LEGACY_FULL_ACCESS {
                 return None;
             }
             let mut label = name.to_string();
@@ -997,7 +997,14 @@ fn runtime_agent(mode: Option<&str>) -> Option<String> {
     let mode = mode
         .map(str::trim)
         .filter(|m| !m.is_empty() && *m != "default")?;
-    Some(if mode == "full-access" { "build" } else { mode }.to_string())
+    Some(
+        if mode == LEGACY_FULL_ACCESS {
+            "build"
+        } else {
+            mode
+        }
+        .to_string(),
+    )
 }
 
 fn prompt_body(input: &TurnInput) -> Value {
@@ -1032,12 +1039,25 @@ fn prompt_body(input: &TurnInput) -> Value {
     Value::Object(body)
 }
 
-fn auto_accept(input: &TurnInput) -> bool {
-    input
-        .config
-        .pointer(&format!("/featureValues/{AUTO_ACCEPT}"))
-        .and_then(Value::as_bool)
-        == Some(true)
+/// The former name of the Build agent with Auto Accept on.
+const LEGACY_FULL_ACCESS: &str = "full-access";
+
+/// `isOpenCodeAutoAcceptEnabled`; an agent still stored with the "full-access" mode has it on
+/// until the toggle says otherwise.
+fn auto_accept(config: &Value, mode: Option<&str>) -> bool {
+    if config.get("toolPolicy").is_some_and(|p| !p.is_null()) {
+        return false;
+    }
+    let legacy = mode.map(str::trim) == Some(LEGACY_FULL_ACCESS);
+    features::auto_accept(config).unwrap_or(legacy)
+}
+
+fn auto_accept_feature(config: &Value) -> Value {
+    let mode = config.get("modeId").and_then(Value::as_str);
+    json!([features::auto_accept_feature(
+        "OpenCode tool",
+        auto_accept(config, mode)
+    )])
 }
 
 async fn ensure_session(
@@ -1439,6 +1459,39 @@ impl Provider for OpenCodeProvider {
             "supportsRewindFiles": false,
             "supportsRewindBoth": true,
         })
+    }
+
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        Some(auto_accept_feature(config))
+    }
+
+    fn check_feature(&self, _config: &Value, id: &str, _value: &Value) -> Result<(), String> {
+        if id != features::AUTO_ACCEPT {
+            return Err(format!("Unsupported OpenCode feature '{id}'"));
+        }
+        Ok(())
+    }
+
+    fn draft_features(&self, _cwd: &str, config: &Value) -> Option<BoxValue> {
+        let features = auto_accept_feature(config);
+        Some(Box::pin(async move { Ok(features) }))
+    }
+
+    /// The next permission prompt reads these; the rest counts from the next turn on.
+    fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
+        if let Some(followed) = self.followed.lock().unwrap().get(agent_id) {
+            let mut input = followed.input.lock().unwrap();
+            if let Some(mode) = changes.get("modeId") {
+                input.mode_id = mode.as_str().map(str::to_owned);
+            }
+            if let Some(on) = features::auto_accept(&changes) {
+                if !input.config["featureValues"].is_object() {
+                    input.config["featureValues"] = json!({});
+                }
+                input.config["featureValues"][features::AUTO_ACCEPT] = json!(on);
+            }
+        }
+        Box::pin(async { Ok(Value::Null) })
     }
 
     /// The server's primary agents once it has reported them, else

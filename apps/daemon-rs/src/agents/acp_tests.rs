@@ -652,7 +652,7 @@ mod fake_agent {
     #[tokio::test]
     async fn applies_the_thinking_level_and_features() {
         let mut config = fake_config();
-        config.id = "cursor".into();
+        config.feature = Some(&CURSOR_FAST);
         config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
         let provider = AcpProvider::new(config);
         for (level, fast, reported) in [
@@ -672,11 +672,44 @@ mod fake_agent {
         }
         // An agent without the option.
         let mut config = fake_config();
-        config.id = "cursor".into();
+        config.feature = Some(&CURSOR_FAST);
         let mut next = input("t2", "", "options");
         next.config = json!({ "featureValues": { "fast": "on" } });
         let events = turn(&AcpProvider::new(config), next, None, false).await;
         assert_eq!(texts(&events), [json!("effort=low/0")]);
+    }
+
+    #[tokio::test]
+    async fn offers_auto_accept_and_the_agents_own_option() {
+        let plain = provider();
+        let off = json!({});
+        let listed = plain.features("f0", &off).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["id"], "auto_accept");
+        assert_eq!(listed[0]["value"], false);
+        assert!(plain.check_feature(&off, "fast", &json!("on")).is_err());
+        let on = json!({ "featureValues": { "auto_accept": true } });
+        let draft = plain.draft_features(&cwd(), &on).unwrap().await.unwrap();
+        assert_eq!(draft[0]["value"], true);
+
+        let mut config = fake_config();
+        config.feature = Some(&CURSOR_FAST);
+        config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
+        let cursor = AcpProvider::new(config);
+        let draft = cursor.draft_features(&cwd(), &off).unwrap().await.unwrap();
+        assert_eq!(draft[1]["id"], "fast");
+        assert_eq!(draft[1]["value"], "off");
+        assert_eq!(draft[1]["options"][1]["label"], "On");
+        // The live session's; a stored value shows before the next prompt sends it.
+        turn(&cursor, input("f1", "", "hi"), None, false).await;
+        let fast = json!({ "featureValues": { "fast": "on" } });
+        assert!(cursor.check_feature(&off, "fast", &json!("on")).is_ok());
+        assert_eq!(cursor.features("f1", &fast).unwrap()[1]["value"], "on");
+        assert!(cursor.configure("f1", fast).await.is_ok());
+        let unknown = json!({ "featureValues": { "fast": "warp" } });
+        assert_eq!(cursor.features("f1", &unknown).unwrap()[1]["value"], "off");
+        assert!(cursor.configure("f1", unknown).await.is_err());
+        cursor.close("f1").await.unwrap();
     }
 
     #[tokio::test]
@@ -915,5 +948,10 @@ mod fake_agent {
         let events = turn(&provider, turn_input, None, false).await;
         assert!(!events.iter().any(|e| e["type"] == "permission"));
         assert_eq!(texts(&events), vec![json!("chose allow-once")]);
+        // Switched off, the live session asks again.
+        let off = json!({ "featureValues": { "auto_accept": false } });
+        provider.configure("p1", off).await.unwrap();
+        let session = provider.inner.sessions.lock().unwrap()["p1"].clone();
+        assert!(!session.auto_accept.load(Ordering::Relaxed));
     }
 }

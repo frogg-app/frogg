@@ -443,7 +443,11 @@ impl Followed {
     }
 
     async fn auto_answer(&self, request: &Value) -> bool {
-        if request["kind"] != "tool" || !auto_accept(&self.input.lock().unwrap()) {
+        let wanted = {
+            let input = self.input.lock().unwrap();
+            auto_accept(&input.config, input.mode_id.as_deref())
+        };
+        if request["kind"] != "tool" || !wanted {
             return false;
         }
         let id = encode(request["id"].as_str().unwrap_or(""));

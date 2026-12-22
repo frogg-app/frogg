@@ -25,7 +25,7 @@ fn input(agent: &str, session: &str, prompt: &str) -> TurnInput {
         prompt: prompt.into(),
         session_id: session.into(),
         model: Some("anthropic/claude-test".into()),
-        mode_id: Some("full-access".into()),
+        mode_id: Some("build".into()),
         thinking_option_id: Some("high".into()),
         provider_options: None,
         provider_account_id: None,
@@ -1016,4 +1016,23 @@ async fn a_dead_server_fails_the_turn() {
     assert_eq!(end["error"], "OpenCode event stream closed");
     let events = turn(&provider, input("z1", "", "hello"), None, None).await;
     assert_eq!(last(&events)["type"], "turn_completed");
+}
+
+#[tokio::test]
+async fn auto_accept_is_a_feature_and_the_old_full_access_mode_means_it() {
+    let provider = OpenCodeProvider::new(OpenCodeLaunch::from_env());
+    let on = |config: Value| provider.features("a", &config).unwrap()[0]["value"].clone();
+    assert_eq!(on(json!({})), false);
+    assert_eq!(on(json!({ "modeId": "full-access" })), true);
+    let off = json!({ "modeId": "full-access", "featureValues": { "auto_accept": false } });
+    assert_eq!(on(off.clone()), false);
+    let toggled = json!({ "modeId": "plan", "featureValues": { "auto_accept": true } });
+    assert_eq!(on(toggled.clone()), true);
+    let draft = provider.draft_features("", &toggled).unwrap().await;
+    assert_eq!(draft.unwrap()[0]["value"], true);
+    assert!(provider.check_feature(&off, "warp", &json!(true)).is_err());
+    assert!(!auto_accept(&off, Some("full-access")));
+    assert!(auto_accept(&json!({}), Some("full-access")));
+    let policy = json!({ "toolPolicy": {}, "featureValues": { "auto_accept": true } });
+    assert!(!auto_accept(&policy, None));
 }

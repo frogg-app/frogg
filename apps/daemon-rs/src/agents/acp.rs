@@ -26,6 +26,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
+use super::features;
 use super::provider::{
     Background, BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
 };
@@ -44,8 +45,106 @@ const COPILOT_AUTOPILOT_MODE_ID: &str =
     "https://agentclientprotocol.com/protocol/session-modes#autopilot";
 const COPILOT_ALLOW_ALL_MODE_ID: &str = "allow-all";
 const COPILOT_ALLOW_ALL_CONFIG_ID: &str = "allow_all";
-/// `ACP_AUTO_ACCEPT_FEATURE_ID`.
-const AUTO_ACCEPT_FEATURE_ID: &str = "auto_accept";
+/// An `ACPConfigFeatureOption`: a config option of the agent shown as a feature.
+#[derive(Debug, PartialEq)]
+pub struct ConfigFeature {
+    id: &'static str,
+    category: Option<&'static str>,
+    label: &'static str,
+    description: &'static str,
+    tooltip: &'static str,
+    icon: Option<&'static str>,
+    /// Names the choice with neither a name nor a value.
+    empty_label: &'static str,
+}
+
+/// `COPILOT_AGENT_FEATURE_OPTION`.
+const COPILOT_AGENT: ConfigFeature = ConfigFeature {
+    id: "agent",
+    category: Some("_agent"),
+    label: "Agent",
+    description: "Use a Copilot custom agent profile",
+    tooltip: "Select Copilot agent",
+    icon: None,
+    empty_label: "Default",
+};
+
+/// `CURSOR_FAST_FEATURE_OPTION`.
+pub(super) const CURSOR_FAST: ConfigFeature = ConfigFeature {
+    id: "fast",
+    category: None,
+    label: "Fast",
+    description: "Cursor fast mode",
+    tooltip: "Select Cursor fast mode",
+    icon: Some("zap"),
+    empty_label: "",
+};
+
+impl ConfigFeature {
+    /// True for the config option this feature sets.
+    fn is(&self, option: &Value) -> bool {
+        str_at(option, "type") == Some("select")
+            && str_at(option, "id") == Some(self.id)
+            && self
+                .category
+                .is_none_or(|c| str_at(option, "category") == Some(c))
+    }
+
+    /// `normalizeConfigFeatureValue`: the choice a stored value names.
+    fn choice(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(value) => Some(value),
+            Value::Null => Some(""),
+            _ => None,
+        }
+    }
+
+    /// `deriveFeaturesFromACP`, None when the agent does not offer it. A value stored in
+    /// `config` that the agent offers shows at once; it is sent before the next prompt.
+    fn describe(&self, options: &[Value], config: &Value) -> Option<Value> {
+        let option = options.iter().find(|o| self.is(o))?;
+        let choices = flatten_select_options(option);
+        let stored = config
+            .get("featureValues")
+            .and_then(|f| f.get(self.id))
+            .and_then(Self::choice)
+            .filter(|v| choices.iter().any(|c| str_at(c, "value") == Some(v)));
+        let value = stored.or_else(|| str_at(option, "currentValue"));
+        let listed: Vec<Value> = choices
+            .iter()
+            .map(|c| {
+                let id = str_at(c, "value").unwrap_or("");
+                let label = match str_at(c, "name").unwrap_or("").trim() {
+                    "" if id.is_empty() => self.empty_label,
+                    "" => id,
+                    name => name,
+                };
+                let mut out = json!({ "id": id, "label": label, "isDefault": Some(id) == value });
+                if let Some(description) = str_at(c, "description") {
+                    out["description"] = json!(description);
+                }
+                if let Some(group) = c.get("group").filter(|g| !g.is_null()) {
+                    out["metadata"] = json!({ "group": group });
+                }
+                out
+            })
+            .collect();
+        let mut feature = json!({
+            "type": "select",
+            "id": self.id,
+            "label": self.label,
+            "description": self.description,
+            "tooltip": self.tooltip,
+            "value": value,
+            "options": listed,
+        });
+        if let Some(icon) = self.icon {
+            feature["icon"] = json!(icon);
+        }
+        Some(feature)
+    }
+}
+
 /// Kiro publishes its slash commands and skills through this extension notification.
 const KIRO_COMMANDS_METHOD: &str = "_kiro.dev/commands/available";
 /// How long Cursor and Kiro may take to publish their first command batch.
@@ -89,6 +188,8 @@ pub struct AcpConfig {
     pub wait_for_commands: Option<Duration>,
     /// Kiro's `_kiro.dev/commands/available` extension carries the commands.
     pub kiro_commands: bool,
+    /// `configFeatureOptions`: what it offers beside Auto Accept.
+    pub feature: Option<&'static ConfigFeature>,
 }
 
 fn default_client_capabilities() -> Value {
@@ -112,6 +213,7 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            feature: None,
         }
     }
 
@@ -137,6 +239,7 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            feature: Some(&COPILOT_AGENT),
         }
     }
 
@@ -145,6 +248,7 @@ impl AcpConfig {
         Self {
             client_meta: Some(json!({ "parameterizedModelPicker": true })),
             wait_for_commands: Some(INITIAL_COMMANDS_WAIT),
+            feature: Some(&CURSOR_FAST),
             ..Self::generic("cursor", vec!["cursor-agent".into(), "acp".into()])
         }
     }
@@ -483,11 +587,7 @@ fn permission_options(params: &Value) -> Vec<Value> {
 
 /// `isACPAutoAcceptEnabled`.
 fn auto_accept_enabled(config: &Value) -> bool {
-    config
-        .get("featureValues")
-        .and_then(|f| f.get(AUTO_ACCEPT_FEATURE_ID))
-        .and_then(Value::as_bool)
-        == Some(true)
+    features::auto_accept(config) == Some(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1802,6 +1902,29 @@ impl Inner {
         Ok(models)
     }
 
+    /// `listFeatures`: Auto Accept, then what a session in this folder offers.
+    async fn draft_features(self: Arc<Self>, cwd: String, config: Value) -> Result<Value, String> {
+        let mut options = Vec::new();
+        if self.cfg.feature.is_some() {
+            let (session, _) = self.probe(&cwd).await?;
+            options = session.state.lock().unwrap().config_options.clone();
+            session.shutdown().await;
+        }
+        Ok(self.features(&options, &config))
+    }
+
+    fn features(&self, options: &[Value], config: &Value) -> Value {
+        let auto_accept = features::auto_accept_feature("ACP", auto_accept_enabled(config));
+        let own = self.cfg.feature.and_then(|f| f.describe(options, config));
+        json!(std::iter::once(auto_accept).chain(own).collect::<Vec<_>>())
+    }
+
+    fn session_options(&self, agent_id: &str) -> Option<Vec<Value>> {
+        let session = self.sessions.lock().unwrap().get(agent_id).cloned()?;
+        let options = session.state.lock().unwrap().config_options.clone();
+        Some(options)
+    }
+
     async fn close(&self, agent_id: &str) {
         let session = self.sessions.lock().unwrap().remove(agent_id);
         if let Some(session) = session {
@@ -1956,24 +2079,12 @@ impl Inner {
             let find = |o: &Value| str_at(o, "category") == Some("thought_level");
             self.write_option(session, "thinking", find, level).await;
         }
-        // `COPILOT_AGENT_FEATURE_OPTION`, `CURSOR_FAST_FEATURE_OPTION`.
-        let feature = match self.cfg.id.as_str() {
-            _ if self.cfg.copilot => Some(("agent", Some("_agent"))),
-            "cursor" => Some(("fast", None)),
-            _ => None,
-        };
-        if let Some((id, category)) = feature {
-            let value = match input.config.pointer(&format!("/featureValues/{id}")) {
-                Some(Value::String(value)) => Some(value.as_str()),
-                Some(Value::Null) => Some(""),
-                _ => None,
-            };
-            if let Some(value) = value {
-                let find = |o: &Value| {
-                    str_at(o, "id") == Some(id)
-                        && category.is_none_or(|c| str_at(o, "category") == Some(c))
-                };
-                self.write_option(session, id, find, value).await;
+        if let Some(feature) = self.cfg.feature {
+            let stored = input.config.get("featureValues");
+            let value = stored.and_then(|f| f.get(feature.id));
+            if let Some(value) = value.and_then(ConfigFeature::choice) {
+                self.write_option(session, feature.id, |o| feature.is(o), value)
+                    .await;
             }
         }
         Ok(events)
@@ -2101,6 +2212,65 @@ impl Provider for AcpProvider {
     fn session_modes(&self, agent_id: &str) -> Option<Value> {
         let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
         session.reported_modes()
+    }
+
+    fn features(&self, agent_id: &str, config: &Value) -> Option<Value> {
+        let options = self.inner.session_options(agent_id).unwrap_or_default();
+        Some(self.inner.features(&options, config))
+    }
+
+    /// `setFeature`.
+    fn check_feature(&self, _config: &Value, id: &str, value: &Value) -> Result<(), String> {
+        if id == features::AUTO_ACCEPT {
+            return Ok(());
+        }
+        if self.inner.cfg.feature.is_none_or(|f| f.id != id) {
+            return Err(format!("Unknown {} feature: {id}", self.id()));
+        }
+        ConfigFeature::choice(value)
+            .map(|_| ())
+            .ok_or_else(|| "ACP feature value must be a string".into())
+    }
+
+    /// Auto Accept counts from the next permission prompt on. The rest is sent before the next
+    /// prompt, but a feature the session does not offer is refused now.
+    fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
+        let refused = self.inner.cfg.feature.and_then(|feature| {
+            let value = changes.get("featureValues")?.get(feature.id)?;
+            let value = ConfigFeature::choice(value)?;
+            let options = self.inner.session_options(agent_id)?;
+            let Some(option) = options.iter().find(|o| feature.is(o)) else {
+                return Some(format!(
+                    "{} does not expose ACP feature '{}'",
+                    self.id(),
+                    feature.id
+                ));
+            };
+            let known = flatten_select_options(option);
+            (!known.iter().any(|c| str_at(c, "value") == Some(value))).then(|| {
+                format!(
+                    "{} feature '{}' does not include option '{value}'",
+                    self.id(),
+                    feature.id
+                )
+            })
+        });
+        if let Some(error) = refused {
+            return Box::pin(async { Err(error) });
+        }
+        if let Some(on) = features::auto_accept(&changes) {
+            if let Some(session) = self.inner.sessions.lock().unwrap().get(agent_id) {
+                session.auto_accept.store(on, Ordering::Relaxed);
+            }
+        }
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        let inner = self.inner.clone();
+        Some(Box::pin(
+            inner.draft_features(cwd.to_string(), config.clone()),
+        ))
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
