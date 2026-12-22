@@ -28,8 +28,15 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 axum = { version = "0.7", features = ["ws"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = [
+  "client",
+  "client-legacy",
+  "http1",
+  "server",
+  "service",
+  "tokio",
+] }
 http-body-util = "0.1"
 # HTTPS for Jenkins CI listing (rustls only, no OpenSSL).
 hyper-rustls = { version = "0.27", default-features = false, features = [

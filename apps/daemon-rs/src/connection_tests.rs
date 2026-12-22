@@ -793,3 +793,51 @@ async fn a_hub_ticket_cannot_be_made_up() {
     let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
     assert!(refused.to_string().contains("403"), "{refused}");
 }
+
+/// A client on a Unix socket is on this machine; the port a daemon there keeps for the sessions
+/// it dials into itself serves nobody else (TRN-17).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_socket_serves_local_clients() {
+    let served = serve_devices(&[]).await;
+    let mut state = test_state(hostnames::Hostnames::default());
+    let app = Arc::get_mut(&mut state).unwrap();
+    let auth = daemon_config::load(Some(&served.home)).unwrap().auth;
+    app.auth = daemon_config::AuthStore::new(Some(served.home.clone()), auth);
+    let path = served.home.join("f.sock");
+    let target = listen::Target::Socket(path.clone());
+    let listener = target.bind(false, Default::default()).await.unwrap();
+    let app = build_router(state);
+    let own = listen::serve_own_dials(app.clone()).await.unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(listen::serve(listener, app, async {
+        let _ = stopped.await;
+    }));
+
+    let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let mut request = "ws://localhost/ws".into_client_request().unwrap();
+    let bearer = format!("frogg.bearer.{LOCAL_TOKEN}").parse().unwrap();
+    let headers = request.headers_mut();
+    headers.insert("sec-websocket-protocol", bearer);
+    let (mut ws, _) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .unwrap();
+    let text = Tung::Text(hello("cli").to_string().into());
+    ws.send(text).await.unwrap();
+    let reply = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(reply.contains("server_info"), "{reply}");
+    drop(ws);
+
+    let url = format!("ws://{own}/ws");
+    let refused = tokio_tungstenite::connect_async(&url).await.unwrap_err();
+    assert!(refused.to_string().contains("404"), "{refused}");
+
+    stop.send(()).unwrap();
+    let wait = std::time::Duration::from_secs(10);
+    tokio::time::timeout(wait, serving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!path.exists());
+}

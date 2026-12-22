@@ -26,6 +26,7 @@ mod envelope;
 mod fanout;
 mod files;
 mod frames;
+mod listen;
 mod log_env;
 mod service_installer;
 mod standalone;
@@ -263,8 +264,8 @@ async fn run() -> anyhow::Result<()> {
 
     // Before any work starts: a daemon that cannot listen must not resume chats or stop the
     // processes of another one. Clients that connect now wait until it serves.
-    let listener =
-        bind_listener(config.listen, retry_bind, std::time::Duration::from_secs(1)).await?;
+    let retry_delay = std::time::Duration::from_secs(1);
+    let listener = config.listen.bind(retry_bind, retry_delay).await?;
 
     // A fixed upstream keeps its sender alive for the life of the process.
     let (fixed_upstream, mut upstream) = watch::channel(config.upstream.clone());
@@ -459,7 +460,7 @@ async fn run() -> anyhow::Result<()> {
                 let scripts = Arc::new(scripts::service::Scripts::new(
                     terminals,
                     node,
-                    Some(config.listen.port()),
+                    config.listen.port(),
                 ));
                 scripts::service::install(scripts.clone());
                 scripts::service::spawn(scripts);
@@ -614,10 +615,14 @@ async fn run() -> anyhow::Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.refresh()).await;
     }
 
-    let bound = listener.local_addr()?;
-    relay::transport::set_front_addr(bound);
+    // None on a socket or pipe: whatever needs an address to give out goes without.
+    let bound = listener.address()?;
+    relay::transport::set_front_addr(match bound {
+        Some(bound) => bound,
+        None => listen::serve_own_dials(app.clone()).await?,
+    });
     // `createTerminalActivityUrl`: hooks in our terminals report here.
-    if let Some(registry) = state.terminal_registry.as_ref() {
+    if let (Some(registry), Some(bound)) = (state.terminal_registry.as_ref(), bound) {
         let ip = bound.ip();
         let host = if ip.is_unspecified() || ip.is_loopback() {
             if ip.is_ipv6() {
@@ -637,7 +642,9 @@ async fn run() -> anyhow::Result<()> {
     }
     // With no worker the front owns the MCP token, so native agents get it from here.
     if let Some(local) = state.local_mcp.as_ref() {
-        local.bind(bound);
+        if let Some(bound) = bound {
+            local.bind(bound);
+        }
         if let Some(hub) = state.agents.as_ref() {
             hub.set_local_mcp(local.clone());
         }
@@ -650,7 +657,12 @@ async fn run() -> anyhow::Result<()> {
             Box::pin(async move { claim_gate(&state, peer, &headers).await })
         });
         let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(
-            web_ui_server::options_from(home, bound.port(), state.hostname.clone(), Some(gate)),
+            web_ui_server::options_from(
+                home,
+                bound.map_or(0, |b| b.port()),
+                state.hostname.clone(),
+                Some(gate),
+            ),
         ));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
@@ -675,8 +687,7 @@ async fn run() -> anyhow::Result<()> {
     }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
-        host = %bound.ip(),
-        port = bound.port(),
+        listen = %bound.map_or_else(|| config.listen.to_string(), |b| b.to_string()),
         upstream = config.upstream.as_deref().unwrap_or(if expects_upstream { "<supervised>" } else { "<none>" }),
         auth_required,
         native_terminals = config.native_terminals,
@@ -774,13 +785,7 @@ async fn run() -> anyhow::Result<()> {
     };
     let plugin_host = state.plugins.clone();
     let (code_tx, code_rx) = oneshot::channel::<i32>();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    // Small request/response frames: never hold one back waiting for an ACK.
-    .tcp_nodelay(true)
-    .with_graceful_shutdown(async move {
+    let stopped = async move {
         let code = shutdown.await;
         // Plugins deactivate (their own cleanup hooks) before the front leaves.
         if let Some(host) = plugin_host {
@@ -793,34 +798,10 @@ async fn run() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             exit(code);
         });
-    })
-    .await?;
+    };
+    listen::serve(listener, app, stopped).await?;
     drop(fixed_upstream);
     exit(code_rx.await.unwrap_or(0));
-}
-
-/// Opens the daemon's port. A service (`retry`) waits for one that is taken, or for an address
-/// that is not up yet, as Node's supervisor does: from `delay`, doubling up to 30 seconds.
-async fn bind_listener(
-    listen: SocketAddr,
-    retry: bool,
-    mut delay: std::time::Duration,
-) -> anyhow::Result<tokio::net::TcpListener> {
-    use std::io::ErrorKind::{AddrInUse, AddrNotAvailable};
-    loop {
-        match tokio::net::TcpListener::bind(listen).await {
-            Ok(listener) => return Ok(listener),
-            Err(error) if retry && matches!(error.kind(), AddrInUse | AddrNotAvailable) => {
-                tracing::error!(%listen, %error, ?delay, "cannot listen; trying again after a delay");
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(std::time::Duration::from_secs(30));
-            }
-            Err(error) => {
-                tracing::error!(%listen, %error, "cannot listen");
-                anyhow::bail!("cannot listen on {listen}: {error}");
-            }
-        }
-    }
 }
 
 /// Leaves the daemon; a standalone run releases its PID lock (and re-executes on restart).
@@ -4642,20 +4623,6 @@ mod tests {
             devices: None,
             plugins: None,
         })
-    }
-
-    #[tokio::test]
-    async fn a_taken_port_is_waited_for_when_supervised() {
-        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let listen = holder.local_addr().unwrap();
-        let delay = std::time::Duration::from_millis(20);
-        assert!(bind_listener(listen, false, delay).await.is_err());
-        let waiting = tokio::spawn(bind_listener(listen, true, delay));
-        tokio::time::sleep(delay * 3).await;
-        assert!(!waiting.is_finished());
-        drop(holder);
-        let bound = waiting.await.unwrap().unwrap();
-        assert_eq!(bound.local_addr().unwrap(), listen);
     }
 
     async fn status_for(host: Option<&str>, hostnames: hostnames::Hostnames) -> StatusCode {
