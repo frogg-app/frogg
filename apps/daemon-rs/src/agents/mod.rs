@@ -347,8 +347,12 @@ struct PendingPermission {
 
 /// How a steered prompt answers the turn's open permission prompts (Node's
 /// `clearPendingPermissionsForSteer`).
-const STEER_DENIAL: &str =
+pub(super) const STEER_DENIAL: &str =
     "The user answered with a message instead of approving. Their message follows.";
+
+/// Shown when a message sent into a turn was stopped before the provider read it.
+pub(super) const NOT_DELIVERED: &str =
+    "Your last message was not delivered: the turn ended before it was read. Send it again if you still want it.";
 
 struct Agent {
     /// The persisted record (`STORED_AGENT_SCHEMA` keys).
@@ -362,6 +366,8 @@ struct Agent {
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
     queue: VecDeque<Queued>,
+    /// How often it was stopped: a message on its way into the turn then must not run after.
+    stops: u32,
     /// Full prompts of recent messages with attachments, by client message id, for matching
     /// a provider's echo to its row (`sender::reconcile_echo`).
     attached_prompts: VecDeque<(String, String)>,
@@ -3754,12 +3760,15 @@ impl Hub {
         }
         if steer {
             let queued = agent.queue.pop_back().expect("just queued");
+            let stops = agent.stops;
             self.persist(agent);
             self.publish(&mut state, &id);
             drop(state);
             let hub = self.clone();
             let steered = id.clone();
-            tokio::spawn(async move { hub.steer(&steered, queued, answers, interrupt).await });
+            tokio::spawn(
+                async move { hub.steer(&steered, queued, answers, interrupt, stops).await },
+            );
             return Ok(id);
         }
         if !running {
@@ -3793,8 +3802,16 @@ impl Hub {
 
     /// Delivers a prompt into the running turn; when the provider cannot take it, queues it,
     /// ending the turn with `interrupt` (or starts a new turn if the old one ended).
-    /// `answers`: the prompt answers the turn's open permission prompts.
-    async fn steer(self: &Arc<Self>, id: &str, queued: Queued, answers: bool, interrupt: bool) {
+    /// `answers`: the prompt answers the turn's open permission prompts. `stops`: the agent's
+    /// count when it was sent.
+    async fn steer(
+        self: &Arc<Self>,
+        id: &str,
+        queued: Queued,
+        answers: bool,
+        interrupt: bool,
+        stops: u32,
+    ) {
         let provider = {
             let state = self.state.lock().unwrap();
             state.agents.get(id).and_then(|a| self.provider_of(a))
@@ -3821,6 +3838,13 @@ impl Hub {
             let Some(agent) = state.agents.get_mut(id) else {
                 return;
             };
+            if agent.stops != stops {
+                // Stopped meanwhile: it must not run now.
+                let item = json!({ "type": "error", "message": NOT_DELIVERED });
+                let frame = self.append_row(agent, id, item, None);
+                self.emit(id, EventKind::Stream, frame);
+                return;
+            }
             agent.queue.push_back(queued);
             if agent.status == "running" {
                 if let Some(cancel) = agent.cancel.as_ref().filter(|_| interrupt) {
@@ -4526,6 +4550,7 @@ impl Hub {
             let message_id = sender::provider_message_id(&agent.timeline.rows, message_id)
                 .unwrap_or_else(|| message_id.to_string());
             agent.queue.clear();
+            agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
@@ -5639,6 +5664,7 @@ impl Hub {
             };
             agent.record.remove("archivedAt");
             agent.queue.clear();
+            agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
@@ -6388,6 +6414,7 @@ impl Hub {
             ));
         }
         agent.queue.clear();
+        agent.stops += 1;
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
@@ -6571,6 +6598,7 @@ impl Hub {
                 let _ = cancel.send(true);
             }
             agent.queue.clear();
+            agent.stops += 1;
             let id = agent.str("id").unwrap_or(key).to_string();
             self.clear_permissions(agent, &id, false, None);
             agent.clear_attention();
@@ -6837,6 +6865,7 @@ impl Agent {
             cancel: None,
             cancel_rx: None,
             queue: VecDeque::new(),
+            stops: 0,
             attached_prompts: VecDeque::new(),
             env: Vec::new(),
             native: Arc::default(),

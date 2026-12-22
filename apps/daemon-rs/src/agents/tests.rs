@@ -1524,6 +1524,90 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
     std::fs::remove_dir_all(home).ok();
 }
 
+/// Refuses a steered message once the turn is stopped, as a provider that notices in time does.
+struct Late(Arc<tokio::sync::Notify>, Arc<Mutex<Vec<String>>>);
+
+impl Provider for Late {
+    fn id(&self) -> &str {
+        "late"
+    }
+    fn supports_steer(&self) -> bool {
+        true
+    }
+    fn steer(
+        &self,
+        _agent: &str,
+        _prompt: String,
+        _images: Vec<provider::ImageInput>,
+        _message_id: Option<String>,
+        _clear_permissions: bool,
+    ) -> provider::BoxSteer {
+        let stopped = self.0.clone();
+        Box::pin(async move {
+            stopped.notified().await;
+            Ok(false)
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.1.lock().unwrap().push(input.prompt);
+        let stopped = self.0.clone();
+        Box::pin(async move {
+            let _ = cancel.wait_for(|c| *c).await;
+            let ended = json!({ "type": "turn_canceled", "reason": "interrupted" });
+            let _ = out.send(ProviderEvent::Stream(ended)).await;
+            stopped.notify_one();
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_message_overtaken_by_stop_does_not_run() {
+    let home = temp_home();
+    let prompts = Arc::<Mutex<Vec<String>>>::default();
+    let hub = Hub::load_with(&home, vec![Arc::new(Late(Arc::default(), prompts.clone()))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "late", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let send = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+                "agentId": id, "text": text })
+    };
+    call(&hub, &conn(), send("first")).await;
+    for _ in 0..200 {
+        if !prompts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call(&hub, &conn(), send("second")).await;
+    hub.cancel(&id).unwrap();
+    let shown = || {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&id].timeline.rows;
+        rows.iter().any(|r| r.item["message"] == NOT_DELIVERED)
+    };
+    for _ in 0..200 {
+        if shown() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(shown());
+    assert_eq!(*prompts.lock().unwrap(), ["first"]);
+    assert_eq!(hub.state.lock().unwrap().agents[&id].status, "idle");
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// Asks for permission, then runs until canceled. Takes a steered prompt only when `steers`.
 struct Asker {
     steers: bool,
