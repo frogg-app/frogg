@@ -22,8 +22,8 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
-    TurnInput,
+    Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
+    ProviderEvent, TurnInput,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1350,7 +1350,7 @@ pub fn omp_subagent_title(title: &str, resolved_model: Option<&str>) -> String {
     }
 }
 
-/// One turn's event mapping (the session event handler of `PiRpcAgentSession`
+/// A session's event mapping (the session event handler of `PiRpcAgentSession`
 /// / `OmpAgentSession`). Each step returns stream events; a
 /// `permission_requested` pseudo-event carries a permission request.
 pub struct TurnMapper {
@@ -1403,6 +1403,31 @@ impl TurnMapper {
             saw_user_message: false,
             user_ids: Default::default(),
         }
+    }
+
+    /// Forgets the last turn. Tools and subagents stay: they can outlive it.
+    fn next_turn(&mut self, session_id: &str) {
+        self.session_id = session_id.to_string();
+        (self.started, self.turn_started) = (false, false);
+        (self.saw_assistant, self.saw_user_message) = (false, false);
+        (self.interrupted, self.done) = (false, false);
+        self.assistant_id = None;
+        self.pending_settled = None;
+        self.no_turn_outputs.clear();
+    }
+
+    /// What an event outside any turn still brings: nothing here ends a turn.
+    fn idle_event(&mut self, event: &Value) -> Vec<Value> {
+        let mut events = self.on_event(event);
+        self.done = false;
+        self.no_turn_outputs.clear();
+        events.retain(|e| {
+            matches!(
+                str_of(e, "type"),
+                Some("timeline" | "provider_subagent" | "permission_requested" | "ui_reply")
+            )
+        });
+        events
     }
 
     /// The echo of a submitted user message with its native entry id, which the
@@ -2157,9 +2182,20 @@ const FROGG_EXTENSION: &str = r#"function decodePayload(encoded) {
 	}
 "#;
 
+/// A session's events and what they mean, held by whoever reads them.
+struct Reader {
+    events: mpsc::UnboundedReceiver<Value>,
+    mapper: TurnMapper,
+}
+
 struct Session {
     process: Arc<PiProcess>,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>,
+    /// Read by the turn that runs, else by [`BetweenTurns`].
+    reader: Arc<tokio::sync::Mutex<Reader>>,
+    /// The turns that run or wait for `reader`.
+    turns: watch::Sender<usize>,
+    /// [`BetweenTurns`] reads for this session.
+    watched: AtomicBool,
     session_id: Mutex<String>,
     session_file: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
@@ -2168,7 +2204,6 @@ struct Session {
     model_info: Mutex<Value>,
     thinking: Mutex<Option<String>>,
     last_usage: Mutex<Option<Value>>,
-    last_todo: Mutex<Option<Value>>,
     pending_answer: PendingAnswer,
     /// True while a prompt's turn runs (what [`Provider::steer`] may join).
     turn_active: AtomicBool,
@@ -2187,12 +2222,32 @@ impl Drop for Session {
     }
 }
 
+/// Counts one reader that is not [`BetweenTurns`] in [`Session::turns`].
+struct TurnGuard<'a>(&'a Session);
+
+impl<'a> TurnGuard<'a> {
+    fn new(session: &'a Session) -> Self {
+        session.turns.send_modify(|n| *n += 1);
+        Self(session)
+    }
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.turns.send_modify(|n| *n -= 1);
+    }
+}
+
+type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<Background>>>>;
+
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
 pub struct PiProvider {
     flavor: PiFlavor,
     sessions: Sessions,
     handles: Arc<Mutex<HashMap<String, Value>>>,
+    /// Where what happens between turns goes ([`Provider::watch_background`]).
+    background: Sink,
 }
 
 fn normalize_thinking(value: Option<&str>) -> Option<&str> {
@@ -2448,6 +2503,7 @@ impl PiProvider {
             flavor,
             sessions: Arc::default(),
             handles: Arc::default(),
+            background: Arc::default(),
         }
     }
 }
@@ -2509,17 +2565,21 @@ async fn open_session(
             return Err(format!("Could not start {}: {e}", flavor.command[0]));
         }
     };
+    let pending_answer = PendingAnswer::default();
+    let mut mapper = TurnMapper::new(flavor.clone(), &input.session_id);
+    mapper.pending_answer = pending_answer.clone();
     let session = Arc::new(Session {
         process,
-        events: tokio::sync::Mutex::new(events),
+        reader: Arc::new(tokio::sync::Mutex::new(Reader { events, mapper })),
+        turns: watch::channel(0).0,
+        watched: AtomicBool::new(false),
         session_id: Mutex::new(input.session_id.clone()),
         session_file: Mutex::new(launch.session_file),
         model: Mutex::new(input.model.clone()),
         model_info: Mutex::new(Value::Null),
         thinking: Mutex::new(input.thinking_option_id.clone()),
         last_usage: Mutex::new(None),
-        last_todo: Mutex::new(None),
-        pending_answer: Arc::default(),
+        pending_answer,
         turn_active: AtomicBool::new(false),
         temp_dir,
         leaf: Mutex::new(None),
@@ -2618,7 +2678,7 @@ fn spawn_permission(
     request: Value,
     reply: oneshot::Receiver<Value>,
     pending: PendingAnswer,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // A dropped reply (turn canceled) cancels the dialog.
         let fields = match reply.await {
@@ -2631,7 +2691,36 @@ fn spawn_permission(
             Err(_) => json!({ "cancelled": true }),
         };
         send_ui_response(&process, &request["id"], &fields).await;
-    });
+    })
+}
+
+/// Puts an extension's question to the user; the task passes the answer on.
+async fn ask(
+    session: &Session,
+    out: &mpsc::Sender<ProviderEvent>,
+    request: Value,
+) -> (bool, tokio::task::JoinHandle<()>) {
+    let (reply, answer) = oneshot::channel();
+    let answered = spawn_permission(
+        session.process.clone(),
+        request.clone(),
+        answer,
+        session.pending_answer.clone(),
+    );
+    let sent = out.send(ProviderEvent::Permission { request, reply }).await;
+    (sent.is_ok(), answered)
+}
+
+/// Passes on one event of a [`TurnMapper`]; false when nobody listens any more.
+async fn deliver(session: &Session, out: &mpsc::Sender<ProviderEvent>, event: Value) -> bool {
+    match event["type"].as_str() {
+        Some("permission_requested") => ask(session, out, event["request"].clone()).await.0,
+        Some("ui_reply") => {
+            send_ui_response(&session.process, &event["id"], &event["fields"]).await;
+            true
+        }
+        _ => out.send(ProviderEvent::Stream(event)).await.is_ok(),
+    }
 }
 
 async fn send_ui_response(process: &PiProcess, id: &Value, fields: &Value) {
@@ -2684,6 +2773,8 @@ fn assistant_text(flavor: &PiFlavor, text: String) -> Value {
 async fn run_command(
     flavor: &PiFlavor,
     session: &Session,
+    (events, mapper): (&mut mpsc::UnboundedReceiver<Value>, &mut TurnMapper),
+    sink: &mpsc::Sender<ProviderEvent>,
     name: &str,
     args: Option<String>,
 ) -> Option<Vec<Value>> {
@@ -2695,8 +2786,6 @@ async fn run_command(
             if let Some(args) = &args {
                 command["customInstructions"] = json!(args);
             }
-            let mut events = session.events.lock().await;
-            while events.try_recv().is_ok() {}
             let request = process.request(command, None);
             tokio::pin!(request);
             let (mut started, mut completed) = (false, false);
@@ -2717,16 +2806,27 @@ async fn run_command(
                             completed = true;
                             out.push(compaction("completed"));
                         }
-                        _ => {}
+                        // An extension may ask before it lets the compaction go on.
+                        _ => {
+                            for event in mapper.idle_event(&event) {
+                                deliver(session, sink, event).await;
+                            }
+                        }
                     },
                     result = &mut request => break result,
                 }
             };
             // Events sent just before the reply.
             while let Ok(event) = events.try_recv() {
-                if str_of(&event, "type") == Some("compaction_end") && !completed {
-                    completed = true;
-                    out.push(compaction("completed"));
+                if str_of(&event, "type") == Some("compaction_end") {
+                    if !completed {
+                        completed = true;
+                        out.push(compaction("completed"));
+                    }
+                    continue;
+                }
+                for event in mapper.idle_event(&event) {
+                    deliver(session, sink, event).await;
                 }
             }
             if let Err(error) = result {
@@ -2820,6 +2920,7 @@ async fn run(
     flavor: PiFlavor,
     sessions: Sessions,
     handles: Arc<Mutex<HashMap<String, Value>>>,
+    background: Sink,
     input: TurnInput,
     out: mpsc::Sender<ProviderEvent>,
     mut cancel: watch::Receiver<bool>,
@@ -2833,6 +2934,19 @@ async fn run(
             return;
         }
     };
+    let _reading = TurnGuard::new(&session);
+    let sink = background.lock().unwrap().clone();
+    if let Some(sink) = sink.filter(|_| !input.is_internal()) {
+        if !session.watched.swap(true, Ordering::SeqCst) {
+            let idle = BetweenTurns {
+                flavor: flavor.clone(),
+                sink,
+                session: Arc::downgrade(&session),
+                agent_id: input.agent_id.clone(),
+            };
+            tokio::spawn(idle.run(session.reader.clone(), session.turns.subscribe()));
+        }
+    }
     handles.lock().unwrap().insert(
         input.agent_id.clone(),
         handle_for(&flavor, &session, &input),
@@ -2846,8 +2960,36 @@ async fn run(
     } else {
         None
     };
+    // Pi may be at work by itself; a cancel must not wait for that.
+    let mut reader = tokio::select! {
+        biased;
+        _ = async { let _ = cancel.wait_for(|c| *c).await.map(|_| ()); } => {
+            let canceled = json!({ "type": "turn_canceled", "provider": flavor.id, "reason": "interrupted" });
+            let _ = out.send(ProviderEvent::Stream(canceled)).await;
+            return;
+        }
+        reader = session.reader.lock() => reader,
+    };
+    let Reader { events, mapper } = &mut *reader;
+    let session_id = session.session_id.lock().unwrap().clone();
+    mapper.next_turn(&session_id);
+    // What came since the last turn ended.
+    while let Ok(event) = events.try_recv() {
+        for event in mapper.idle_event(&event) {
+            deliver(&session, &out, event).await;
+        }
+    }
     if let Some((name, args)) = &slash {
-        if let Some(events) = run_command(&flavor, &session, name, args.clone()).await {
+        if let Some(events) = run_command(
+            &flavor,
+            &session,
+            (&mut *events, &mut *mapper),
+            &out,
+            name,
+            args.clone(),
+        )
+        .await
+        {
             for event in events {
                 let _ = out.send(ProviderEvent::Stream(event)).await;
             }
@@ -2856,25 +2998,7 @@ async fn run(
             return;
         }
     }
-    let mut events = session.events.lock().await;
-    /// Clears `turn_active` however the turn loop ends.
-    struct Active<'a>(&'a AtomicBool);
-    impl Drop for Active<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
-        }
-    }
-    session.turn_active.store(true, Ordering::SeqCst);
-    let active = Active(&session.turn_active);
-    *session.leaf.lock().unwrap() = None;
-    // Events left over from an earlier, already-ended turn.
-    while events.try_recv().is_ok() {}
-    let session_id = session.session_id.lock().unwrap().clone();
-    let mut mapper = TurnMapper::new(flavor.clone(), &session_id);
-    mapper.pending_answer = session.pending_answer.clone();
-    mapper.last_todo = session.last_todo.lock().unwrap().clone();
-
-    let (ack_tx, mut ack_rx) = oneshot::channel::<Ack>();
+    let (ack_tx, ack_rx) = oneshot::channel::<Ack>();
     {
         let process = session.process.clone();
         let frame = prompt_frame(
@@ -2903,15 +3027,53 @@ async fn run(
             let _ = ack_tx.send(ack);
         });
     }
-    let mut acked = false;
+    drive(
+        &flavor,
+        &session,
+        events,
+        mapper,
+        &out,
+        &mut cancel,
+        Some(ack_rx),
+    )
+    .await;
+    drop(reader);
+    if session.process.is_alive() && refresh_state(&session).await.is_ok() {
+        handles.lock().unwrap().insert(
+            input.agent_id.clone(),
+            handle_for(&flavor, &session, &input),
+        );
+    }
+}
+
+/// Runs a turn to its end; `ack` is the reply to the prompt that began it, if one did.
+async fn drive(
+    flavor: &PiFlavor,
+    session: &Session,
+    events: &mut mpsc::UnboundedReceiver<Value>,
+    mapper: &mut TurnMapper,
+    out: &mpsc::Sender<ProviderEvent>,
+    cancel: &mut watch::Receiver<bool>,
+    mut ack: Option<oneshot::Receiver<Ack>>,
+) {
+    /// Clears `turn_active` however the turn loop ends.
+    struct Active<'a>(&'a AtomicBool);
+    impl Drop for Active<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    session.turn_active.store(true, Ordering::SeqCst);
+    let _active = Active(&session.turn_active);
+    *session.leaf.lock().unwrap() = None;
     let mut abort_deadline: Option<tokio::time::Instant> = None;
     let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + USAGE_POLL, USAGE_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !mapper.done {
         let mut produced = tokio::select! {
-            ack = &mut ack_rx, if !acked => {
-                acked = true;
-                match ack {
+            reply = async { ack.as_mut().unwrap().await }, if ack.is_some() => {
+                ack = None;
+                match reply {
                     Ok(Ok((data, idle))) => {
                         let no_turn = data.get("agentInvoked") == Some(&json!(false))
                             || idle == Some(true);
@@ -2939,7 +3101,7 @@ async fn run(
                 None => mapper.fail("The provider process exited"),
             },
             _ = poll.tick(), if mapper.started() && abort_deadline.is_none() => {
-                usage_event(&flavor, &session).await.into_iter().collect()
+                usage_event(flavor, session).await.into_iter().collect()
             }
             _ = cancel.changed(), if abort_deadline.is_none() => {
                 if *cancel.borrow() {
@@ -2960,40 +3122,12 @@ async fn run(
         // Final usage of a turn that ran, before it ends (`completeTurn`).
         if mapper.done && mapper.started() && !mapper.interrupted && session.process.is_alive() {
             if let Some(at) = produced.iter().position(super::provider::is_terminal) {
-                if let Some(usage) = usage_event(&flavor, &session).await {
+                if let Some(usage) = usage_event(flavor, session).await {
                     produced.insert(at, usage);
                 }
             }
         }
         for event in produced {
-            match event["type"].as_str() {
-                Some("permission_requested") => {
-                    let request = event["request"].clone();
-                    let (reply_tx, reply_rx) = oneshot::channel();
-                    spawn_permission(
-                        session.process.clone(),
-                        request.clone(),
-                        reply_rx,
-                        session.pending_answer.clone(),
-                    );
-                    if out
-                        .send(ProviderEvent::Permission {
-                            request,
-                            reply: reply_tx,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    continue;
-                }
-                Some("ui_reply") => {
-                    send_ui_response(&session.process, &event["id"], &event["fields"]).await;
-                    continue;
-                }
-                _ => {}
-            }
             if mapper.interrupted && super::provider::is_terminal(&event) {
                 for e in mapper.terminalize_subagents() {
                     if out.send(ProviderEvent::Stream(e)).await.is_err() {
@@ -3007,19 +3141,102 @@ async fn run(
             } else {
                 event
             };
-            if out.send(ProviderEvent::Stream(event)).await.is_err() {
+            if !deliver(session, out, event).await {
                 return;
             }
         }
     }
-    drop(active);
-    drop(events);
-    *session.last_todo.lock().unwrap() = mapper.last_todo.take();
-    if session.process.is_alive() && refresh_state(&session).await.is_ok() {
-        handles.lock().unwrap().insert(
-            input.agent_id.clone(),
-            handle_for(&flavor, &session, &input),
-        );
+}
+
+/// Reads a session while no turn does: what Pi or an extension still says reaches the chat, its
+/// questions get an answer, and a run that Pi starts by itself is a turn.
+struct BetweenTurns {
+    flavor: PiFlavor,
+    sink: mpsc::UnboundedSender<Background>,
+    /// Weak, so a session nobody keeps still goes away.
+    session: std::sync::Weak<Session>,
+    agent_id: String,
+}
+
+impl BetweenTurns {
+    async fn run(self, reader: Arc<tokio::sync::Mutex<Reader>>, mut turns: watch::Receiver<usize>) {
+        loop {
+            if turns.wait_for(|n| *n == 0).await.map(|_| ()).is_err() {
+                return;
+            }
+            let mut reader = reader.lock().await;
+            let Reader { events, mapper } = &mut *reader;
+            let event = tokio::select! {
+                biased;
+                wanted = async { turns.wait_for(|n| *n > 0).await.map(|_| ()) } => match wanted {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                },
+                event = events.recv() => event,
+            };
+            let (Some(event), Some(session)) = (event, self.session.upgrade()) else {
+                return;
+            };
+            if matches!(str_of(&event, "type"), Some("agent_start" | "turn_start")) {
+                let session_id = session.session_id.lock().unwrap().clone();
+                mapper.next_turn(&session_id);
+                let (out, mut cancel) = self.open();
+                for event in mapper.on_event(&event) {
+                    deliver(&session, &out, event).await;
+                }
+                drive(
+                    &self.flavor,
+                    &session,
+                    events,
+                    mapper,
+                    &out,
+                    &mut cancel,
+                    None,
+                )
+                .await;
+                mapper.next_turn(&session_id);
+                continue;
+            }
+            for event in mapper.idle_event(&event) {
+                match str_of(&event, "type") {
+                    // Asking the user is a turn of its own, so the chat shows it is waiting.
+                    Some("permission_requested") => {
+                        let (out, canceled) = self.open();
+                        let (_, answered) = ask(&session, &out, event["request"].clone()).await;
+                        let provider = self.flavor.id;
+                        tokio::spawn(async move {
+                            let _ = answered.await;
+                            let end = if *canceled.borrow() {
+                                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
+                            } else {
+                                json!({ "type": "turn_completed", "provider": provider })
+                            };
+                            let _ = out.send(ProviderEvent::Stream(end)).await;
+                        });
+                    }
+                    Some("ui_reply") => {
+                        send_ui_response(&session.process, &event["id"], &event["fields"]).await;
+                    }
+                    _ => {
+                        let agent_id = self.agent_id.clone();
+                        let _ = self.sink.send(Background::Event { agent_id, event });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens a turn the manager runs like its own.
+    fn open(&self) -> (mpsc::Sender<ProviderEvent>, watch::Receiver<bool>) {
+        // Roomy: the manager may have to settle its own turn before it reads this one.
+        let (out, events) = mpsc::channel(4096);
+        let (cancel, canceled) = watch::channel(false);
+        let _ = self.sink.send(Background::Turn {
+            agent_id: self.agent_id.clone(),
+            events,
+            cancel,
+        });
+        (out, canceled)
     }
 }
 
@@ -3189,7 +3406,9 @@ async fn navigate_tree(session: &Session, target: &str) -> Result<(), String> {
     let request_id = uuid::Uuid::new_v4().to_string();
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(json!({ "targetId": target, "requestId": request_id }).to_string());
-    let mut events = session.events.lock().await;
+    let _reading = TurnGuard::new(session);
+    let mut reader = session.reader.lock().await;
+    let events = &mut reader.events;
     while events.try_recv().is_ok() {}
     let frame = json!({ "type": "prompt", "message": format!("/frogg_tree {payload}") });
     session.process.request(frame, Some(RPC_TIMEOUT)).await?;
@@ -3759,6 +3978,10 @@ impl Provider for PiProvider {
         Box::pin(list_models(self.flavor.clone(), cwd.to_string()))
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.background.lock().unwrap() = Some(sink);
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -3769,6 +3992,7 @@ impl Provider for PiProvider {
             self.flavor.clone(),
             self.sessions.clone(),
             self.handles.clone(),
+            self.background.clone(),
             input,
             out,
             cancel,

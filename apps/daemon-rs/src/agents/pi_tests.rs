@@ -196,6 +196,73 @@ async fn pi_turn_maps_timeline_and_persists_session() {
     let _ = std::fs::remove_file(file);
 }
 
+/// What `BetweenTurns` reports until a turn completes with `last`, as `kind:text`.
+async fn idle_until(idle: &mut mpsc::UnboundedReceiver<Background>, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let text = |e: &Value| e["item"]["text"].as_str().unwrap_or_default().to_owned();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), idle.recv());
+        match next
+            .await
+            .unwrap_or_else(|_| panic!("only {seen:?}"))
+            .unwrap()
+        {
+            Background::Event { event, .. } => seen.push(format!("event:{}", text(&event))),
+            Background::Turn { mut events, .. } => {
+                let mut said = String::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        ProviderEvent::Permission { request, reply } => {
+                            seen.push(format!("ask:{}", request["title"].as_str().unwrap()));
+                            let yes = json!({ "answers": { "Response": "Yes" } });
+                            reply
+                                .send(json!({ "behavior": "allow", "updatedInput": yes }))
+                                .unwrap();
+                        }
+                        ProviderEvent::Stream(event) => {
+                            said.push_str(&text(&event));
+                            if event["type"] == "turn_completed" {
+                                seen.push(format!("turn:{said}"));
+                            }
+                        }
+                        ProviderEvent::DeferredPermission { .. } => {}
+                    }
+                }
+                if said == last {
+                    return seen;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn pi_between_turns_reaches_the_chat() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let (sink, mut idle) = mpsc::unbounded_channel();
+    provider.watch_background(sink);
+    let events = collect(&provider, input("b1", "later"), Value::Null, None).await;
+    assert_eq!(types(&events).last().unwrap(), "turn_completed");
+    let seen = idle_until(&mut idle, "confirmed True").await;
+    assert_eq!(
+        seen,
+        [
+            "event:a note",
+            "ask:Go on?\n\nReally",
+            "turn:",
+            "turn:confirmed True"
+        ]
+    );
+    // The next turn reads again, and /compact keeps what an extension says meanwhile.
+    let events = collect(&provider, input("b1", "/compact chatty"), Value::Null, None).await;
+    assert_eq!(events[0]["item"]["text"], "packing", "{events:?}");
+    let events = collect(&provider, input("b1", "hi"), Value::Null, None).await;
+    assert_eq!(types(&events)[0], "thread_started");
+    assert_eq!(types(&events).last().unwrap(), "turn_completed");
+}
+
 #[tokio::test]
 async fn pi_confirm_permission_and_cancel() {
     let Some((provider, _dir)) = fake(false) else {
