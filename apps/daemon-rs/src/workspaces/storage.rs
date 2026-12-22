@@ -585,10 +585,42 @@ pub(super) fn read_disk(target: &Path) -> Option<Value> {
             json!({ "path": s(target), "totalBytes": total, "freeBytes": free, "usedBytes": used }),
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let path: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        // `available` is what this user may still write (a quota), as statfs' f_bavail.
+        let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: `path` is NUL-terminated and the three are valid out pointers.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
+        if ok == 0 {
+            return None;
+        }
+        let used = total.saturating_sub(free);
+        Some(
+            json!({ "path": s(target), "totalBytes": total, "freeBytes": available, "usedBytes": used }),
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = target;
         None
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    /// On every platform: the disk of a folder that exists reads, and adds up.
+    #[test]
+    fn the_disk_of_a_folder_reads() {
+        let disk = super::read_disk(&std::env::temp_dir()).expect("a disk");
+        let at = |k: &str| disk[k].as_u64().unwrap();
+        assert!(at("totalBytes") > 0);
+        assert!(at("freeBytes") + at("usedBytes") <= at("totalBytes"));
+        let missing = std::env::temp_dir().join("frogg-no-such-folder-for-disk");
+        assert!(super::read_disk(&missing).is_none());
     }
 }
 
