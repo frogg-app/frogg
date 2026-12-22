@@ -274,9 +274,13 @@ pub async fn handle(
     if archived_chats::claims(message) {
         let message = message.clone();
         let home = git::Ctx::load().home;
-        return tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
+        return match tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
             .await
-            .ok();
+        {
+            Ok(outcome) => Some(outcome),
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => None,
+        };
     }
     if project_import::claims(message) {
         return project_import::handle(message, archive_deps(generator, conn)?).await;

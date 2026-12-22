@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::archive_bundle::{bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
 use super::{envelope, has_str, Outcome};
+use crate::agents::text_index::fold;
 use crate::agents::workspace::History;
 
 pub fn claims(message: &Value) -> bool {
@@ -193,7 +194,7 @@ fn list(home: &Path, agents: Agents) -> Vec<Value> {
 /// `snippetAround`, in characters.
 fn snippet_around(text: &str, at: usize, length: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let start = at.saturating_sub(60);
+    let start = at.saturating_sub(60).min(chars.len());
     let end = (at + length + 100).min(chars.len());
     let body: String = chars[start..end].iter().collect();
     let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -221,7 +222,8 @@ const MAX_CHATS: usize = 500;
 
 /// `searchMinimalTranscripts`: every term must appear in the title or a message.
 fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
-    let lowered = query.to_lowercase();
+    // Lowercasing can lengthen a text, and a place in it would then be past the original's end.
+    let lowered = fold(query);
     let terms: Vec<&str> = lowered.split_whitespace().collect();
     let mut hits = Vec::new();
     for t in transcripts {
@@ -229,7 +231,7 @@ fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
             let messages = texts(session);
             let mut parts = vec![session["title"].as_str().unwrap_or_default()];
             parts.extend(&messages);
-            let haystack = parts.join("\n").to_lowercase();
+            let haystack = fold(&parts.join("\n"));
             if !terms.iter().all(|term| haystack.contains(term)) {
                 continue;
             }
@@ -237,7 +239,7 @@ fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
                 .first()
                 .and_then(|term| {
                     messages.iter().find_map(|m| {
-                        let lower = m.to_lowercase();
+                        let lower = fold(m);
                         let byte = lower.find(term)?;
                         let at = lower[..byte].chars().count();
                         Some(snippet_around(m, at, term.chars().count()))
@@ -357,6 +359,18 @@ mod tests {
             "Archived chat not found"
         );
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Each of these letters lowercases to two characters, and the search used to panic.
+    #[test]
+    fn a_text_that_grows_when_lowercased_keeps_its_excerpt() {
+        let text = format!("{} Needle.", "\u{130}".repeat(80));
+        let transcript = json!({ "workspaceId": "w1", "sessions": [{ "agentId": "a1",
+            "title": "T", "messages": [{ "role": "user", "text": text }] }] });
+        let hits = search(&[transcript], "needle", 10);
+        let snippet = hits[0]["snippet"].as_str().unwrap();
+        assert!(snippet.ends_with("\u{130} Needle."), "{snippet}");
+        assert_eq!(snippet_around("ab", 90, 5), "…");
     }
 
     #[test]

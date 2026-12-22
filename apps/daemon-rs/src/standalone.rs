@@ -197,6 +197,15 @@ pub fn lifecycle_rpc(message: &Value, client_id: &str) -> Option<Value> {
 /// instead of silence, so the client fails fast rather than waiting out its timeout.
 pub fn unsupported(raw_message: &str) -> Option<Value> {
     let message: Value = serde_json::from_str(raw_message).ok()?;
+    rpc_error(&message, "is not supported by this daemon", "unsupported")
+}
+
+/// The reply for a request whose handler broke off; None when it expects none.
+pub fn failed(message: &Value) -> Option<Value> {
+    rpc_error(message, "failed in the daemon", "internal_error")
+}
+
+fn rpc_error(message: &Value, error: &str, code: &str) -> Option<Value> {
     let kind = message.get("type")?.as_str()?;
     let request_id = message.get("requestId")?.as_str()?;
     Some(json!({
@@ -206,8 +215,8 @@ pub fn unsupported(raw_message: &str) -> Option<Value> {
             "payload": {
                 "requestId": request_id,
                 "requestType": kind,
-                "error": format!("{kind} is not supported by this daemon"),
-                "code": "unsupported",
+                "error": format!("{kind} {error}"),
+                "code": code,
             }
         }
     }))

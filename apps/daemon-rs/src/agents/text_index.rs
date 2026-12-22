@@ -73,7 +73,7 @@ fn row_messages(rows: &[Row]) -> Vec<Message> {
 }
 
 /// One lowercase char per char, so offsets hold between the text and its folded form.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()

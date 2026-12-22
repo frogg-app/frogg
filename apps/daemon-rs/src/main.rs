@@ -3949,6 +3949,7 @@ async fn handle_text(
                             let (tx, hub) = (tx.clone(), hub.clone());
                             tokio::spawn(async move {
                                 let home = hub.home().to_path_buf();
+                                let failed = standalone::failed(&message);
                                 let runtime = tokio::runtime::Handle::current();
                                 let reply = tokio::task::spawn_blocking(move || {
                                     workspaces::archived_chats::handle_with(
@@ -3960,9 +3961,8 @@ async fn handle_text(
                                     )
                                 })
                                 .await;
-                                if let Ok(outcome) = reply {
-                                    let _ =
-                                        tx.send(NativeOut::Client(outcome.reply.to_string())).await;
+                                if let Some(reply) = reply.map(|o| o.reply).ok().or(failed) {
+                                    let _ = tx.send(NativeOut::Client(reply.to_string())).await;
                                 }
                             });
                             return true;
@@ -4288,8 +4288,18 @@ fn spawn_native_workspace(
     let native = native.clone();
     let ws = ws.handle_ctx();
     tokio::spawn(async move {
-        let Some(outcome) = workspaces::handle(&message, ws).await else {
-            return;
+        // In a task of its own: a handler that fails must not leave the client waiting.
+        let request = message.clone();
+        let handled = tokio::spawn(async move { workspaces::handle(&request, ws).await }).await;
+        let outcome = match handled {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return,
+            Err(_) => {
+                if let Some(reply) = standalone::failed(&message) {
+                    let _ = native.send(NativeOut::Client(reply.to_string())).await;
+                }
+                return;
+            }
         };
         // Node publishes a registry mutation before it replies; so does this.
         if outcome.publish {

@@ -53,7 +53,7 @@ mod shell_escape;
 pub mod sidecar;
 mod snapshots;
 pub mod structured;
-mod text_index;
+pub(crate) mod text_index;
 pub mod usage;
 pub mod usage_limit;
 mod validation;
