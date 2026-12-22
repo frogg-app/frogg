@@ -103,8 +103,14 @@ pub fn resolve(
     let content_type = content_type_for(&file);
 
     // Encoding is chosen from the *uncompressed* path, then swapped for the
-    // sibling, so Content-Type stays that of the real asset.
-    let (file, content_encoding) = match select_encoding(accept_encoding) {
+    // sibling, so Content-Type stays that of the real asset. index.html is
+    // always served plain: the server rewrites it to add the connection hint.
+    let encoding = if is_index_html {
+        None
+    } else {
+        select_encoding(accept_encoding)
+    };
+    let (file, content_encoding) = match encoding {
         Some(encoding) => {
             let suffix = if encoding == "br" { "br" } else { "gz" };
             let candidate = PathBuf::from(format!("{}.{}", file.display(), suffix));
@@ -210,6 +216,20 @@ mod tests {
         // gzip accepted but no .gz sibling exists: fall back to plain.
         let r = resolve(&dir, path, Some("gzip")).unwrap();
         assert_eq!(r.content_encoding, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn index_html_is_never_served_compressed() {
+        let dir = fixture();
+        std::fs::write(dir.join("index.html.br"), "brotli").unwrap();
+        std::fs::write(dir.join("index.html.gz"), "gzip").unwrap();
+        for path in ["/", "/index.html", "/workspace/deep"] {
+            let r = resolve(&dir, path, Some("gzip, deflate, br")).unwrap();
+            assert!(r.is_index_html);
+            assert_eq!(r.content_encoding, None);
+            assert!(r.file.ends_with("index.html"));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
