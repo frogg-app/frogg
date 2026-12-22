@@ -137,6 +137,37 @@ pub struct Listed {
     pub label: String,
     pub description: String,
     pub enabled: bool,
+    /// `defaultModeId`: the permission mode a new agent starts in.
+    pub default_mode: Option<&'static str>,
+}
+
+/// `defaultModeId` of an implementation (`AGENT_PROVIDER_DEFINITIONS`), which derived
+/// providers inherit. Claude's Auto mode needs the Anthropic API, so its default is
+/// "Always Ask" on Bedrock and Vertex (`claudeModeCatalog`).
+fn default_mode(extends: &str, entry: Option<&Value>) -> Option<&'static str> {
+    let env_on = |key: &str| {
+        let configured = entry
+            .and_then(|e| e.get("env"))
+            .and_then(|e| e.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        configured
+            .or_else(|| std::env::var(key).ok())
+            .is_some_and(|v| {
+                let v = v.trim().to_ascii_lowercase();
+                !["", "0", "false", "no", "off"].contains(&v.as_str())
+            })
+    };
+    match extends {
+        "claude" if env_on("CLAUDE_CODE_USE_BEDROCK") || env_on("CLAUDE_CODE_USE_VERTEX") => {
+            Some("default")
+        }
+        "claude" => Some("auto"),
+        "codex" => Some("auto-review"),
+        "copilot" => Some(super::acp::COPILOT_AGENT_MODE_ID),
+        "omp" => Some("full"),
+        _ => None,
+    }
 }
 
 /// Every configured provider in registry order (built-ins, then derived ids), the
@@ -168,6 +199,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
                 .and_then(|e| e.get("enabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(*on),
+            default_mode: default_mode(id, entry),
         });
     }
     for (id, entry) in &overrides {
@@ -190,6 +222,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
             label,
             description: text(Some(entry), "description").unwrap_or_else(|| description.into()),
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),
+            default_mode: default_mode(extends, Some(entry)),
         });
     }
     out
@@ -324,5 +357,14 @@ mod tests {
         assert_eq!(zai.extends, "claude");
         let models = effective_models(Some(zai), serde_json::json!([{ "id": "other" }]));
         assert_eq!(models.len(), 1);
+        let listed = listing(home.as_path());
+        let mode = |id: &str| listed.iter().find(|l| l.id == id).unwrap().default_mode;
+        assert_eq!(mode("codex"), Some("auto-review"));
+        assert_eq!(mode("omp"), Some("full"));
+        assert!(mode("copilot").unwrap().ends_with("#agent"), "disabled too");
+        assert_eq!((mode("opencode"), mode("gemini")), (None, None));
+        let bedrock = |on: &str| serde_json::json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": on } });
+        assert_eq!(default_mode("claude", Some(&bedrock("1"))), Some("default"));
+        assert_eq!(default_mode("claude", Some(&bedrock("0"))), Some("auto"));
     }
 }

@@ -707,6 +707,38 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn offers_the_modes_the_agent_reports() {
+        let ids = |modes: Value| -> Vec<String> {
+            let modes = modes.as_array().unwrap().iter();
+            modes
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let provider = provider();
+        assert!(ids(provider.modes()).is_empty(), "nothing asked yet");
+        provider.models(&cwd()).await.unwrap();
+        let reported = ids(provider.modes());
+        assert!(reported.contains(&"default".to_string()), "{reported:?}");
+
+        assert_eq!(provider.session_modes("m1"), None);
+        turn(&provider, input("m1", "x", "hi"), None, false).await;
+        assert_eq!(ids(provider.session_modes("m1").unwrap()), reported);
+        provider.close("m1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_folder_is_not_a_missing_command() {
+        let error = provider().models("/no/such/folder").await.unwrap_err();
+        assert!(
+            error.contains("'/no/such/folder' does not exist"),
+            "{error}"
+        );
+        let config = AcpConfig::generic("nope", vec!["/nonexistent/acp-agent".into()]);
+        let error = AcpProvider::new(config).models(&cwd()).await.unwrap_err();
+        assert!(error.contains("not found"), "{error}");
+    }
+
+    #[tokio::test]
     async fn close_kills_the_agent_process() {
         let provider = provider();
         turn(&provider, input("k1", "x", "hi"), None, false).await;

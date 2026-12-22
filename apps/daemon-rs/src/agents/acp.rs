@@ -34,7 +34,8 @@ const PROTOCOL_VERSION: u64 = 1;
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-const COPILOT_AGENT_MODE_ID: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+pub const COPILOT_AGENT_MODE_ID: &str =
+    "https://agentclientprotocol.com/protocol/session-modes#agent";
 const COPILOT_PLAN_MODE_ID: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
 const COPILOT_AUTOPILOT_MODE_ID: &str =
     "https://agentclientprotocol.com/protocol/session-modes#autopilot";
@@ -385,6 +386,8 @@ struct Inner {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// ACP session id -> title from `session_info_update`.
     titles: Mutex<HashMap<String, String>>,
+    /// The modes the last catalog probe reported.
+    probed_modes: Mutex<Option<Value>>,
 }
 
 impl AcpProvider {
@@ -394,6 +397,7 @@ impl AcpProvider {
                 cfg,
                 sessions: Mutex::default(),
                 titles: Mutex::default(),
+                probed_modes: Mutex::default(),
             }),
         }
     }
@@ -413,6 +417,12 @@ struct Session {
 }
 
 impl Session {
+    /// The modes the agent reported, if any.
+    fn reported_modes(&self) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        (!state.available_modes.is_empty()).then(|| json!(state.available_modes))
+    }
+
     /// `close`: `session/close` when the agent supports it, then its terminals
     /// and process.
     async fn shutdown(&self) {
@@ -1548,7 +1558,12 @@ impl Inner {
             tagged: true,
         };
         let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            if !std::path::Path::new(cwd).is_dir() {
+                format!(
+                    "failed to start {}: folder '{cwd}' does not exist",
+                    self.cfg.id
+                )
+            } else if e.kind() == std::io::ErrorKind::NotFound {
                 format!("{} command '{command}' not found", self.cfg.id)
             } else {
                 format!("failed to start {}: {e}", self.cfg.id)
@@ -1716,9 +1731,11 @@ impl Inner {
         Ok(commands)
     }
 
-    /// `fetchCatalog`: the models a fresh session offers.
+    /// `fetchCatalog`: the models a fresh session offers. Its modes are kept for
+    /// [`Provider::modes`].
     async fn models(self: Arc<Self>, cwd: String) -> Result<Value, String> {
         let (session, response) = self.probe(&cwd).await?;
+        *self.probed_modes.lock().unwrap() = session.reported_modes();
         let options = session.state.lock().unwrap().config_options.clone();
         let models = derive_models(&self.cfg.id, response.get("models"), &options);
         session.shutdown().await;
@@ -1931,7 +1948,13 @@ impl Provider for AcpProvider {
     }
 
     fn modes(&self) -> Value {
-        self.inner.cfg.modes.clone()
+        let probed = self.inner.probed_modes.lock().unwrap().clone();
+        probed.unwrap_or_else(|| self.inner.cfg.modes.clone())
+    }
+
+    fn session_modes(&self, agent_id: &str) -> Option<Value> {
+        let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
+        session.reported_modes()
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {

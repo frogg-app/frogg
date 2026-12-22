@@ -2898,3 +2898,22 @@ async fn a_provider_config_change_applies_without_a_restart_and_keeps_live_sessi
     assert!(serves("live").is_none());
     std::fs::remove_dir_all(&home).ok();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_acp_agent_is_ready_with_its_modes_without_a_project_folder() {
+    let home = temp_home();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fake-acp-agent.py"
+    );
+    let config = json!({ "agents": { "providers": { "mine": { "extends": "acp",
+        "label": "Mine", "command": ["python3", "-I", script] } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hub = Hub::load(&home);
+    let entry = hub.provider_snapshot("", Some("mine")).await.remove(0);
+    assert_eq!(entry["status"], "ready", "{entry}");
+    assert!(!entry["modes"].as_array().unwrap().is_empty(), "{entry}");
+    assert_eq!(entry.get("defaultModeId"), Some(&Value::Null));
+    std::fs::remove_dir_all(home).ok();
+}

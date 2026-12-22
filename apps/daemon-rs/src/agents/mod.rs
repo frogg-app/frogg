@@ -1141,7 +1141,10 @@ impl Hub {
             provider
                 .as_ref()
                 .filter(|_| !is_chat)
-                .map(|p| p.modes())
+                .map(|p| {
+                    let live = agent.str("id").and_then(|id| p.session_modes(id));
+                    live.unwrap_or_else(|| p.modes())
+                })
                 .unwrap_or(json!([])),
         );
         let mut features = provider
@@ -4246,8 +4249,12 @@ impl Hub {
     /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
     /// `ready` with models and modes, `unavailable` when disabled, not built or not
     /// installed, `error` when the model fetch failed.
+    ///
+    /// Without a project folder (`cwd` empty) providers are asked in the home folder.
     pub async fn provider_snapshot(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
         self.sync_providers();
+        let home = user_home();
+        let cwd = if cwd.is_empty() { &home } else { cwd };
         let listed: Vec<_> = providers::listing(&self.home)
             .into_iter()
             .filter(|l| only.is_none_or(|id| id == l.id))
@@ -4258,6 +4265,7 @@ impl Hub {
                 "label": l.label,
                 "description": l.description,
                 "enabled": l.enabled,
+                "defaultModeId": l.default_mode,
                 "status": "unavailable",
             });
             let provider = self.provider(&l.id).filter(|p| l.enabled && p.available());
@@ -6269,6 +6277,14 @@ fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
     ]
     .join("\n")
         + prompt
+}
+
+/// The user's home folder (`os.homedir()`).
+fn user_home() -> String {
+    let set = |key: &str| std::env::var(key).ok().filter(|h| !h.is_empty());
+    set("HOME")
+        .or_else(|| set("USERPROFILE"))
+        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned())
 }
 
 fn expand_home(cwd: &str) -> PathBuf {

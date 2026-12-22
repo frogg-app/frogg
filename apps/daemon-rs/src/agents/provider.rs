@@ -157,6 +157,11 @@ pub trait Provider: Send + Sync {
     fn modes(&self) -> Value {
         json!([])
     }
+    /// The modes an agent's live session reported, when they can differ from
+    /// [`Provider::modes`].
+    fn session_modes(&self, _agent_id: &str) -> Option<Value> {
+        None
+    }
     /// Timeline items of an earlier conversation, oldest first, for rehydrating an
     /// agent after a restart or resume (`streamHistory` in TS).
     fn history(&self, _session_id: &str) -> Vec<Value> {
