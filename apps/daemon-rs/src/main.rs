@@ -1860,7 +1860,8 @@ async fn agent_mcp(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
-    if !mcp::enabled() || (state.channel_secret.is_none() && state.local_mcp.is_none()) {
+    let native = state.local_mcp.is_some() || (mcp::enabled() && state.channel_secret.is_some());
+    if !native {
         return web_ui_handler(State(state), ConnectInfo(peer), request).await;
     }
     let (parts, body) = request.into_parts();
@@ -1868,12 +1869,14 @@ async fn agent_mcp(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     let auth = state.auth.current();
+    // The login throttle counts the client, not the proxy in front of it.
+    let client = state.client(peer, &parts.headers);
     let upstream = state.upstream.borrow().clone();
     let native = mcp::handle(
         mcp::McpCtx {
             auth: &auth,
             limiter: &state.auth_limiter,
-            client_ip: &peer.ip().to_string(),
+            client_ip: &client.ip,
             upstream,
             secret: state.channel_secret.as_deref(),
             proxy: &state.http_proxy,
@@ -3550,8 +3553,8 @@ async fn handle_text(
     let Some(peeked) = envelope::peek(text) else {
         // Unknown envelope shapes are forwarded rather than rejected: the Node
         // daemon stays the authority on the protocol while we are partial.
-        tracing::debug!("unparsed envelope, forwarding upstream");
-        return forward(text, upstream).await;
+        tracing::debug!("unparsed envelope");
+        return refuse_frame(text, socket, upstream, session).await;
     };
 
     match peeked.kind.as_ref() {
@@ -4157,9 +4160,10 @@ async fn handle_text(
                 }
             }
             // A standalone daemon (no worker): a request nothing above answered fails fast.
-            if let (Link::Absent, Some(raw), true) =
-                (&*upstream, peeked.message, standalone::active())
-            {
+            let Some(raw) = peeked.message else {
+                return refuse_frame(text, socket, upstream, session).await;
+            };
+            if matches!(upstream, Link::Absent) && session.workerless {
                 if let Some(reply) = standalone::unsupported(raw.get()) {
                     tracing::debug!(target: "frogg::workerless", "unsupported request");
                     return socket.send(Message::Text(reply.to_string())).await.is_ok();
@@ -4167,8 +4171,23 @@ async fn handle_text(
             }
             forward(text, upstream).await
         }
-        _ => forward(text, upstream).await,
+        "ping" | "recording_state" => forward(text, upstream).await,
+        _ => refuse_frame(text, socket, upstream, session).await,
     }
+}
+
+/// A frame that is no envelope this daemon knows: Node's to answer when there is one.
+async fn refuse_frame(
+    text: &str,
+    socket: &mut conn_socket::Socket,
+    upstream: &mut Link,
+    session: &session::SessionState,
+) -> bool {
+    if !matches!(upstream, Link::Absent) || !session.workerless {
+        return forward(text, upstream).await;
+    }
+    let reply = standalone::invalid_frame(text);
+    socket.send(Message::Text(reply.to_string())).await.is_ok()
 }
 
 /// The next item of a broadcast this connection follows.

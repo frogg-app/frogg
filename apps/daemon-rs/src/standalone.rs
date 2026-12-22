@@ -193,33 +193,68 @@ pub fn lifecycle_rpc(message: &Value, client_id: &str) -> Option<Value> {
     Some(json!({ "type": "session", "message": { "type": "status", "payload": payload } }))
 }
 
-/// A request no native handler answered, on a daemon with no worker: an `rpc_error`
-/// instead of silence, so the client fails fast rather than waiting out its timeout.
+/// Requests this daemon no longer has (`retired-requests.ts`): the prefix, and why.
+// COMPAT(betaChannelManagement): retired in v1.6.14, remove after 2027-09-27.
+const RETIRED: [(&str, &str); 1] = [(
+    "daemon.beta_channel.",
+    "The side-by-side beta daemon is no longer supported. Prereleases ship as Frogg Next; \
+     switch the daemon update channel to Beta to run a prerelease daemon.",
+)];
+
+/// A session message no native handler answered, on a daemon with no worker: an error instead
+/// of silence, so the client fails fast rather than waiting out its timeout
+/// (`handleInvalidInboundMessage`). None for a known message that expects no reply.
 pub fn unsupported(raw_message: &str) -> Option<Value> {
     let message: Value = serde_json::from_str(raw_message).ok()?;
-    rpc_error(&message, "is not supported by this daemon", "unsupported")
+    let kind = message.get("type").and_then(Value::as_str);
+    if message.get("requestId").is_some_and(Value::is_string) {
+        let retired = RETIRED
+            .iter()
+            .find(|(prefix, _)| kind.is_some_and(|k| k.starts_with(prefix)));
+        if let Some((_, why)) = retired {
+            return rpc_error(&message, why, "unsupported");
+        }
+        let error = format!(
+            "Unknown request, try upgrading the daemon (currently v{})",
+            crate::DAEMON_VERSION
+        );
+        return rpc_error(&message, &error, "unknown_schema");
+    }
+    match kind {
+        Some(kind) if crate::authz::requirement(kind).is_some() => None,
+        Some(kind) => Some(status_error(&format!("unknown message type {kind}"))),
+        None => Some(status_error("no message type")),
+    }
+}
+
+/// The answer to a text frame that is no message envelope.
+pub fn invalid_frame(text: &str) -> Value {
+    match serde_json::from_str::<Value>(text) {
+        Ok(frame) => rpc_error(&frame, "Invalid message", "invalid_message")
+            .unwrap_or_else(|| status_error("unknown envelope")),
+        Err(error) => status_error(&error.to_string()),
+    }
+}
+
+fn status_error(why: &str) -> Value {
+    let payload = json!({ "status": "error", "message": format!("Invalid message: {why}") });
+    json!({ "type": "session", "message": { "type": "status", "payload": payload } })
 }
 
 /// The reply for a request whose handler broke off; None when it expects none.
 pub fn failed(message: &Value) -> Option<Value> {
-    rpc_error(message, "failed in the daemon", "internal_error")
+    let kind = message.get("type")?.as_str()?;
+    let error = format!("{kind} failed in the daemon");
+    rpc_error(message, &error, "internal_error")
 }
 
 fn rpc_error(message: &Value, error: &str, code: &str) -> Option<Value> {
-    let kind = message.get("type")?.as_str()?;
     let request_id = message.get("requestId")?.as_str()?;
-    Some(json!({
-        "type": "session",
-        "message": {
-            "type": "rpc_error",
-            "payload": {
-                "requestId": request_id,
-                "requestType": kind,
-                "error": format!("{kind} {error}"),
-                "code": code,
-            }
-        }
-    }))
+    let mut payload = json!({ "requestId": request_id, "error": error, "code": code });
+    if let Some(kind) = message.get("type").filter(|t| t.is_string()) {
+        payload["requestType"] = kind.clone();
+    }
+    Some(json!({ "type": "session", "message": { "type": "rpc_error", "payload": payload } }))
 }
 
 /// Leaves the process: releases the PID lock, and on a requested restart replaces this
@@ -348,7 +383,11 @@ mod tests {
         assert_eq!(v["message"]["type"], "rpc_error");
         assert_eq!(v["message"]["payload"]["requestId"], "r9");
         assert_eq!(v["message"]["payload"]["requestType"], "frobnicate_request");
-        assert_eq!(v["message"]["payload"]["code"], "unsupported");
+        assert_eq!(v["message"]["payload"]["code"], "unknown_schema");
         assert!(unsupported(r#"{"type":"client_heartbeat"}"#).is_none());
+        let v = unsupported(r#"{"type":"daemon.beta_channel.set.request","requestId":"r"}"#);
+        assert_eq!(v.unwrap()["message"]["payload"]["code"], "unsupported");
+        let v = unsupported(r#"{"type":"frobnicate"}"#).unwrap();
+        assert_eq!(v["message"]["payload"]["status"], "error");
     }
 }

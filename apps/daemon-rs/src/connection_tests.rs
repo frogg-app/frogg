@@ -744,7 +744,7 @@ async fn a_hub_is_answered_within_its_grant() {
     }
     let unknown = json!({ "type": "frobnicate.request", "requestId": "u" });
     let reply = ask(&mut ws, unknown).await.unwrap();
-    assert_eq!(reply["payload"]["code"], "unsupported", "{reply}");
+    assert_eq!(reply["payload"]["code"], "unknown_schema", "{reply}");
 
     // More is granted while connected: a terminal, with its input and output.
     granted
@@ -840,4 +840,67 @@ async fn a_unix_socket_serves_local_clients() {
         .unwrap()
         .unwrap();
     assert!(!path.exists());
+}
+
+/// TRN-19: what cannot be served is answered, with the codes clients match on.
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_and_unknown_messages_are_answered() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (mut ws, _) = join(&served, "crd_o", "c").await;
+    for garbage in ["not json", "{}", r#"{"type":"session"}"#, r#"{"type":"x"}"#] {
+        ws.send(Tung::Text(garbage.into())).await.unwrap();
+        let error = until(&mut ws, |v| v["message"]["payload"]["status"] == "error").await;
+        let error = error.unwrap()["message"]["payload"]["message"].to_string();
+        assert!(error.contains("Invalid message: "), "{garbage}: {error}");
+    }
+    send(&mut ws, json!({ "type": "x", "requestId": "top" })).await;
+    let refused = until(&mut ws, |v| v["message"]["payload"]["requestId"] == "top").await;
+    let refused = &refused.unwrap()["message"]["payload"];
+    assert_eq!(refused["code"], "invalid_message");
+    // Unknown, and known but malformed.
+    for message in [
+        json!({ "type": "frobnicate.request", "requestId": "u" }),
+        json!({ "type": "project.branches.delete.request", "requestId": "m", "ids": [] }),
+    ] {
+        let reply = ask(&mut ws, message).await.unwrap();
+        assert_eq!(reply["type"], "rpc_error");
+        assert_eq!(reply["payload"]["code"], "unknown_schema", "{reply}");
+    }
+}
+
+/// TRN-24: bad agent-tool logins through a trusted proxy count against the client that sent
+/// them, and a client that is no trusted proxy cannot name another address.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_tool_logins_are_throttled_per_client() {
+    async fn call(served: &Served, from: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+        let request = format!(
+            "GET /mcp/agents HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer wrong\r\n\
+             x-forwarded-for: {from}\r\nconnection: close\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).await.unwrap();
+        reply[9..12].parse().unwrap()
+    }
+    for trusted in [true, false] {
+        let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let proxy = if trusted { "127.0.0.1" } else { "192.0.2.1" };
+        let config = json!({ "daemon": { "trustedProxies": [proxy] } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        let local = home.clone();
+        let served = serve_home_with(home, |app| {
+            app.local_mcp = Some(Arc::new(mcp::LocalMcp::load(Some(&local))));
+        })
+        .await;
+        let mut last = 0;
+        for _ in 0..50 {
+            last = call(&served, "203.0.113.7").await;
+        }
+        assert_eq!(last, 429, "trusted: {trusted}");
+        let other = call(&served, "203.0.113.8").await;
+        assert_eq!(other, if trusted { 401 } else { 429 }, "trusted: {trusted}");
+    }
 }
