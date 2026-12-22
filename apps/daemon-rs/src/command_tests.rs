@@ -1,0 +1,96 @@
+use super::*;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(files: &[&str]) -> Self {
+        let dir = std::env::temp_dir().join(format!("frogg-command-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn windows_finds_what_npm_installed_and_never_its_unix_script() {
+    let npm = Dir::new(&["codex", "codex.cmd", "codex.ps1", "only-unix"]);
+    let native = Dir::new(&["codex.exe", "claude.exe", "claude.cmd"]);
+    let find = |name: &str| find_windows(name, &[npm.0.clone(), native.0.clone()], None);
+    // PATH order wins over the kind of file, and .exe over .cmd in one directory.
+    assert_eq!(find("codex"), Some(npm.0.join("codex.cmd")));
+    assert_eq!(find("claude"), Some(native.0.join("claude.exe")));
+    assert_eq!(find("codex.exe"), Some(native.0.join("codex.exe")));
+    assert_eq!(find("only-unix"), None);
+    assert_eq!(find("codex.ps1"), None);
+    // Written as a path: with or without the extension.
+    let path = npm.0.join("codex").to_string_lossy().into_owned();
+    assert_eq!(find(&path), Some(npm.0.join("codex.cmd")));
+    assert_eq!(find(&format!("{path}.cmd")), Some(npm.0.join("codex.cmd")));
+    // A name with a dot of its own still gets an extension.
+    let dotted = Dir::new(&["tool-1.2.exe"]);
+    assert_eq!(
+        find_windows("tool-1.2", &[dotted.0.clone()], None),
+        Some(dotted.0.join("tool-1.2.exe"))
+    );
+}
+
+#[test]
+fn windows_looks_in_winget_packages_last() {
+    let local = Dir::new(&["Microsoft/WinGet/Packages/OpenAI.Codex_x/codex.exe"]);
+    let path = Dir::new(&["gh.exe"]);
+    let find = |name: &str| find_windows(name, &[path.0.clone()], Some(&local.0));
+    assert!(find("codex").unwrap().starts_with(&local.0));
+    assert_eq!(find("gh"), Some(path.0.join("gh.exe")));
+    assert_eq!(find("absent"), None);
+}
+
+#[test]
+fn unix_lookup_is_by_exact_name() {
+    let dir = Dir::new(&["codex", "claude.cmd"]);
+    let dirs = [dir.0.clone()];
+    assert_eq!(find_unix("codex", &dirs), Some(dir.0.join("codex")));
+    assert_eq!(find_unix("claude", &dirs), None);
+    let path = dir.0.join("codex").to_string_lossy().into_owned();
+    assert_eq!(find_unix(&path, &[]), Some(dir.0.join("codex")));
+    assert_eq!(find_in("  ", &dirs), None);
+}
+
+#[test]
+fn line_breaks_are_flattened_for_batch_scripts_only() {
+    let built = |program: &str| {
+        let mut command = Command::new(program);
+        args(&mut command, ["a\r\nb\nc", "d"]);
+        let args = command.as_std().get_args().map(OsStr::to_owned);
+        args.collect::<Vec<_>>()
+    };
+    assert_eq!(built("/x/claude.CMD"), ["a b c", "d"]);
+    assert_eq!(built("/x/claude.exe"), ["a\r\nb\nc", "d"]);
+}
+
+/// The strings Node's `escapeCmdExeArgument` gives.
+#[test]
+fn batch_arguments_are_escaped_like_node() {
+    assert_eq!(escape_argument("plain"), r#"^^^"plain^^^""#);
+    assert_eq!(escape_argument("a b"), r#"^^^"a^^^ b^^^""#);
+    assert_eq!(escape_argument(r"C:\dir\"), r#"^^^"C:\dir\\^^^""#);
+    assert_eq!(escape_argument(r#"x\"y"#), r#"^^^"x\\\^^^"y^^^""#);
+    assert_eq!(
+        escape_argument("%PATH%&calc"),
+        r#"^^^"^^^%PATH^^^%^^^&calc^^^""#
+    );
+    assert_eq!(escape_argument("one\ntwo"), escape_argument("one two"));
+    assert_eq!(
+        batch_line(r"C:\Program Files\x.cmd", &["-p"]),
+        r#"C:\Program^ Files\x.cmd ^^^"-p^^^""#
+    );
+}

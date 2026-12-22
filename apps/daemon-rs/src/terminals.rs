@@ -35,6 +35,57 @@ struct ResizePayload {
 pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// What was asked for, when `command` had to become something else to run it.
+    pub shown: Option<String>,
+}
+
+impl Launch {
+    fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            command: command.into(),
+            args,
+            env: Vec::new(),
+            shown: None,
+        }
+    }
+}
+
+/// Holds the command line of a batch script for cmd.exe (see [`resolve_command`]).
+const BATCH_LINE_ENV: &str = "FROGG_TERMINAL_COMMAND_LINE";
+
+/// `resolveTerminalSpawnCommand`: Windows starts neither a name without its extension nor
+/// a `.cmd` or `.bat`, as npm installs its commands. An unknown command stays as it is, so
+/// the terminal shows the error.
+fn resolve_command(command: &str, args: &[String], host: &HostShell<'_>) -> Launch {
+    let unchanged = Launch::new(command, args.to_vec());
+    let Some(path) = host
+        .windows
+        .then(|| (host.find_executable)(command))
+        .flatten()
+    else {
+        return unchanged;
+    };
+    let shown = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut launch = if crate::command::is_batch(std::path::Path::new(&path)) {
+        // The pty quotes each argument its own way, which cmd.exe misreads. It leaves a
+        // plain word alone, so cmd.exe gets one that expands to the finished line.
+        let word = format!("%{BATCH_LINE_ENV}%");
+        let mut launch = Launch::new(
+            host.default_shell(),
+            ["/d", "/s", "/c", &word].map(String::from).to_vec(),
+        );
+        let line = crate::command::batch_line(&path, args);
+        launch.env.push((BATCH_LINE_ENV.into(), line));
+        launch
+    } else {
+        Launch::new(path, args.to_vec())
+    };
+    launch.shown = Some(shown);
+    launch
 }
 
 /// Host facts the launch resolution depends on, so tests can fake any platform.
@@ -72,57 +123,31 @@ pub fn resolve_launch(
     host: &HostShell<'_>,
 ) -> Launch {
     if let Some(command) = command.filter(|c| !c.is_empty()) {
-        return Launch {
-            command: command.to_string(),
-            args: args.to_vec(),
-        };
+        return resolve_command(command, args, host);
     }
     let Some(start) = start_command.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Launch {
-            command: host.default_shell(),
-            args: Vec::new(),
-        };
+        return Launch::new(host.default_shell(), Vec::new());
     };
     if host.windows {
         for candidate in ["pwsh", "powershell"] {
             if let Some(path) = (host.find_executable)(candidate) {
-                return Launch {
-                    command: path,
-                    args: vec![
+                return Launch::new(
+                    path,
+                    vec![
                         "-NoLogo".into(),
                         "-NoExit".into(),
                         "-Command".into(),
                         start.to_string(),
                     ],
-                };
+                );
             }
         }
-        return Launch {
-            command: host.default_shell(),
-            args: vec!["/K".into(), start.to_string()],
-        };
+        return Launch::new(host.default_shell(), vec!["/K".into(), start.to_string()]);
     }
     let shell = host.default_shell();
     // A newline rather than `;` so a trailing `&` or `# comment` cannot swallow the exec.
     let script = format!("{start}\nexec {}", quote_posix_word(&shell));
-    Launch {
-        command: shell,
-        args: vec!["-c".into(), script],
-    }
-}
-
-/// Searches PATH for `name`, trying `.exe` on Windows.
-fn find_on_path(name: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{name}.exe"), name.to_string()]
-    } else {
-        vec![name.to_string()]
-    };
-    std::env::split_paths(&path)
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .find(|candidate| candidate.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
+    Launch::new(shell, vec!["-c".into(), script])
 }
 
 /// [`resolve_launch`] against the running host.
@@ -131,13 +156,14 @@ pub fn resolve_launch_for_host(
     args: &[String],
     start_command: Option<&str>,
 ) -> Launch {
+    let find = |name: &str| crate::command::find(name).map(|p| p.to_string_lossy().into_owned());
     let host = HostShell {
         windows: cfg!(windows),
         shell: std::env::var("SHELL").ok().filter(|s| !s.is_empty()),
         comspec: std::env::var("ComSpec")
             .or_else(|_| std::env::var("COMSPEC"))
             .ok(),
-        find_executable: &find_on_path,
+        find_executable: &find,
     };
     resolve_launch(command, args, start_command, &host)
 }
@@ -607,6 +633,7 @@ impl Registry {
         env.extend(activity_env(&id, &activity_token, url.as_deref()));
         env.extend(zsh_env(self.home.as_deref(), &spec.launch.command));
         env.extend(extra_env.iter().cloned());
+        env.extend(spec.launch.env.iter().cloned());
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
             args: &spec.launch.args,
@@ -616,10 +643,12 @@ impl Registry {
             env: &env,
         })?;
         let initial_title = spec.explicit_command.then(|| {
-            let process = std::iter::once(spec.launch.command.as_str())
-                .chain(spec.launch.args.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let process = spec.launch.shown.clone().unwrap_or_else(|| {
+                std::iter::once(spec.launch.command.as_str())
+                    .chain(spec.launch.args.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
             crate::term_state::humanize_process_title(&process)
         });
         let info = {
@@ -1834,13 +1863,7 @@ mod tests {
             Some("ignored"),
             &unix_host(&none),
         );
-        assert_eq!(
-            launch,
-            Launch {
-                command: "htop".into(),
-                args: vec!["-d".into(), "5".into()]
-            }
-        );
+        assert_eq!(launch, Launch::new("htop", vec!["-d".into(), "5".into()]));
     }
 
     #[test]
@@ -1848,10 +1871,7 @@ mod tests {
         let none = |_: &str| None;
         assert_eq!(
             resolve_launch(None, &[], Some("  "), &unix_host(&none)),
-            Launch {
-                command: "/bin/zsh".into(),
-                args: vec![]
-            }
+            Launch::new("/bin/zsh", vec![])
         );
         assert_eq!(
             resolve_launch(None, &[], None, &windows_host(&none)).command,
@@ -1893,6 +1913,39 @@ mod tests {
         let launch = resolve_launch(None, &[], Some("npm run dev"), &windows_host(&none));
         assert_eq!(launch.command, r"C:\Windows\cmd.exe");
         assert_eq!(launch.args, ["/K", "npm run dev"]);
+    }
+
+    #[test]
+    fn windows_commands_are_resolved_and_npm_shims_run_through_cmd() {
+        let find = |name: &str| match name {
+            "claude" => Some(r"C:\Program Files\nodejs\claude.cmd".to_string()),
+            "git" => Some(r"C:\Git\git.exe".to_string()),
+            _ => None,
+        };
+        let host = windows_host(&find);
+        let run = |command: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            resolve_launch(Some(command), &args, None, &host)
+        };
+        let launch = run("claude", &["--name", "a & b"]);
+        assert_eq!(launch.command, r"C:\Windows\cmd.exe");
+        assert_eq!(
+            launch.args,
+            ["/d", "/s", "/c", "%FROGG_TERMINAL_COMMAND_LINE%"]
+        );
+        // No argument may need quoting: the pty would escape it in a way cmd.exe misreads.
+        assert!(launch.args.iter().all(|a| !a.contains([' ', '"'])));
+        assert_eq!(launch.env[0].0, "FROGG_TERMINAL_COMMAND_LINE");
+        assert_eq!(
+            launch.env[0].1,
+            r#"C:\Program^ Files\nodejs\claude.cmd ^^^"--name^^^" ^^^"a^^^ ^^^&^^^ b^^^""#
+        );
+        assert_eq!(launch.shown.as_deref(), Some("claude --name a & b"));
+
+        let launch = run("git", &["log", "a b"]);
+        assert_eq!(launch.command, r"C:\Git\git.exe");
+        assert_eq!(launch.args, ["log", "a b"]);
+        assert_eq!(run("nope", &["x"]), Launch::new("nope", vec!["x".into()]));
     }
 
     fn registry() -> Arc<Registry> {
@@ -1958,13 +2011,13 @@ mod tests {
     async fn activity_reports_need_the_token_and_raise_attention() {
         let r = registry();
         r.set_activity_url(Some("http://127.0.0.1:1/api/terminal-activity".into()));
-        let launch = Launch {
-            command: "/bin/sh".into(),
-            args: vec![
+        let launch = Launch::new(
+            "/bin/sh",
+            vec![
                 "-c".into(),
                 "echo \"$TERM_PROGRAM|$FROGG_TERMINAL_ID|$FROGG_TERMINAL_ACTIVITY_URL|$FROGG_ACTIVITY_TOKEN\"; sleep 5".into(),
             ],
-        };
+        );
         let info = r
             .create(Create {
                 cwd: "/tmp",

@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::claude_history::LiveConverter;
@@ -266,7 +266,8 @@ impl Session {
             .await
             .is_err()
         {
-            let _ = child.kill().await;
+            super::procs::kill(&mut child).await;
+            let _ = child.wait().await;
         }
     }
 }
@@ -639,8 +640,8 @@ fn spawn_session(
     mode: Option<&str>,
     model: Option<&str>,
 ) -> std::io::Result<Arc<Session>> {
-    let mut command = Command::new(&plan.command);
-    command.args(&plan.args);
+    let mut command = crate::command::tool_for(&plan.command, &plan.env);
+    crate::command::args(&mut command, &plan.args);
     if let Some(mode) = mode {
         command.args(["--permission-mode", mode]);
     }

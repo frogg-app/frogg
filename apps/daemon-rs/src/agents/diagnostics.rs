@@ -321,7 +321,7 @@ fn disk_entries(home: &Path) -> Entries {
 }
 
 async fn check_tool(command: &str, args: &[&str]) -> String {
-    let run = tokio::process::Command::new(command)
+    let run = crate::command::tool(command)
         .args(args)
         .kill_on_drop(true)
         .output();

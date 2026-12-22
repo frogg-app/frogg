@@ -4452,7 +4452,7 @@ impl Hub {
                         lines.push(("Binary", bin.display().to_string()));
                         let version = tokio::time::timeout(
                             std::time::Duration::from_secs(5),
-                            tokio::process::Command::new(&bin)
+                            crate::command::tool(&bin)
                                 .arg("--version")
                                 .kill_on_drop(true)
                                 .output(),
@@ -6648,9 +6648,7 @@ fn which_binary(bin: &str) -> Option<PathBuf> {
     if bin.is_empty() || bin.contains(['/', '\\']) {
         return None;
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join(bin))
-        .find(|p| p.is_file())
+    crate::command::find(bin)
 }
 /// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
 const METADATA_GENERATION_PROMPT_PREFIX: &str =

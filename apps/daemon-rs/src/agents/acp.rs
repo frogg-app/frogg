@@ -1310,8 +1310,8 @@ impl Terminals {
             });
             c
         } else {
-            let mut c = tokio::process::Command::new(command);
-            c.args(&args);
+            let mut c = crate::command::tool(command);
+            crate::command::args(&mut c, &args);
             c
         };
         cmd.current_dir(str_at(params, "cwd").unwrap_or(default_cwd))

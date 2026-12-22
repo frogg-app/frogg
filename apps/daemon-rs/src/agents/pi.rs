@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
@@ -152,9 +152,9 @@ impl PiProcess {
         } else {
             PathBuf::from(cwd)
         };
-        let mut command = Command::new(bin);
+        let mut command = crate::command::tool_for(bin, env);
+        crate::command::args(&mut command, args);
         command
-            .args(args)
             .current_dir(dir)
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
@@ -289,7 +289,7 @@ impl PiProcess {
     }
 
     pub async fn kill(&self) {
-        let _ = self.child.lock().await.start_kill();
+        super::procs::kill(&mut *self.child.lock().await).await;
     }
 }
 

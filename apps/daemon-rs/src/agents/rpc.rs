@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, Clone)]
@@ -87,9 +87,9 @@ impl RpcProcess {
     pub fn spawn(
         launch: &Launch,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
-        let mut command = Command::new(&launch.command);
+        let mut command = crate::command::tool_for(&launch.command, &launch.env);
+        crate::command::args(&mut command, &launch.args);
         command
-            .args(&launch.args)
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -258,7 +258,7 @@ impl RpcProcess {
 
     pub async fn kill(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let _ = self.child.lock().await.start_kill();
+        super::procs::kill(&mut *self.child.lock().await).await;
     }
 }
 

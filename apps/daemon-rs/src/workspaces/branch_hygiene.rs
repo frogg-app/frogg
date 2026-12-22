@@ -416,7 +416,7 @@ pub async fn resolve_repo_root(cwd: &str) -> anyhow::Result<String> {
 }
 
 async fn gh_open_prs(repo_root: &str) -> Option<HashSet<String>> {
-    let mut cmd = tokio::process::Command::new(super::forge::gh_bin());
+    let mut cmd = crate::command::tool(super::forge::gh_bin());
     cmd.args([
         "pr",
         "list",

@@ -1057,9 +1057,9 @@ async fn probe_version(launch: &CodexLaunch, env: &[(String, String)]) -> Option
     if args.last().map(String::as_str) == Some("app-server") {
         args.pop();
     }
-    let mut command = tokio::process::Command::new(&launch.command);
+    let mut command = crate::command::tool_for(&launch.command, env);
+    crate::command::args(&mut command, &args);
     command
-        .args(&args)
         .arg("--version")
         .envs(env.iter().cloned())
         .stdin(std::process::Stdio::null())

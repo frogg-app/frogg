@@ -207,7 +207,7 @@ fn start_probe(url: &str, host: &str) {
 }
 
 async fn run_ok(bin: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = crate::command::tool(bin);
     cmd.args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
@@ -319,7 +319,7 @@ fn http_status(dump: &str) -> Option<u16> {
 /// `detectGiteaFamilySoftware`: Forgejo only when its version namespace answers 2xx;
 /// a 404 or an inconclusive probe keeps the Gitea default.
 async fn gitea_family(tea_bin: &str, login: &str) -> ForgeId {
-    let mut cmd = tokio::process::Command::new(tea_bin);
+    let mut cmd = crate::command::tool(tea_bin);
     cmd.args(["api", "--login", login, "-i", "/api/forgejo/v1/version"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);

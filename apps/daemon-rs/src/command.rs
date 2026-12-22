@@ -1,0 +1,183 @@
+//! Finding and starting other programs (`executable-resolution/`, `utils/spawn.ts`,
+//! `utils/windows-command.ts`).
+//!
+//! On Windows a bare name only ever starts `<name>.exe`, while npm installs commands as
+//! `<name>.cmd` beside an extensionless script for Unix shells that Windows cannot run.
+//! [`find`] returns the file that does start. Rust runs a `.cmd` or `.bat` given by its full
+//! path through cmd.exe and escapes the arguments itself; [`args`] covers what it cannot.
+//! Elsewhere a program is started by the name it was given.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+use tokio::process::Command;
+
+/// What Windows starts, in the order tried within one directory.
+const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// A batch script, which only cmd.exe can run.
+pub fn is_batch(program: &Path) -> bool {
+    has_extension(program, &["cmd", "bat"])
+}
+
+/// `path` itself when Windows can start it, else with an extension that makes it so.
+fn windows_file(path: &Path) -> Option<PathBuf> {
+    if has_extension(path, &WINDOWS_EXTENSIONS) {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    WINDOWS_EXTENSIONS.iter().find_map(|ext| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".");
+        name.push(ext);
+        Some(PathBuf::from(name)).filter(|p| p.is_file())
+    })
+}
+
+/// `windowsExecutableResolution.find`: a path as given, a name in `dirs`, then among the
+/// packages WinGet unpacked without putting them on PATH.
+fn find_windows(command: &str, dirs: &[PathBuf], local_app_data: Option<&Path>) -> Option<PathBuf> {
+    if command.contains(['/', '\\']) {
+        return windows_file(Path::new(command));
+    }
+    let found = dirs
+        .iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .find_map(|dir| windows_file(&dir.join(command)));
+    found.or_else(|| {
+        let packages = local_app_data?.join("Microsoft/WinGet/Packages");
+        std::fs::read_dir(packages)
+            .ok()?
+            .flatten()
+            .map(|package| package.path().join(format!("{command}.exe")))
+            .find(|p| p.is_file())
+    })
+}
+
+fn find_unix(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if command.contains('/') {
+        return Some(PathBuf::from(command)).filter(|p| p.is_file());
+    }
+    dirs.iter()
+        .map(|dir| dir.join(command))
+        .find(|p| p.is_file())
+}
+
+/// The file `command` starts when looked for in `dirs`.
+pub fn find_in(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        find_windows(command, dirs, local.as_deref())
+    } else {
+        find_unix(command, dirs)
+    }
+}
+
+fn dirs(path: Option<&OsStr>) -> Vec<PathBuf> {
+    path.map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default()
+}
+
+/// The file `command` starts on this host: a path to it, or a name on PATH.
+pub fn find(command: &str) -> Option<PathBuf> {
+    find_in(command, &dirs(std::env::var_os("PATH").as_deref()))
+}
+
+/// What to pass to `Command::new` so that `name` starts with `env` set.
+fn program(name: &OsStr, env: &[(String, String)]) -> OsString {
+    if !cfg!(windows) {
+        return name.to_owned();
+    }
+    let own = env
+        .iter()
+        .rfind(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"));
+    name.to_str()
+        .and_then(|n| find_in(n, &dirs(own.as_deref())))
+        .map_or_else(|| name.to_owned(), PathBuf::into_os_string)
+}
+
+/// A command for a tool that may be installed as a script on Windows: providers, npm and
+/// other CLIs. One that cannot be found keeps its name, so starting it says so.
+pub fn tool(name: impl AsRef<OsStr>) -> Command {
+    tool_for(name, &[])
+}
+
+/// [`tool`], looked up on the PATH in `env` if it has one. The caller still sets `env`.
+pub fn tool_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
+    Command::new(program(name.as_ref(), env))
+}
+
+/// cmd.exe ends its command line at a line break and has no escape for one.
+fn one_line(arg: &str) -> String {
+    arg.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+/// Adds `args`, with line breaks as spaces when the program is a batch script: the text
+/// after one would otherwise be lost.
+pub fn args<S: AsRef<str>>(command: &mut Command, args: impl IntoIterator<Item = S>) {
+    let batch = is_batch(Path::new(command.as_std().get_program()));
+    for arg in args {
+        if batch {
+            command.arg(one_line(arg.as_ref()));
+        } else {
+            command.arg(arg.as_ref());
+        }
+    }
+}
+
+/// `escapeCmdExeMetaChars`.
+fn escape_meta(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "()%!^\"`<>&|;, *?".contains(c) {
+            out.push('^');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `escapeCmdExeArgument`: quoted for the program behind the script, then escaped for
+/// cmd.exe twice, which reads the line once itself and again when the script passes `%*` on.
+fn escape_argument(arg: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut slashes = 0;
+    for c in one_line(arg).chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        quoted.push(c);
+    }
+    quoted.extend(std::iter::repeat_n('\\', slashes));
+    quoted.push('"');
+    escape_meta(&escape_meta(&quoted))
+}
+
+/// The cmd.exe command line that runs the batch `script` with `args`
+/// (`resolveTerminalSpawnCommand`), for launchers that quote arguments their own way.
+pub fn batch_line<S: AsRef<str>>(script: &str, args: &[S]) -> String {
+    std::iter::once(escape_meta(script))
+        .chain(args.iter().map(|a| escape_argument(a.as_ref())))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

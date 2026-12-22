@@ -14,6 +14,7 @@ mod authz;
 mod authz_table;
 mod browser;
 mod cli;
+mod command;
 mod companion;
 mod config;
 mod connector;

@@ -1652,17 +1652,11 @@ mod updates {
                 }
             }
         }
-        let names: Vec<String> = if cfg!(windows) {
-            vec![
-                format!("{}.cmd", d.binary),
-                format!("{}.exe", d.binary),
-                d.binary.into(),
-            ]
-        } else {
-            vec![d.binary.into()]
-        };
+        if cfg!(windows) {
+            return crate::command::find_in(d.binary, &dirs);
+        }
         dirs.iter()
-            .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+            .map(|dir| dir.join(d.binary))
             .find(|p| executable(p))
     }
 
@@ -1773,7 +1767,7 @@ mod updates {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(String, String), String> {
-        let mut cmd = tokio::process::Command::new(command);
+        let mut cmd = crate::command::tool(command);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);

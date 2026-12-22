@@ -49,7 +49,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
@@ -283,9 +283,9 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     let _ = std::fs::create_dir_all(&launch.home);
     let mut args = launch.args.clone();
     args.extend(["serve".into(), "--port".into(), port.to_string()]);
-    let mut command = Command::new(&launch.command);
+    let mut command = crate::command::tool_for(&launch.command, &launch.env);
+    crate::command::args(&mut command, &args);
     command
-        .args(&args)
         .current_dir(&launch.home)
         .envs(launch.env.iter().cloned())
         // Not those of whatever started the daemon: see `agent_env`.
@@ -359,7 +359,8 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
             return Err(failed(&format!("OpenCode server exited ({status})")));
         }
         Err(_) => {
-            let _ = child.kill().await;
+            super::procs::kill(&mut child).await;
+            let _ = child.wait().await;
             return Err(failed("OpenCode server startup timeout"));
         }
     }
@@ -1584,7 +1585,9 @@ impl Provider for OpenCodeProvider {
                 let mut guard = slot.lock().await;
                 if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
                     if let Some(server) = guard.take() {
-                        let _ = server.child.lock().await.kill().await;
+                        let mut child = server.child.lock().await;
+                        crate::agents::procs::kill(&mut child).await;
+                        let _ = child.wait().await;
                     }
                 }
             }

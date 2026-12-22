@@ -30,7 +30,6 @@ use resolve::{ForgeId, Resolution};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::process::Command;
 
 const GH_TIMEOUT: Duration = Duration::from_millis(30_000);
 const GITHUB_HOSTS: [&str; 2] = ["github.com", "ssh.github.com"];
@@ -336,7 +335,7 @@ pub async fn gh_run(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<String, GhError> {
-    let mut cmd = Command::new(gh);
+    let mut cmd = crate::command::tool(gh);
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")

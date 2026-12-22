@@ -361,15 +361,7 @@ pub trait Provider: Send + Sync {
 
 /// True when `command` names an executable: an existing path, or a file on PATH.
 pub fn on_path(command: &str) -> bool {
-    let command = command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    if command.contains('/') {
-        return std::path::Path::new(command).is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(command).is_file()))
+    crate::command::find(command).is_some()
 }
 
 /// True for the events that end a turn.
