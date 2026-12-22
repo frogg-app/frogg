@@ -28,7 +28,7 @@ const CATEGORY_MAX: usize = 64;
 const NOTE_MAX: usize = 4_000;
 const PLAN_MAX: usize = 200_000;
 const GITIGNORE_CONTENT: &str = "# Managed by the Frogg daemon. Project to-dos stay local.\n*\n";
-const STATUSES: [&str; 7] = [
+pub(super) const STATUSES: [&str; 7] = [
     "backlog",
     "ready",
     "claimed",
@@ -38,7 +38,7 @@ const STATUSES: [&str; 7] = [
     "blocked",
 ];
 const CREATE_STATUSES: [&str; 5] = ["backlog", "ready", "review", "done", "blocked"];
-const PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
+pub(super) const PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
 
 /// The MCP caller, resolved as `resolveCaller` in todo-tools.ts does.
 #[derive(Debug, Clone)]
@@ -1653,8 +1653,12 @@ pub fn session(store: &TodoStore, message: &Value) -> (String, Value) {
             "project.todo.set_status.request" => Op::SetStatus(
                 todo_id,
                 enumerated("status", &STATUSES)?.ok_or_else(|| invalid("status is required"))?,
-                None,
+                str_opt("_note"),
             ),
+            // From plugins only (`todo_plugins`): clients have no such request.
+            "project.todo.add_note.request" => {
+                Op::Progress(todo_id, str_opt("_note").unwrap_or_default())
+            }
             _ => Op::ReleaseAny(todo_id, str_opt("agentId")),
         })
     })();

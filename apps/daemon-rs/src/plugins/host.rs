@@ -150,7 +150,7 @@ impl PluginHost {
         self.slot.lock().await.clone()
     }
 
-    /// Long-polls Node's to-do changes for the host once it subscribes.
+    /// Long-polls to-do changes for the host once it subscribes.
     fn watch_todos(self: &Arc<Self>) {
         if self
             .watch_todos

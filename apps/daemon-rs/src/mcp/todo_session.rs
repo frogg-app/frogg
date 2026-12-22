@@ -26,8 +26,9 @@ fn changes() -> &'static broadcast::Sender<Value> {
     CHANGES.get_or_init(|| broadcast::channel(256).0)
 }
 
-/// A committed change (`ProjectTodoChange`), for every subscribed connection.
+/// A committed change (`ProjectTodoChange`), for every subscribed connection and the plugins.
 pub fn publish(payload: Value) {
+    super::todo_plugins::record(&payload);
     let _ = changes().send(payload);
 }
 

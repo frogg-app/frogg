@@ -1,6 +1,6 @@
 //! Host services the plugin host asks the front for (`plugin-host.ts` `front.call`): the agent
-//! wire (native agents), provider ids, the workspace registry, speech, and to-dos (still Node's,
-//! over the session channel). Answers are `{ result }` or `{ error: { code, message } }` so plugin
+//! wire (native agents), provider ids, the workspace registry, speech, and to-dos (Node's, over
+//! the session channel, when agents are not native). Answers are `{ result }` or `{ error: { code, message } }` so plugin
 //! error codes (`not_found`, `not_active`) survive the trip.
 
 use std::sync::Arc;
@@ -36,7 +36,7 @@ pub fn availability(svc: &Services) -> Value {
     json!({
         "agents": svc.agents.is_some(),
         "workspaces": crate::workspaces::registry::global().is_some() || svc.home.is_some(),
-        "todos": svc.live.is_some(),
+        "todos": svc.agents.is_some() || svc.live.is_some(),
         "speech": {
             "stt": speech.servable(config.dictation_route()).is_some(),
             "tts": speech.servable(config.voice_tts_route()).is_some(),
@@ -81,6 +81,9 @@ pub async fn answer(svc: &Services, method: &str, params: &Value) -> Value {
         "speech.transcribe" => transcribe(params).await,
         "speech.synthesize" => synthesize(params).await,
         "todos.call" => {
+            if let Some(hub) = svc.agents.as_ref() {
+                return call_todos(hub, params).await;
+            }
             let Some(live) = svc.live.as_ref() else {
                 return err("not_active", "To-dos are not available on this host");
             };
@@ -92,12 +95,29 @@ pub async fn answer(svc: &Services, method: &str, params: &Value) -> Value {
             None => ok(json!({})),
         },
         "todos.changes" => {
+            if svc.agents.is_some() {
+                let after = params.get("after").and_then(Value::as_u64);
+                return ok(crate::mcp::todo_plugins::changes(after).await);
+            }
             let Some(live) = svc.live.as_ref() else {
                 return err("not_active", "To-dos are not available on this host");
             };
             node_post(live, "plugin-todos-changes", params).await
         }
         _ => err("invalid_request", format!("Unknown host call {method}")),
+    }
+}
+
+/// A `ctx.todos` call `{ method, args }` on the daemon's own store.
+async fn call_todos(hub: &Arc<Hub>, params: &Value) -> Value {
+    let store = crate::mcp::tools::todo_store(hub);
+    let method = params["method"].as_str().unwrap_or_default().to_string();
+    let args = params["args"].as_array().cloned().unwrap_or_default();
+    let call = move || crate::mcp::todo_plugins::call(&store, &method, &args);
+    match tokio::task::spawn_blocking(call).await {
+        Ok(Ok(result)) => ok(result),
+        Ok(Err((code, message))) => err(code, message),
+        Err(e) => err("internal", e.to_string()),
     }
 }
 
@@ -187,6 +207,79 @@ async fn synthesize(params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn plugins_reach_todos_without_a_worker() {
+        let home = std::env::temp_dir().join(format!("frogg-bridge-{}", uuid::Uuid::new_v4()));
+        let repo = home.join("repo");
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let ts = "2026-01-01T00:00:00.000Z";
+        let project = json!([{ "projectId": "p1", "rootPath": repo, "kind": "git",
+            "displayName": "repo", "createdAt": ts, "updatedAt": ts, "archivedAt": null }]);
+        std::fs::write(home.join("projects/projects.json"), project.to_string()).unwrap();
+        let svc = Services {
+            agents: Some(Hub::load(&home)),
+            ..Default::default()
+        };
+        assert_eq!(availability(&svc)["todos"], true);
+        let call = |method: &'static str, args: Value| {
+            let svc = svc.clone();
+            async move {
+                let params = json!({ "method": method, "args": args });
+                answer(&svc, "todos.call", &params).await
+            }
+        };
+        let poll = {
+            let svc = svc.clone();
+            tokio::spawn(async move { answer(&svc, "todos.changes", &json!({})).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let input = json!({ "title": "Ship", "priority": "high", "category": "x" });
+        let made = call("create", json!(["p1", input])).await["result"].clone();
+        assert_eq!(
+            (&made["title"], &made["claimedBy"]),
+            (&json!("Ship"), &json!([]))
+        );
+        assert_eq!(made["projectId"], "p1");
+        // Another test's change may come first: the buffer is the process's.
+        let first = poll.await.unwrap()["result"].clone();
+        assert!(first["seq"].as_u64().unwrap() >= 1);
+        assert_eq!(first["changes"][0]["kind"], "upsert");
+
+        let id = made["id"].clone();
+        let noted = call("addNote", json!(["p1", id, "seen"])).await;
+        assert_eq!(noted["result"], Value::Null, "{noted}");
+        assert!(noted.get("error").is_none());
+        call("setStatus", json!(["p1", id, "review", "by hand"])).await;
+        call("update", json!(["p1", id, { "category": null }])).await;
+        let got = call("get", json!(["p1", id])).await["result"].clone();
+        assert_eq!(
+            (&got["status"], &got["category"]),
+            (&json!("review"), &Value::Null)
+        );
+        assert_eq!(got["progress"][0]["note"], "seen");
+        assert!(got["progress"][0].get("agentId").is_none());
+        assert_eq!(got["progress"][1]["note"], "by hand");
+        assert_eq!(got["plan"], Value::Null);
+        let only = json!(["p1", { "status": ["done"] }]);
+        assert_eq!(call("list", only).await["result"], json!([]));
+        let all = call("list", json!(["p1", null])).await;
+        assert_eq!(all["result"].as_array().unwrap().len(), 1);
+
+        for (method, args, code) in [
+            ("get", json!(["p1", "nope"]), "not_found"),
+            ("list", json!(["p2"]), "not_found"),
+            ("create", json!(["p1", { "title": " " }]), "invalid_request"),
+            ("setStatus", json!(["p1", id, "claimed"]), "invalid_request"),
+            ("drop", json!([]), "invalid_request"),
+        ] {
+            let refused = call(method, args).await;
+            assert_eq!(refused["error"]["code"], code, "{method}: {refused}");
+        }
+        std::fs::remove_dir_all(home).ok();
+    }
 
     #[tokio::test]
     async fn refuses_without_backends() {

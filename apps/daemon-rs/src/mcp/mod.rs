@@ -13,6 +13,7 @@ pub(crate) mod activity;
 mod catalog;
 mod local;
 pub(crate) mod todo;
+pub(crate) mod todo_plugins;
 pub(crate) mod todo_session;
 pub(crate) mod tools;
 

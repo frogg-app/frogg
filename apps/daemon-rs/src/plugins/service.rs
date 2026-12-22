@@ -1029,7 +1029,7 @@ impl PluginService {
         }
     }
 
-    /// Long-polls Node's to-do changes for the engines once one subscribes.
+    /// Long-polls to-do changes for the engines once one subscribes.
     fn watch_todos(self: &Arc<Self>) {
         if self.watch_todos.swap(true, Ordering::Relaxed) {
             return;
