@@ -376,6 +376,16 @@ pub trait Provider: Send + Sync {
     fn close(&self, _agent_id: &str) -> BoxResult {
         Box::pin(async { Ok(()) })
     }
+    /// `archiveNativeSession` / `unarchiveNativeSession`: marks a stored conversation, and only
+    /// that one, in the provider's own list. `persistence` names the chat's account
+    /// ([`with_account`]). None when the provider has no such mark.
+    fn archive_native(&self, _persistence: Value, _archived: bool) -> Option<BoxResult> {
+        None
+    }
+    /// False while [`Provider::modes`] is only a guess, before the provider reported its own.
+    fn knows_modes(&self) -> bool {
+        true
+    }
     /// `AgentSlashCommand[]` for an agent (`agent_id` set; its stored config and
     /// `persistence` in `config`) or a draft config (`listCommands` /
     /// `listDraftCommands` in TS). Running one is sending its text as a prompt.

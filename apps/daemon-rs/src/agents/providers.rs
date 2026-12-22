@@ -15,6 +15,10 @@ use super::provider::{Provider, ProviderSpec};
 /// Built-in ids, their implementation, and whether they are on without config
 /// (`enabledByDefault` in provider-manifest.ts). Cursor is an ACP agent Rust
 /// ships as a built-in.
+pub fn is_builtin(id: &str) -> bool {
+    BUILTINS.iter().any(|(builtin, _)| *builtin == id)
+}
+
 const BUILTINS: &[(&str, bool)] = &[
     ("claude", true),
     ("codex", true),

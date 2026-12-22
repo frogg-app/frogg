@@ -1652,6 +1652,33 @@ impl Provider for OpenCodeProvider {
             .unwrap_or_else(default_modes)
     }
 
+    fn knows_modes(&self) -> bool {
+        self.modes.lock().unwrap().is_some()
+    }
+
+    /// `setNativeSessionArchived`; 0 marks an active session.
+    fn archive_native(&self, persistence: Value, archived: bool) -> Option<BoxResult> {
+        let server = self.server(&handle_account(&persistence));
+        Some(Box::pin(async move {
+            let session = persistence["sessionId"].as_str().unwrap_or("");
+            let cwd = persistence.pointer("/metadata/cwd").and_then(Value::as_str);
+            let cwd = cwd.ok_or("the conversation has no folder")?;
+            let at = if archived {
+                crate::agents::lifecycle::now_ms()
+            } else {
+                0
+            };
+            let body = json!({ "time": { "archived": at } });
+            let path = format!("/session/{}", encode(session));
+            let server = server.await?;
+            server
+                .http
+                .ok("PATCH", &path, Some(cwd), Some(body))
+                .await?;
+            Ok(())
+        }))
+    }
+
     fn models(&self, cwd: &str) -> BoxValue {
         let (server, id) = (self.server(&None), self.id.clone());
         let directory = if cwd.is_empty() {

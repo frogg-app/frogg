@@ -29,12 +29,14 @@ pub mod codex;
 mod diagnostics;
 mod features;
 mod idle;
+mod item_limit;
 mod legacy;
 pub mod lifecycle;
 pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
 mod name_search;
+mod native_archive;
 mod omp_tools;
 pub mod opencode;
 mod owned;
@@ -365,6 +367,7 @@ struct Agent {
     /// `create_agent_request.env`, for every launch until the daemon stops. Not stored, as it
     /// may hold secrets.
     env: Vec<(String, String)>,
+    native: Arc<native_archive::NativeArchive>,
     shell: shell_escape::Pending,
     /// [`Hub::setup_note`] of the live session; empty when no setup was running.
     setup_note: Option<String>,
@@ -1654,7 +1657,7 @@ impl Hub {
             agent.timeline.rows.push(timeline::Row {
                 seq,
                 timestamp: at,
-                item,
+                item: item_limit::limit(item),
                 turn_id: None,
                 provider_message_id: None,
             });
@@ -1957,7 +1960,10 @@ impl Hub {
             let hub = self.clone();
             let (message, conn) = (message.clone(), conn.clone());
             return Dispatch::Later(Box::pin(async move {
-                let mut frames = hub.handle_now(&message, &conn);
+                let mut frames = match hub.resume_known(&message).await {
+                    Some(reply) => vec![session_frame(reply)],
+                    None => hub.handle_now(&message, &conn),
+                };
                 for frame in &mut frames {
                     hub.load_resumed(&mut frame["message"]).await;
                 }
@@ -2780,20 +2786,15 @@ impl Hub {
         if is_chat && !chat::supported(&*provider) {
             return failed(chat::unsupported(provider_id));
         }
+        if resume.is_none() && !is_chat {
+            if let Err(error) = check_mode(&*provider, provider_id, config) {
+                return failed(error);
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let at = now();
         let mut stored_config = Map::new();
-        for key in [
-            "modeId",
-            "model",
-            "thinkingOptionId",
-            "providerAccountId",
-            "featureValues",
-            "providerOptions",
-            "toolPolicy",
-            "systemPrompt",
-            "mcpServers",
-        ] {
+        for key in CONFIG_KEYS {
             if let Some(v) = config.get(key) {
                 stored_config.insert(key.into(), v.clone());
             }
@@ -3480,6 +3481,7 @@ impl Hub {
         }
         self.mutate(key, |agent| {
             agent.record.insert("archivedAt".into(), Value::Null);
+            Self::unarchive_native(agent);
             Ok(())
         })
         .map(|_| ())
@@ -3836,6 +3838,7 @@ impl Hub {
         item: Value,
         turn_id: Option<String>,
     ) -> Value {
+        let item = item_limit::limit(item);
         let seq = agent.timeline.next_seq;
         let timestamp = now();
         agent.timeline.rows.push(timeline::Row {
@@ -3914,10 +3917,13 @@ impl Hub {
                 return;
             };
             let allowed = self.check_launch_model(provider.id(), &input).await;
-            let ready = match allowed {
-                Ok(()) => self.prepare_launch(&*provider, &mut input).await,
-                refused => refused,
+            let ready = async {
+                allowed?;
+                // An archived conversation may not be resumed.
+                self.restore_native(&id).await?;
+                self.prepare_launch(&*provider, &mut input).await
             };
+            let ready = ready.await;
             if let Err(error) = ready {
                 self.fail_turn(&id, &turn_id, &error);
                 continue;
@@ -4666,6 +4672,91 @@ impl Hub {
         }
     }
 
+    /// `resume_agent_request` for a conversation an agent already has (`unarchiveAgentByHandle`):
+    /// that agent, unarchived, with the request's overrides. None when no agent has it.
+    async fn resume_known(&self, message: &Value) -> Option<Value> {
+        let handle = message.get("handle")?;
+        let session = handle.get("sessionId").and_then(Value::as_str);
+        let session = session.filter(|s| !s.is_empty())?;
+        let id = {
+            let state = self.state.lock().unwrap();
+            let holds = |a: &Agent| {
+                let stored = a.record.get("persistence");
+                let ids = ["sessionId", "nativeHandle"];
+                a.str("provider") == handle["provider"].as_str()
+                    && ids
+                        .iter()
+                        .any(|k| stored.and_then(|p| p[k].as_str()) == Some(session))
+            };
+            let known = state.agents.iter().filter(|(_, a)| holds(a));
+            known
+                .max_by_key(|(_, a)| a.str("updatedAt"))
+                .map(|(id, _)| id.clone())
+        }?;
+        let request_id = message.get("requestId").and_then(Value::as_str);
+        let resumed = async {
+            let none = Map::new();
+            let overrides = message.get("overrides").and_then(Value::as_object);
+            let overrides = overrides.unwrap_or(&none);
+            let cwd = match overrides.get("cwd").and_then(Value::as_str) {
+                Some(cwd) if !expand_home(cwd).is_dir() => {
+                    return Err(format!(
+                        "Working directory does not exist or is not a directory: {cwd}"
+                    ))
+                }
+                cwd => cwd.map(|cwd| expand_home(cwd).to_string_lossy().into_owned()),
+            };
+            let changes = CONFIG_KEYS.iter();
+            let changes: Vec<_> = changes
+                .filter_map(|key| Some((*key, overrides.get(*key)?.clone())))
+                .collect();
+            let provider = handle["provider"].as_str().unwrap_or("");
+            {
+                let state = self.state.lock().unwrap();
+                let stored = state.agents.get(&id).and_then(|a| a.record.get("config"));
+                let mut config = stored.cloned().unwrap_or_else(|| json!({}));
+                for (key, value) in &changes {
+                    config[*key] = value.clone();
+                }
+                self.check_config_model(provider, &config)?;
+            }
+            self.restore_archived(&id).await?;
+            self.mutate(&id, |agent| {
+                agent.record.remove("archivedAt");
+                if let Some(title) = overrides.get("title").filter(|t| t.is_string()) {
+                    agent.record.insert("title".into(), title.clone());
+                }
+                let moved = cwd.is_some() && cwd.as_deref() != agent.str("cwd");
+                if let Some(cwd) = cwd {
+                    agent.record.insert("cwd".into(), json!(cwd));
+                }
+                let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                let before = config.clone();
+                for (key, value) in changes {
+                    config[key] = value;
+                }
+                // The next turn starts a session with the new settings.
+                let changed = moved || *config != before;
+                if changed && agent.process_live && agent.status != "running" {
+                    self.release(agent);
+                    agent.process_closed();
+                }
+                Ok(())
+            })
+        };
+        if let Err(error) = resumed.await {
+            return Some(json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }}));
+        }
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(&id)?;
+        Some(json!({ "type": "status", "payload": {
+            "status": "agent_resumed", "agentId": id, "requestId": request_id,
+            "agent": self.snapshot(agent), "timelineSize": agent.timeline.rows.len(),
+        }}))
+    }
+
     /// Loads the history of the session a create reply just resumed, and counts it there.
     async fn load_resumed(&self, reply: &mut Value) {
         let Some(id) = reply.pointer("/payload/agentId").and_then(Value::as_str) else {
@@ -5325,6 +5416,9 @@ impl Hub {
                     "Provider session cwd does not match import cwd: {handle}"
                 ));
             }
+            if let Err(error) = self.restore_archived(&id).await {
+                return failed(error);
+            }
             let reply = {
                 let mut state = self.state.lock().unwrap();
                 let Some(agent) = state.agents.get_mut(&id) else {
@@ -5440,21 +5534,27 @@ impl Hub {
                 .collect::<Vec<_>>()
         };
         let id = {
-            let mut state = self.state.lock().unwrap();
+            let state = self.state.lock().unwrap();
             let id = match Self::resolve(&state, key) {
                 Ok(id) => id,
                 Err(_) => return fail(format!("Agent not found: {key}")),
             };
-            let agent = state.agents.get_mut(&id).unwrap();
-            if !agent
-                .record
-                .get("persistence")
-                .is_some_and(Value::is_object)
-            {
+            let record = &state.agents[&id].record;
+            if !record.get("persistence").is_some_and(Value::is_object) {
                 return fail(format!(
                     "Agent {id} cannot be refreshed because it lacks persistence"
                 ));
             }
+            id
+        };
+        if let Err(error) = self.restore_archived(&id).await {
+            return fail(error);
+        }
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get_mut(&id) else {
+                return fail(format!("Agent not found: {id}"));
+            };
             agent.record.remove("archivedAt");
             agent.queue.clear();
             if let Some(cancel) = &agent.cancel {
@@ -5498,14 +5598,9 @@ impl Hub {
         let Some(agent) = state.agents.get_mut(&id) else {
             return fail(format!("Agent not found: {id}"));
         };
-        let epoch = agent.timeline.epoch.clone();
         let size = agent.timeline.rows.len();
         self.persist(agent);
-        self.emit(
-            &id,
-            EventKind::All,
-            json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
-        );
+        self.emit_replacement(agent, &id, None);
         self.publish(&mut state, &id);
         request_id
             .map(|r| {
@@ -6371,7 +6466,7 @@ impl Hub {
             self.clear_permissions(agent, &id, false, None);
             agent.clear_attention();
             agent.record.insert("archivedAt".into(), json!(at));
-            self.release(agent);
+            self.archive_native(agent);
             agent.process_closed();
             Ok(())
         })?;
@@ -6405,6 +6500,7 @@ impl Hub {
                     .map(str::to_owned)
                     .unwrap_or_else(now);
                 let item = event.get("item").cloned().unwrap_or(Value::Null);
+                let item = item_limit::limit(item);
                 entry.timeline.rows.push(timeline::Row {
                     seq,
                     timestamp: timestamp.clone(),
@@ -6634,6 +6730,7 @@ impl Agent {
             queue: VecDeque::new(),
             attached_prompts: VecDeque::new(),
             env: Vec::new(),
+            native: Arc::default(),
             shell: Default::default(),
             setup_note: None,
             waiters: Vec::new(),
@@ -6740,6 +6837,49 @@ fn failure_text(event: &Value) -> String {
         parts.push(diagnostic.to_string());
     }
     parts.join("\n\n")
+}
+
+/// What a new agent's config is stored with.
+const CONFIG_KEYS: [&str; 9] = [
+    "modeId",
+    "model",
+    "thinkingOptionId",
+    "providerAccountId",
+    "featureValues",
+    "providerOptions",
+    "toolPolicy",
+    "systemPrompt",
+    "mcpServers",
+];
+
+/// `resolveAndValidateCreateAgentMode` for a mode asked for by name. Models and thinking levels
+/// pass: a provider may know more of them than it lists.
+fn check_mode(
+    provider: &dyn Provider,
+    id: &str,
+    config: &Map<String, Value>,
+) -> Result<(), String> {
+    let mode = config.get("modeId").and_then(Value::as_str);
+    let Some(mode) = mode.filter(|m| !m.is_empty() && provider.knows_modes()) else {
+        return Ok(());
+    };
+    let modes = provider.modes();
+    let known: Vec<&str> = modes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    if known.contains(&mode) {
+        return Ok(());
+    }
+    let known = match known.is_empty() {
+        true => "(none)".to_string(),
+        false => known.join(", "),
+    };
+    Err(format!(
+        "Invalid mode '{mode}' for provider '{id}'. Available modes: {known}"
+    ))
 }
 
 fn model_not_permitted(model: &str, provider: &str) -> String {

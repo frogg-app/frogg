@@ -324,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path
         query = parse_qs(url.query)
-        body = self.body() if method == "POST" else None
+        body = self.body() if method in ("POST", "PATCH") else None
         log({"method": method, "path": path, "directory": query.get("directory", [None])[0],
              "body": body})
         parts = path.strip("/").split("/")
@@ -368,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"name": "BadRequest", "data": {"message": "no message"}})
                 REVERTS[sid] = {"messageID": mid}
                 return self.reply(200, {"id": sid, "revert": REVERTS[sid]})
+            if method == "PATCH" and len(parts) == 2:
+                return self.reply(200, {"id": sid, "time": body["time"]})
             if method == "DELETE" and len(parts) == 2:
                 SESSIONS.pop(sid, None)
                 return self.reply(200, True)
@@ -464,6 +466,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.route("POST")
+
+    def do_PATCH(self):
+        self.route("PATCH")
 
     def do_DELETE(self):
         self.route("DELETE")

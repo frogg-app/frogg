@@ -1344,6 +1344,21 @@ fn is_unarchived_error(message: &str, thread: &str) -> bool {
     message.contains(&format!("no archived rollout found for thread id {thread}"))
 }
 
+async fn set_archived(rpc: &RpcProcess, thread: &str, archived: bool) -> Result<(), String> {
+    let params = json!({ "threadId": thread });
+    let ask = |method| rpc.request(method, params.clone(), Some(REQUEST_TIMEOUT));
+    if archived {
+        return ask("thread/archive").await.map(|_| ());
+    }
+    match ask("thread/unarchive").await {
+        // It was not archived, unless there is no such thread at all.
+        Err(error) if is_unarchived_error(&error, thread) => {
+            ask("thread/read").await.map(|_| ()).map_err(|_| error)
+        }
+        done => done.map(|_| ()),
+    }
+}
+
 /// Resumes the agent's thread, or starts one when it has none. A thread that cannot be resumed
 /// is an error: a new one in its place would silently lose the conversation.
 async fn ensure_thread(
@@ -2619,7 +2634,17 @@ async fn with_scratch<T>(
     cwd: &str,
     f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
 ) -> Result<T, String> {
-    let session = connect(launch, cwd, launch_env(launch, &None), false).await?;
+    scratch(launch, cwd, &None, f).await
+}
+
+/// [`with_scratch`] signed in with `account`.
+async fn scratch<T>(
+    launch: &CodexLaunch,
+    cwd: &str,
+    account: &Option<Option<String>>,
+    f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+) -> Result<T, String> {
+    let session = connect(launch, cwd, launch_env(launch, account), false).await?;
     let result = f(&session).await;
     session.rpc.kill().await;
     Ok(result)
@@ -2915,6 +2940,20 @@ impl Provider for CodexProvider {
 
     fn async_history(&self) -> bool {
         true
+    }
+
+    /// `updateNativeThreadArchiveState`.
+    fn archive_native(&self, persistence: Value, archived: bool) -> Option<BoxResult> {
+        let launch = self.launch.clone();
+        let account = super::provider::handle_account(&persistence);
+        let id = |key: &str| persistence[key].as_str().filter(|id| !id.is_empty());
+        let thread = id("nativeHandle").or(id("sessionId"))?.to_owned();
+        Some(Box::pin(async move {
+            let done = scratch(&launch, "", &account, move |s| {
+                Box::pin(async move { set_archived(&s.rpc, &thread, archived).await })
+            });
+            done.await?
+        }))
     }
 
     fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {

@@ -228,10 +228,13 @@ while True:
             send({"id": fid, "result": {"thread": {"id": params["threadId"]}}})
         else:
             send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
+    elif method == "thread/archive":
+        ARCHIVED.add(params["threadId"])
+        send({"id": fid, "result": {}})
     elif method == "thread/unarchive":
         tid = params.get("threadId")
         ARCHIVED.discard(tid)
-        if tid == "thread-archived-raced":
+        if tid in ("thread-archived-raced", "gone"):
             send({"id": fid, "error": {"code": -32600, "message": "no archived rollout found for thread id " + tid}})
         else:
             send({"id": fid, "result": {}})

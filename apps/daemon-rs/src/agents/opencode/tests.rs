@@ -1124,3 +1124,19 @@ async fn each_account_has_its_own_server() {
     provider.close("own").await.unwrap();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn archiving_a_chat_archives_its_session() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("arc", "", "hello"), None, None).await;
+    let started = events.iter().find(|e| e["type"] == "thread_started");
+    let session = started.unwrap()["sessionId"].clone();
+    let chat = json!({ "sessionId": session, "metadata": { "cwd": "/tmp" } });
+    for archived in [true, false] {
+        let set = provider.archive_native(chat.clone(), archived).unwrap();
+        set.await.unwrap();
+    }
+    let gone = json!({ "sessionId": "ses_gone", "metadata": { "cwd": "/tmp" } });
+    assert!(provider.archive_native(gone, true).unwrap().await.is_err());
+    provider.close("arc").await.unwrap();
+}

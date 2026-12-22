@@ -1306,3 +1306,32 @@ async fn a_compaction_can_be_stopped() {
     assert!(texts.iter().any(|i| i["type"] == "assistant_message"));
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
 }
+
+#[tokio::test]
+async fn archiving_a_chat_archives_its_thread() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let thread = json!({ "sessionId": "thread-x", "nativeHandle": "thread-x" });
+    let asked = || {
+        let all = frames(&log).into_iter();
+        all.filter(|f| f["params"]["threadId"] == "thread-x")
+            .map(|f| f["method"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let set = |archived| provider.archive_native(thread.clone(), archived).unwrap();
+    set(true).await.unwrap();
+    set(false).await.unwrap();
+    assert_eq!(asked(), ["thread/archive", "thread/unarchive"]);
+    // Already active, and lost altogether.
+    let active = json!({ "sessionId": "thread-archived-raced" });
+    provider
+        .archive_native(active, false)
+        .unwrap()
+        .await
+        .unwrap();
+    let nowhere = json!({ "sessionId": "gone" });
+    let failed = provider.archive_native(nowhere, false).unwrap().await;
+    assert!(failed.unwrap_err().contains("no archived rollout found"));
+}

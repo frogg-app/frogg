@@ -2390,6 +2390,10 @@ impl Provider for AcpProvider {
         probed.unwrap_or_else(|| self.inner.cfg.modes.clone())
     }
 
+    fn knows_modes(&self) -> bool {
+        self.inner.probed_modes.lock().unwrap().is_some()
+    }
+
     fn session_modes(&self, agent_id: &str) -> Option<Value> {
         let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
         session.reported_modes()

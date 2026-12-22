@@ -242,6 +242,7 @@ impl Hub {
                     "label": l.label,
                     "description": l.description,
                     "enabled": l.enabled,
+                    "source": if providers::is_builtin(&l.id) { "builtin" } else { "custom" },
                     "defaultModeId": l.default_mode,
                     "status": "unavailable",
                 });

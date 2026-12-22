@@ -508,6 +508,9 @@ impl Provider for Probe {
     fn id(&self) -> &str {
         self.named.unwrap_or("probe")
     }
+    fn knows_modes(&self) -> bool {
+        false
+    }
     fn capabilities(&self) -> Value {
         json!({ "supportsChatProfile": self.chats })
     }
@@ -3386,12 +3389,12 @@ async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
         "auto"
     );
     let (id, mode) = start(
-        json!({ "provider": "claude", "cwd": cwd, "modeId": "acceptEdits",
+        json!({ "provider": "claude", "cwd": cwd, "modeId": "always-ask",
         "thinkingOptionId": "high", "featureValues": { "fast_mode": true },
         "providerOptions": { "a": 1 } }),
     )
     .await;
-    assert_eq!(mode, "acceptEdits");
+    assert_eq!(mode, "always-ask");
     let cut = |extra: Value| {
         let mut cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
         cut.as_object_mut()
@@ -3406,7 +3409,7 @@ async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
     };
     // On the same provider the settings stay.
     let config = cut(json!({ "model": "m" })).await;
-    assert_eq!(config["modeId"], "acceptEdits");
+    assert_eq!(config["modeId"], "always-ask");
     assert_eq!(config["thinkingOptionId"], "high");
     let config = cut(json!({ "provider": "codex" })).await;
     assert_eq!(config["modeId"], "auto-review");
@@ -4072,5 +4075,123 @@ async fn an_archived_chat_asks_for_nothing_and_several_questions_notify_once() {
     until_status(&hub, &id, "idle").await;
     assert!(!marked());
     assert!(attention.try_recv().is_err());
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Records what is archived in its own store, and refuses to unarchive while `broken`.
+#[derive(Default)]
+struct Archivist {
+    calls: Arc<Mutex<Vec<String>>>,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl Provider for Archivist {
+    fn id(&self) -> &str {
+        "keeper"
+    }
+    fn modes(&self) -> Value {
+        json!([{ "id": "ask" }, { "id": "auto" }])
+    }
+    fn close(&self, _agent_id: &str) -> provider::BoxResult {
+        self.calls.lock().unwrap().push("close".into());
+        Box::pin(async { Ok(()) })
+    }
+    fn archive_native(&self, handle: Value, archived: bool) -> Option<provider::BoxResult> {
+        let call = format!("{} {archived}", handle["sessionId"].as_str().unwrap());
+        self.calls.lock().unwrap().push(call);
+        let broken = !archived && self.broken.load(std::sync::atomic::Ordering::SeqCst);
+        Some(Box::pin(async move {
+            broken.then(|| Err("no store".into())).unwrap_or(Ok(()))
+        }))
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.calls.lock().unwrap().push("turn".into());
+        Box::pin(async move {
+            let done = json!({ "type": "turn_completed" });
+            let _ = out.send(ProviderEvent::Stream(done)).await;
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_archive_reaches_the_providers_own_store() {
+    let home = temp_home();
+    let keeper = Arc::new(Archivist::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let cwd = home.to_str().unwrap();
+    let handle = json!({ "provider": "keeper", "sessionId": "s1", "nativeHandle": "s1",
+        "metadata": { "cwd": cwd } });
+    let resume = |overrides: Value| {
+        json!({ "type": "resume_agent_request", "requestId": "r", "handle": handle,
+            "overrides": overrides })
+    };
+    let resumed = call(&hub, &conn(), resume(json!({}))).await;
+    let id = resumed["payload"]["agentId"].as_str().unwrap().to_string();
+    let until = |wanted: &'static [&'static str]| {
+        let calls = keeper.calls.clone();
+        async move {
+            for _ in 0..500 {
+                if *calls.lock().unwrap() == wanted {
+                    return calls.lock().unwrap().clear();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{wanted:?}, got {:?}", calls.lock().unwrap());
+        }
+    };
+    let archived = || hub.state.lock().unwrap().agents[&id].is_archived();
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+
+    // The same conversation again is the same chat, unarchived.
+    let again = call(&hub, &conn(), resume(json!({ "modeId": "ask" }))).await;
+    assert_eq!(again["payload"]["status"], "agent_resumed", "{again}");
+    assert_eq!(again["payload"]["agentId"], id.as_str());
+    assert_eq!(again["payload"]["agent"]["currentModeId"], "ask");
+    assert!(!archived());
+    until(&["s1 false"]).await;
+
+    // Unarchived by a prompt: before its turn.
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "go" });
+    call(&hub, &conn(), send).await;
+    until(&["s1 false", "turn"]).await;
+    until_status(&hub, &id, "idle").await;
+
+    // A failure is reported, and the chat stays archived.
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+    let broken = std::sync::atomic::Ordering::SeqCst;
+    keeper.broken.store(true, broken);
+    let refresh = json!({ "type": "refresh_agent_request", "requestId": "f", "agentId": id });
+    let refused = call(&hub, &conn(), refresh).await;
+    let error = refused["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("no store"), "{refused}");
+    assert!(archived());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_new_chat_refuses_a_mode_that_does_not_exist() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Archivist::default())]);
+    let create = |mode: &str| {
+        json!({ "type": "create_agent_request", "requestId": "c", "config": {
+            "provider": "keeper", "cwd": home.to_str().unwrap(), "modeId": mode, "model": "own" } })
+    };
+    let refused = call(&hub, &conn(), create("nonsense")).await;
+    assert_eq!(
+        refused["payload"]["error"],
+        "Invalid mode 'nonsense' for provider 'keeper'. Available modes: ask, auto"
+    );
+    let made = call(&hub, &conn(), create("auto")).await;
+    assert_eq!(made["payload"]["status"], "agent_created");
     std::fs::remove_dir_all(home).ok();
 }
