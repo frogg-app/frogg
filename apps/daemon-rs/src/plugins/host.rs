@@ -135,10 +135,15 @@ impl PluginHost {
                     } else {
                         a.last_message
                     };
+                    let active = me
+                        .services
+                        .get()
+                        .is_some_and(|s| s.client_active(&a.agent_id));
                     let _ = p
                         .notify(
                             "attention",
-                            json!({ "agentId": a.agent_id, "reason": a.reason, "message": message }),
+                            json!({ "agentId": a.agent_id, "reason": a.reason,
+                                "message": message, "clientActive": active }),
                         )
                         .await;
                 }

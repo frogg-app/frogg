@@ -816,9 +816,12 @@ export class PluginService {
   async syncFromState(pluginId?: string): Promise<void> {
     await this.exclusive(async () => {
       await this.state.load();
-      const installed = this.state.get().installed;
+      const { installed, devLinks } = this.state.get();
       for (const [id, p] of this.plugins) {
-        if (p.dev) continue;
+        if (p.dev) {
+          if (!devLinks.some((l) => l.path === p.rootDir)) await this.dropDev(id);
+          continue;
+        }
         const record = installed[id];
         if (!record) {
           await p.runtime?.deactivate();
@@ -832,7 +835,12 @@ export class PluginService {
         await this.startRuntime(existing, existing.manifest.capabilities);
         return;
       }
-      if (!record) return;
+      if (!record) {
+        // A dev link made while this host did not run it.
+        if (!existing && this.devModeActive())
+          for (const link of devLinks) await this.loadDevLink(link.path).catch(() => undefined);
+        return;
+      }
       await existing?.runtime?.deactivate();
       await this.loadInstalled(record);
     });

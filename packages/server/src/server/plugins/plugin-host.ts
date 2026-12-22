@@ -151,7 +151,7 @@ function relayAttention(service: PluginService, link: FrontLink, logger: Logger)
         reason,
         agent,
         message: typeof params.message === "string" ? params.message : null,
-        clientActive: false,
+        clientActive: params.clientActive === true,
       });
     };
     publish().catch((err: unknown) =>

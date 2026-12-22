@@ -599,6 +599,7 @@ async fn run() -> anyhow::Result<()> {
             live: state.live.clone(),
             conn: Default::default(),
             home: home.clone(),
+            push: state.push.clone(),
         });
         host.start();
     }

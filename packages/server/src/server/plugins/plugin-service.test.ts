@@ -586,4 +586,27 @@ describe("PluginService dev links", () => {
     await service.devUnlink("fx.dev");
     expect(service.list().plugins).toEqual([]);
   });
+
+  it("stops a link the Rust daemon removed and runs one it handed over", async () => {
+    const { service, home } = await setup({ localLinking: true });
+    await service.start();
+    const root = await tempDir("frogg-plugin-dev-");
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const dir = await writeFixturePlugin(root, {
+      id: "fx.dev",
+      version: "0.1.0",
+      code: greetCode("one"),
+    });
+    const file = path.join(home, "plugins", "state.json");
+    const write = (devLinks: unknown[]) =>
+      fs.writeFile(file, JSON.stringify({ version: 1, installed: {}, devLinks }));
+
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await write([{ path: dir }]);
+    await service.syncFromState("fx.dev");
+    expect(await service.callRpc("fx.dev", "fx.greet", null)).toMatchObject({ tag: "one" });
+    await write([]);
+    await service.syncFromState();
+    expect(service.list().plugins).toEqual([]);
+  });
 });

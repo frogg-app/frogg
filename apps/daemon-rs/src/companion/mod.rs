@@ -83,6 +83,8 @@ pub struct Runtime {
     refreshed: tokio::sync::Mutex<Option<(Instant, Option<String>)>>,
     /// Node's gated capability from the last `server_info` (the plugin gate).
     gate: Mutex<Option<Value>>,
+    /// The native plugin service's gate (unlocked, plugin source); it wins over Node's.
+    plugin_gate: Mutex<Option<(bool, Option<Value>)>>,
     /// The connection that holds the one conversation (`activeSession`).
     pub active: Mutex<Option<String>>,
     changed: broadcast::Sender<()>,
@@ -111,6 +113,7 @@ pub fn install(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Arc<R
                 resolved: Mutex::new(resolve(home, false, false)),
                 refreshed: tokio::sync::Mutex::new(None),
                 gate: Mutex::new(None),
+                plugin_gate: Mutex::new(None),
                 active: Mutex::new(None),
                 changed: broadcast::channel(16).0,
             });
@@ -202,9 +205,27 @@ impl Runtime {
         }
     }
 
-    /// The advertised capability: Node's plugin lock wins, else this runtime's own.
+    /// The plugin service's word on whether the Companion plugin is active, and where to install
+    /// it. Clients hear of a change through a new `server_info`.
+    pub fn set_plugin_gate(&self, unlocked: bool, source: Option<Value>) {
+        let next = Some((unlocked, source));
+        let changed = {
+            let mut gate = self.plugin_gate.lock().unwrap();
+            let changed = *gate != next;
+            *gate = next;
+            changed
+        };
+        if changed {
+            let _ = self.changed.send(());
+        }
+    }
+
+    /// The advertised capability: the plugin lock wins, else this runtime's own.
     pub fn capability(&self) -> Value {
         let base = self.resolved().base;
+        if let Some((unlocked, source)) = self.plugin_gate.lock().unwrap().clone() {
+            return model::apply_plugin_gate(base, unlocked, source);
+        }
         match self.gate.lock().unwrap().as_ref() {
             Some(node) => {
                 let locked = node.get("enabled") == Some(&json!(false))

@@ -391,3 +391,24 @@ fn failed_jobs_report_their_error_and_the_queue_continues() {
         assert_eq!(run_pending_job(&ctx), Ok(false));
     });
 }
+
+#[tokio::test]
+async fn fractional_timer_delays_are_whole_milliseconds() {
+    let root = temp();
+    write(
+        &root,
+        "dist/daemon.js",
+        "export function activate(ctx) { ctx.rpc.handle('t', () => new Promise((done) => {
+           let n = 0; const every = setInterval(() => n++, 50.5); setInterval(() => n++, Infinity);
+           setTimeout(() => { clearInterval(every); done(n); }, 400.5); })); }",
+    );
+    let (tx, rx) = tmpsc::unbounded_channel();
+    let _seen = serve(rx);
+    let engine = PluginEngine::spawn(spec(&root, &["rpc"], 1), tx).unwrap();
+    assert_eq!(engine.activate().await, Activation::Active);
+    let start = Instant::now();
+    let n = engine.call("t", json!(null), json!({})).await.unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(400));
+    assert!((1..=8).contains(&n.as_i64().unwrap()), "{n}");
+    let _ = std::fs::remove_dir_all(root);
+}

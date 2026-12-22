@@ -21,7 +21,8 @@ const timers = new Map();
 let nextTimer = 1;
 function addTimer(fn, ms, args, repeat) {
   const id = nextTimer++;
-  const delay = Math.max(0, Number(ms) || 0);
+  // Whole milliseconds, as Node truncates them; the engine takes no fractions.
+  const delay = Math.trunc(Math.min(Math.max(0, Number(ms) || 0), 2 ** 31 - 1));
   timers.set(id, { fn, args, repeat, delay });
   out("timer", { id, ms: delay });
   return id;

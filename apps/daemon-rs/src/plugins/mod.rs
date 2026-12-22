@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod engine;
 pub mod host;
 pub mod logs;
+mod node_scan;
 pub mod service;
 pub mod settings;
 pub mod signing;

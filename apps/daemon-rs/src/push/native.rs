@@ -127,6 +127,17 @@ impl PushService {
         (ids, recipient)
     }
 
+    /// `publishPluginAttention`'s `clientActive`: whether a push about the agent would be skipped
+    /// because someone is using an app, whatever the reason's own push eligibility. Sends nothing.
+    pub fn client_active(&self, agent_id: &str) -> bool {
+        let states: Vec<ClientPresenceState> =
+            self.presence().into_iter().map(|(_, s)| s).collect();
+        let target = FocusTarget::Agent {
+            id: agent_id.to_string(),
+        };
+        !compute_notification_plan(&states, Some(&target), true, now_ms()).should_push
+    }
+
     /// Sends `payload` to every active token, dropping the ones Expo rejects.
     pub fn push(self: &Arc<Self>, payload: Value) {
         let tokens = self.store.lock().unwrap().active(now_ms());
@@ -451,12 +462,14 @@ mod tests {
             Intercept::Claimed(None)
         ));
         assert_eq!(service.store.lock().unwrap().active(now_ms()), vec!["T"]);
+        assert!(!service.client_active("a"), "connected, but nobody at it");
         let at = super::super::time::format_iso_ms(now_ms());
         assert!(matches!(
             conn.intercept(&json!({ "type": "client_heartbeat", "deviceType": "web",
                 "focusedAgentId": "a", "lastActivityAt": at, "appVisible": true })),
             Intercept::Forward
         ));
+        assert!(service.client_active("a") && service.client_active("b"));
         // Present and focused: no push, no in-app notice.
         let (conns, recipient) =
             service.attention(json!({}), &FocusTarget::Agent { id: "a".into() }, true);
