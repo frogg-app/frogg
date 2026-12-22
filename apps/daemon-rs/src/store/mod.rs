@@ -97,9 +97,7 @@ pub fn startup_check(home: &Path) {
         workspaces = snapshot.workspaces.len(),
         "native store loaded"
     );
-    let user_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let user_home = PathBuf::from(crate::agents::user_home());
     match migrations::run(&layout, Owner::Node, &user_home) {
         Ok(report) => tracing::info!(planned = ?report.planned, "store migrations planned"),
         Err(error) => tracing::warn!(%error, "store migration planning failed"),

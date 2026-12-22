@@ -60,7 +60,7 @@ pub async fn resolve_repo_root(cwd: &str, ctx: &Ctx) -> anyhow::Result<String> {
 }
 
 fn real(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    crate::realpath::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// `deriveShortAlphanumericHash`: base36 of the first 8 SHA-256 bytes, padded to 13, first 8.
@@ -81,6 +81,22 @@ pub fn short_hash(value: &str) -> String {
 
 /// `deriveWorktreeProjectHash`.
 pub async fn project_hash(cwd: &str) -> String {
+    short_hash(&hashed_root(cwd).await)
+}
+
+/// The folder names a project's worktrees may be under: [`project_hash`], and on Windows the
+/// one earlier 1.8 builds took from the path with its verbatim prefix.
+async fn project_hashes(cwd: &str) -> Vec<String> {
+    let root = hashed_root(cwd).await;
+    let mut hashes = vec![short_hash(&root)];
+    if cfg!(windows) {
+        hashes.push(short_hash(&format!(r"\\?\{root}")));
+    }
+    hashes
+}
+
+/// The path [`project_hash`] is taken from.
+async fn hashed_root(cwd: &str) -> String {
     match git::git_common_dir(cwd).await {
         Some(dir) => {
             let dir = real(&dir);
@@ -89,22 +105,24 @@ pub async fn project_hash(cwd: &str) -> String {
             } else {
                 dir
             };
-            short_hash(&root.display().to_string())
+            root.display().to_string()
         }
-        None => short_hash(&real(Path::new(cwd)).display().to_string()),
+        None => real(Path::new(cwd)).display().to_string(),
     }
 }
 
 /// `listFroggWorktrees` (worktree.ts variant: branch name and HEAD).
 pub async fn list(cwd: &str, ctx: &Ctx) -> anyhow::Result<Vec<Value>> {
     let repo_root = resolve_repo_root(&git::expand_tilde(cwd), ctx).await?;
-    let project_root = real(&ctx.worktrees_root).join(project_hash(&repo_root).await);
+    let root = real(&ctx.worktrees_root);
+    let hashes = project_hashes(&repo_root).await;
+    let project_roots: Vec<PathBuf> = hashes.iter().map(|h| root.join(h)).collect();
     let out = git::run(&repo_root, &["worktree", "list", "--porcelain"], READ).await?;
     Ok(parse_porcelain(&out.stdout)
         .into_iter()
         .filter_map(|(path, branch, head)| {
             let path = real(Path::new(&path));
-            path.strip_prefix(&project_root).ok()?;
+            project_roots.iter().find(|root| path.starts_with(root))?;
             Some(json!({
                 "worktreePath": path.display().to_string(),
                 "createdAt": created_at_iso(&path),

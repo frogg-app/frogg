@@ -50,7 +50,7 @@ pub(super) fn list(
     if cwd.is_none() {
         files.truncate((limit * OVERSCAN).max(MIN_CANDIDATES));
     }
-    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    let canon = |p: &str| crate::realpath::canonicalize(p).unwrap_or_else(|_| p.into());
     let wanted = cwd.map(canon);
     let mut out: Vec<Value> = files
         .iter()

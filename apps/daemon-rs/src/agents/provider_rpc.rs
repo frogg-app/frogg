@@ -1526,7 +1526,7 @@ fn claude_plugin_sources(store: &Store) -> Vec<Value> {
     let mut groups: Vec<(PathBuf, Value)> = Vec::new();
     for (dir, id, name) in dirs {
         let plugins_dir = dir.join("plugins");
-        let key = std::fs::canonicalize(&plugins_dir).unwrap_or(plugins_dir);
+        let key = crate::realpath::canonicalize(&plugins_dir).unwrap_or(plugins_dir);
         let index = match groups.iter().position(|g| g.0 == key) {
             Some(i) => i,
             None => {
@@ -2120,7 +2120,7 @@ mod updates {
             run_script(script).await
         } else {
             let npm_managed = binary.as_ref().is_some_and(|b| {
-                std::fs::canonicalize(b)
+                crate::realpath::canonicalize(b)
                     .unwrap_or_else(|_| b.clone())
                     .components()
                     .any(|c| c.as_os_str() == "node_modules")

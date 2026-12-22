@@ -156,9 +156,7 @@ pub fn handle(message: &Value) -> Value {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|c| !c.is_empty());
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = PathBuf::from(super::user_home());
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));

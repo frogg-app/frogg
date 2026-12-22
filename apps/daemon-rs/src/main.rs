@@ -61,6 +61,7 @@ mod plugins;
 mod proxy;
 mod pty;
 mod push;
+mod realpath;
 mod relay;
 mod scripts;
 mod sdnotify;
@@ -345,12 +346,9 @@ async fn run() -> anyhow::Result<()> {
     });
 
     // The hub answers the account RPCs, so it also keeps the account commands current.
-    if let (Some(_), Some(home), Ok(user)) = (
-        state.agents.as_ref(),
-        home.as_deref(),
-        std::env::var("HOME"),
-    ) {
-        agents::provider_rpc::sync_account_aliases(home, std::path::Path::new(&user));
+    if let (Some(_), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        let user_home = agents::user_home();
+        agents::provider_rpc::sync_account_aliases(home, std::path::Path::new(&user_home));
     }
 
     // The hub owns agent records, so Node's startup workspaceId backfill runs here.
@@ -684,7 +682,7 @@ async fn run() -> anyhow::Result<()> {
         }
 
         // Provider CLIs the owner wants kept current (`providerUpdates.autoUpdate`).
-        let user_home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = std::path::PathBuf::from(agents::user_home());
         agents::provider_rpc::spawn_auto_update(home.to_path_buf(), user_home);
 
         // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.

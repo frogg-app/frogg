@@ -183,7 +183,7 @@ fn valid_name(name: &str) -> Result<&str, String> {
 
 fn real_root(root: &str) -> Result<PathBuf, FsError> {
     let workspace = expand_user_path(root);
-    std::fs::canonicalize(&workspace).map_err(|e| io_err(e, "realpath", &workspace))
+    crate::realpath::canonicalize(&workspace).map_err(|e| io_err(e, "realpath", &workspace))
 }
 
 fn missing(error: &std::io::Error) -> bool {
@@ -382,7 +382,7 @@ fn case_only_rename(
 ) -> bool {
     !a.file_type().is_symlink()
         && !b.file_type().is_symlink()
-        && std::fs::canonicalize(source).ok() == std::fs::canonicalize(target).ok()
+        && crate::realpath::canonicalize(source).ok() == crate::realpath::canonicalize(target).ok()
         && source.to_string_lossy().to_lowercase() == target.to_string_lossy().to_lowercase()
 }
 

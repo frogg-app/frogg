@@ -273,7 +273,7 @@ fn dispose_materialization(root: &Path) {
     if !path
         .file_name()
         .is_some_and(|n| n.to_string_lossy().starts_with(".frogg-project-import-"))
-        || std::fs::canonicalize(path).ok().as_deref() != Some(path)
+        || crate::realpath::canonicalize(path).ok().as_deref() != Some(path)
     {
         return;
     }
@@ -288,7 +288,7 @@ fn dispose_materialization(root: &Path) {
 
 /// `resolveImportDirectory`.
 fn resolve_dir(dir: &str) -> std::io::Result<String> {
-    let real = std::fs::canonicalize(dir)?;
+    let real = crate::realpath::canonicalize(dir)?;
     if !real.is_dir() {
         return Err(std::io::Error::other(
             "Select an existing project directory on the daemon",
@@ -311,7 +311,7 @@ fn assert_identity(cwd: &str, existing: bool) -> Result<(), String> {
             .map(Path::to_path_buf)
             .unwrap_or_default()
     };
-    if std::fs::canonicalize(&expected).map_err(|e| e.to_string())? != expected {
+    if crate::realpath::canonicalize(&expected).map_err(|e| e.to_string())? != expected {
         return Err(err(
             "The destination changed since preview; select it again",
         ));
@@ -392,7 +392,7 @@ fn materialize(cwd: &str, upload: &Upload) -> Result<(), String> {
 
 /// `readDaemonConversations`: `.jsonl` files under an explicit directory, bounded.
 fn read_daemon_conversations(directory: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let root = std::fs::canonicalize(directory).map_err(|e| e.to_string())?;
+    let root = crate::realpath::canonicalize(directory).map_err(|e| e.to_string())?;
     let mut result = Vec::new();
     let (mut total, mut visited) = (0u64, 0usize);
     fn visit(
@@ -404,7 +404,7 @@ fn read_daemon_conversations(directory: &str) -> Result<Vec<(String, Vec<u8>)>, 
         visited: &mut usize,
     ) -> Result<(), String> {
         let io = |e: std::io::Error| e.to_string();
-        if std::fs::canonicalize(current).map_err(io)? != current {
+        if crate::realpath::canonicalize(current).map_err(io)? != current {
             return Err(err("Conversation directory changed during preview"));
         }
         if depth > 12 {
@@ -1059,7 +1059,7 @@ mod tests {
 
     #[test]
     fn upload_materializes_a_new_project() {
-        let base = std::fs::canonicalize(scratch()).unwrap();
+        let base = crate::realpath::canonicalize(scratch()).unwrap();
         let root = base.join("staging");
         std::fs::create_dir(&root).unwrap();
         let mut up = Upload {

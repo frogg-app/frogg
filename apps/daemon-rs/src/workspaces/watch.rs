@@ -59,7 +59,7 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Inner>>> {
 
 #[cfg(test)]
 pub fn is_live(root: &str) -> bool {
-    let root = std::fs::canonicalize(root).unwrap();
+    let root = crate::realpath::canonicalize(root).unwrap();
     registry()
         .lock()
         .unwrap()
@@ -70,7 +70,7 @@ pub fn is_live(root: &str) -> bool {
 /// Watches the worktree at `root` (its top level) and its git dirs. Blocking: call
 /// from `spawn_blocking`. `None` when the watch can't be set up.
 pub fn subscribe(root: &str) -> Option<Handle> {
-    let root = std::fs::canonicalize(root).ok()?;
+    let root = crate::realpath::canonicalize(root).ok()?;
     let mut reg = registry().lock().unwrap();
     reg.retain(|_, w| w.strong_count() > 0);
     if let Some(inner) = reg.get(&root).and_then(Weak::upgrade) {
@@ -108,10 +108,10 @@ fn git_dirs(root: &Path) -> Vec<PathBuf> {
             root.join(p)
         }
     };
-    let mut dirs = vec![std::fs::canonicalize(&git_dir).unwrap_or(git_dir.clone())];
+    let mut dirs = vec![crate::realpath::canonicalize(&git_dir).unwrap_or(git_dir.clone())];
     if let Ok(c) = std::fs::read_to_string(git_dir.join("commondir")) {
         let common = git_dir.join(c.trim());
-        let common = std::fs::canonicalize(&common).unwrap_or(common);
+        let common = crate::realpath::canonicalize(&common).unwrap_or(common);
         if !dirs.contains(&common) {
             dirs.push(common);
         }

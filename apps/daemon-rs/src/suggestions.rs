@@ -283,7 +283,7 @@ fn dirname(p: &str) -> String {
 }
 
 fn realpath(p: &str) -> Option<String> {
-    std::fs::canonicalize(p)
+    crate::realpath::canonicalize(p)
         .ok()
         .map(|r| r.to_string_lossy().into_owned())
 }
@@ -1058,7 +1058,7 @@ fn request_options(message: &Value) -> Options {
         root: if workspace {
             files::expand_tilde(cwd)
         } else {
-            std::env::var("HOME").unwrap_or_default()
+            crate::agents::user_home()
         },
         query: message
             .get("query")

@@ -317,7 +317,7 @@ mod tests {
         pub fn tempdir() -> std::io::Result<super::Tmp> {
             let dir = std::env::temp_dir().join(format!("frogg-zip-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir)?;
-            Ok(super::Tmp(std::fs::canonicalize(dir)?))
+            Ok(super::Tmp(crate::realpath::canonicalize(dir)?))
         }
     }
 

@@ -273,12 +273,12 @@ pub fn resolve(p: &str) -> String {
             other => out.push(other.as_os_str()),
         }
     }
-    out.display().to_string()
+    crate::realpath::plain(out).display().to_string()
 }
 
 /// `normalizePathForIdentity`: the realpath when it resolves, else the resolved path.
 pub fn identity(p: &str) -> String {
-    std::fs::canonicalize(p)
+    crate::realpath::canonicalize(p)
         .map(|c| c.display().to_string())
         .unwrap_or_else(|_| resolve(p))
 }

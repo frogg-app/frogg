@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 /// `claudeProjectDirSync`.
 #[allow(dead_code)] // For the Claude provider's by-cwd lookup.
 pub fn project_dir(config_dir: &Path, cwd: &str) -> PathBuf {
-    let canonical = std::fs::canonicalize(cwd)
+    let canonical = crate::realpath::canonicalize(cwd)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| cwd.to_string());
     config_dir.join("projects").join(encode(&canonical))
@@ -22,7 +22,7 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".claude"))
+        .unwrap_or_else(|| PathBuf::from(super::user_home()).join(".claude"))
 }
 
 const PROJECT_DIR_LENGTH_CAP: usize = 200;

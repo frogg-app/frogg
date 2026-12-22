@@ -646,7 +646,7 @@ impl Registry {
 
     /// The sign-in launch for a provider account on this host.
     fn account_launch(&self, id: &str) -> Option<crate::agents::provider_rpc::AccountLaunch> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(crate::agents::user_home());
         crate::agents::provider_rpc::account_launch(self.home.as_deref()?, &user_home, id)
     }
 

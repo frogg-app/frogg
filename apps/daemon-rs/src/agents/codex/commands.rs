@@ -14,7 +14,7 @@ pub fn codex_home(env: &[(String, String)]) -> PathBuf {
         .find(|(k, _)| k == "CODEX_HOME")
         .map(|(_, v)| PathBuf::from(v))
         .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".codex"))
+        .unwrap_or_else(|| PathBuf::from(crate::agents::user_home()).join(".codex"))
 }
 
 /// `parseFrontMatter`.

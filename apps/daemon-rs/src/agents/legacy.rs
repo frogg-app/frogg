@@ -29,7 +29,7 @@ pub(crate) fn legacy_owner(
     include_archived: bool,
 ) -> Option<String> {
     let cwd = resolve(cwd);
-    let home = std::env::var("HOME").ok().map(|h| resolve(&h));
+    let home = Some(resolve(&super::user_home()));
     let live: Vec<_> = workspaces
         .iter()
         .filter(|w| include_archived || w.archived_at.is_none())

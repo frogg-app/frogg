@@ -574,7 +574,7 @@ fn workspace_id_at_path(registry: &Registry, path: &str) -> Option<String> {
     if let Some(w) = records.iter().find(|w| resolve(&w.cwd) == target) {
         return Some(w.workspace_id.clone());
     }
-    let home = std::env::var("HOME").map(|h| resolve(&h)).ok();
+    let home = Some(resolve(&crate::agents::user_home()));
     records
         .iter()
         .filter(|w| w.archived_at.is_none())

@@ -861,7 +861,7 @@ async fn configure_push_remote(cwd: &str, branch: &str, remote: &(String, String
 }
 
 fn real(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    crate::realpath::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// `createWorktree`: `git worktree add` under `<worktrees-root>/<project-hash>/<slug>`.

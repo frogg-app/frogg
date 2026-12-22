@@ -72,7 +72,7 @@ fn runtime_port(git_dir: &Path) -> Option<u64> {
 fn source_checkout(git_dir: &Path) -> Option<PathBuf> {
     let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
     let common = git_dir.join(common.trim());
-    let common = std::fs::canonicalize(&common).unwrap_or(common);
+    let common = crate::realpath::canonicalize(&common).unwrap_or(common);
     common.parent().map(Path::to_path_buf)
 }
 
@@ -113,8 +113,8 @@ mod tests {
         assert_eq!(env["FROGG_WORKTREE_PATH"], wt.to_str().unwrap());
         assert_eq!(env["FROGG_BRANCH_NAME"], "feat");
         assert_eq!(
-            std::fs::canonicalize(&env["FROGG_SOURCE_CHECKOUT_PATH"]).unwrap(),
-            std::fs::canonicalize(&repo).unwrap()
+            crate::realpath::canonicalize(&env["FROGG_SOURCE_CHECKOUT_PATH"]).unwrap(),
+            crate::realpath::canonicalize(&repo).unwrap()
         );
         // The main checkout is not a worktree.
         assert!(for_cwd(repo.to_str().unwrap()).is_empty());

@@ -59,9 +59,9 @@ pub fn prompt_for(cwd: &str) -> Option<String> {
         return None;
     }
     running.retain(|_, entry| entry.file.exists());
-    let cwd = std::fs::canonicalize(cwd).ok()?;
+    let cwd = crate::realpath::canonicalize(cwd).ok()?;
     let entry = running.iter().find_map(|(root, entry)| {
-        let root = std::fs::canonicalize(root).ok()?;
+        let root = crate::realpath::canonicalize(root).ok()?;
         cwd.starts_with(root).then_some(entry)
     })?;
     let mut lines = vec!["This worktree was just created and its setup commands were still running in the background when you started:".to_string()];

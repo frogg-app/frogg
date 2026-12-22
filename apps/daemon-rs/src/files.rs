@@ -186,7 +186,7 @@ pub(crate) fn resolve(p: &str) -> PathBuf {
             part => out.push(part),
         }
     }
-    out
+    crate::realpath::plain(out)
 }
 
 fn user_home() -> String {
@@ -194,7 +194,7 @@ fn user_home() -> String {
 }
 
 fn has_home_prefix(value: &str) -> bool {
-    value == "~" || value.starts_with("~/")
+    value == "~" || value.starts_with("~/") || (cfg!(windows) && value.starts_with("~\\"))
 }
 
 pub(crate) fn expand_tilde(value: &str) -> String {
@@ -293,7 +293,7 @@ fn canonicalize(target: &Path) -> Result<PathBuf, FsError> {
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
     let mut current = absolute.clone();
     loop {
-        match std::fs::canonicalize(&current) {
+        match crate::realpath::canonicalize(&current) {
             Ok(mut real) => {
                 for part in missing.iter().rev() {
                     real.push(part);
@@ -390,8 +390,8 @@ pub(crate) fn resolve_scoped(root: &str, relative_path: &str) -> Result<Scoped, 
     let requested = resolve_from_base(&workspace, relative_path);
     assert_within(&workspace, &requested)?;
     let canonical_root =
-        std::fs::canonicalize(&workspace).map_err(|e| io_err(e, "realpath", &workspace))?;
-    match std::fs::canonicalize(&requested) {
+        crate::realpath::canonicalize(&workspace).map_err(|e| io_err(e, "realpath", &workspace))?;
+    match crate::realpath::canonicalize(&requested) {
         Ok(canonical) => {
             assert_within(&canonical_root, &canonical)?;
             Ok(Scoped {

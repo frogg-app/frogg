@@ -254,12 +254,12 @@ pub async fn status(cwd: &str, ctx: &Ctx) -> anyhow::Result<Value> {
 }
 
 fn canonical(p: &str) -> std::path::PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf())
+    crate::realpath::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf())
 }
 
 /// Port of `getMainRepoRootFromCommonDir`.
 async fn main_repo_root(cwd: &str, common_dir: &Path, ctx: &Ctx) -> anyhow::Result<String> {
-    let normalized = std::fs::canonicalize(common_dir)?;
+    let normalized = crate::realpath::canonicalize(common_dir)?;
     if normalized.file_name().is_some_and(|n| n == ".git") {
         return Ok(normalized
             .parent()

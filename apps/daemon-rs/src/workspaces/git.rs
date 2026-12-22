@@ -420,14 +420,7 @@ pub async fn worktree_path_for_branch(cwd: &str, branch: &str) -> Option<String>
 }
 
 pub fn expand_tilde(path: &str) -> String {
-    let home = || std::env::var("HOME").unwrap_or_default();
-    if let Some(rest) = path.strip_prefix("~/") {
-        return format!("{}/{rest}", home());
-    }
-    if path == "~" {
-        return home();
-    }
-    path.into()
+    crate::files::expand_tilde(path)
 }
 
 /// The daemon home and worktrees root, as `server/config.ts` resolves them.
@@ -475,7 +468,7 @@ impl Ctx {
     /// Port of `isFroggOwnedWorktreeCwd`: the worktree root when `cwd` lives under
     /// `<worktrees-root>/<hash>/<slug>`.
     pub fn frogg_worktree_root_for(&self, cwd: &str) -> Option<PathBuf> {
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| crate::realpath::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let base = real(&self.worktrees_root);
         let resolved = real(Path::new(cwd));
         let rel = resolved.strip_prefix(&base).ok()?;

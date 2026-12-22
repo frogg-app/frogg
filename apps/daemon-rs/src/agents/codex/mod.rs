@@ -1121,12 +1121,10 @@ pub fn account_env(
     };
     let dir = match account {
         None => active(),
-        Some(None) => std::env::var("HOME").ok().map(|h| {
-            PathBuf::from(h)
-                .join(".codex")
-                .to_string_lossy()
-                .into_owned()
-        }),
+        Some(None) => {
+            let dir = PathBuf::from(super::user_home()).join(".codex");
+            Some(dir.to_string_lossy().into_owned())
+        }
         Some(Some(id)) => dir_of(id).or_else(active),
     };
     dir.map(|d| vec![("CODEX_HOME".to_string(), d)])
@@ -3027,7 +3025,7 @@ mod skills_tests {
 /// `thread/list` rows as importable descriptors, kept to `cwd` when given
 /// (`filterCodexThreadsByCwd`: a row without a cwd never matches).
 pub fn importable_threads(response: &Value, cwd: Option<&str>, limit: usize) -> Vec<Value> {
-    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let canon = |p: &str| crate::realpath::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     let wanted = cwd.map(canon);
     let daemon_cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())

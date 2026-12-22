@@ -165,7 +165,8 @@ pub async fn create_worktree_workspace(
     let source_root = git::worktree_root(&input_cwd)
         .await
         .unwrap_or_else(|| input_cwd.clone());
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+    let real =
+        |p: &str| crate::realpath::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
     let relative = real(&input_cwd)
         .strip_prefix(real(&source_root))
         .map(Path::to_path_buf)
@@ -1260,7 +1261,7 @@ pub async fn import_workspace(
     let registry = super::registry::global()
         .ok_or_else(|| "The workspace service is unavailable".to_string())?;
     let ctx = Ctx::load();
-    let canon = |p: &str| std::fs::canonicalize(provision::resolve(p)).ok();
+    let canon = |p: &str| crate::realpath::canonicalize(provision::resolve(p)).ok();
     if let Some(id) = requested {
         let workspace = provision::active_workspace(&registry, id)
             .ok_or_else(|| format!("Workspace not found: {id}"))?;

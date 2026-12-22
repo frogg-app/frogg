@@ -934,7 +934,7 @@ impl Hub {
         };
         let daemon = crate::daemon_config_store::get(&self.home);
         let account = {
-            let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            let user_home = PathBuf::from(user_home());
             provider_rpc::account_system_prompt(&self.home, &user_home, provider, account_id)
                 .unwrap_or_default()
         };
@@ -993,7 +993,7 @@ impl Hub {
         if config.contains_key("providerAccountId") {
             return false;
         }
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let Some(account) = provider_rpc::active_account(&self.home, &user_home, provider) else {
             return false;
         };
@@ -1010,7 +1010,7 @@ impl Hub {
         account: Option<Option<String>>,
         model: Option<&str>,
     ) -> Result<Option<Vec<String>>, String> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let Some(allowed) =
             provider_rpc::account_allowed_models(&self.home, &user_home, provider, account)
         else {
@@ -1998,7 +1998,7 @@ impl Hub {
             let message = message.clone();
             let mcp = account_mcp::claims(kind);
             return Dispatch::Later(Box::pin(async move {
-                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let user_home = PathBuf::from(user_home());
                 let reply = if mcp {
                     account_mcp::handle(&hub.home, &user_home, &message)
                 } else {
@@ -2011,7 +2011,7 @@ impl Hub {
             let hub = self.clone();
             let message = message.clone();
             return Dispatch::Later(Box::pin(async move {
-                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let user_home = PathBuf::from(user_home());
                 let (replies, changed) =
                     provider_rpc::handle(&hub.home, &user_home, &message).await;
                 if changed {
@@ -2651,7 +2651,7 @@ impl Hub {
         if running {
             return Err("Wait for the agent to finish its turn before moving it.".into());
         }
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let (from, to) = provider_rpc::transfer_config_dirs(
             &self.home,
             &user_home,
@@ -4987,7 +4987,7 @@ impl Hub {
     /// `buildClientEntries`: sign-in accounts on each entry, and mode icons an
     /// older client cannot draw downgraded to `ShieldCheck`.
     fn client_entries(&self, entries: Vec<Value>, custom_icons: bool) -> Vec<Value> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         entries
             .into_iter()
             .map(|mut entry| {
@@ -5109,7 +5109,7 @@ impl Hub {
         let lists = futures_util::future::join_all(listing).await;
         let wanted = cwd
             .as_deref()
-            .map(|c| std::fs::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
+            .map(|c| crate::realpath::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
         let mut filtered = 0u64;
         let mut candidates: Vec<(String, Value)> = Vec::new();
         for ((id, _), list) in providers.iter().zip(lists) {
@@ -5120,7 +5120,7 @@ impl Hub {
                 let s = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or("");
                 if let Some(w) = &wanted {
                     let c = s("cwd");
-                    if std::fs::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
+                    if crate::realpath::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
                         continue;
                     }
                 }
@@ -5252,7 +5252,7 @@ impl Hub {
                 "status": "agent_create_failed", "requestId": request_id, "error": error,
             }})]
         };
-        let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
+        let canon = |p: &str| crate::realpath::canonicalize(expand_home(p)).ok();
         let labels = message.get("labels").cloned().unwrap_or(json!({}));
         let holder = {
             let state = self.state.lock().unwrap();
@@ -6923,19 +6923,15 @@ fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
 
 /// The user's home folder (`os.homedir()`).
 pub(crate) fn user_home() -> String {
-    let set = |key: &str| std::env::var(key).ok().filter(|h| !h.is_empty());
-    set("HOME")
-        .or_else(|| set("USERPROFILE"))
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned())
+    // `HOME`, else the account's own; on Windows the user profile, whatever `HOME` says.
+    #[allow(deprecated)]
+    let home = std::env::home_dir().filter(|h| !h.as_os_str().is_empty());
+    let home = home.unwrap_or_else(std::env::temp_dir);
+    home.to_string_lossy().into_owned()
 }
 
 fn expand_home(cwd: &str) -> PathBuf {
-    if let Some(rest) = cwd.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(cwd)
+    PathBuf::from(crate::files::expand_tilde(cwd))
 }
 
 fn rpc_error(request_id: &str, request_type: &str, error: &str) -> Value {

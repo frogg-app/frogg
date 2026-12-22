@@ -2356,9 +2356,7 @@ fn extension_source(system_prompt: Option<&str>) -> String {
 
 /// Pi's agent dir (`resolvePiAgentDir`).
 fn pi_agent_dir(env: &[(String, String)]) -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = PathBuf::from(super::user_home());
     let configured = env
         .iter()
         .rev()

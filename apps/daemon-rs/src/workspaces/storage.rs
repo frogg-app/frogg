@@ -213,7 +213,7 @@ fn with_real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         if !seen.insert(p.clone()) {
             continue;
         }
-        if let Ok(real) = std::fs::canonicalize(&p) {
+        if let Ok(real) = crate::realpath::canonicalize(&p) {
             if seen.insert(real.clone()) {
                 out.push(real);
             }
@@ -351,7 +351,8 @@ impl Deps {
 
     /// Whether anything in [`Self::referenced`] is inside `worktree`.
     pub(super) fn in_use(&self, worktree: &Path) -> bool {
-        let real = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+        let real =
+            crate::realpath::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
         self.referenced()
             .iter()
             .any(|c| inside(worktree, c) || inside(&real, c))
@@ -1942,7 +1943,7 @@ pub async fn list_dir(deps: &Deps, dir: &str) -> anyhow::Result<(String, Vec<Val
     if !Path::new(dir).is_absolute() {
         anyhow::bail!("Path must be absolute");
     }
-    let target = std::fs::canonicalize(resolve(dir))?;
+    let target = crate::realpath::canonicalize(resolve(dir))?;
     let home = resolve(&s(&deps.home));
     let trees = known_trees(deps).await;
     if !inside(&home, &target) && !trees.iter().any(|t| inside(t, &target)) {
@@ -2072,7 +2073,7 @@ async fn validate_path(deps: &Deps, t: &Target, target: &Path) -> Validated {
     if meta.file_type().is_symlink() {
         return unsafe_(t, "not_a_cache", 0);
     }
-    if std::fs::canonicalize(target).ok().as_deref() != Some(target) {
+    if crate::realpath::canonicalize(target).ok().as_deref() != Some(target) {
         return unsafe_(t, "not_found", 0);
     }
     let trees = known_trees(deps).await;
@@ -2121,7 +2122,7 @@ async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
     if std::fs::symlink_metadata(parent.join(marker)).is_err() {
         return Err("not_a_cache");
     }
-    let real_parent = std::fs::canonicalize(parent).map_err(|_| "not_found")?;
+    let real_parent = crate::realpath::canonicalize(parent).map_err(|_| "not_found")?;
     let mut linked = Vec::new();
     for repo in discover_repo_roots(deps) {
         linked.extend(list_linked(&repo).await.into_iter().map(|w| w.path));
@@ -2137,7 +2138,7 @@ async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
         .filter(|t| inside(t, parent))
         .max_by_key(|t| t.as_os_str().len())
         .ok_or("not_a_cache")?;
-    let real_owner = std::fs::canonicalize(owner).unwrap_or_else(|_| owner.clone());
+    let real_owner = crate::realpath::canonicalize(owner).unwrap_or_else(|_| owner.clone());
     if !inside(&real_owner, &real_parent) {
         return Err("not_a_cache");
     }

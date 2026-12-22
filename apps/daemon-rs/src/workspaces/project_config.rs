@@ -30,7 +30,7 @@ pub fn claims(message: &Value) -> bool {
 
 fn canonical(root: &str) -> String {
     let resolved = crate::files::resolve(root);
-    let real = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    let real = crate::realpath::canonicalize(&resolved).unwrap_or(resolved);
     let mut s = real.to_string_lossy().into_owned();
     while s.len() > 1 && s.ends_with(std::path::MAIN_SEPARATOR) {
         s.pop();
