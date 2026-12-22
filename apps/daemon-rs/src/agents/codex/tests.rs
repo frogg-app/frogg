@@ -111,6 +111,43 @@ fn maps_a_turn_of_notifications() {
 }
 
 #[test]
+fn the_users_codex_sandbox_settings_reach_the_turn() {
+    let sent = |mode: &str, options: Option<Value>, resolved: ResolvedSandbox| {
+        let mut i = input("a", "s", "p", Some(mode));
+        i.provider_options = options;
+        let mut policy = policy(&i);
+        policy.resolved = resolved;
+        turn_start_params(&i, &policy, "t")["sandboxPolicy"].clone()
+    };
+    let config = || ResolvedSandbox {
+        policy: None,
+        workspace_write: Some(json!({ "network_access": true, "writable_roots": ["/extra"] })),
+    };
+    let from_config = sent("auto", None, config());
+    assert_eq!(from_config["networkAccess"], true);
+    assert_eq!(from_config["writableRoots"], json!(["/extra"]));
+    assert_eq!(from_config["excludeSlashTmp"], false);
+    // A provider option wins over it.
+    let option = json!({ "sandbox_workspace_write": { "network_access": false } });
+    let narrowed = sent("auto", Some(option), config());
+    assert_eq!(narrowed["networkAccess"], false);
+    assert_eq!(narrowed["writableRoots"], json!(["/extra"]));
+    // What the thread started with is newer than the config file.
+    let thread = |policy: Value| ResolvedSandbox {
+        policy: Some(policy),
+        ..config()
+    };
+    let workspace = json!({ "type": "workspaceWrite", "writableRoots": ["/thread"] });
+    let kept = sent("auto", None, thread(workspace.clone()));
+    assert_eq!(kept["writableRoots"], json!(["/thread"]));
+    // The mode decides the kind; the thread's sandbox never loosens it.
+    let read_only = sent("read-only", None, thread(workspace));
+    assert_eq!(read_only, json!({ "type": "readOnly" }));
+    let full = thread(json!({ "type": "dangerFullAccess" }));
+    assert_eq!(sent("auto", None, full)["type"], "workspaceWrite");
+}
+
+#[test]
 fn mode_table_drives_turn_params() {
     let full = input("a", "s", "p", Some("full-access"));
     let params = turn_start_params(&full, &policy(&full), "t");

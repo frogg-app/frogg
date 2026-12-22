@@ -118,13 +118,33 @@ fn mode_preset(mode: &str) -> (&'static str, &'static str, Option<&'static str>)
     }
 }
 
-/// `toSandboxPolicy`.
-fn sandbox_policy(kind: &str, workspace_write: &Value) -> Value {
+/// The sandbox Codex itself settled on, from the user's Codex config.
+#[derive(Default, Clone)]
+struct ResolvedSandbox {
+    /// `sandbox` of `thread/start` or `thread/resume` (`resolvedSandboxPolicy`).
+    policy: Option<Value>,
+    /// `sandbox_workspace_write` of `config/read`.
+    workspace_write: Option<Value>,
+}
+
+/// `toSandboxPolicy`: the user's Codex settings, with the provider options over them.
+fn sandbox_policy(kind: &str, options: &Value, resolved: &ResolvedSandbox) -> Value {
+    let native = match kind {
+        "read-only" => "readOnly",
+        "danger-full-access" => "dangerFullAccess",
+        _ => "workspaceWrite",
+    };
+    let settled = resolved.policy.as_ref().filter(|p| p["type"] == native);
+    if let (Some(policy), true) = (settled, native != "workspaceWrite") {
+        return policy.clone();
+    }
     let pick = |snake: &str, camel: &str| {
-        workspace_write
-            .get(snake)
-            .or_else(|| workspace_write.get(camel))
-            .cloned()
+        let sources = [Some(options), settled, resolved.workspace_write.as_ref()];
+        let mut found = sources
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get(snake).or_else(|| s.get(camel)));
+        found.find(|v| !v.is_null()).cloned()
     };
     match kind {
         "read-only" => json!({ "type": "readOnly" }),
@@ -148,6 +168,7 @@ struct Policy {
     /// MCP servers and the tool policy, passed through as `config`.
     config: Option<Value>,
     workspace_write: Value,
+    resolved: ResolvedSandbox,
     /// `agent_system_prompt` as `developerInstructions`.
     developer: Option<String>,
     /// `collaborationMode` for `turn/start`.
@@ -271,6 +292,7 @@ fn policy(input: &TurnInput) -> Policy {
         sandbox,
         reviewer: preset.and_then(|p| p.2),
         workspace_write: opt("sandbox_workspace_write").unwrap_or(json!({})),
+        resolved: ResolvedSandbox::default(),
         config: inner_config(input, None),
         developer: Some(super::agent_system_prompt(&input.config)),
         collab: None,
@@ -425,7 +447,7 @@ fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Val
     if let Some(sb) = &policy.sandbox {
         p.insert(
             "sandboxPolicy".into(),
-            sandbox_policy(sb, &policy.workspace_write),
+            sandbox_policy(sb, &policy.workspace_write, &policy.resolved),
         );
     }
     if let Some(r) = policy.reviewer {
@@ -844,6 +866,7 @@ struct Session {
     active_turn: Mutex<Option<String>>,
     /// Launched with `--enable goals`.
     goals: bool,
+    sandbox: Mutex<ResolvedSandbox>,
 }
 
 /// Counts one of the manager's turns in [`Session::turns`].
@@ -1187,6 +1210,7 @@ async fn connect(
         subs: Mutex::default(),
         active_turn: Mutex::default(),
         goals,
+        sandbox: Mutex::default(),
     })
 }
 
@@ -1214,23 +1238,30 @@ async fn ensure_thread(
     }
     let rpc = &session.rpc;
     let thread = input.resume_id();
+    // `loadResolvedWorkspaceWrite`; older builds lack it.
+    let config = rpc
+        .request(
+            "config/read",
+            json!({ "cwd": input.cwd }),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await
+        .ok();
+    let workspace_write = config
+        .as_ref()
+        .and_then(|c| c.pointer("/config/sandbox_workspace_write"))
+        .cloned();
     let mut resume = json!({ "threadId": thread });
     if let Some(c) = &policy.config {
         resume["config"] = c.clone();
     }
-    let id = if thread.is_empty() {
-        let response = rpc
-            .request(
-                "thread/start",
-                thread_start_params(input, policy),
-                Some(REQUEST_TIMEOUT),
-            )
-            .await?;
-        response
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .ok_or("Codex app-server did not return thread id")?
-            .to_string()
+    let response = if thread.is_empty() {
+        rpc.request(
+            "thread/start",
+            thread_start_params(input, policy),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await?
     } else {
         let mut resumed = rpc
             .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
@@ -1251,12 +1282,17 @@ async fn ensure_thread(
                 }
             };
         }
-        resumed
-            .map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .unwrap_or(thread)
-            .to_string()
+        resumed.map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
+    };
+    let id = response
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .or(Some(thread).filter(|t| !t.is_empty()))
+        .ok_or("Codex app-server did not return thread id")?
+        .to_string();
+    *session.sandbox.lock().unwrap() = ResolvedSandbox {
+        policy: response.get("sandbox").filter(|s| s.is_object()).cloned(),
+        workspace_write,
     };
     *session.thread_id.lock().unwrap() = Some(id.clone());
     Ok(id)
@@ -1887,6 +1923,7 @@ async fn run(
             return fail(e).await;
         }
     };
+    policy.resolved = session.sandbox.lock().unwrap().clone();
     let mut started = event(&provider, "thread_started");
     started["sessionId"] = json!(thread_id);
     let _ = out.send(ProviderEvent::Stream(started)).await;
