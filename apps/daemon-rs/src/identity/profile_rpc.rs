@@ -376,7 +376,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                 return Ok(SmtpConfig::to_wire(None));
             }
             let previous = SmtpConfig::load(store).unwrap_or_default();
-            let config = SmtpConfig {
+            let mut config = SmtpConfig {
                 host: field("host").unwrap_or("").trim().to_string(),
                 port: message
                     .get("port")
@@ -385,9 +385,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                     .unwrap_or(587),
                 security: field("security").unwrap_or("starttls").to_string(),
                 username: field("username").unwrap_or("").trim().to_string(),
-                password: field("password")
-                    .map(str::to_string)
-                    .unwrap_or(previous.password),
+                password: field("password").unwrap_or("").to_string(),
                 from: field("from").unwrap_or("").trim().to_string(),
             };
             config.validate()?;
@@ -402,6 +400,14 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         "email.config.test.request" => {
             if caller.level != Role::Owner {
                 return Err("Only an owner device can test the mail settings".into());
+            }
+            if field("password").is_none() && !previous.password.is_empty() {
+                // The saved password goes only where it was saved for: the caller may not know it.
+                if config.same_sign_in(&previous) {
+                    config.password = previous.password;
+                } else if !config.username.is_empty() {
+                    return Err("Enter the password again: the saved one is only for the server, port, security and username it was saved with".into());
+                }
             }
             let config = SmtpConfig::load(store).ok_or("Save the mail settings first")?;
             let to =
@@ -597,3 +603,27 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
     }
 }
+        for (key, value) in [
+            ("host", json!("mail.example.org")),
+            ("port", json!(587)),
+            ("security", json!("starttls")),
+            ("username", json!("other")),
+        ] {
+            let mut moved = json!({ "type": "email.config.set.request", "host": "smtp.example.com",
+                "port": 465, "security": "tls", "username": "u", "from": "frogg@example.com" });
+            moved[key] = value;
+            let p = run(&home, &store, "crd_o", moved.clone());
+            assert!(
+                p["error"].as_str().unwrap().contains("password again"),
+                "{key}: {p}"
+            );
+            let kept = SmtpConfig::load(&store).unwrap();
+            assert_eq!((kept.host.as_str(), kept.port), ("smtp.example.com", 465));
+            // Without a sign-in there is nothing to send, and nothing is kept.
+            if key == "host" {
+                moved["username"] = json!("");
+                let p = run(&home, &store, "crd_o", moved);
+                assert_eq!(p["hasPassword"], false, "{p}");
+                kept.save(&store);
+            }
+        }

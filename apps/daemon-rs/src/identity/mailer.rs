@@ -47,6 +47,14 @@ impl SmtpConfig {
         store.set_meta(META_KEY, &serde_json::to_string(self).unwrap_or_default())
     }
 
+    /// Whether `other` signs in to the same server as the same user, just as protected.
+    pub fn same_sign_in(&self, other: &SmtpConfig) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.port == other.port
+            && self.security == other.security
+            && self.username == other.username
+    }
+
     pub fn clear(store: &IdentityStore) -> bool {
         store.set_meta(META_KEY, "")
     }
