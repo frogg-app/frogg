@@ -153,6 +153,27 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("lists commands for a chat with no session, and leaves none behind", async () => {
+    const client = createTestAgentClient("claude");
+    const create = client.createSession.bind(client);
+    const close = vi.fn(async () => undefined);
+    const options = vi.fn();
+    vi.spyOn(client, "createSession").mockImplementation(async (config, launch, opts) => {
+      options(opts);
+      const session = await create(config, launch, opts);
+      session.listCommands = async () => [{ name: "review", description: "", argumentHint: "" }];
+      session.close = close;
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home };
+    const { commands } = await sidecar.request("commands.list", { agentId: null, config });
+    expect(commands).toMatchObject([{ name: "review" }]);
+    expect(options).toHaveBeenCalledWith({ persistSession: false });
+    expect(close).toHaveBeenCalledOnce();
+    sidecar.input.end();
+  });
+
   test("steers into a turn the session started itself", async () => {
     const client = createTestAgentClient("claude");
     const create = client.createSession.bind(client);

@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -317,7 +317,7 @@ pub struct ClaudeNativeProvider {
     spec: ProviderSpec,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     handles: Arc<Mutex<HashMap<String, Value>>>,
-    commands: Arc<Mutex<HashMap<String, Value>>>,
+    commands: super::sidecar::Commands,
     /// The CLI's `ModelInfo[]`, once a process has reported it.
     models: Arc<Mutex<Option<Value>>>,
     /// Context windows results have named, by model id (`recordClaudeContextWindow`).
@@ -1399,6 +1399,25 @@ enum RewindTarget {
 /// `resolveConversationRewindTarget` over the transcript's turn anchors: each visible
 /// user entry opens a turn, and the last assistant entry after it closes it.
 fn rewind_target(transcript: &str, message_id: &str) -> Result<RewindTarget, String> {
+    let anchors = turn_anchors(transcript);
+    let index = anchors
+        .iter()
+        .position(|(u, _)| u == message_id)
+        .ok_or_else(|| {
+            format!("Claude rewind target {message_id} is not in the tracked conversation")
+        })?;
+    if index == 0 {
+        return Ok(RewindTarget::Fresh);
+    }
+    anchors[index - 1].1.clone().map(RewindTarget::Fork).ok_or_else(|| {
+        format!(
+            "Claude rewind cannot preserve turn {index} because its assistant response id was not observed"
+        )
+    })
+}
+
+/// The conversation's turns: the uuid of the user's message, and of the last reply to it.
+fn turn_anchors(transcript: &str) -> Vec<(String, Option<String>)> {
     let mut anchors: Vec<(String, Option<String>)> = Vec::new();
     for entry in transcript
         .lines()
@@ -1425,20 +1444,7 @@ fn rewind_target(transcript: &str, message_id: &str) -> Result<RewindTarget, Str
             _ => {}
         }
     }
-    let index = anchors
-        .iter()
-        .position(|(u, _)| u == message_id)
-        .ok_or_else(|| {
-            format!("Claude rewind target {message_id} is not in the tracked conversation")
-        })?;
-    if index == 0 {
-        return Ok(RewindTarget::Fresh);
-    }
-    anchors[index - 1].1.clone().map(RewindTarget::Fork).ok_or_else(|| {
-        format!(
-            "Claude rewind cannot preserve turn {index} because its assistant response id was not observed"
-        )
-    })
+    anchors
 }
 
 /// The SDK's `forkSession(sessionId, { upToMessageId })`: the main-thread entries up to
@@ -1626,10 +1632,9 @@ impl ClaudeNativeProvider {
         }
         let commands = session.init.lock().unwrap().get("commands").cloned();
         if let Some(commands) = commands {
-            self.commands
-                .lock()
-                .unwrap()
-                .insert(input.agent_id.clone(), commands_of(&commands));
+            let key = super::sidecar::commands_key(input);
+            let listed = (Instant::now(), commands_of(&commands));
+            self.commands.lock().await.insert(key, listed);
         }
         if let Some(models) = session.init.lock().unwrap().get("models").cloned() {
             record_fast_models(&models);
@@ -1653,19 +1658,97 @@ impl ClaudeNativeProvider {
 
 /// `AgentSlashCommand[]` from the CLI's `SlashCommand[]`.
 fn commands_of(commands: &Value) -> Value {
-    Value::Array(
-        commands
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| {
-                let name = str_of(c, "name")?;
-                Some(json!({ "name": name,
-                    "description": c.get("description").cloned().unwrap_or(json!("")),
-                    "argumentHint": c.get("argumentHint").cloned().unwrap_or(json!("")) }))
-            })
-            .collect(),
-    )
+    // By name, the first of each; `/rewind` is Frogg's own (`rewind_command`).
+    let mut listed = std::collections::BTreeMap::new();
+    for c in commands.as_array().into_iter().flatten() {
+        let Some(name) = str_of(c, "name") else {
+            continue;
+        };
+        listed.entry(name).or_insert_with(|| {
+            json!({ "name": name,
+                "description": c.get("description").cloned().unwrap_or(json!("")),
+                "argumentHint": c.get("argumentHint").cloned().unwrap_or(json!("")),
+                "kind": if ROOT_ONLY_COMMANDS.contains(&name) { "command" } else { "skill" } })
+        });
+    }
+    listed.entry("rewind").or_insert_with(|| {
+        json!({ "name": "rewind", "argumentHint": "[user_message_uuid]",
+            "description": "Rewind tracked files to a previous user message" })
+    });
+    Value::Array(listed.into_values().collect())
+}
+
+/// `CLAUDE_ROOT_ONLY_COMMANDS`: Claude's own commands; the others are skills.
+const ROOT_ONLY_COMMANDS: &[&str] = &[
+    "clear",
+    "compact",
+    "context",
+    "debug",
+    "extra-usage",
+    "heapdump",
+    "init",
+    "loop",
+    "schedule",
+    "usage",
+];
+
+/// The argument of a `/rewind` prompt; None for any other.
+fn rewind_argument(prompt: &str) -> Option<&str> {
+    let rest = prompt.trim().strip_prefix("/rewind")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .then(|| rest.split_whitespace().next().unwrap_or(""))
+}
+
+/// `/rewind [uuid]`: puts the files back as they were at that message, or at the latest one
+/// that has a checkpoint. Returns what to tell the user.
+async fn rewind_command(
+    session: &Session,
+    spec: &ProviderSpec,
+    input: &TurnInput,
+    wanted: &str,
+) -> Result<String, String> {
+    let candidates = if !wanted.is_empty() {
+        uuid::Uuid::parse_str(wanted).map_err(|_| {
+            "Invalid message UUID. Usage: /rewind <user_message_uuid> or /rewind".to_string()
+        })?;
+        vec![wanted.to_string()]
+    } else {
+        let id = session.session_id.lock().unwrap().clone();
+        let dirs = transcript_dirs(spec, &input.provider_account_id);
+        let mut ids: Vec<String> = id
+            .or_else(|| Some(input.resume_id().to_string()))
+            .and_then(|id| super::claude_history::find_transcript(&dirs, &input.cwd, &id))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| turn_anchors(&text).into_iter().map(|(u, _)| u).collect())
+            .unwrap_or_default();
+        ids.reverse();
+        ids
+    };
+    let mut error =
+        "No prior user message available to rewind. Use /rewind <user_message_uuid>.".to_string();
+    for id in candidates {
+        let reply = session
+            .control(json!({ "subtype": "rewind_files", "user_message_id": id }))
+            .await;
+        match reply {
+            Ok(reply) if reply.get("canRewind") != Some(&json!(false)) => {
+                let files = reply.get("filesChanged").and_then(Value::as_array);
+                let stats = files.map_or(String::new(), |f| {
+                    let s = if f.len() == 1 { "" } else { "s" };
+                    format!(" ({} file{s})", f.len())
+                });
+                return Ok(format!("Rewound tracked files to message {id}{stats}."));
+            }
+            Ok(reply) => {
+                error = str_of(&reply, "error").map_or_else(
+                    || format!("No file checkpoint found for message {id}."),
+                    str::to_owned,
+                )
+            }
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
 }
 
 /// `CLAUDE_EFFORT_LABELS`, in the order the picker shows them.
@@ -1893,9 +1976,24 @@ impl Provider for ClaudeNativeProvider {
             Ok(())
         })
     }
-    fn list_commands(&self, agent_id: Option<&str>, _cwd: &str, _config: Value) -> BoxValue {
-        let cached = agent_id.and_then(|a| self.commands.lock().unwrap().get(a).cloned());
-        Box::pin(async move { Ok(cached.unwrap_or(json!([]))) })
+    fn list_commands(&self, _agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
+        let input = super::sidecar::commands_input(cwd, &config);
+        let (cache, plan) = (self.commands.clone(), self.plan(&input));
+        Box::pin(async move {
+            let key = super::sidecar::commands_key(&input);
+            let mut cache = cache.lock().await;
+            if let Some(known) = super::sidecar::known_commands(&cache, &key) {
+                return Ok(known);
+            }
+            // A process just for `initialize`, as for the models.
+            let session = spawn_session(&plan, None, false, None, None)
+                .map_err(|e| format!("could not start claude: {e}"))?;
+            let reply = initialize(&session, None, plan.chat).await;
+            session.kill().await;
+            let commands = commands_of(&reply?["commands"]);
+            cache.insert(key, (Instant::now(), commands.clone()));
+            Ok(commands)
+        })
     }
     fn models(&self, cwd: &str) -> BoxValue {
         let (cache, windows) = (self.models.clone(), self.windows.clone());
@@ -2116,6 +2214,24 @@ impl Provider for ClaudeNativeProvider {
                 if window.is_none() {
                     *window = this.windows.lock().unwrap().get(model).copied();
                 }
+            }
+
+            if let Some(wanted) = rewind_argument(&input.prompt) {
+                let send = |event| out.send(ProviderEvent::Stream(event));
+                let _ = send(json!({ "type": "turn_started", "provider": provider })).await;
+                let done = rewind_command(&session, &this.spec, &input, wanted).await;
+                let last = match done {
+                    Ok(text) => {
+                        let item = json!({ "type": "assistant_message", "text": text });
+                        let said =
+                            json!({ "type": "timeline", "provider": provider, "item": item });
+                        let _ = send(said).await;
+                        json!({ "type": "turn_completed", "provider": provider })
+                    }
+                    Err(e) => json!({ "type": "turn_failed", "provider": provider, "error": e }),
+                };
+                let _ = send(last).await;
+                return;
             }
 
             let known = session.session_id.lock().unwrap().clone();
@@ -2528,6 +2644,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_rewind_command_puts_files_back() {
+        assert_eq!(rewind_argument(" /rewind  abc d"), Some("abc"));
+        assert_eq!(rewind_argument("/rewinding"), None);
+        let Some(p) = fake("") else { return };
+        let id = uuid::Uuid::new_v4();
+        let events = run(&p, input("a1", &format!("/rewind {id}")), None, Value::Null).await;
+        assert_eq!(
+            texts(&events),
+            format!("Rewound tracked files to message {id}.")
+        );
+        assert_eq!(last_type(&events), "turn_completed");
+        let events = run(&p, input("a1", "/rewind u1"), None, Value::Null).await;
+        assert_eq!(last_type(&events), "turn_failed");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_refused_turn_carries_the_reset_time() {
         let Some(p) = fake("") else { return };
         let events = run(&p, input("a8", "hit limit"), None, Value::Null).await;
@@ -2562,6 +2695,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(commands[0]["name"], "review");
+        assert_eq!(commands[0]["kind"], "skill");
+        assert_eq!(commands[1]["name"], "rewind");
+        // Known for any chat in the folder, and found out when there was none yet.
+        let other = fake("").unwrap();
+        for (p, agent) in [(&p, None), (&other, Some("restarted"))] {
+            let listed = p.list_commands(agent, "/tmp", json!({})).await.unwrap();
+            assert_eq!(listed, commands);
+            assert!(agent.is_none_or(|a| p.process_id(a).is_none()));
+        }
         // A second turn reuses the process.
         let pid = p.process_id("a1");
         let events = run(&p, input("a1", "say hi"), None, Value::Null).await;

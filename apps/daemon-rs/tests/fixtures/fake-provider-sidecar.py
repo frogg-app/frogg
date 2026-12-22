@@ -15,6 +15,7 @@ def event(agent, ev):
 
 
 config = {}
+asked = 0
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -69,6 +70,12 @@ for line in sys.stdin:
                 "provider": "claude", "sessionId": session, "metadata": {"cwd": "/tmp"}}}})
         else:
             send({"id": rid, "error": {"code": -32000, "message": "Cannot open the session"}})
+    elif method == "commands.list":
+        asked += 1
+        c = params["config"]
+        assert "persistence" not in c and agent is None
+        name = f"{params['accountId']} {c['cwd']} {c.get('model')} {asked}"
+        send({"id": rid, "result": {"commands": [{"name": name}]}})
     elif method == "history.load":
         send({"id": rid, "result": {"items": [{"type": "user_message", "text": "earlier"}]}})
     else:

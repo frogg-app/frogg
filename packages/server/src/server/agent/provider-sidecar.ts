@@ -15,6 +15,7 @@
  *   session.interrupt  { agentId }                            -> {}
  *   session.persistence { agentId }                           -> { persistence }
  *   session.rewind  { ...session.open, messageId, mode }      -> { persistence }
+ *   commands.list   { ...session.open }                       -> { commands }
  *   session.close   { agentId }                               -> {}
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
@@ -385,9 +386,22 @@ export async function runProviderSidecar(
     "commands.list": async (params) => {
       const open = sessions.get(String(params.agentId ?? ""));
       if (open?.session.listCommands) return { commands: await open.session.listCommands() };
-      const config = params.config as AgentSessionConfig | undefined;
-      if (config && client.listCommands) return { commands: await client.listCommands(config) };
-      return { commands: [] };
+      const config = params.config as AgentSessionConfig;
+      if (client.listCommands) return { commands: await client.listCommands(config) };
+      // Claude lists them only in a session, so open one just to ask.
+      const session = await client.createSession(
+        config,
+        {
+          env: accountEnv(params.accountId),
+          ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
+        },
+        { persistSession: false },
+      );
+      try {
+        return { commands: (await session.listCommands?.()) ?? [] };
+      } finally {
+        await session.close().catch(() => undefined);
+      }
     },
     "models.list": async (params) => {
       const cwd = typeof params.cwd === "string" ? params.cwd : undefined;

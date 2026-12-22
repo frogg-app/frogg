@@ -6372,6 +6372,9 @@ impl Hub {
                 Ok(id) => {
                     let agent = &state.agents[&id];
                     let mut config = agent.record.get("config").cloned().unwrap_or(json!({}));
+                    if chat::is_chat(&self.home, agent.str("cwd").unwrap_or("")) {
+                        config["chat"] = json!(true);
+                    }
                     if let (Some(obj), Some(p)) =
                         (config.as_object_mut(), agent.record.get("persistence"))
                     {

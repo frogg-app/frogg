@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -149,7 +149,7 @@ pub struct SidecarProvider {
     /// Settings changed while an agent's session was still opening, applied as it opens.
     early: Arc<Mutex<HashMap<String, Map<String, Value>>>>,
     /// Each agent's last listed slash commands, answered while its session is unloaded.
-    commands: Arc<Mutex<HashMap<String, Value>>>,
+    commands: Commands,
     capabilities: Value,
     modes: Value,
     /// Claude itself or a config.json provider with `extends: "claude"`: its
@@ -296,6 +296,46 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
         None => config.remove("mcpServers"),
     };
     config
+}
+
+/// Slash commands by [`commands_key`], and when they were listed.
+pub(super) type Commands = Arc<tokio::sync::Mutex<HashMap<String, (Instant, Value)>>>;
+
+/// How long a list stands in for a chat with no session: skills and commands come and go.
+const COMMANDS_TTL: Duration = Duration::from_secs(600);
+
+/// A launch in `cwd` on `config`, for listing the commands it would have.
+pub(super) fn commands_input(cwd: &str, config: &Value) -> TurnInput {
+    let mut config = config.clone();
+    if let Some(config) = config.as_object_mut() {
+        config.remove("persistence");
+    }
+    let account = config.get("providerAccountId");
+    TurnInput {
+        cwd: cwd.into(),
+        model: config
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        provider_account_id: account.map(|a| a.as_str().map(str::to_owned)),
+        mcp_servers: config.get("mcpServers").cloned(),
+        config,
+        ..Default::default()
+    }
+}
+
+/// Commands depend on the folder, the account and whether it is a chat.
+pub(super) fn commands_key(input: &TurnInput) -> String {
+    let chat = super::chat::enforced(&input.config);
+    json!([input.cwd, input.provider_account_id, chat]).to_string()
+}
+
+pub(super) fn known_commands(
+    cache: &HashMap<String, (Instant, Value)>,
+    key: &str,
+) -> Option<Value> {
+    let (at, commands) = cache.get(key)?;
+    (at.elapsed() < COMMANDS_TTL).then(|| commands.clone())
 }
 
 /// What a `models.list` reply tells about Claude's models.
@@ -631,34 +671,35 @@ impl Provider for SidecarProvider {
         })
     }
     fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
-        let slot = self.process_handle();
-        let live = agent_id.is_some_and(|a| self.open.lock().unwrap().contains(a));
+        let (slot, launch, id, routes, open) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+            self.open.clone(),
+        );
+        let live = agent_id.filter(|a| self.open.lock().unwrap().contains(*a));
+        let live = live.map(str::to_owned);
         let cache = self.commands.clone();
-        let mut config = config.as_object().cloned().unwrap_or_default();
-        config.insert("provider".into(), json!(self.id));
-        config.insert("cwd".into(), json!(cwd));
-        let agent = agent_id.map(str::to_owned);
+        let input = commands_input(cwd, &config);
         Box::pin(async move {
-            // Only a live session lists commands: the sidecar answers [] for anything else, so
-            // starting it (or a `claude`) just to ask would leave a process behind for nothing.
-            let process = slot.lock().await.clone().filter(|_| live);
-            let Some(process) = process else {
-                let cached = agent
-                    .as_ref()
-                    .and_then(|a| cache.lock().unwrap().get(a).cloned());
-                return Ok(cached.unwrap_or(json!([])));
-            };
-            let reply = process
-                .request(
-                    "commands.list",
-                    json!({ "agentId": agent, "config": config }),
-                    Some(RPC_TIMEOUT),
-                )
-                .await?;
-            let commands = reply.get("commands").cloned().unwrap_or(json!([]));
-            if let Some(agent) = agent {
-                cache.lock().unwrap().insert(agent, commands.clone());
+            let key = commands_key(&input);
+            let mut cache = cache.lock().await;
+            // A session has its own; for the rest the sidecar opens one just to ask.
+            if live.is_none() {
+                if let Some(known) = known_commands(&cache, &key) {
+                    return Ok(known);
+                }
             }
+            let mut params = open_params(&input, session_config(&id, &input));
+            params["agentId"] = json!(live);
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
+                .request("commands.list", params, Some(RPC_TIMEOUT))
+                .await;
+            stop_if_unused(&slot, &open, &process).await;
+            let commands = reply?.get("commands").cloned().unwrap_or(json!([]));
+            cache.insert(key, (Instant::now(), commands.clone()));
             Ok(commands)
         })
     }
@@ -1158,6 +1199,22 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(found[0]["providerHandleId"], "s1");
         assert_eq!(found[0]["title"], "Fix the bug");
+    }
+
+    #[tokio::test]
+    async fn a_chat_with_no_session_has_commands_too() {
+        let Some(provider) = fake() else { return };
+        let config = json!({ "model": "m1", "providerAccountId": "work",
+            "persistence": { "sessionId": "s" } });
+        let listed = provider.list_commands(Some("a1"), "/tmp", config.clone());
+        let listed = listed.await.unwrap();
+        // The fake answers with what it was asked and how often.
+        assert_eq!(listed[0]["name"], "work /tmp m1 1");
+        assert!(provider.process_handle().lock().await.is_none());
+        let again = provider.list_commands(None, "/tmp", config).await.unwrap();
+        assert_eq!(again, listed);
+        let elsewhere = provider.list_commands(None, "/", json!({})).await.unwrap();
+        assert_eq!(elsewhere[0]["name"], "None / None 1");
     }
 
     #[tokio::test]
