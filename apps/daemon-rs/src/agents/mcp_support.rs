@@ -246,7 +246,7 @@ impl Hub {
         text: &str,
         interrupt: bool,
     ) -> Result<String, String> {
-        self.send_with(id, &json!({ "text": text }), interrupt)
+        self.send_system(id, text, interrupt)
     }
 
     /// `waitForAgentWithTimeout`: waits for the turn to end, a permission or `timeout`.
@@ -443,7 +443,7 @@ impl Hub {
             )
         };
         let prompt = system_notification_prompt(&body);
-        if let Err(error) = self.send_with(caller, &json!({ "text": prompt }), false) {
+        if let Err(error) = self.send_system(caller, &prompt, false) {
             tracing::warn!(%child, %caller, %error, "failed to notify caller agent");
         }
     }

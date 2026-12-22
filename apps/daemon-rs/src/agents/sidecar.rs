@@ -428,6 +428,7 @@ impl Provider for SidecarProvider {
         prompt: String,
         images: Vec<ImageInput>,
         message_id: Option<String>,
+        clear_permissions: bool,
     ) -> BoxSteer {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         Box::pin(async move {
@@ -439,6 +440,7 @@ impl Provider for SidecarProvider {
                 .request(
                     "session.steer",
                     json!({ "agentId": agent, "prompt": prompt, "messageId": message_id,
+                            "clearPermissions": clear_permissions,
                             "images": images.iter().map(|i| json!({
                                 "data": i.data, "mimeType": i.mime_type })).collect::<Vec<_>>() }),
                     Some(RPC_TIMEOUT),

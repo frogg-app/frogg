@@ -2188,6 +2188,7 @@ impl Provider for CodexProvider {
         prompt: String,
         images: Vec<ImageInput>,
         message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
         let turns = self.turns.clone();

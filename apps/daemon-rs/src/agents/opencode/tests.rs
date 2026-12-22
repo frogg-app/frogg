@@ -744,7 +744,7 @@ async fn steers_the_running_turn() {
     let provider = Arc::new(OpenCodeProvider::new(launch()));
     assert!(provider.supports_steer());
     assert!(!provider
-        .steer("s1", "x".into(), vec![], None)
+        .steer("s1", "x".into(), vec![], None, true)
         .await
         .unwrap());
     let (tx, mut rx) = mpsc::channel(64);
@@ -759,11 +759,11 @@ async fn steers_the_running_turn() {
     .unwrap();
     // A listed slash command is not steered.
     assert!(!provider
-        .steer("s1", "/init".into(), vec![], None)
+        .steer("s1", "/init".into(), vec![], None, true)
         .await
         .unwrap());
     assert!(provider
-        .steer("s1", "also this".into(), vec![], None)
+        .steer("s1", "also this".into(), vec![], None, true)
         .await
         .unwrap());
     let mut events = Vec::new();
@@ -782,7 +782,7 @@ async fn steers_the_running_turn() {
     assert_eq!(last(&events)["type"], "turn_completed");
     assert_eq!(texts(&events), "steered also this");
     assert!(!provider
-        .steer("s1", "late".into(), vec![], None)
+        .steer("s1", "late".into(), vec![], None, true)
         .await
         .unwrap());
 }

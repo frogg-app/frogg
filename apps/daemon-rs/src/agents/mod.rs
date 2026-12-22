@@ -2773,16 +2773,28 @@ impl Hub {
     /// Queues a prompt. An idle agent starts a turn now; a running one is
     /// interrupted and the prompt runs next (the continuation queue).
     fn send(self: &Arc<Self>, key: &str, message: &Value) -> Result<String, String> {
-        self.send_with(key, message, true)
+        self.send_with(key, message, true, true)
     }
 
-    /// [`Self::send`]; with `interrupt` false a prompt sent during a turn waits for it
-    /// to end instead of cutting it short (finish notices to a busy caller).
+    /// [`Self::send`] for a prompt no user typed (finish notices, restart continuations,
+    /// agent tools): the user's pending questions and approvals stay open. With `interrupt`
+    /// false a running turn is never cut short: a prompt that cannot be steered into it
+    /// runs after it.
+    fn send_system(
+        self: &Arc<Self>,
+        key: &str,
+        text: &str,
+        interrupt: bool,
+    ) -> Result<String, String> {
+        self.send_with(key, &json!({ "text": text }), interrupt, false)
+    }
+
     fn send_with(
         self: &Arc<Self>,
         key: &str,
         message: &Value,
         interrupt: bool,
+        from_user: bool,
     ) -> Result<String, String> {
         let text = message
             .get("text")
@@ -2942,7 +2954,6 @@ impl Hub {
         // Steer by default, as Node does: an interrupt cancels the turn and its
         // background subagents. A provider that cannot steer is interrupted.
         let steer = running
-            && interrupt
             && message.get("activeTurnBehavior").and_then(Value::as_str) != Some("interrupt")
             && agent.cancel.is_some()
             && self
@@ -2952,7 +2963,8 @@ impl Hub {
         // denies them with its reason, as Node does.
         let answer = steer.then(|| json!({ "behavior": "deny", "message": STEER_DENIAL }));
         // Only the user's own message answers the user's pending question or approval.
-        if sender_agent.is_none() {
+        let answers = from_user && sender_agent.is_none();
+        if answers {
             self.clear_permissions(agent, &id, false, answer);
         }
         if steer {
@@ -2962,15 +2974,15 @@ impl Hub {
             drop(state);
             let hub = self.clone();
             let steered = id.clone();
-            tokio::spawn(async move { hub.steer(&steered, queued).await });
+            tokio::spawn(async move { hub.steer(&steered, queued, answers, interrupt).await });
             return Ok(id);
         }
-        if running && interrupt {
+        if !running {
+            Self::begin_turn(agent);
+        } else if interrupt {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
-        } else {
-            Self::begin_turn(agent);
         }
         self.persist(agent);
         self.publish(&mut state, &id);
@@ -2983,9 +2995,10 @@ impl Hub {
         Ok(id)
     }
 
-    /// Delivers a prompt into the running turn; when the provider cannot take it,
-    /// falls back to interrupt-and-queue (or a new turn if the old one ended).
-    async fn steer(self: &Arc<Self>, id: &str, queued: Queued) {
+    /// Delivers a prompt into the running turn; when the provider cannot take it, queues it,
+    /// ending the turn with `interrupt` (or starts a new turn if the old one ended).
+    /// `answers`: the prompt answers the turn's open permission prompts.
+    async fn steer(self: &Arc<Self>, id: &str, queued: Queued, answers: bool, interrupt: bool) {
         let provider = {
             let state = self.state.lock().unwrap();
             state
@@ -3000,6 +3013,7 @@ impl Hub {
                 queued.text.clone(),
                 queued.images.clone(),
                 queued.message_id.clone(),
+                answers,
             )
             .await
             .unwrap_or_else(|error| {
@@ -3016,7 +3030,7 @@ impl Hub {
             };
             agent.queue.push_back(queued);
             if agent.status == "running" {
-                if let Some(cancel) = &agent.cancel {
+                if let Some(cancel) = agent.cancel.as_ref().filter(|_| interrupt) {
                     let _ = cancel.send(true);
                 }
                 false
@@ -3580,7 +3594,7 @@ impl Hub {
                 return;
             }
         }
-        if let Err(error) = self.send(id, &json!({ "text": usage_limit::RESUME_PROMPT })) {
+        if let Err(error) = self.send_system(id, usage_limit::RESUME_PROMPT, true) {
             tracing::warn!(agent = id, %error, "auto-resume prompt failed");
         }
     }

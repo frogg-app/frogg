@@ -349,7 +349,7 @@ impl Hub {
         }
         let mut resumed = Vec::new();
         for id in due {
-            match self.send(&id, &json!({ "text": continuation_prompt() })) {
+            match self.send_system(&id, &continuation_prompt(), true) {
                 Ok(_) => {
                     tracing::info!(agent = %id, "resumed agent interrupted by daemon restart");
                     resumed.push(id);

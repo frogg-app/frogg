@@ -259,8 +259,8 @@ pub trait Provider: Send + Sync {
     }
     /// `steerActiveTurn`: adds `prompt` to the agent's running turn without
     /// interrupting it. Ok(true) when accepted; Ok(false) when the turn cannot
-    /// take it now (the manager then interrupts and queues the prompt). Pending
-    /// permissions of the turn are denied first. `message_id` is the client's
+    /// take it now (the manager then queues the prompt). With `clear_permissions` the
+    /// turn's pending permissions are denied first. `message_id` is the client's
     /// id of the steered prompt, so a later rewind can target it.
     fn steer(
         &self,
@@ -268,6 +268,7 @@ pub trait Provider: Send + Sync {
         _prompt: String,
         _images: Vec<ImageInput>,
         _message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         Box::pin(async { Ok(false) })
     }

@@ -513,7 +513,7 @@ async fn steer_reaches_the_running_turn() {
     assert!(provider.supports_steer());
     // No session yet: the manager falls back to interrupt-and-queue.
     assert!(!provider
-        .steer("steer-a", "x".into(), vec![], None)
+        .steer("steer-a", "x".into(), vec![], None, true)
         .await
         .unwrap());
     let (tx, mut rx) = mpsc::channel(64);
@@ -537,7 +537,7 @@ async fn steer_reaches_the_running_turn() {
     }
     // Slash commands are not steered.
     assert!(!provider
-        .steer("steer-a", "/compact".into(), vec![], None)
+        .steer("steer-a", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
     assert!(provider
@@ -545,7 +545,8 @@ async fn steer_reaches_the_running_turn() {
             "steer-a",
             "also this".into(),
             vec![],
-            Some("steer-msg".into())
+            Some("steer-msg".into()),
+            true
         )
         .await
         .unwrap());
@@ -577,7 +578,7 @@ async fn steer_reaches_the_running_turn() {
     );
     // The turn is over: nothing to steer.
     assert!(!provider
-        .steer("steer-a", "late".into(), vec![], None)
+        .steer("steer-a", "late".into(), vec![], None, true)
         .await
         .unwrap());
     assert!(steer_rejected("expected active turn id `a` but found `b`"));

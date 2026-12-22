@@ -3695,6 +3695,7 @@ impl Provider for PiProvider {
         prompt: String,
         images: Vec<ImageInput>,
         _message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self
             .sessions

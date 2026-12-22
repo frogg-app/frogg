@@ -290,7 +290,7 @@ export async function runProviderSidecar(
       if (!open?.session.steerActiveTurn || !open.turnId) return { status: "unavailable" };
       return await open.session.steerActiveTurn(promptInput(params), {
         expectedTurnId: open.turnId,
-        clearPendingPermissions: true,
+        clearPendingPermissions: params.clearPermissions !== false,
         ...(typeof params.messageId === "string" ? { clientMessageId: params.messageId } : {}),
       });
     },

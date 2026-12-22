@@ -1418,6 +1418,7 @@ impl Provider for ClaudeNativeProvider {
         prompt: String,
         images: Vec<ImageInput>,
         _message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
         Box::pin(async move {
