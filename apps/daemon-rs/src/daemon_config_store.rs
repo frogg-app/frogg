@@ -577,8 +577,10 @@ pub fn merge_patch(persisted: &Value, patch: &Value) -> Value {
     next
 }
 
-/// `daemonConfigStore.patch()`: Err when a launch override owns the relay.
+/// `daemonConfigStore.patch()`: Err when a value does not fit, which refuses all of it, and when
+/// a launch override owns the relay.
 pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
+    crate::config_patch_check::check(patch)?;
     if patch.pointer("/relay/enabled").is_some()
         && std::env::var_os("FROGG_RELAY_ENABLED").is_some()
     {
@@ -941,6 +943,25 @@ mod tests {
         .unwrap();
         assert_eq!(cleared["companionModel"], Value::Null);
         assert_eq!(cleared["metadataGeneration"]["providers"], json!([]));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_change_with_a_value_out_of_range_writes_nothing() {
+        let h = home();
+        // Already in the file: no reason to refuse another change.
+        let old = r#"{ "daemon": { "autoArchiveIdleAgentsAfterDays": -4 } }"#;
+        std::fs::write(h.join("config.json"), old).unwrap();
+        let bad = json!({ "usageStats": true, "autoUpdate": { "channel": "nightly" } });
+        assert_eq!(
+            patch(&h, &bad).unwrap_err(),
+            "Invalid value for autoUpdate.channel"
+        );
+        assert_eq!(std::fs::read_to_string(h.join("config.json")).unwrap(), old);
+        assert_eq!(
+            patch(&h, &json!({ "usageStats": true })).unwrap()["usageStats"],
+            true
+        );
         let _ = std::fs::remove_dir_all(&h);
     }
 

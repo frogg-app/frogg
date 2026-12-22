@@ -18,6 +18,7 @@ mod cli;
 mod command;
 mod companion;
 mod config;
+mod config_patch_check;
 mod conn_socket;
 mod connector;
 mod daemon_auto_update;
