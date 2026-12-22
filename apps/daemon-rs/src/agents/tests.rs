@@ -2591,9 +2591,9 @@ async fn account_transfer_relocates_the_claude_transcript() {
 
 /// Reads its history from a process that can hang or fail; each turn adds to it.
 #[derive(Default)]
-struct SlowHistory {
-    stored: Arc<Mutex<Vec<Value>>>,
-    failing: std::sync::atomic::AtomicBool,
+pub(crate) struct SlowHistory {
+    pub(crate) stored: Arc<Mutex<Vec<Value>>>,
+    pub(crate) failing: std::sync::atomic::AtomicBool,
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -2637,7 +2637,7 @@ impl Provider for SlowHistory {
 }
 
 /// An agent with one finished turn, its provider, and a hub restarted since.
-async fn restarted_slow_agent(
+pub(crate) async fn restarted_slow_agent(
     home: &std::path::Path,
     record: Value,
 ) -> (Arc<SlowHistory>, Arc<Hub>, String) {

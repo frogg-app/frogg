@@ -49,7 +49,7 @@ pub mod structured;
 mod text_index;
 pub mod usage;
 pub mod usage_limit;
-mod workspace;
+pub mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -646,7 +646,7 @@ impl Hub {
     }
 
     /// [`Self::load`] with extra providers (tests).
-    fn load_with(home: &std::path::Path, extra: Vec<Arc<dyn Provider>>) -> Arc<Self> {
+    pub(crate) fn load_with(home: &std::path::Path, extra: Vec<Arc<dyn Provider>>) -> Arc<Self> {
         let layout = store::Layout::new(home);
         let index = store::agents::AgentIndex::scan(&layout.agents_dir());
         let mut agents = BTreeMap::new();

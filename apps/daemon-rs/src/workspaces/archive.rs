@@ -20,6 +20,7 @@ use super::git::{self, Ctx};
 use super::placement::{relative_inside, resolve, same_path_real};
 use super::registry::Registry;
 use super::{has_str, Outcome};
+use crate::agents::workspace::History;
 use crate::store::registry::{WorkspaceKind, WorkspaceRecord};
 
 static TERMINALS: OnceLock<Arc<crate::terminals::Registry>> = OnceLock::new();
@@ -388,28 +389,33 @@ async fn archive_marked(deps: &Deps, request: &Request, target: &Target) -> Arch
     result
 }
 
-/// (workspaceId, dir, agent ids, attachments) per written bundle.
+/// (workspaceId, dir, agent ids, attachments) per written bundle: the sessions it holds in
+/// full, and the uploads nothing else needs.
 type WrittenBundle = (String, String, Vec<String>, Vec<Value>);
 
 async fn write_bundles(deps: &Deps, home: &Path, ids: &[String]) -> Vec<WrittenBundle> {
     let mut written = Vec::new();
     for id in ids {
-        let mut agents: Vec<Value> = match &deps.hub {
-            Some(hub) => hub.workspace_archive_agents(id).await,
+        // Node answers for its own agents, and purges what it hands over.
+        let mut agents: Vec<(Value, History)> = match &deps.hub {
+            Some(hub) => hub.workspace_archive_histories(id).await,
             None => deps
                 .runtime(json!({ "op": "archive-agents", "workspaceId": id }))
                 .await
                 .and_then(|r| r.get("agents").and_then(Value::as_array).cloned())
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into_iter()
+                .map(|agent| (agent, History::Complete))
+                .collect(),
         };
         if agents.is_empty() {
             continue;
         }
         // A re-archive must not lose a chat whose history didn't load this time.
         let previous = archive_bundle::read_bundle(home, id);
-        for agent in &mut agents {
-            let empty = agent["timeline"].as_array().is_none_or(Vec::is_empty);
-            if !empty {
+        for (agent, history) in &mut agents {
+            let rows = agent["timeline"].as_array().map_or(0, Vec::len);
+            if rows > 0 && *history == History::Complete {
                 continue;
             }
             let earlier = previous.as_ref().and_then(|p| {
@@ -419,7 +425,9 @@ async fn write_bundles(deps: &Deps, home: &Path, ids: &[String]) -> Vec<WrittenB
                     .find(|a| a["record"]["id"] == agent["record"]["id"])
                     .map(|a| a["timeline"].clone())
             });
-            agent["timeline"] = earlier.unwrap_or_else(|| json!([]));
+            if let Some(earlier) = earlier.filter(|e| e.as_array().map_or(0, Vec::len) > rows) {
+                agent["timeline"] = earlier;
+            }
         }
         let workspace = deps
             .registry
@@ -430,10 +438,20 @@ async fn write_bundles(deps: &Deps, home: &Path, ids: &[String]) -> Vec<WrittenB
                 Value::Null,
                 |w| json!({ "cwd": w.cwd, "branch": w.branch, "title": w.display_name }),
             );
-        let agent_ids: Vec<String> = agents
-            .iter()
-            .filter_map(|a| a["record"]["id"].as_str().map(str::to_owned))
-            .collect();
+        // A session whose history was not read keeps its record: the bundle has no copy of it.
+        let mut agent_ids = Vec::new();
+        let mut kept = false;
+        for (agent, history) in &agents {
+            let agent = agent["record"]["id"].as_str().unwrap_or_default();
+            if *history == History::Complete {
+                agent_ids.push(agent.to_owned());
+            } else {
+                tracing::warn!(workspace = %id, agent, ?history,
+                    "archive could not read this chat's history; its record stays");
+                kept = true;
+            }
+        }
+        let agents: Vec<Value> = agents.into_iter().map(|(agent, _)| agent).collect();
         let bundle = json!({
             "version": 1, "workspaceId": id, "archivedAt": crate::now_iso8601(),
             "workspace": workspace, "agents": agents,
@@ -446,7 +464,8 @@ async fn write_bundles(deps: &Deps, home: &Path, ids: &[String]) -> Vec<WrittenB
                 id.clone(),
                 w.dir.display().to_string(),
                 agent_ids,
-                w.attachments,
+                // A session that stays still points at its uploads.
+                if kept { Vec::new() } else { w.attachments },
             )),
             Ok(Err(error)) => {
                 tracing::warn!(workspace = %id, %error, "failed to write archive bundle; continuing")
@@ -843,5 +862,49 @@ mod tests {
         assert_eq!(payload(&out)["error"]["code"], "NOT_ALLOWED");
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_whose_history_cannot_be_read_keeps_its_record() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let home = temp_dir();
+        let cwd = home.display().to_string();
+        let registry = seed(&home, vec![record("w", &cwd, "directory", json!({}))]);
+        let extra = json!({ "workspaceId": "w" });
+        let (provider, hub, id) = crate::agents::tests::restarted_slow_agent(&home, extra).await;
+        let deps = |hub: &Arc<crate::agents::Hub>| Deps {
+            hub: Some(hub.clone()),
+            ..deps(&home, registry.clone())
+        };
+        let restart = || crate::agents::Hub::load_with(&home, vec![provider.clone()]);
+        let bundled = || {
+            let bundle = archive_bundle::read_bundle(&home, "w").unwrap();
+            bundle["agents"][0]["timeline"].as_array().unwrap().len()
+        };
+        let msg = json!({"type":"archive_workspace_request","workspaceId":"w","requestId":"r"});
+        let reopen = |r: &mut Vec<crate::store::registry::WorkspaceRecord>| r[0].archived_at = None;
+        let held = |hub: &crate::agents::Hub| !hub.workspace_agent_ids("w").is_empty();
+
+        // The provider fails, then says it has nothing: either way the record stays.
+        provider.failing.store(true, SeqCst);
+        handle(&msg, deps(&hub)).await.unwrap();
+        assert!(registry.workspaces()[0].archived_at.is_some());
+        assert_eq!(bundled(), 0);
+        assert!(held(&hub) && held(&restart()));
+        provider.failing.store(false, SeqCst);
+        let stored = std::mem::take(&mut *provider.stored.lock().unwrap());
+        registry.mutate_workspaces(reopen).await.unwrap();
+        let hub = restart();
+        handle(&msg, deps(&hub)).await.unwrap();
+        assert!(held(&hub));
+
+        // Never opened since the restart, but readable: archived whole, then purged.
+        *provider.stored.lock().unwrap() = stored;
+        registry.mutate_workspaces(reopen).await.unwrap();
+        let hub = restart();
+        handle(&msg, deps(&hub)).await.unwrap();
+        assert!(bundled() > 0, "{id}");
+        assert!(!held(&hub) && !held(&restart()));
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

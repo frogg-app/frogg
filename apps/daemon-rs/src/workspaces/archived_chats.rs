@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::archive_bundle::{bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
 use super::{envelope, has_str, Outcome};
+use crate::agents::workspace::History;
 
 pub fn claims(message: &Value) -> bool {
     if !has_str(message, "requestId") {
@@ -95,11 +96,17 @@ pub fn backfill(
     }
     tokio::spawn(async move {
         for (id, workspace, archived_at) in missing {
-            let sessions: Vec<Value> = hub
-                .workspace_archive_agents(&id)
-                .await
+            let agents = hub.workspace_archive_histories(&id).await;
+            // Written once, so not while a chat cannot be read: the next listing tries again.
+            if agents
                 .iter()
-                .map(minimal_session)
+                .any(|(_, history)| *history == History::Failed)
+            {
+                continue;
+            }
+            let sessions: Vec<Value> = agents
+                .iter()
+                .map(|(agent, _)| minimal_session(agent))
                 .filter(|s| s["messages"].as_array().is_some_and(|m| !m.is_empty()))
                 .collect();
             if sessions.is_empty() {
