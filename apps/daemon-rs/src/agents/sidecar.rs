@@ -500,6 +500,9 @@ impl Provider for SidecarProvider {
     fn unavailable_reason(&self) -> Option<String> {
         self.launch.is_none().then(|| NO_SIDECAR.to_string())
     }
+    fn launch_command(&self) -> Option<String> {
+        self.command.first().cloned()
+    }
     fn available(&self) -> bool {
         self.unavailable_reason().is_none() && super::provider::on_path(&self.command[0])
     }

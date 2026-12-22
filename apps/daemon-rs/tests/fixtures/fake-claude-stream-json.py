@@ -103,6 +103,12 @@ def handle_user(msg):
         # Claude reports on a background task before it reads the prompt.
         text_turn("Noted.", "msg-n", "task-notification")
     send({"type": "command_lifecycle", "command_uuid": msg.get("uuid"), "state": "started"})
+    if "elicit" in prompt:
+        # An MCP server asks the user for something.
+        pending["elicit-1"] = lambda answer: text_turn("answer " + str(answer.get("action")), "msg-e")
+        send({"type": "control_request", "request_id": "elicit-1",
+              "request": {"subtype": "elicitation", "mcp_server_name": "s", "message": "Your name?"}})
+        return
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
               "message": {"id": "msg-t", "role": "assistant", "content": [

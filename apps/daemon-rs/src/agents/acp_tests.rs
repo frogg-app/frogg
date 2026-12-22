@@ -901,6 +901,44 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn kimi_lists_the_effort_levels_of_each_model_and_trae_waits_for_its_commands() {
+        let of = |id: &str| {
+            let spec = super::super::super::provider::ProviderSpec {
+                id: id.into(),
+                extends: "acp".into(),
+                command: Some(script_command()),
+                env: [("FAKE_ACP_LEVELS".to_string(), "1".to_string())].into(),
+                ..Default::default()
+            };
+            AcpProvider::new(AcpConfig::from_spec(&spec))
+        };
+        let levels = |models: Value| -> Vec<(String, usize)> {
+            let models = models.as_array().unwrap().iter();
+            let count = |m: &Value| m["thinkingOptions"].as_array().map_or(0, Vec::len);
+            models
+                .map(|m| (m["id"].as_str().unwrap().to_string(), count(m)))
+                .collect()
+        };
+        let expect = |smart: usize, plain: usize| {
+            [("fast", 2), ("smart", smart), ("plain", plain), ("gone", 2)]
+                .map(|(id, n)| (id.to_string(), n))
+        };
+        let kimi = of("kimi").models(&cwd()).await.unwrap();
+        assert_eq!(levels(kimi.clone()), expect(3, 0));
+        assert_eq!(kimi[1]["defaultThinkingOptionId"], "low");
+        assert_eq!(kimi[2].get("defaultThinkingOptionId"), None);
+        let other = of("other").models(&cwd()).await.unwrap();
+        assert_eq!(
+            levels(other),
+            expect(2, 2),
+            "only Kimi is asked model by model"
+        );
+
+        let trae = of("traecli").inner.cfg.clone();
+        assert_eq!(trae.wait_for_commands, Some(INITIAL_COMMANDS_WAIT));
+    }
+
+    #[tokio::test]
     async fn lists_kiro_extension_commands() {
         let spec = super::super::super::provider::ProviderSpec {
             id: "kiro".into(),

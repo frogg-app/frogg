@@ -4931,6 +4931,52 @@ impl Hub {
         }
     }
 
+    /// Which program a provider starts and the version it names. Its arguments and environment
+    /// are left out: they can hold keys.
+    async fn program_rows(&self, provider: &str) -> Vec<(&'static str, String)> {
+        let command = self.provider(provider).and_then(|p| p.launch_command());
+        let command = command.unwrap_or_else(|| provider.to_string());
+        let mut rows = vec![("Binary", command.clone())];
+        let Some(found) = crate::command::find(&command) else {
+            rows.push(("Resolved path", "not found".to_string()));
+            return rows;
+        };
+        rows.push(("Resolved path", found.display().to_string()));
+        let env: Vec<(String, String)> = {
+            let registry = self.providers.read().unwrap();
+            let spec = registry.specs.iter().find(|s| s.id == provider);
+            spec.map(|s| s.env.clone().into_iter().collect())
+                .unwrap_or_default()
+        };
+        let mut ask = crate::command::tool_for(&found, &env);
+        ask.arg("--version")
+            .envs(env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let version = match tokio::time::timeout(Duration::from_secs(5), ask.output()).await {
+            Ok(Ok(out)) => {
+                let out = String::from_utf8_lossy(&out.stdout);
+                match out.trim().lines().next() {
+                    Some(line) => line.to_string(),
+                    None => "unknown".to_string(),
+                }
+            }
+            Ok(Err(error)) => format!("error: {error}"),
+            Err(_) => "timed out".to_string(),
+        };
+        // A package runner or interpreter names its own version, not the provider's.
+        const LAUNCHERS: [&str; 10] = [
+            "npx", "bunx", "pnpm", "uvx", "node", "bun", "deno", "python", "python3", "env",
+        ];
+        let stem = Path::new(&command).file_stem().and_then(|s| s.to_str());
+        let label = match stem {
+            Some(stem) if LAUNCHERS.contains(&stem) => "Launcher version",
+            _ => "Version",
+        };
+        rows.push((label, version));
+        rows
+    }
+
     /// `handleProviderDiagnosticRequest` + `getProviderDiagnostic`: label, binary and
     /// version, then the snapshot's model count and status, in TS's text layout.
     async fn provider_diagnostic(&self, message: &Value) -> Value {
@@ -4953,33 +4999,15 @@ impl Hub {
             ),
             Some(e) => {
                 let label = e["label"].as_str().unwrap_or(&provider).to_string();
-                let mut lines = Vec::new();
-                match which_binary(&provider) {
-                    Some(bin) => {
-                        lines.push(("Binary", bin.display().to_string()));
-                        let version = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            crate::command::tool(&bin)
-                                .arg("--version")
-                                .kill_on_drop(true)
-                                .output(),
-                        )
-                        .await;
-                        let v = match version {
-                            Ok(Ok(o)) => {
-                                let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                                if out.is_empty() {
-                                    "unknown".to_string()
-                                } else {
-                                    out.lines().next().unwrap_or("").to_string()
-                                }
-                            }
-                            Ok(Err(err)) => format!("error: {err}"),
-                            Err(_) => "timed out".to_string(),
-                        };
-                        lines.push(("Version", v));
-                    }
-                    None => lines.push(("Binary", "not found".to_string())),
+                let mut lines = self.program_rows(&provider).await;
+                let user = PathBuf::from(user_home());
+                if let Some(signed_in) = provider_rpc::signed_in(&self.home, &user, &provider) {
+                    let found = if signed_in {
+                        "Signed in"
+                    } else {
+                        "No credentials file found"
+                    };
+                    lines.push(("Sign-in", found.to_string()));
                 }
                 let ready = e["status"] == "ready";
                 let models = if ready {
@@ -4996,6 +5024,13 @@ impl Hub {
                     _ => "Loading".to_string(),
                 };
                 lines.push(("Models", models));
+                let modes = e["modes"].as_array().into_iter().flatten();
+                let modes: Vec<&str> = modes
+                    .filter_map(|m| m["label"].as_str().or(m["id"].as_str()))
+                    .collect();
+                if !modes.is_empty() {
+                    lines.push(("Modes", modes.join(", ")));
+                }
                 lines.push(("Status", status));
                 format_provider_diagnostic(&label, &lines)
             }
@@ -7478,12 +7513,6 @@ fn format_provider_diagnostic(name: &str, entries: &[(&str, String)]) -> String 
         .join("\n")
 }
 
-fn which_binary(bin: &str) -> Option<PathBuf> {
-    if bin.is_empty() || bin.contains(['/', '\\']) {
-        return None;
-    }
-    crate::command::find(bin)
-}
 /// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
 const METADATA_GENERATION_PROMPT_PREFIX: &str =
     "Generate metadata for a coding agent based on the user prompt.";

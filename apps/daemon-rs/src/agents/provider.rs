@@ -228,6 +228,10 @@ pub trait Provider: Send + Sync {
     fn modes(&self) -> Value {
         json!([])
     }
+    /// The program it starts, by name or path, for the provider's diagnostic.
+    fn launch_command(&self) -> Option<String> {
+        None
+    }
     /// The modes an agent's live session reported, when they can differ from
     /// [`Provider::modes`].
     fn session_modes(&self, _agent_id: &str) -> Option<Value> {

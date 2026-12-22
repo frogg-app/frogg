@@ -470,6 +470,14 @@ pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<O
     Some(active.and_then(|id| id.as_str().map(str::to_owned)))
 }
 
+/// Whether the account new sessions of `provider` run on has credentials on this host. None
+/// for a provider Frogg keeps no accounts for.
+pub fn signed_in(home: &Path, user_home: &Path, provider: &str) -> Option<bool> {
+    let active = active_account(home, user_home, provider).flatten();
+    let account = account_of(home, user_home, provider, Some(active))?;
+    Some(authenticated(&account, None))
+}
+
 fn account_of(
     home: &Path,
     user_home: &Path,

@@ -2729,6 +2729,8 @@ async fn provider_diagnostic_answers_natively() {
     assert_eq!(reply["type"], "provider_diagnostic_response");
     assert_eq!(reply["payload"]["requestId"], "d");
     let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    assert!(text.contains("  Binary: claude\n"), "{text}");
+    assert!(text.contains("  Modes: "), "{text}");
     assert!(text.contains("  Models: "), "{text}");
     assert!(text.contains("  Status: "), "{text}");
     let unknown = call(
@@ -4334,4 +4336,29 @@ fn summary_usage_adds_up_over_the_attempts() {
         json!(total),
         json!({ "inputTokens": 10, "totalCostUsd": 1.0 })
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_diagnostic_names_the_configured_program_and_hides_its_settings() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home();
+    let program = home.join("my-agent");
+    std::fs::write(&program, "#!/bin/sh\necho 1.2.3\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = json!({ "agents": { "providers": { "mine": { "extends": "acp", "label": "Mine",
+        "command": [program, "--key", "hidden-arg"], "env": { "MY_KEY": "hidden-env" } } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hub = Hub::load(&home);
+    let ask =
+        json!({ "type": "provider_diagnostic_request", "requestId": "d", "provider": "mine" });
+    let reply = call(&hub, &conn(), ask).await;
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    let path = program.display();
+    assert!(
+        text.contains(&format!("  Resolved path: {path}\n")),
+        "{text}"
+    );
+    assert!(text.contains("  Version: 1.2.3\n"), "{text}");
+    assert!(!text.contains("hidden"), "{text}");
 }

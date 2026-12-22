@@ -863,6 +863,11 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     session.report(events);
                     session.respond(&id, Ok(json!({}))).await
                 }
+                // As the Agent SDK does for a client that cannot ask: the server gets an answer.
+                "elicitation" => {
+                    let decline = json!({ "action": "decline" });
+                    session.respond(&id, Ok(decline)).await
+                }
                 other => {
                     session
                         .respond(&id, Err(format!("Frogg does not handle {other}")))
@@ -1908,6 +1913,9 @@ impl Provider for ClaudeNativeProvider {
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
     }
+    fn launch_command(&self) -> Option<String> {
+        self.binary().into_iter().next()
+    }
     fn available(&self) -> bool {
         super::provider::on_path(&self.binary()[0])
     }
@@ -2634,6 +2642,13 @@ mod tests {
         let Some(p) = fake("") else { return };
         let events = run(&p, input("a7", "echo agent"), None, Value::Null).await;
         assert_eq!(texts(&events), "a7 in /tmp");
+    }
+
+    #[tokio::test]
+    async fn an_mcp_servers_question_is_declined() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("e1", "elicit"), None, Value::Null).await;
+        assert_eq!(texts(&events), "answer decline");
     }
 
     #[tokio::test]

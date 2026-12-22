@@ -194,6 +194,8 @@ pub struct AcpConfig {
     pub wait_for_commands: Option<Duration>,
     /// Kiro's `_kiro.dev/commands/available` extension carries the commands.
     pub kiro_commands: bool,
+    /// Kimi names only the chosen model's effort levels: the catalog chooses each in turn.
+    pub levels_per_model: bool,
     /// `configFeatureOptions`: what it offers beside Auto Accept.
     pub feature: Option<&'static ConfigFeature>,
 }
@@ -220,6 +222,7 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            levels_per_model: false,
             feature: None,
         }
     }
@@ -247,6 +250,7 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            levels_per_model: false,
             feature: Some(&COPILOT_AGENT),
         }
     }
@@ -286,6 +290,10 @@ impl AcpConfig {
             cfg.kiro_commands = true;
             cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
         }
+        if spec.id == "traecli" && !cfg.copilot {
+            cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
+        }
+        cfg.levels_per_model = spec.id == "kimi" && !cfg.copilot;
         if !cfg.copilot {
             cfg.apply_params(&spec.params);
         }
@@ -2095,9 +2103,55 @@ impl Inner {
         let (session, response) = self.probe(&cwd, &None).await?;
         *self.probed_modes.lock().unwrap() = session.reported_modes();
         let options = session.state.lock().unwrap().config_options.clone();
-        let models = derive_models(&self.cfg.id, response.get("models"), &options);
+        let mut models = derive_models(&self.cfg.id, response.get("models"), &options);
+        if self.cfg.levels_per_model {
+            self.resolve_levels(&session, &options, &mut models).await;
+        }
         session.shutdown().await;
         Ok(models)
+    }
+
+    /// `resolveKimiCatalogModels`: each model's own effort levels. A model that cannot be
+    /// chosen keeps what the session began with.
+    async fn resolve_levels(&self, session: &Session, options: &[Value], models: &mut Value) {
+        let Some(models) = models.as_array_mut().filter(|m| m.len() > 1) else {
+            return;
+        };
+        let Some(picker) = find_select_option(options, "model") else {
+            return;
+        };
+        if find_select_option(options, "thought_level").is_none() {
+            return;
+        }
+        for model in models {
+            let request = json!({ "sessionId": session.acp_id, "configId": picker["id"],
+                "value": model["id"] });
+            let answer = session
+                .rpc
+                .request("session/set_config_option", request, Some(INIT_TIMEOUT))
+                .await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(error) => {
+                    tracing::warn!(provider = %self.cfg.id, model = %model["id"], %error,
+                        "could not read a model's effort levels");
+                    continue;
+                }
+            };
+            let options = answer.get("configOptions").and_then(Value::as_array);
+            let levels = selector_options(options.map_or(&[], Vec::as_slice), "thought_level");
+            let Some(model) = model.as_object_mut() else {
+                continue;
+            };
+            model.remove("thinkingOptions");
+            model.remove("defaultThinkingOptionId");
+            if let Some(level) = levels.iter().find(|l| l["isDefault"] == true) {
+                model.insert("defaultThinkingOptionId".into(), level["id"].clone());
+            }
+            if !levels.is_empty() {
+                model.insert("thinkingOptions".into(), json!(levels));
+            }
+        }
     }
 
     /// `listFeatures`: Auto Accept, then what a session in this folder offers.
@@ -2390,6 +2444,9 @@ impl Provider for AcpProvider {
             .is_none_or(|s| reopen_method(&s.caps).is_some())
     }
 
+    fn launch_command(&self) -> Option<String> {
+        self.inner.cfg.command.first().cloned()
+    }
     fn available(&self) -> bool {
         self.inner
             .cfg

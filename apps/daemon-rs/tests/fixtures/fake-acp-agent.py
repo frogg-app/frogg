@@ -36,6 +36,14 @@ if os.environ.get("FAKE_ACP_FAST") == "1":
     OPTIONS.append({"id": "fast", "type": "select", "name": "Fast", "currentValue": "off",
                     "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]})
 
+# With FAKE_ACP_LEVELS=1 the models are a config option and each has its own effort levels, as
+# Kimi's do; "gone" cannot be chosen.
+LEVELS = {"fast": ["low", "high"], "smart": ["low", "high", "max"], "plain": []}
+if os.environ.get("FAKE_ACP_LEVELS") == "1":
+    OPTIONS.append({"id": "model", "type": "select", "category": "model", "name": "Model",
+                    "currentValue": "fast",
+                    "options": [{"value": m, "name": m} for m in [*LEVELS, "gone"]]})
+
 # With FAKE_ACP_HISTORY=1 it lists two past sessions, on two pages, and replays "old-1".
 HISTORY = os.environ.get("FAKE_ACP_HISTORY") == "1"
 sessions = {"old-1"} if HISTORY else set()
@@ -180,6 +188,8 @@ def prompt(rid, params):
 
 
 def session_state():
+    if os.environ.get("FAKE_ACP_LEVELS") == "1":
+        return {"configOptions": OPTIONS}
     return {
         "modes": {"currentModeId": "default", "availableModes": [
             {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
@@ -251,7 +261,9 @@ def main():
                 send({"id": rid, "result": {}})
         elif method == "session/set_config_option":
             option = next(o for o in OPTIONS if o["id"] == params["configId"])
-            if params["value"] in [c["value"] for c in option["options"]]:
+            if params["value"] in [c["value"] for c in option["options"]] and params["value"] != "gone":
+                if option["id"] == "model":
+                    OPTIONS[0]["options"] = [{"value": v, "name": v} for v in LEVELS[params["value"]]]
                 option["currentValue"] = params["value"]
                 option["writes"] = option.get("writes", 0) + 1
                 send({"id": rid, "result": {"configOptions": OPTIONS}})

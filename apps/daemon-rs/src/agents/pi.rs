@@ -4041,6 +4041,9 @@ impl Provider for PiProvider {
         self.flavor.id
     }
 
+    fn launch_command(&self) -> Option<String> {
+        self.flavor.command.first().cloned()
+    }
     fn available(&self) -> bool {
         self.flavor
             .command

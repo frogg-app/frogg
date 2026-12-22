@@ -1598,6 +1598,9 @@ impl Provider for OpenCodeProvider {
         &self.id
     }
 
+    fn launch_command(&self) -> Option<String> {
+        Some(self.launch.command.clone())
+    }
     fn available(&self) -> bool {
         crate::agents::provider::on_path(&self.launch.command)
     }
