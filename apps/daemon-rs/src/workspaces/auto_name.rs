@@ -378,11 +378,15 @@ pub async fn rename_placeholder(worktree_root: &str, branch: Option<&str>) -> Op
         return None;
     }
     let target = available_branch(worktree_root, branch, &placeholder).await?;
-    super::branches::rename(worktree_root, &target)
-        .await
-        .ok()
-        .flatten()
-        .or(Some(target))
+    match super::branches::rename(worktree_root, &target).await {
+        Ok(current) => current.or(Some(target)),
+        // It can also fail after git renamed the branch.
+        Err(error) => {
+            tracing::warn!(%error, "could not rename a new worktree's branch");
+            let current = git::current_branch(worktree_root).await;
+            current.filter(|branch| *branch == target)
+        }
+    }
 }
 
 /// `applyGeneratedWorkspaceTitle`: the title replaces none or the prompt title.
@@ -534,6 +538,24 @@ mod tests {
         assert!(s.contains("GitLab MR !7: T\nu\nHead: h\n\nnote"));
         assert!(validate(&json!({ "title": "a", "branch": "" })).is_err());
         assert!(validate(&json!({ "title": "a", "branch": "b" })).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_rename_git_refuses_is_not_reported() {
+        let repo = temp_repo();
+        let request = worktree_create::Request {
+            cwd: repo.display().to_string(),
+            worktree_slug: Some("placeholder".into()),
+            ..Default::default()
+        };
+        let ctx = git::Ctx::for_home(temp_dir());
+        let root = worktree_create::create(&request, &ctx).await.unwrap();
+        let root = root.worktree_path;
+        worktree_create::mark_auto_name_pending(Path::new(&root), "placeholder").unwrap();
+        // `feat` cannot be a branch beside `feat/x`.
+        sh(&repo, &["branch", "feat/x"]);
+        assert_eq!(rename_placeholder(&root, Some("feat")).await, None);
+        assert_eq!(head_branch(Path::new(&root)), "placeholder");
     }
 
     #[tokio::test]
