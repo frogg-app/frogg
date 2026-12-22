@@ -122,7 +122,7 @@ struct Http {
 /// Splits an SSE stream into records. It works on bytes: a network chunk can end inside a
 /// character or a line break.
 #[derive(Default)]
-struct SseRecords {
+pub(crate) struct SseRecords {
     buf: Vec<u8>,
     /// How far `buf` was searched for the end of a record.
     searched: usize,
@@ -130,7 +130,7 @@ struct SseRecords {
 
 impl SseRecords {
     /// The JSON `data:` of each record `chunk` completes.
-    fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
         while let Some(end) = self.record_end() {

@@ -276,22 +276,14 @@ async fn stream_message(
         return Err(status_error(status, &bytes));
     }
     let mut message = Message::default();
-    let mut buffer = String::new();
+    let mut records = crate::agents::opencode::SseRecords::default();
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| connection(e.to_string()))?;
         let Ok(data) = frame.into_data() else {
             continue;
         };
-        buffer.push_str(&String::from_utf8_lossy(&data).replace("\r\n", "\n"));
-        while let Some(end) = buffer.find("\n\n") {
-            let block: String = buffer.drain(..end + 2).collect();
-            for line in block.lines() {
-                if let Some(data) = line.strip_prefix("data:") {
-                    if let Ok(event) = serde_json::from_str::<Value>(data.trim()) {
-                        message.apply(&event, events)?;
-                    }
-                }
-            }
+        for event in records.push(&data) {
+            message.apply(&event, events)?;
         }
     }
     Ok(message)
@@ -372,6 +364,37 @@ pub(crate) mod tests {
             json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }),
             json!({ "type": "message_stop" }),
         ])
+    }
+
+    #[tokio::test]
+    async fn text_cut_anywhere_by_the_network_arrives_whole() {
+        let body = text_reply("Déjà vu 🐸").replace('\n', "\r\n");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.set_nodelay(true);
+            let _ = socket.read(&mut [0u8; 8192]).await.unwrap();
+            let head =
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            socket.write_all(head.as_bytes()).await.unwrap();
+            for byte in body.as_bytes() {
+                socket.write_all(&[*byte]).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+            }
+        });
+        let tools = Arc::new(EchoTools::default());
+        let backend = ApiBackend::new("sk-test".into(), Some(url), "m".into(), tools);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        stream_message(&backend, &json!({}), &tx).await.unwrap();
+        drop(tx);
+        let mut text = String::new();
+        while let Some(event) = rx.recv().await {
+            if let Event::TextDelta(delta) = event {
+                text.push_str(&delta);
+            }
+        }
+        assert_eq!(text, "Déjà vu 🐸");
     }
 
     #[tokio::test]

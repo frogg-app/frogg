@@ -100,23 +100,7 @@ pub fn runtime() -> Option<Arc<Runtime>> {
 pub fn install(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Arc<Runtime> {
     RUNTIME
         .get_or_init(|| {
-            let dir = home.join("companion");
-            let runner = tools::subagent_runner(hub.clone(), home.display().to_string());
-            let rt = Arc::new(Runtime {
-                home: home.to_path_buf(),
-                hub: hub.clone(),
-                mcp,
-                notebook: Arc::new(Store::new(home)),
-                jobs: Jobs::load(Some(dir.join("jobs.json")), runner),
-                receipts: Arc::new(Receipts::load(dir.join("messages.json"))),
-                fillers: Arc::new(fillers::FillerBank::new(home)),
-                resolved: Mutex::new(resolve(home, false, false)),
-                refreshed: tokio::sync::Mutex::new(None),
-                gate: Mutex::new(None),
-                plugin_gate: Mutex::new(None),
-                active: Mutex::new(None),
-                changed: broadcast::channel(16).0,
-            });
+            let rt = Arc::new(Runtime::load(home, hub, mcp));
             rt.spawn_observer();
             rt
         })
@@ -147,6 +131,26 @@ fn resolve(home: &Path, claude_cli: bool, codex_cli: bool) -> Resolved {
 }
 
 impl Runtime {
+    fn load(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Self {
+        let dir = home.join("companion");
+        let runner = tools::subagent_runner(hub.clone(), home.display().to_string());
+        Self {
+            home: home.to_path_buf(),
+            hub,
+            mcp,
+            notebook: Arc::new(Store::new(home)),
+            jobs: Jobs::load(Some(dir.join("jobs.json")), runner),
+            receipts: Arc::new(Receipts::load(dir.join("messages.json"))),
+            fillers: Arc::new(fillers::FillerBank::new(home)),
+            resolved: Mutex::new(resolve(home, false, false)),
+            refreshed: tokio::sync::Mutex::new(None),
+            gate: Mutex::new(None),
+            plugin_gate: Mutex::new(None),
+            active: Mutex::new(None),
+            changed: broadcast::channel(16).0,
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.changed.subscribe()
     }
