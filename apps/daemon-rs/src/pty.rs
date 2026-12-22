@@ -5,6 +5,7 @@
 //! terminal stream frames, and keeps a headless screen so a late subscriber can
 //! be sent a snapshot instead of replaying the whole scrollback.
 
+use crate::term_reflow;
 use crate::term_state::{self, Events, InputModes, Parser, StateOptions};
 use anyhow::{anyhow, Context, Result};
 use portable_pty::{CommandBuilder, NativePtySystem, PtyPair, PtySize, PtySystem};
@@ -394,26 +395,7 @@ impl PtySession {
                 pixel_height: 0,
             })
             .context("resizing the pty")?;
-        let mut screen = lock(&self.screen);
-        let parser = &mut screen.parser;
-        let (old_rows, _) = parser.screen().size();
-        let (cursor_row, cursor_col) = parser.screen().cursor_position();
-        // xterm keeps the cursor line on screen when it shrinks by pushing the
-        // top rows into scrollback; vt100 would drop the bottom rows instead.
-        if rows < old_rows && cursor_row >= rows && !parser.screen().alternate_screen() {
-            let push = cursor_row + 1 - rows;
-            let mut seq = format!("\x1b[{old_rows};1H");
-            seq.push_str(&"\n".repeat(usize::from(push)));
-            seq.push_str(&format!(
-                "\x1b[{};{}H",
-                cursor_row - push + 1,
-                cursor_col + 1
-            ));
-            parser.process(seq.as_bytes());
-            // Nothing a program printed: the title is unchanged.
-            parser.callbacks_mut().take_title();
-        }
-        parser.screen_mut().set_size(rows, cols);
+        term_reflow::resize(&mut lock(&self.screen).parser, rows, cols, SCROLLBACK_LINES);
         Ok(())
     }
 
