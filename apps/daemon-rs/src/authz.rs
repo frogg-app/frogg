@@ -67,14 +67,56 @@ impl Permission {
     }
 }
 
+/// Requests only this daemon defines (`identity/`), so the generated table has no row for
+/// them. The role is the least any use of the request needs; the handlers narrow it further
+/// (own devices, own user). Sorted by type.
+pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
+    use Permission::{AccessManage, DaemonManage, DaemonRead};
+    &[
+        ("account.access.list.request", AccessManage, Role::Owner),
+        ("account.access.set.request", AccessManage, Role::Owner),
+        ("audit.list.request", AccessManage, Role::Owner),
+        ("device.deny_raise.request", DaemonRead, Role::Viewer),
+        ("device.list.request", DaemonRead, Role::Viewer),
+        ("device.raise.request", DaemonRead, Role::Viewer),
+        ("device.request_raise.request", DaemonRead, Role::Viewer),
+        ("device.revoke.request", DaemonRead, Role::Viewer),
+        ("device.revoke_all.request", DaemonRead, Role::Viewer),
+        ("device.set_level.request", AccessManage, Role::Owner),
+        ("email.config.get.request", DaemonManage, Role::Owner),
+        ("email.config.set.request", DaemonManage, Role::Owner),
+        ("email.config.test.request", DaemonManage, Role::Owner),
+        ("handoff.send.request", DaemonRead, Role::Viewer),
+        ("identifier.add.request", DaemonRead, Role::Developer),
+        ("identifier.attest.request", DaemonRead, Role::Viewer),
+        ("identifier.remove.request", DaemonRead, Role::Developer),
+        ("identifier.send_otp.request", DaemonRead, Role::Developer),
+        ("identifier.verify_otp.request", DaemonRead, Role::Developer),
+        ("mention.ack.request", DaemonRead, Role::Viewer),
+        ("mention.create.request", DaemonRead, Role::Viewer),
+        ("mention.list.request", DaemonRead, Role::Viewer),
+        ("notify.prefs.get.request", DaemonRead, Role::Viewer),
+        ("notify.prefs.set.request", DaemonRead, Role::Viewer),
+        ("profile.get.request", DaemonRead, Role::Viewer),
+        ("profile.update.request", DaemonRead, Role::Developer),
+        ("usage.by_user.request", DaemonRead, Role::Viewer),
+        ("user.policy.list.request", DaemonRead, Role::Viewer),
+        ("user.policy.set.request", DaemonRead, Role::Viewer),
+        ("users.directory.request", DaemonRead, Role::Viewer),
+    ]
+};
+
 /// The permission and role an inbound session message type requires, or None for
 /// a type the protocol does not define.
 pub fn requirement(message_type: &str) -> Option<(Permission, Role)> {
-    let table = crate::authz_table::INBOUND;
-    table
-        .binary_search_by(|(op, _, _)| (*op).cmp(message_type))
-        .ok()
-        .map(|i| (table[i].1, table[i].2))
+    [crate::authz_table::INBOUND, NATIVE_INBOUND]
+        .into_iter()
+        .find_map(|table| {
+            let i = table
+                .binary_search_by(|(op, _, _)| (*op).cmp(message_type))
+                .ok()?;
+            Some((table[i].1, table[i].2))
+        })
 }
 
 /// A session's authority: granted permissions narrowed by the device role.
@@ -188,8 +230,30 @@ mod tests {
 
     #[test]
     fn table_is_sorted_for_binary_search() {
-        let ops: Vec<_> = crate::authz_table::INBOUND.iter().map(|r| r.0).collect();
-        assert!(ops.windows(2).all(|w| w[0] < w[1]));
+        for table in [crate::authz_table::INBOUND, NATIVE_INBOUND] {
+            let ops: Vec<_> = table.iter().map(|r| r.0).collect();
+            assert!(ops.windows(2).all(|w| w[0] < w[1]));
+        }
+    }
+
+    /// Every request the identity handlers claim has a row, so none is served unchecked.
+    #[test]
+    fn every_identity_request_has_a_row() {
+        let sources = [
+            include_str!("identity/mod.rs"),
+            include_str!("identity/rpc.rs"),
+            include_str!("identity/profile_rpc.rs"),
+            include_str!("identity/levels.rs"),
+            include_str!("identity/mentions.rs"),
+            include_str!("identity/usage.rs"),
+        ];
+        let named: BTreeSet<&str> = sources
+            .iter()
+            .flat_map(|s| s.split('"'))
+            .filter(|s| s.ends_with(".request") && s.len() > ".request".len())
+            .collect();
+        let rows: BTreeSet<&str> = NATIVE_INBOUND.iter().map(|r| r.0).collect();
+        assert_eq!(named, rows);
     }
 
     /// Drift: the Rust table matches the TS permission and role tables row for row.

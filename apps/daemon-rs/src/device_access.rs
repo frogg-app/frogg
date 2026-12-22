@@ -512,6 +512,7 @@ mod tests {
             home: &home,
             auth: &unset,
             caller: None,
+            role: crate::auth::Role::Owner,
         };
         let reply = crate::device_rpc::handle(
             &ctx,

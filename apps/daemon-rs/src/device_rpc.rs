@@ -107,6 +107,8 @@ pub struct Ctx<'a> {
     pub auth: &'a AuthConfig,
     /// The credential this connection is bound to, if any.
     pub caller: Option<&'a str>,
+    /// The role the session itself holds; what a connection bound to no device acts with.
+    pub role: Role,
 }
 
 struct Denied(String);
@@ -120,12 +122,17 @@ impl Ctx<'_> {
         self.devices.ok_or_else(|| Denied(UNAVAILABLE.into()))
     }
 
-    /// `callerRole`: a connection with no bound device counts as an owner.
+    /// `callerRole`: the bound device's role as stored now, or the session's own role when no
+    /// device is bound. A bound device the store no longer has is never more than a viewer.
     pub(crate) fn caller_role(&self) -> String {
-        self.caller
-            .and_then(|id| self.devices?.credential(id))
-            .and_then(|d| d["role"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "owner".into())
+        let role = match (self.caller, self.devices) {
+            (Some(id), Some(devices)) => devices
+                .credential(id)
+                .and_then(|d| d["role"].as_str().and_then(Role::parse))
+                .unwrap_or(Role::Viewer),
+            _ => self.role,
+        };
+        role.as_legacy().into()
     }
 
     fn require_owner(&self) -> Result<(), Denied> {
@@ -521,6 +528,7 @@ mod tests {
             home,
             auth: &auth,
             caller,
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, &message).unwrap()["payload"].clone()
     }
@@ -563,6 +571,7 @@ mod tests {
             home: &home,
             auth: &auth,
             caller: None,
+            role: crate::auth::Role::Owner,
         };
         let v = handle(
             &ctx,

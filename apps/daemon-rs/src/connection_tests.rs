@@ -199,3 +199,93 @@ async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
     }
     assert!(served.devices.credential("crd_d").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_cannot_make_itself_an_owner() {
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_v", "viewer")]).await;
+    let raise = json!({ "type": "device.set_level.request", "requestId": "r",
+        "deviceId": "crd_v", "level": "owner" });
+    // Without a hello the connection is closed, not served as an owner.
+    let mut silent = dial(&served, "crd_v").await;
+    assert_eq!(ask(&mut silent, raise.clone()).await.unwrap_err().0, 4002);
+    // After hello every owner-only identity request is refused.
+    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    for kind in [
+        "device.set_level",
+        "email.config.get",
+        "email.config.set",
+        "email.config.test",
+        "account.access.list",
+        "account.access.set",
+        "audit.list",
+        "profile.update",
+    ] {
+        let mut message = raise.clone();
+        message["type"] = json!(format!("{kind}.request"));
+        let reply = ask(&mut viewer, message).await.unwrap();
+        assert_eq!(reply["payload"]["code"], "access_denied", "{kind}");
+    }
+    assert_eq!(
+        served.devices.credential("crd_v").unwrap()["role"],
+        "viewer"
+    );
+    // Reads stay open to it, and an owner may still raise it.
+    let list = json!({ "type": "device.list.request", "requestId": "r" });
+    let reply = ask(&mut viewer, list).await.unwrap();
+    assert_eq!(reply["type"], "device.list.response");
+    assert_eq!(reply["payload"]["callerLevel"], "viewer");
+    let (mut owner, _) = join(&served, "crd_o", "laptop").await;
+    assert_eq!(
+        ask(&mut owner, raise).await.unwrap()["payload"]["level"],
+        "owner"
+    );
+}
+
+/// `POST /api/setup/offer` with an optional bearer.
+async fn offer_status(served: &Served, bearer: Option<&str>) -> StatusCode {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let auth = bearer
+        .map(|b| format!("Authorization: Bearer {b}\r\n"))
+        .unwrap_or_default();
+    let mut stream = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+    let request = format!(
+        "POST /api/setup/offer HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    let code = reply.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
+    StatusCode::from_u16(code).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_only_daemon_gives_offers_to_owners_only() {
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("local-token"), LOCAL_TOKEN).unwrap();
+    let hash = device_rpc::hash_password("correct-horse");
+    let config = json!({ "daemon": { "auth": { "password": hash } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let served = serve_home(home).await;
+    assert_eq!(offer_status(&served, None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        offer_status(&served, Some("wrong")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        offer_status(&served, Some("correct-horse")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        offer_status(&served, Some(LOCAL_TOKEN)).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unclaimed_daemon_still_offers_the_first_pairing() {
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let served = serve_home(home).await;
+    assert_eq!(offer_status(&served, None).await, StatusCode::OK);
+}

@@ -285,6 +285,7 @@ mod tests {
             home,
             auth: &auth,
             caller: Some(caller),
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, store, &message).unwrap()["payload"].clone()
     }

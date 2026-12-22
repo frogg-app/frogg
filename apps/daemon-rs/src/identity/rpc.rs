@@ -7,8 +7,8 @@
 //! - a non-owner sees and revokes only its own user's devices at or below its level;
 //! - the last owner device can never be lowered or revoked.
 //!
-//! These do not reach Node: the authz table has no row for them, so the front lets
-//! them through to this handler, which does its own level checks.
+//! These do not reach Node: `authz::NATIVE_INBOUND` holds the least role each one needs, and
+//! this handler makes the narrower level checks above.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -243,6 +243,7 @@ mod tests {
             home,
             auth: &auth,
             caller: Some(caller),
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, store, &message).unwrap()["payload"].clone()
     }

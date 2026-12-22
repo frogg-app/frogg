@@ -1435,9 +1435,9 @@ async fn auth_login(
     }
 }
 
-/// `POST /api/setup/offer`. Once claimed, minting an offer needs an owner
-/// credential (`hasRealCredential(..., "owner")`); before that it is how the
-/// first device pairs.
+/// `POST /api/setup/offer`. Once claimed (a device or a password), minting an offer
+/// needs an owner credential (`hasRealCredential(..., "owner")`); before that it is
+/// how the first device pairs.
 async fn setup_offer(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -1452,7 +1452,9 @@ async fn setup_offer(
     };
     let client = state.client(peer.0, &parts.headers);
     let auth_config = state.auth.current();
-    if auth_config.is_claimed() {
+    // A password claims the daemon too: an offer mints an owner device, so on a daemon whose
+    // only protection is the password it would hand that out to anyone.
+    if http_native::daemon_claimed(&auth_config) {
         let token = auth::extract_http_bearer_token(header(&parts.headers, "authorization"));
         let owner = token.as_deref().is_some_and(|token| {
             auth_config.authorize_throttled(
@@ -2242,6 +2244,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminal_changes = registry.as_ref().map(|r| r.changes());
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
+    session.workerless = !state.expects_upstream;
     let mut presence = http_native::Presence::default();
     // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
     let mut presence_conn: Option<session_presence::Conn> = None;
@@ -2788,6 +2791,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             // Node answers the handshake on a connection it serves.
                             greeted = !role_known && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
                         }
+                        // One admission check ahead of every native handler below.
+                        if let Some(raw) = envelope::peek(&text).filter(|p| p.kind == "session").and_then(|p| p.message) {
+                            if let session::Admission::Denied(reply) = session.admit(raw.get()) {
+                                if let Some(reply) = reply {
+                                    if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         if browser_conn.as_ref().is_some_and(|b| b.claim(&text, &session)) {
                             continue;
                         }
@@ -3319,6 +3333,7 @@ async fn handle_text(
                             home,
                             auth: &auth,
                             caller: session.device_id.as_deref(),
+                            role: role.unwrap_or(auth::Role::Viewer),
                         };
                         if let Some(reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
@@ -3341,6 +3356,7 @@ async fn handle_text(
                             home,
                             auth: &auth,
                             caller: session.device_id.as_deref(),
+                            role: role.unwrap_or(auth::Role::Viewer),
                         };
                         // A password hash costs a KDF run; keep it off the other tasks.
                         if let Some(reply) =
