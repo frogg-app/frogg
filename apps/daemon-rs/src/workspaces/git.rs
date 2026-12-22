@@ -90,6 +90,12 @@ pub fn checkout_error(err: &anyhow::Error) -> Value {
     }
 }
 
+/// Whether git never got to answer: it was too slow, or was killed.
+pub fn unanswered(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("Git command timed out") || text.contains("(exit code: null,")
+}
+
 pub async fn run(cwd: &str, args: &[&str], opts: Opts<'_>) -> anyhow::Result<Output> {
     run_env(cwd, args, opts, &[]).await
 }

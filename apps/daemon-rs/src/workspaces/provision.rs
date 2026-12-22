@@ -48,6 +48,12 @@ impl From<std::io::Error> for ProvisionError {
 
 type Result<T> = std::result::Result<T, ProvisionError>;
 
+async fn checkout_facts(cwd: &str, ctx: &Ctx) -> Result<CheckoutLite> {
+    checkout_lite(cwd, ctx)
+        .await
+        .map_err(|error| ProvisionError::plain(error.to_string()))
+}
+
 async fn get_or_create_project(
     registry: &Registry,
     root_path: &str,
@@ -112,7 +118,7 @@ async fn source_project(
             return Ok(p);
         }
     }
-    let facts = checkout_lite(input.repo_root, ctx).await;
+    let facts = checkout_facts(input.repo_root, ctx).await?;
     let key = project_key(input.repo_root, &facts, registry.server_id().as_deref());
     get_or_create_project(
         registry,
@@ -247,7 +253,7 @@ pub async fn create_for_directory(
     join_existing: bool,
 ) -> Result<(WorkspaceRecord, bool)> {
     let cwd = resolve(cwd);
-    let facts = checkout_lite(&cwd, ctx).await;
+    let facts = checkout_facts(&cwd, ctx).await?;
     let project = match project_id {
         Some(id) => require_active(registry, id)?,
         None => registered_project(registry, &cwd, &facts)?,

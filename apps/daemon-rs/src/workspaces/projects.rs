@@ -119,7 +119,16 @@ pub async fn find_or_create_project(
     ctx: &Ctx,
 ) -> std::io::Result<ProjectRecord> {
     let root = resolve(cwd);
-    let checkout = checkout_lite(&root, ctx).await;
+    let checkout = match checkout_lite(&root, ctx).await {
+        Ok(checkout) => checkout,
+        Err(error) => {
+            let known = registry
+                .projects()
+                .into_iter()
+                .find(|p| p.archived_at.is_none() && same_path(&p.root_path, &root));
+            return known.ok_or_else(|| std::io::Error::other(error.to_string()));
+        }
+    };
     let project_root = match (&checkout.is_git, &checkout.main_repo_root) {
         (true, Some(main)) => resolve(main),
         _ => root,
@@ -152,7 +161,11 @@ async fn refresh_project_kind(
 ) -> std::io::Result<ProjectRecord> {
     let checkout = match workspace {
         Some((cwd, checkout)) if same_path(&project.root_path, cwd) => checkout.clone(),
-        _ => checkout_lite(&project.root_path, ctx).await,
+        _ => match checkout_lite(&project.root_path, ctx).await {
+            Ok(checkout) => checkout,
+            // What is stored stays.
+            Err(_) => return Ok(project),
+        },
     };
     let kind = project_kind(&checkout);
     let key = Some(project_key(
@@ -240,7 +253,10 @@ async fn refresh_workspace(
     mut workspace: WorkspaceRecord,
     ctx: &Ctx,
 ) -> std::io::Result<WorkspaceRecord> {
-    let checkout = checkout_lite(&workspace.cwd, ctx).await;
+    let Ok(checkout) = checkout_lite(&workspace.cwd, ctx).await else {
+        // What is stored stays.
+        return Ok(workspace);
+    };
     if let Some(project) = registry
         .projects()
         .into_iter()
@@ -288,12 +304,15 @@ pub async fn ensure_unarchived(
         return Ok(workspace);
     }
     let now = crate::now_iso8601();
-    let checkout = checkout_lite(&workspace.cwd, ctx).await;
+    // A git read that failed keeps the stored facts.
+    let checkout = checkout_lite(&workspace.cwd, ctx).await.ok();
     let change_request_url = restored_change_request_url(&workspace, ctx).await;
     let mut next = None;
     if workspace.archived_at.is_some() {
         let mut w = workspace.clone();
-        reconcile_placement(&mut w, &checkout, &now);
+        if let Some(checkout) = &checkout {
+            reconcile_placement(&mut w, checkout, &now);
+        }
         w.archived_at = None;
         w.auto_archived_change_request_url = change_request_url;
         w.updated_at = now.clone();
@@ -302,14 +321,16 @@ pub async fn ensure_unarchived(
     let project_checkout = if same_path(&project.root_path, &workspace.cwd) {
         checkout.clone()
     } else {
-        checkout_lite(&project.root_path, ctx).await
+        checkout_lite(&project.root_path, ctx).await.ok()
     };
-    let kind = project_kind(&project_checkout);
-    let key = Some(project_key(
-        &project.root_path,
-        &project_checkout,
-        registry.server_id().as_deref(),
-    ));
+    let (kind, key) = match &project_checkout {
+        Some(checkout) => {
+            let server_id = registry.server_id();
+            let key = project_key(&project.root_path, checkout, server_id.as_deref());
+            (project_kind(checkout), Some(key))
+        }
+        None => (project.kind.clone(), project.project_key.clone()),
+    };
     if project.archived_at.is_some() || project.kind != kind || project.project_key != key {
         let id = project.project_id.clone();
         let now = now.clone();
@@ -339,7 +360,7 @@ async fn create_workspace(
     ctx: &Ctx,
 ) -> anyhow::Result<WorkspaceRecord> {
     let cwd = resolve(cwd);
-    let checkout = checkout_lite(&cwd, ctx).await;
+    let checkout = checkout_lite(&cwd, ctx).await?;
     let project = registered_project_for(registry, &cwd, &checkout, ctx).await?;
     let p = initial_placement(&cwd, &checkout);
     let now = crate::now_iso8601();

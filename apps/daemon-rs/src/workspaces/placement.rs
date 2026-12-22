@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::store::registry::{ProjectKind, WorkspaceKind, WorkspaceRecord};
 
-use super::git::Ctx;
+use super::git::{self, Ctx};
 
 /// `ProjectCheckoutLitePayload`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -20,16 +20,22 @@ pub struct CheckoutLite {
 }
 
 /// `WorkspaceGitService.getCheckout` (`getCheckoutStatus` + `checkoutLiteFromGitSnapshot`).
-pub async fn checkout_lite(cwd: &str, ctx: &Ctx) -> CheckoutLite {
+/// Err when git could not tell, which says nothing about the folder: a caller must not take it
+/// for a plain one.
+pub async fn checkout_lite(cwd: &str, ctx: &Ctx) -> anyhow::Result<CheckoutLite> {
     let cwd = resolve(cwd);
-    let Ok(status) = super::checkout::status(&cwd, ctx).await else {
-        return CheckoutLite::default();
-    };
+    let status = super::checkout::status(&cwd, ctx).await?;
     if status["isGit"] != true {
-        return CheckoutLite::default();
+        // `status` also says this when git was too slow or killed.
+        let asked = git::run(&cwd, &["rev-parse", "--show-toplevel"], git::READ).await;
+        return match asked {
+            Ok(_) => anyhow::bail!("Git could not read {cwd}"),
+            Err(error) if git::unanswered(&error) => Err(error),
+            Err(_) => Ok(CheckoutLite::default()),
+        };
     }
     let s = |k: &str| status[k].as_str().map(str::to_owned);
-    CheckoutLite {
+    Ok(CheckoutLite {
         is_git: true,
         current_branch: s("currentBranch"),
         remote_url: s("remoteUrl"),
@@ -37,7 +43,7 @@ pub async fn checkout_lite(cwd: &str, ctx: &Ctx) -> CheckoutLite {
         is_frogg_owned_worktree: status["isFroggOwnedWorktree"] == true
             && status["mainRepoRoot"].is_string(),
         main_repo_root: s("mainRepoRoot"),
-    }
+    })
 }
 
 pub fn project_kind(checkout: &CheckoutLite) -> ProjectKind {
