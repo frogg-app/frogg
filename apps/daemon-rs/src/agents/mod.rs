@@ -19,6 +19,7 @@ pub mod account_mcp;
 pub(crate) mod accounts;
 pub mod acp;
 pub mod agent_message;
+mod auto_cut;
 mod auto_title;
 pub mod chat;
 pub mod claude_history;
@@ -4302,7 +4303,7 @@ impl Hub {
         let delay = Duration::from_millis((resume_at - now).max(0) as u64);
         let timer = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            hub.fire_auto_resume(&agent_id);
+            hub.fire_auto_resume(&agent_id).await;
         });
         agent.auto_resume = Some(AutoResume {
             resume_at,
@@ -4313,16 +4314,32 @@ impl Hub {
         tracing::info!(agent = id, resume_at, "queued resume after usage limit");
     }
 
-    fn fire_auto_resume(self: &Arc<Self>, id: &str) {
-        {
+    async fn fire_auto_resume(self: &Arc<Self>, id: &str) {
+        let (detected_at, last_prompt) = {
             let mut state = self.state.lock().unwrap();
             let Some(agent) = state.agents.get_mut(id) else {
                 return;
             };
-            agent.auto_resume = None;
+            let detected_at = agent.auto_resume.take().map(|r| r.detected_at);
             let running = agent.status == "running";
+            let last_prompt = agent.record.get("lastUserMessageAt").cloned();
             self.publish(&mut state, id);
             if running || !self.auto_resume_enabled() {
+                return;
+            }
+            (detected_at, last_prompt)
+        };
+        self.auto_clean_cut(id, detected_at, auto_cut::Trigger::UsageLimit)
+            .await;
+        {
+            // The user may have gone on, or archived the chat, while the cut was made.
+            let state = self.state.lock().unwrap();
+            let waits = state.agents.get(id).is_some_and(|a| {
+                a.status != "running"
+                    && a.record.get("archivedAt").is_none_or(Value::is_null)
+                    && a.record.get("lastUserMessageAt") == last_prompt.as_ref()
+            });
+            if !waits {
                 return;
             }
         }
@@ -4469,7 +4486,7 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let (id, result) = self.cut(&key, message).await;
+        let (id, result) = self.cut(&key, message, "manual").await;
         let mut payload = json!({
             "requestId": request_id, "agentId": id,
             "accepted": result.is_ok(), "error": result.as_ref().err(),
@@ -4526,7 +4543,7 @@ impl Hub {
                     result["status"] = json!("skipped");
                     result["reason"] = json!("running");
                 } else {
-                    match self.cut(&child, &json!({})).await.1 {
+                    match self.cut(&child, &json!({}), "manual").await.1 {
                         Ok(()) => result["status"] = json!("cut"),
                         Err(e) if e == NOTHING_TO_SUMMARISE => {
                             result["status"] = json!("skipped");
@@ -5503,8 +5520,13 @@ impl Hub {
     }
 
     /// One clean cut: (resolved id, outcome). An empty `message` keeps the
-    /// agent's provider, account and model.
-    async fn cut(self: &Arc<Self>, key: &str, message: &Value) -> (String, Result<(), String>) {
+    /// agent's provider, account and model. `reason` goes on the marker.
+    async fn cut(
+        self: &Arc<Self>,
+        key: &str,
+        message: &Value,
+        reason: &str,
+    ) -> (String, Result<(), String>) {
         let key = key.to_string();
         let resolved = Self::resolve(&self.state.lock().unwrap(), &key);
         if let Ok(id) = resolved {
@@ -5744,7 +5766,7 @@ impl Hub {
             "summary": summary,
             "previousProvider": previous_provider,
             "provider": provider_id,
-            "reason": "manual",
+            "reason": reason,
         });
         if let Some(session) = previous_session {
             marker["previousSessionId"] = session;

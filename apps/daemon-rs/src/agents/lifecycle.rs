@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::auto_cut::Trigger;
 use super::{now, Agent, EventKind, Hub};
 
 pub const DEFAULT_IDLE_UNLOAD_MINUTES: f64 = 0.0;
@@ -74,7 +75,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn iso(ms: i64) -> String {
+pub(super) fn iso(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -376,6 +377,13 @@ impl Hub {
 
     async fn resume_turn(self: &Arc<Self>, id: String) -> Option<String> {
         self.ensure_history(&id).await;
+        let interrupted_at = {
+            let state = self.state.lock().unwrap();
+            let flag = state.agents.get(&id)?.record.get("interruptedTurn")?;
+            flag["at"].as_str().and_then(super::idle::parse_iso_ms)
+        };
+        self.auto_clean_cut(&id, interrupted_at, Trigger::DaemonRestart)
+            .await;
         {
             let mut state = self.state.lock().unwrap();
             let agent = state.agents.get_mut(&id)?;

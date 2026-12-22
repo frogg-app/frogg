@@ -424,6 +424,51 @@ async fn usage_limit_queues_auto_resume_and_cancel_clears_it() {
 }
 
 #[tokio::test]
+async fn an_automatic_resume_cuts_a_cold_chat_first() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let hour = 60 * 60 * 1000;
+    let settings = |auto: bool| {
+        let clean_cut = json!({ "auto": { "usageLimit": auto },
+            "providers": { "mock": { "idleThresholdMinutes": 30 } } });
+        let config = json!({ "daemon": { "cleanCut": clean_cut } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    };
+    for (idle, auto, cuts) in [(0, true, 0), (hour, false, 0), (hour, true, 1)] {
+        settings(auto);
+        let id = create(&hub, home.to_str().unwrap()).await;
+        let send = json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": "Respond with exactly: ONE" });
+        call(&hub, &c, send).await;
+        finished(&hub, &id).await;
+        let at = usage_limit::now_ms() - idle;
+        hub.state
+            .lock()
+            .unwrap()
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .auto_resume = Some(AutoResume {
+            resume_at: at,
+            resets_at: None,
+            detected_at: at,
+            timer: tokio::spawn(async {}),
+        });
+        hub.fire_auto_resume(&id).await;
+        finished(&hub, &id).await;
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&id].timeline.rows;
+        let markers: Vec<&Value> = rows.iter().filter_map(|r| r.item.get("cleanCut")).collect();
+        assert_eq!(markers.len(), cuts, "{idle} {auto}");
+        assert!(markers.iter().all(|m| m["reason"] == "cold-cache"));
+        // Resumed either way.
+        assert_ne!(rows.last().unwrap().item["type"], "compaction");
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn account_transfer_and_unsupported_rewind() {
     let home = temp_home();
     let hub = Hub::load(&home);
@@ -3169,6 +3214,25 @@ async fn a_chat_resumed_after_a_restart_keeps_its_earlier_messages() {
     let (_, prompts) = shown_prompts(&hub, &id).await;
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert_eq!(prompts[0], "first");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_restart_cuts_a_cold_chat_before_it_goes_on() {
+    let home = temp_home();
+    let config = json!({ "daemon": { "cleanCut": {
+        "providers": { "slow": { "idleThresholdMinutes": 30 } } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hour_ago = lifecycle::iso(lifecycle::now_ms() - 60 * 60 * 1000);
+    let flag = json!({ "interruptedTurn": { "at": hour_ago, "reason": "daemon_restart" } });
+    let (provider, hub, id) = restarted_slow_agent(&home, flag).await;
+    let resumed = hub.resume_interrupted(lifecycle::now_ms()).await;
+    assert_eq!(resumed, [id.clone()]);
+    finished(&hub, &id).await;
+    let sent = provider.stored.lock().unwrap().clone();
+    let last = sent.iter().rfind(|i| i["type"] == "user_message").unwrap();
+    let last = last["text"].as_str().unwrap();
+    assert!(last.starts_with("<clean_cut_summary>"), "{last}");
     std::fs::remove_dir_all(home).ok();
 }
 
