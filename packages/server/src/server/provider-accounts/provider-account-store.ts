@@ -104,7 +104,7 @@ export class ProviderAccountStore {
    */
   list(
     provider?: string,
-    options: { includeImplicitDefault?: boolean } = {},
+    options: { includeImplicitDefault?: boolean; includeHidden?: boolean } = {},
   ): ProviderAccountState[] {
     const configured = this.readConfig();
     const capabilities = this.listCapabilities();
@@ -115,6 +115,7 @@ export class ProviderAccountStore {
       if (provider !== undefined && providerId !== provider) continue;
       const capability = capabilities.find((item) => item.provider === providerId);
       for (const account of entry.accounts ?? []) {
+        if (account.preferences?.hidden && !options.includeHidden) continue;
         states.push({
           ...account,
           authenticated: isAccountAuthenticated(account, capability),
@@ -277,7 +278,7 @@ export class ProviderAccountStore {
           accounts,
           defaultRemoved: true,
           activeAccountId:
-            entry.activeAccountId === accountId ? (accounts[0]?.id ?? null) : entry.activeAccountId,
+            entry.activeAccountId === accountId ? firstVisibleId(accounts) : entry.activeAccountId,
         },
       });
       return this.buildResult([
@@ -301,7 +302,7 @@ export class ProviderAccountStore {
         ...entry,
         accounts,
         activeAccountId:
-          entry.activeAccountId === accountId ? (accounts[0]?.id ?? null) : entry.activeAccountId,
+          entry.activeAccountId === accountId ? firstVisibleId(accounts) : entry.activeAccountId,
       },
     });
 
@@ -328,7 +329,10 @@ export class ProviderAccountStore {
     this.requireEnabledCapability(provider);
     const config = this.readConfig();
     const entry = config[provider] ?? {};
-    if (accountId !== null && !(entry.accounts ?? []).some((a) => a.id === accountId)) {
+    if (
+      accountId !== null &&
+      !(entry.accounts ?? []).some((a) => a.id === accountId && !a.preferences?.hidden)
+    ) {
       throw new ProviderAccountError(
         `Unknown provider account "${accountId}" for provider "${provider}".`,
       );
@@ -504,6 +508,10 @@ export class ProviderAccountStore {
     this.requireEnabledCapability(providerId);
 
     const normalized = normalizePreferences(preferences);
+    // Sessions run on a hidden account, but new ones must not start on it by default.
+    if (normalized?.hidden && parseProviderAccountDefaultId(accountId)) {
+      throw new ProviderAccountError("The default account cannot be hidden.");
+    }
     if (
       normalized?.systemPrompt !== undefined &&
       normalized.systemPrompt.length > PROVIDER_ACCOUNT_SYSTEM_PROMPT_MAX_LENGTH
@@ -515,6 +523,8 @@ export class ProviderAccountStore {
 
     const entry = config[providerId] ?? {};
     const accounts = entry.accounts ?? [];
+    const activeAccountId =
+      normalized?.hidden && entry.activeAccountId === accountId ? null : entry.activeAccountId;
     const apply = (account: ProviderAccount): ProviderAccount => {
       const { preferences: _replaced, ...rest } = account;
       return normalized ? { ...rest, preferences: normalized } : rest;
@@ -533,7 +543,7 @@ export class ProviderAccountStore {
 
     this.writeConfig({
       ...config,
-      [providerId]: { ...entry, accounts: nextAccounts },
+      [providerId]: { ...entry, accounts: nextAccounts, activeAccountId },
     });
     return this.buildResult([]);
   }
@@ -746,14 +756,35 @@ export class ProviderAccountStore {
     return syncProviderAccountAliases({
       froggHome: this.froggHome,
       homeDir: this.homeDir,
-      accounts: Object.values(this.readConfig()).flatMap((entry) => entry.accounts ?? []),
+      accounts: Object.values(this.readConfig())
+        .flatMap((entry) => entry.accounts ?? [])
+        .filter((account) => !account.preferences?.hidden),
       capabilities: this.listCapabilities(),
     });
   }
 
-  buildResult(warnings: string[]): ProviderAccountMutationResult {
+  /**
+   * Refuses to change an agent's account when either end is hidden: whoever manages a hidden
+   * account decides what runs on it. `from` undefined means the provider's active account.
+   */
+  assertAccountChange(provider: string, from: string | null | undefined, to: string | null): void {
+    const current = from === undefined ? (this.activeAccountIds()[provider] ?? null) : from;
+    if (current === to) return;
+    const isHidden = (id: string | null) =>
+      id !== null && this.findAccount(id)?.preferences?.hidden === true;
+    if (isHidden(current) || isHidden(to)) {
+      throw new ProviderAccountError(
+        "This session's account is managed elsewhere and cannot be changed.",
+      );
+    }
+  }
+
+  buildResult(
+    warnings: string[],
+    options: { includeHidden?: boolean } = {},
+  ): ProviderAccountMutationResult {
     return {
-      accounts: this.list(undefined, { includeImplicitDefault: true }),
+      accounts: this.list(undefined, { ...options, includeImplicitDefault: true }),
       capabilities: this.listCapabilities(),
       activeAccountIds: this.activeAccountIds(),
       warnings,
@@ -940,7 +971,13 @@ function normalizePreferences(
   if (defaultThinkingOptionId) next.defaultThinkingOptionId = defaultThinkingOptionId;
   const launchArgs = (preferences.launchArgs ?? []).map((arg) => arg.trim()).filter(Boolean);
   if (launchArgs.length) next.launchArgs = launchArgs;
+  if (preferences.hidden) next.hidden = true;
   return Object.keys(next).length > 0 ? next : null;
+}
+
+/** The account that takes over when the active one is deleted; never a hidden one. */
+function firstVisibleId(accounts: ProviderAccount[]): string | null {
+  return accounts.find((account) => !account.preferences?.hidden)?.id ?? null;
 }
 
 /** Sort key putting a provider's default account ahead of its other accounts. */

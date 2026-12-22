@@ -2543,6 +2543,8 @@ export const ProjectMarketplaceSetInstalledRequestMessageSchema = z.object({
 export const ProviderAccountListRequestMessageSchema = z.object({
   type: z.literal("provider.account.list.request"),
   provider: AgentProviderSchema.optional(),
+  /** Also list accounts whose `preferences.hidden` is set. Older daemons ignore it. */
+  includeHidden: z.boolean().optional(),
   requestId: z.string(),
 });
 

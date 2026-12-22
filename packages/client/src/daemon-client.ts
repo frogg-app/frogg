@@ -6479,6 +6479,7 @@ export class DaemonClient {
    */
   async listProviderAccounts(options?: {
     provider?: AgentProvider;
+    includeHidden?: boolean;
     requestId?: string;
   }): Promise<ProviderAccountListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
@@ -6486,6 +6487,7 @@ export class DaemonClient {
       message: {
         type: "provider.account.list.request",
         ...(options?.provider ? { provider: options.provider } : {}),
+        ...(options?.includeHidden ? { includeHidden: true } : {}),
       },
     });
   }

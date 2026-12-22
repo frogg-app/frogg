@@ -759,3 +759,65 @@ fn an_account_that_cannot_be_used_is_an_error() {
     assert_eq!(get("copilot", None), Ok(vec![]));
     assert!(get("copilot", some("work")).is_err());
 }
+
+#[tokio::test]
+async fn hidden_accounts_stay_out_of_lists_defaults_and_moves() {
+    let d = Dirs::new();
+    let site = create(&d, "site").await;
+    let work = create(&d, "work").await;
+    let names = |p: &Value| -> Vec<String> {
+        let all = p["accounts"].as_array().unwrap().iter();
+        all.filter(|a| a["provider"] == "claude")
+            .map(|a| a["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let hide = |id: &str| {
+        json!({ "type": "provider.account.set_preferences.request", "requestId": "p",
+            "accountId": id, "preferences": { "hidden": true } })
+    };
+    let p = d.ok(hide(&site)).await;
+    assert_eq!(names(&p), ["default", "work"]);
+    // It was the active account; new sessions must not start on it.
+    assert!(p["activeAccountIds"]["claude"].is_null());
+
+    let list = json!({ "type": "provider.account.list.request", "requestId": "l" });
+    assert_eq!(names(&d.ok(list.clone()).await), ["default", "work"]);
+    let mut all = list;
+    all["includeHidden"] = json!(true);
+    let p = d.ok(all).await;
+    assert_eq!(names(&p), ["default", "site", "work"]);
+    assert_eq!(
+        account(&p, "site")["preferences"],
+        json!({ "hidden": true })
+    );
+
+    // Sessions still run on it.
+    let env = account_env(Some(&d.home), "claude", &Some(Some(site.clone())));
+    assert!(env.is_ok_and(|e| e.iter().any(|(_, v)| v.ends_with(".claude-site"))));
+
+    let change = |from: &str, to: Option<&str>| {
+        check_account_change(&d.home, &d.user, "claude", Some(Some(from)), to)
+    };
+    assert!(change(&site, Some(&work)).is_err());
+    assert!(change(&site, None).is_err());
+    assert!(change(&work, Some(&site)).is_err());
+    assert!(change(&site, Some(&site)).is_ok());
+    assert!(change(&work, None).is_ok());
+
+    let active = |id: &str| {
+        json!({ "type": "provider.account.set_active.request", "requestId": "a",
+            "provider": "claude", "accountId": id })
+    };
+    let (reply, _) = d.rpc(active(&site)).await;
+    assert!(reply["payload"]["error"].is_string());
+    d.ok(active(&work)).await;
+    let p = d
+        .ok(
+            json!({ "type": "provider.account.delete.request", "requestId": "d",
+            "accountId": work }),
+        )
+        .await;
+    assert!(p["activeAccountIds"]["claude"].is_null());
+    let (reply, _) = d.rpc(hide("default:claude")).await;
+    assert!(reply["payload"]["error"].is_string());
+}

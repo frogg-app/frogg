@@ -8,6 +8,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
+/// What a session's account is called when its host does not list it.
+pub const UNKNOWN_ACCOUNT: &str = "Unknown account";
+
 /// One host's accounts: `(provider, id) -> name`, plus each provider's active account id.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostAccounts {
@@ -29,6 +32,16 @@ impl HostAccounts {
             .get(&(provider.to_owned(), id))
             .filter(|n| !n.eq_ignore_ascii_case("default") && !n.starts_with("__"))
             .cloned()
+    }
+
+    /// Whether an agent is pinned to an account this host does not list.
+    pub fn is_unknown(&self, provider: &str, pinned: Option<&Value>) -> bool {
+        pinned.and_then(Value::as_str).is_some_and(|id| {
+            !self.names.is_empty()
+                && !self
+                    .names
+                    .contains_key(&(provider.to_owned(), id.to_owned()))
+        })
     }
 
     pub fn from_list(v: &Value) -> Self {
@@ -110,5 +123,9 @@ mod tests {
         assert_eq!(h.name_for("claude", Some(&Value::Null)), None);
         assert_eq!(h.name_for("codex", None), None);
         assert_eq!(h.name_for("gemini", None), None);
+        assert!(h.is_unknown("claude", Some(&json!("hidden"))));
+        assert!(!h.is_unknown("claude", Some(&json!("a2"))));
+        assert!(!h.is_unknown("claude", None));
+        assert!(!HostAccounts::default().is_unknown("claude", Some(&json!("hidden"))));
     }
 }

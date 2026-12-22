@@ -242,6 +242,14 @@ credentials in it, are left on disk for you to remove. An agent that was launche
 account you later delete keeps working: its next launch quietly falls back to the provider's
 default account and the daemon logs a warning.
 
+### Accounts another program manages
+
+A program that keeps its own accounts on the host can mark one **hidden** (`hidden: true` in the
+account's preferences). Agents still run on it, but Frogg leaves it out of every account list,
+gives it no terminal command and never makes it the active account. In Frogg Next, a session on a
+hidden account shows **Unknown account** where the account name would be. It cannot be moved or
+clean cut to another account, and no other session can be moved onto it.
+
 ### Which account an agent uses
 
 The account is picked **per agent, when the agent is created**, and it sticks: the agent keeps

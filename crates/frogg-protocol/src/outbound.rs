@@ -12410,6 +12410,8 @@ pub struct GetProvidersSnapshotResponsePayloadEntriesItemAccountsItemPreferences
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12516,6 +12518,8 @@ pub struct GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemAccounts
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12718,6 +12722,8 @@ pub struct ProvidersSnapshotUpdatePayloadEntriesItemAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12821,6 +12827,8 @@ pub struct ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemAccountsItemP
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13571,6 +13579,8 @@ pub struct ProviderAccountListResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13669,6 +13679,8 @@ pub struct ProviderAccountCreateResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13767,6 +13779,8 @@ pub struct ProviderAccountDeleteResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13865,6 +13879,8 @@ pub struct ProviderAccountSetActiveResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13964,6 +13980,8 @@ pub struct ProviderAccountRenameResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14062,6 +14080,8 @@ pub struct ProviderAccountSetEnabledResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14161,6 +14181,8 @@ pub struct ProviderAccountSignOutResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14272,6 +14294,8 @@ pub struct ProviderAccountImportResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14370,6 +14394,8 @@ pub struct ProviderAccountSetAllowedModelsResponsePayloadAccountsItemPreferences
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14469,6 +14495,8 @@ pub struct ProviderAccountSetPreferencesResponsePayloadAccountsItemPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

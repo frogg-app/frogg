@@ -70,6 +70,15 @@ fn limits_for(provider: &str, pinned: Option<&Value>) -> Limits {
             others,
         };
     }
+    // The provider's own figures belong to another sign-in, so an unlisted account shows none.
+    let host = state::get().active_host().unwrap_or_default();
+    if state::accounts::of(&host).is_some_and(|h| h.is_unknown(provider, pinned)) {
+        return Limits {
+            usage: None,
+            account: Some(state::accounts::UNKNOWN_ACCOUNT.into()),
+            others: accounts,
+        };
+    }
     let usage = u.providers.with(|p| {
         p.as_ref()
             .and_then(|l| l.iter().find(|p| p.provider_id == provider).cloned())

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Accounts other programs manage stay out of the way.** A program that keeps its own provider
+  accounts on a host can mark them hidden: they leave the account lists, pickers and terminal
+  commands, and are never the default. A session running on one shows **Unknown account** in Frogg
+  Next, and its account cannot be changed.
+
 - **Live plugin logs and a checked-over Plugins hub (Frogg Next).** A plugin's Logs tab streams
   what it logs as it happens. Opening Plugins now finds pending updates, consent groups
   permissions by risk and marks the ones that need remote control, client plugins get the same

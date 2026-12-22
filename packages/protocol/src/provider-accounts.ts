@@ -350,6 +350,13 @@ export const ProviderAccountPreferencesSchema = z.object({
     .array(z.string().min(1).max(PROVIDER_ACCOUNT_LAUNCH_ARG_MAX_LENGTH))
     .max(PROVIDER_ACCOUNT_LAUNCH_ARGS_MAX)
     .optional(),
+  /**
+   * Set by a program that keeps its own accounts on this host. Agents still run on the account,
+   * but it is left out of account lists (unless asked for with `includeHidden`), gets no terminal
+   * command, is never the active account, and an agent cannot be moved on or off it. Older
+   * daemons drop the field.
+   */
+  hidden: z.boolean().optional(),
 });
 
 export type ProviderAccountPreferences = z.infer<typeof ProviderAccountPreferencesSchema>;

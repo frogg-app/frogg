@@ -6572,6 +6572,9 @@
                 "provider": {
                   "type": "string"
                 },
+                "includeHidden": {
+                  "type": "boolean"
+                },
                 "requestId": {
                   "type": "string"
                 }
@@ -6845,6 +6848,9 @@
                                       "minLength": 1,
                                       "maxLength": 500
                                     }
+                                  },
+                                  "hidden": {
+                                    "type": "boolean"
                                   }
                                 }
                               }
@@ -6974,6 +6980,9 @@
                             "minLength": 1,
                             "maxLength": 500
                           }
+                        },
+                        "hidden": {
+                          "type": "boolean"
                         }
                       }
                     },

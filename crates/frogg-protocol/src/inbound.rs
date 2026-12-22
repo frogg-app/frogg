@@ -3151,6 +3151,8 @@ pub struct ProjectMarketplaceSetInstalledRequest {
 pub struct ProviderAccountListRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    #[serde(rename = "includeHidden", skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -3275,6 +3277,8 @@ pub struct ProviderAccountImportRequestBundleAccountsItemAccountPreferences {
     pub default_thinking_option_id: Option<String>,
     #[serde(rename = "launchArgs", skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

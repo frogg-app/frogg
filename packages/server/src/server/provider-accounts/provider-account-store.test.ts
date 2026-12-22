@@ -41,6 +41,37 @@ describe("ProviderAccountStore", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("keeps a hidden account out of lists, defaults and account changes", () => {
+    const find = (accounts: ProviderAccountState[], name: string) =>
+      accounts.find((candidate) => candidate.name === name);
+    const site = find(store.create({ provider: "claude", name: "site" }).accounts, "site")!;
+    const work = find(store.create({ provider: "claude", name: "work" }).accounts, "work")!;
+
+    const hidden = store.setPreferences(site.id, { hidden: true });
+    expect(find(hidden.accounts, "site")).toBeUndefined();
+    expect(hidden.activeAccountIds.claude).toBeUndefined();
+    expect(
+      find(store.buildResult([], { includeHidden: true }).accounts, "site")?.preferences,
+    ).toEqual({ hidden: true });
+    expect(store.findAccount(site.id)?.configDir).toBe(site.configDir);
+
+    expect(() => store.setActive("claude", site.id)).toThrow(/Unknown provider account/);
+    expect(() => store.assertAccountChange("claude", site.id, work.id)).toThrow(
+      /cannot be changed/,
+    );
+    expect(() => store.assertAccountChange("claude", work.id, site.id)).toThrow(
+      /cannot be changed/,
+    );
+    expect(() => store.assertAccountChange("claude", site.id, site.id)).not.toThrow();
+    expect(() => store.assertAccountChange("claude", work.id, null)).not.toThrow();
+
+    store.setActive("claude", work.id);
+    expect(store.delete(work.id).activeAccountIds.claude).toBeUndefined();
+    expect(() =>
+      store.setPreferences(providerAccountDefaultId("claude"), { hidden: true }),
+    ).toThrow(/cannot be hidden/);
+  });
+
   it("creates an account, persists it, and makes it active", () => {
     const result = store.create({
       provider: "claude",

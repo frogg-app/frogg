@@ -54,7 +54,9 @@ export class ProviderAccountSession {
   async handleProviderAccountListRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.account.list.request" }>,
   ): Promise<void> {
-    this.run("provider.account.list.response", msg.requestId, () => this.store.buildResult([]));
+    this.run("provider.account.list.response", msg.requestId, () =>
+      this.store.buildResult([], { includeHidden: msg.includeHidden }),
+    );
   }
 
   /**

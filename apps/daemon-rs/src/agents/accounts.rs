@@ -26,6 +26,12 @@ fn default_id(provider: &str) -> String {
     format!("default:{provider}")
 }
 
+/// `preferences.hidden`: an account another program manages. Sessions run on it, but Frogg
+/// neither lists it nor moves a session on or off it.
+pub fn is_hidden(account: &Value) -> bool {
+    account["preferences"]["hidden"] == true
+}
+
 /// `{ accounts, defaultAccountId }` for a provider, or None when it has no
 /// enabled accounts capability.
 pub fn snapshot_accounts(frogg_home: &Path, user_home: &Path, provider: &str) -> Option<Value> {
@@ -48,8 +54,11 @@ pub fn snapshot_accounts(frogg_home: &Path, user_home: &Path, provider: &str) ->
     let stored: Vec<Value> = entry
         .get("accounts")
         .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|a| !is_hidden(a))
         .cloned()
-        .unwrap_or_default();
+        .collect();
     let authenticated = |dir: &str| credentials.iter().any(|f| Path::new(dir).join(f).exists());
     let active = entry
         .get("activeAccountId")
@@ -141,6 +150,31 @@ pub fn account_config_dirs(frogg_home: &Path, user_home: &Path) -> Vec<PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_hidden_accounts_out() {
+        let home = std::env::temp_dir().join(format!("frogg-acc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            json!({ "providerAccounts": { "claude": { "activeAccountId": "h", "accounts": [
+                { "id": "w", "name": "work", "configDir": "/w" },
+                { "id": "h", "name": "site", "configDir": "/h", "preferences": { "hidden": true } },
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let got = snapshot_accounts(&home, &home, "claude").unwrap();
+        let ids: Vec<_> = got["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| &a["id"])
+            .collect();
+        assert_eq!(ids, [&json!("default:claude"), &json!("w")]);
+        assert_eq!(got["defaultAccountId"], Value::Null);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn lists_stored_and_implicit_default_accounts() {

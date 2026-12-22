@@ -312,6 +312,8 @@ fn SwitchDialog(
     }
 }
 
+use crate::state::accounts::UNKNOWN_ACCOUNT;
+
 /// A provider account, as `provider.account.list` reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Account {
@@ -338,18 +340,32 @@ impl Account {
     }
 }
 
-/// The account the session runs on; others offer a move or a clean cut.
+/// A session on an account its host does not list: one another program manages, or a deleted one.
+fn is_unknown(accounts: &[Account], pinned: Option<&Value>) -> bool {
+    pinned
+        .and_then(Value::as_str)
+        .is_some_and(|id| !accounts.is_empty() && accounts.iter().all(|a| a.id != id))
+}
+
+/// The account the session runs on; others offer a move or a clean cut. An account the host does
+/// not list shows as unknown, with nothing to change.
 #[component]
 pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
     let accounts = RwSignal::new(None::<Vec<Account>>);
-    // `try_`: the effect below can run once more after the chat has closed.
-    let provider = Memo::new(move |_| {
+    // `try_`: the effect below can run once more after the chat has closed. The pinned account is
+    // part of the key so an account added since the last read is looked up, not called unknown.
+    let wanted = Memo::new(move |_| {
         session
-            .try_with(|s| s.as_ref().map(|s| s.agent.provider.clone()))
+            .try_with(|s| {
+                s.as_ref().map(|s| {
+                    let pinned = s.agent.raw.get("providerAccountId").cloned();
+                    (s.agent.provider.clone(), pinned)
+                })
+            })
             .flatten()
     });
     Effect::new(move |_| {
-        let Some(p) = provider.try_get().flatten() else {
+        let Some((p, _)) = wanted.try_get().flatten() else {
             return;
         };
         let Some(c) = crate::state::get().conn.client() else {
@@ -382,6 +398,10 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
                     .cloned(),
             }
         })
+    });
+    let unknown = Memo::new(move |_| {
+        let pinned = session.get()?.agent.raw.get("providerAccountId").cloned();
+        accounts.with(|a| is_unknown(a.as_deref()?, pinned.as_ref()).then_some(()))
     });
     let open = RwSignal::new(false);
     let rows = Signal::derive(move || {
@@ -483,6 +503,16 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
         out
     });
     move || {
+        if unknown.get().is_some() {
+            return Some(
+                view! {
+                    <span class="chip t-mono" data-tip="Another program manages this session's account">
+                        <span class="chip-t">{UNKNOWN_ACCOUNT}</span>
+                    </span>
+                }
+                .into_any(),
+            );
+        }
         current.get().map(|c| view! {
             <div class="chip-anchor">
                 <button class="chip t-mono chip-btn" aria-label="Account" title=c.name.clone() on:click=move |_| open.update(|o| *o = !*o)>
@@ -491,7 +521,7 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
                 </button>
                 {chip_menu(open, rows, 300)}
             </div>
-        })
+        }.into_any())
     }
 }
 
@@ -499,6 +529,20 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unknown_needs_a_pin_the_host_does_not_list() {
+        let list: Vec<Account> = [json!({"id": "a1", "name": "work", "provider": "claude"})]
+            .iter()
+            .filter_map(Account::from_value)
+            .collect();
+        assert!(is_unknown(&list, Some(&json!("hidden"))));
+        assert!(!is_unknown(&list, Some(&json!("a1"))));
+        assert!(!is_unknown(&list, Some(&json!(null))));
+        assert!(!is_unknown(&list, None));
+        // The list could not be read.
+        assert!(!is_unknown(&[], Some(&json!("hidden"))));
+    }
 
     #[test]
     fn targets_skip_own_and_unready() {

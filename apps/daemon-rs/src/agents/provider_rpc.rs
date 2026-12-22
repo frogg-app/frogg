@@ -3,6 +3,7 @@
 //! `ProviderAccountSession` + `ProviderAccountStore`, `ProviderUpdateSession` +
 //! `ProviderUpdateService` and `listClaudePluginSources`; the payloads match theirs.
 
+use super::accounts::is_hidden;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use std::path::{Component, Path, PathBuf};
@@ -174,7 +175,7 @@ pub async fn handle(home: &Path, user_home: &Path, message: &Value) -> (Vec<Valu
     if changed {
         warnings.extend(store.sync_aliases());
     }
-    let mut payload = store.build_result();
+    let mut payload = store.build_result(message["includeHidden"] == true);
     payload["requestId"] = request_id;
     if !warnings.is_empty() {
         payload["warnings"] = json!(warnings);
@@ -334,6 +335,37 @@ pub fn account_launch(home: &Path, user_home: &Path, account_id: &str) -> Option
         args: strs(&cap["loginCommand"]["args"]),
         env,
     })
+}
+
+/// Refuses to change the account of a session when either end is hidden: whoever manages a
+/// hidden account decides what runs on it. Arguments as in [`transfer_config_dirs`].
+pub fn check_account_change(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    from: Option<Option<&str>>,
+    to: Option<&str>,
+) -> Res<()> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    let from = match from {
+        Some(id) => id.map(str::to_owned),
+        None => store
+            .active_ids()
+            .get(provider)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    };
+    let hidden = |id: Option<&str>| {
+        id.and_then(|id| store.find_account(id))
+            .is_some_and(|a| is_hidden(&a))
+    };
+    if from.as_deref() != to && (hidden(from.as_deref()) || hidden(to)) {
+        return Err("This session's account is managed elsewhere and cannot be changed.".into());
+    }
+    Ok(())
 }
 
 /// `assertTransferableProviderAccount` + `resolveProviderAccountConfigDir` for both ends
@@ -669,6 +701,10 @@ impl Store {
 
     /// `list(provider, { includeImplicitDefault: true })`.
     fn list(&self, only: Option<&str>) -> Vec<Value> {
+        self.list_with(only, false)
+    }
+
+    fn list_with(&self, only: Option<&str>, include_hidden: bool) -> Vec<Value> {
         let config = self.read();
         let caps = self.list_capabilities();
         let active = self.active_ids();
@@ -685,6 +721,9 @@ impl Store {
             }
             let cap = caps.iter().find(|c| c["provider"] == p.as_str());
             for account in accounts_of(entry) {
+                if is_hidden(&account) && !include_hidden {
+                    continue;
+                }
                 let id = account["id"].as_str().unwrap_or("").to_string();
                 let mut state = account.clone();
                 state["authenticated"] = json!(authenticated(&account, cap));
@@ -726,7 +765,8 @@ impl Store {
         states
     }
 
-    /// `syncAliases`: every stored account but an unnamed default, which is the plain command.
+    /// `syncAliases`: every stored account but a hidden one, or an unnamed default, which is the
+    /// plain command.
     fn sync_aliases(&self) -> Vec<String> {
         let accounts: Vec<_> = self
             .read()
@@ -736,6 +776,7 @@ impl Store {
                     .into_iter()
                     .map(move |a| (provider.clone(), a))
             })
+            .filter(|(_, a)| !is_hidden(a))
             .filter_map(|(provider, a)| {
                 let name = a["name"].as_str()?.to_string();
                 let is_default = parse_default_id(a["id"].as_str()?).is_some();
@@ -756,9 +797,9 @@ impl Store {
         super::account_aliases::sync(&self.home, &self.user, &accounts, &self.list_capabilities())
     }
 
-    fn build_result(&self) -> Value {
+    fn build_result(&self, include_hidden: bool) -> Value {
         json!({
-            "accounts": self.list(None),
+            "accounts": self.list_with(None, include_hidden),
             "capabilities": self.list_capabilities(),
             "activeAccountIds": self.active_ids(),
         })
@@ -871,7 +912,8 @@ impl Store {
             .collect();
         if entry.get("activeAccountId") == Some(&json!(id)) {
             entry["activeAccountId"] = accounts
-                .first()
+                .iter()
+                .find(|a| !is_hidden(a))
                 .map(|a| a["id"].clone())
                 .unwrap_or(Value::Null);
         }
@@ -903,7 +945,10 @@ impl Store {
         let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, provider);
         if let Some(id) = id {
-            if !accounts_of(&entry).iter().any(|a| a["id"] == id) {
+            if !accounts_of(&entry)
+                .iter()
+                .any(|a| a["id"] == id && !is_hidden(a))
+            {
                 return Err(format!(
                     "Unknown provider account \"{id}\" for provider \"{provider}\"."
                 ));
@@ -1002,6 +1047,10 @@ impl Store {
             .or_else(|| parse_default_id(id).map(str::to_owned))
             .ok_or_else(|| format!("Unknown provider account \"{id}\"."))?;
         self.require_enabled(&provider)?;
+        let hide = normalized.as_ref().is_some_and(|n| n["hidden"] == true);
+        if hide && parse_default_id(id).is_some() {
+            return Err("The default account cannot be hidden.".into());
+        }
         if let Some(p) = normalized.as_ref().and_then(|n| n["systemPrompt"].as_str()) {
             if p.encode_utf16().count() > SYSTEM_PROMPT_MAX {
                 return Err(format!(
@@ -1021,7 +1070,12 @@ impl Store {
                     }
                 }
             },
-        )
+        )?;
+        // New sessions must not start on an account nobody can see.
+        if hide && self.active_ids().get(&provider) == Some(&json!(id)) {
+            return self.set_active(&provider, None);
+        }
+        Ok(Vec::new())
     }
 
     fn credential_paths(&self, config_dir: &str, cap: &Value) -> Res<Vec<(String, PathBuf)>> {
@@ -1100,7 +1154,10 @@ impl Store {
         }
         let selected: Vec<Value> = stored
             .into_iter()
-            .filter(|a| wanted.map_or(true, |w| w.iter().any(|id| a["id"] == id.as_str())))
+            .filter(|a| match wanted {
+                Some(w) => w.iter().any(|id| a["id"] == id.as_str()),
+                None => !is_hidden(a),
+            })
             .collect();
         if selected.is_empty() {
             return Err(format!(
@@ -1410,6 +1467,9 @@ fn normalize_preferences(p: &Value) -> Option<Value> {
         .collect();
     if !args.is_empty() {
         next.insert("launchArgs".into(), json!(args));
+    }
+    if p["hidden"] == true {
+        next.insert("hidden".into(), json!(true));
     }
     (!next.is_empty()).then_some(Value::Object(next))
 }

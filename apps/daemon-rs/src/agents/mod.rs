@@ -2763,6 +2763,13 @@ impl Hub {
             return Err("Wait for the agent to finish its turn before moving it.".into());
         }
         let user_home = PathBuf::from(user_home());
+        provider_rpc::check_account_change(
+            &self.home,
+            &user_home,
+            &provider,
+            current.as_ref().map(|c| c.as_deref()),
+            account.as_deref(),
+        )?;
         let (from, to) = provider_rpc::transfer_config_dirs(
             &self.home,
             &user_home,
@@ -5948,6 +5955,22 @@ impl Hub {
                 && !chat::supported(&*target)
             {
                 return Err(chat::unsupported(&provider));
+            }
+            if let Some(to) = message
+                .get("providerAccountId")
+                .filter(|_| provider == agent.str("provider").unwrap_or(""))
+            {
+                let from = agent
+                    .record
+                    .get("config")
+                    .and_then(|c| c.get("providerAccountId"));
+                provider_rpc::check_account_change(
+                    &self.home,
+                    Path::new(&user_home()),
+                    &provider,
+                    from.map(Value::as_str),
+                    to.as_str(),
+                )?;
             }
             let account = message.get("providerAccountId").or_else(|| {
                 let same = provider == agent.str("provider").unwrap_or("");

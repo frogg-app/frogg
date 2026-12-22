@@ -210,6 +210,7 @@ before enabling it.
 | `providerAccounts.<provider>.activeAccountId` | string \| null | unset                | Account whose config directory the provider's agents use |
 | `providerAccounts.<provider>.accounts`   | array            | `[]`                 | Managed accounts; written by the daemon, not hand-edited |
 | `providerAccounts.<provider>.accounts[].allowedModels` | string[] | unset | Model ids this account may run. Unset means every model the provider offers; `[]` permits none |
+| `providerAccounts.<provider>.accounts[].preferences.hidden` | boolean | unset | Set by a program that manages the account itself. Agents run on it, but Frogg does not list it |
 
 ```json
 {

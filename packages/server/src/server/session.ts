@@ -2140,6 +2140,13 @@ export class Session {
     if (!this.providerSnapshotManager.listRegisteredProviderIds().includes(provider)) {
       throw new Error(`Unknown provider "${provider}".`);
     }
+    if (provider === agent.provider && target.providerAccountId !== undefined) {
+      this.providerAccountStore.assertAccountChange(
+        provider,
+        agent.config.providerAccountId,
+        target.providerAccountId,
+      );
+    }
     if (typeof target.providerAccountId !== "string") {
       return;
     }
@@ -2160,6 +2167,11 @@ export class Session {
     if (!capability?.enabled) {
       throw new Error(`Provider accounts are not enabled for "${agent.provider}".`);
     }
+    this.providerAccountStore.assertAccountChange(
+      agent.provider,
+      agent.config.providerAccountId,
+      accountId,
+    );
     if (accountId === null) {
       return;
     }
