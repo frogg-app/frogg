@@ -1,5 +1,7 @@
 //! What the daemon does to its own environment, once, before the runtime starts any thread.
 
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::branding::ENV_PREFIX;
@@ -58,6 +60,24 @@ pub fn prepare() {
         .into_iter()
         .filter(|key| !mapped.iter().any(|(_, to)| to == key));
     let _ = IGNORED.set(ignored.collect());
+    if let Some(path) = std::env::var_os("PATH") {
+        let home = crate::agents::user_home();
+        std::env::set_var("PATH", with_native_bin_dirs(&path, Path::new(&home)));
+    }
+}
+
+/// `addNativeBinDirsToPath`: vendor installers put provider CLIs in folders of the user that a
+/// service's PATH often lacks. They go last, and also when they do not exist yet: an install
+/// that creates one is then found without changing the environment of a running daemon.
+fn with_native_bin_dirs(path: &OsStr, home: &Path) -> OsString {
+    let mut dirs: Vec<_> = std::env::split_paths(path).collect();
+    for rel in crate::agents::provider_rpc::native_bin_dirs() {
+        let dir = home.join(rel);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Names the last [`prepare`] dropped, for the log once there is one.
@@ -118,6 +138,23 @@ mod tests {
         assert_eq!(dropped, ["FROGG_HOSTNAMES"]);
         assert_eq!(mapped[0].1, "FROGG_HOSTNAMES");
         assert_eq!(mapped.len(), 1);
+    }
+
+    #[test]
+    fn provider_folders_of_the_user_are_on_path_once_and_last() {
+        let home = std::env::temp_dir().join("native-bin-home");
+        let own = std::env::join_paths([home.join(".local/bin"), "/usr/bin".into()]).unwrap();
+        let path = with_native_bin_dirs(&own, &home);
+        let dirs: Vec<_> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            dirs,
+            [
+                home.join(".local/bin"),
+                "/usr/bin".into(),
+                home.join(".opencode/bin")
+            ]
+        );
+        assert_eq!(with_native_bin_dirs(&path, &home), path);
     }
 
     #[test]

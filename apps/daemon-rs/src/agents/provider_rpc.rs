@@ -1585,6 +1585,8 @@ pub fn claude_account_dirs(home: &Path, user_home: &Path) -> Vec<(String, String
 
 // ---- provider.update.* ----
 
+pub use updates::native_bin_dirs;
+
 mod updates {
     use super::*;
 
@@ -1639,6 +1641,11 @@ mod updates {
         Descriptor { provider: "pi", binary: "pi", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },
         Descriptor { provider: "omp", binary: "omp", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },
     ];
+
+    /// Where the native installers put their binaries, below the user's home.
+    pub fn native_bin_dirs() -> impl Iterator<Item = &'static str> {
+        DESCRIPTORS.iter().flat_map(|d| d.bin_dirs.iter().copied())
+    }
 
     fn native_script(d: &Descriptor) -> Option<&'static str> {
         if cfg!(windows) {
