@@ -578,6 +578,7 @@ async fn run() -> anyhow::Result<()> {
         workspaces::branch_hygiene::start_sweep();
         workspaces::owned_storage::start_stale_sweep();
         workspaces::owned_storage::start_debris_sweep();
+        skills::retired::spawn_removal();
     }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
