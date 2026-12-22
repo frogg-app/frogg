@@ -3083,7 +3083,28 @@ impl Hub {
     /// Queues a prompt. An idle agent starts a turn now; a running one is
     /// interrupted and the prompt runs next (the continuation queue).
     fn send(self: &Arc<Self>, key: &str, message: &Value) -> Result<String, String> {
+        if message.get("unarchive") != Some(&Value::Bool(false)) {
+            self.unarchive_for_prompt(key)?;
+        }
         self.send_with(key, message, true, true)
+    }
+
+    /// `sendPromptToAgent` reopens an archived agent before it sends. Notices from the
+    /// daemon itself skip this, so they never bring one back.
+    fn unarchive_for_prompt(&self, key: &str) -> Result<(), String> {
+        let archived = |a: &Agent| a.record.get("archivedAt").is_some_and(|v| !v.is_null());
+        {
+            let state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key)?;
+            if !archived(&state.agents[&id]) {
+                return Ok(());
+            }
+        }
+        self.mutate(key, |agent| {
+            agent.record.insert("archivedAt".into(), Value::Null);
+            Ok(())
+        })
+        .map(|_| ())
     }
 
     /// [`Self::send`] for a prompt no user typed (finish notices, restart continuations,

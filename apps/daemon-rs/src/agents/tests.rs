@@ -2489,6 +2489,47 @@ async fn agent_message_is_framed_as_the_sender() {
 }
 
 #[tokio::test]
+async fn a_prompt_from_an_agent_tool_names_its_sender_and_reopens_an_archived_agent() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let sender = create(&hub, home.to_str().unwrap()).await;
+    let receiver = create(&hub, home.to_str().unwrap()).await;
+    let archive = || hub.archive(&receiver).unwrap();
+    let archived = || !hub.agent_snapshot(&receiver).unwrap()["archivedAt"].is_null();
+    let last_text = || {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&receiver].timeline.rows;
+        let prompt = rows.iter().rev().find(|r| r.item["type"] == "user_message");
+        prompt.unwrap().item["text"].as_str().unwrap().to_string()
+    };
+    // The daemon's own notices leave an archived agent alone.
+    archive();
+    assert!(hub.send_system(&receiver, "child finished", false).is_err());
+    assert!(archived());
+
+    hub.prompt_for_mcp(&receiver, "hi", Some(&sender))
+        .await
+        .unwrap();
+    assert!(!archived());
+    let text = last_text();
+    let from = format!("<cross-session-message from=\"agent:{sender}\"");
+    assert!(text.starts_with(&from), "{text}");
+    until_status(&hub, &receiver, "idle").await;
+
+    // Without a calling agent the prompt is sent as it is.
+    archive();
+    hub.prompt_for_mcp(&receiver, "plain", None).await.unwrap();
+    assert_eq!(last_text(), "plain");
+    until_status(&hub, &receiver, "idle").await;
+
+    // A client's message reopens it too.
+    archive();
+    run(&hub, &receiver, json!({ "text": "again" })).await;
+    assert!(!archived());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn account_transfer_relocates_the_claude_transcript() {
     let home = temp_home();
     let cwd = home.join("proj");

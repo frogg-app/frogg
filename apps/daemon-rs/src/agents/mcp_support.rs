@@ -238,16 +238,21 @@ impl Hub {
         true
     }
 
-    /// `sendPromptToAgent` for a tool: sends `text` (stamped as the calling agent's
-    /// when `sender` is set) and returns the agent's id.
+    /// `sendPromptToAgent` for a tool: reopens an archived agent, sends `text` (framed as
+    /// the calling agent's message when `sender` is set) and returns the agent's id.
     pub async fn prompt_for_mcp(
         self: &Arc<Self>,
         id: &str,
         text: &str,
-        interrupt: bool,
+        sender: Option<&str>,
     ) -> Result<String, String> {
+        self.unarchive_for_prompt(id)?;
         self.ensure_history(id).await;
-        self.send_system(id, text, interrupt)
+        let mut message = json!({ "text": text });
+        if let Some(sender) = sender {
+            message["senderAgentId"] = json!(sender);
+        }
+        self.send_with(id, &message, true, false)
     }
 
     /// `waitForAgentWithTimeout`: waits for the turn to end, a permission or `timeout`.
