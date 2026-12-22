@@ -58,12 +58,6 @@ pub fn connect(credential_id: &str) -> Connected {
     Connected(credential_id.to_string())
 }
 
-impl Connected {
-    pub fn id(&self) -> &str {
-        &self.0
-    }
-}
-
 impl Drop for Connected {
     fn drop(&mut self) {
         let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());

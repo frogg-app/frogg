@@ -1,0 +1,201 @@
+//! `/ws` connections against a real socket: the hello handshake, revocation and roles.
+
+use super::tests::test_state;
+use super::*;
+
+/// A daemon with a device store on a real socket, for connection tests.
+struct Served {
+    addr: SocketAddr,
+    home: std::path::PathBuf,
+    devices: Arc<device_store::Devices>,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+const LOCAL_TOKEN: &str = "local-token-secret";
+
+/// Devices are `(id, role)`; the bearer of each is its id.
+async fn serve_devices(creds: &[(&str, &str)]) -> Served {
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let credentials: Vec<_> = creds
+        .iter()
+        .map(|(id, role)| {
+            json!({ "id": id, "sha256": device_store::hash_credential(id), "createdAt": "t",
+                "name": id, "role": role, "pairedVia": "code" })
+        })
+        .collect();
+    let file = json!({ "version": 2, "claimedAt": "t", "principals": [
+        { "id": "prn_1", "label": "l", "createdAt": "t", "permissions": [], "credentials": credentials }
+    ]});
+    std::fs::write(home.join("principals.json"), file.to_string()).unwrap();
+    std::fs::write(home.join("local-token"), LOCAL_TOKEN).unwrap();
+    serve_home(home).await
+}
+
+async fn serve_home(home: std::path::PathBuf) -> Served {
+    let devices = Arc::new(device_store::Devices::new(
+        &home,
+        "test",
+        "host",
+        "127.0.0.1:0",
+    ));
+    let mut state = test_state(hostnames::Hostnames::default());
+    let app = Arc::get_mut(&mut state).unwrap();
+    app.auth =
+        daemon_config::AuthStore::new(Some(home.clone()), daemon_config::load(Some(&home)).auth);
+    app.home = Some(home.clone());
+    app.devices = Some(devices.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Served {
+        addr,
+        home,
+        devices,
+    }
+}
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Tung};
+
+async fn dial(served: &Served, bearer: &str) -> Ws {
+    let mut request = format!("ws://{}/ws", served.addr)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("frogg.bearer.{bearer}").parse().unwrap(),
+    );
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+async fn send(ws: &mut Ws, frame: serde_json::Value) {
+    let _ = ws.send(Tung::Text(frame.to_string().into())).await;
+}
+
+fn hello(client_id: &str) -> serde_json::Value {
+    json!({ "type": "hello", "clientId": client_id, "clientType": "cli", "protocolVersion": 1 })
+}
+
+fn session_frame(message: serde_json::Value) -> serde_json::Value {
+    json!({ "type": "session", "message": message })
+}
+
+/// The next frame `want` accepts; the close code and reason as Err.
+async fn until(
+    ws: &mut Ws,
+    want: impl Fn(&serde_json::Value) -> bool,
+) -> Result<serde_json::Value, (u16, String)> {
+    let wait = async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Tung::Text(text))) => {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if want(&value) {
+                        return Ok(value);
+                    }
+                }
+                Some(Ok(Tung::Close(Some(frame)))) => {
+                    return Err((frame.code.into(), frame.reason.to_string()))
+                }
+                Some(Ok(_)) => {}
+                _ => return Err((0, "dropped".into())),
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+        .await
+        .expect("no frame in time")
+}
+
+/// The daemon's answer to one session request.
+async fn ask(ws: &mut Ws, message: serde_json::Value) -> Result<serde_json::Value, (u16, String)> {
+    let id = message["requestId"].clone();
+    send(ws, session_frame(message)).await;
+    until(ws, |v| v["message"]["payload"]["requestId"] == id)
+        .await
+        .map(|v| v["message"].clone())
+}
+
+/// Connects and says hello; the `server_info` payload.
+async fn join(served: &Served, bearer: &str, client_id: &str) -> (Ws, serde_json::Value) {
+    let mut ws = dial(served, bearer).await;
+    send(&mut ws, hello(client_id)).await;
+    let info = until(&mut ws, |v| {
+        v["message"]["payload"]["status"] == "server_info"
+    })
+    .await
+    .unwrap();
+    let payload = info["message"]["payload"].clone();
+    (ws, payload)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_but_ping_is_served_before_hello() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let mut ws = dial(&served, "crd_o").await;
+    send(&mut ws, json!({ "type": "ping" })).await;
+    assert!(until(&mut ws, |v| v["type"] == "pong").await.is_ok());
+    let refused = ask(
+        &mut ws,
+        json!({ "type": "auth.device.list.request", "requestId": "r" }),
+    )
+    .await;
+    let expected = (4002, "Session message before hello".to_string());
+    assert_eq!(refused.unwrap_err(), expected);
+
+    let mut ws = dial(&served, "crd_o").await;
+    ws.send(Tung::Binary(vec![1, 2, 3].into())).await.unwrap();
+    assert_eq!(until(&mut ws, |_| true).await.unwrap_err(), expected);
+
+    let mut ws = dial(&served, "crd_o").await;
+    assert_eq!(
+        until(&mut ws, |_| true).await.unwrap_err(),
+        (4001, "Hello timeout".to_string())
+    );
+
+    // After hello the same request is answered, the timer is off, and a second hello closes.
+    let (mut ws, _) = join(&served, "crd_o", "c1").await;
+    tokio::time::sleep(HELLO_TIMEOUT + std::time::Duration::from_millis(200)).await;
+    let list = json!({ "type": "auth.device.list.request", "requestId": "r" });
+    assert_eq!(
+        ask(&mut ws, list).await.unwrap()["payload"]["error"],
+        serde_json::Value::Null
+    );
+    send(&mut ws, hello("c2")).await;
+    assert_eq!(
+        until(&mut ws, |_| true).await.unwrap_err(),
+        (4002, "Unexpected hello".to_string())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "owner").await;
+    let (mut live, _) = join(&served, "crd_d", "phone").await;
+    let mut silent = dial(&served, "crd_d").await;
+    send(&mut silent, json!({ "type": "ping" })).await;
+    until(&mut silent, |v| v["type"] == "pong").await.unwrap();
+    let revoke =
+        json!({ "type": "auth.device.revoke.request", "requestId": "r", "deviceId": "crd_d" });
+    assert_eq!(
+        ask(&mut owner, revoke).await.unwrap()["payload"]["revoked"],
+        true
+    );
+    for ws in [&mut live, &mut silent] {
+        assert_eq!(
+            until(ws, |_| false).await.unwrap_err(),
+            (4401, "Device access revoked".to_string())
+        );
+    }
+    assert!(served.devices.credential("crd_d").is_none());
+}

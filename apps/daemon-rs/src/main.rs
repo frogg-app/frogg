@@ -2141,6 +2141,8 @@ async fn ws_upgrade(
 
 /// `WS_CLOSE_DAEMON_AUTH_FAILED` in websocket-server.ts.
 const WS_CLOSE_DAEMON_AUTH_FAILED: u16 = 4401;
+/// `dropDeviceSessions`' close reason.
+const DEVICE_REVOKED: &str = "Device access revoked";
 
 /// `describeAuthCloseReason`: stable strings the CLI and apps classify.
 fn auth_close_reason(decision: &auth::Decision) -> &'static str {
@@ -2197,6 +2199,39 @@ enum Link {
     Absent,
 }
 
+/// `HELLO_TIMEOUT_MS`: how long a socket may stay open without a `hello`.
+const HELLO_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+/// `WS_CLOSE_HELLO_TIMEOUT`.
+const WS_CLOSE_HELLO_TIMEOUT: u16 = 4001;
+
+async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    let _ = socket
+        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
+}
+
+/// What a text frame on a connection that has not said `hello` yet leads to
+/// (`handlePendingConnectionMessage`): only `hello` and the transport `ping` are served.
+#[derive(Debug, PartialEq)]
+enum BeforeHello {
+    Serve,
+    Ignore,
+    Refuse(&'static str),
+}
+
+fn before_hello(text: &str) -> BeforeHello {
+    match envelope::peek(text).as_ref().map(|p| p.kind.as_ref()) {
+        Some("hello" | "ping") => BeforeHello::Serve,
+        Some("recording_state") => BeforeHello::Ignore,
+        Some("session") => BeforeHello::Refuse("Session message before hello"),
+        _ => BeforeHello::Refuse("Invalid hello"),
+    }
+}
+
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
     // Frames produced locally (native terminal output) rather than by upstream.
     let (local_tx, mut local_rx) = mpsc::channel::<terminals::Out>(256);
@@ -2213,8 +2248,29 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut presence_rx: Option<tokio::sync::broadcast::Receiver<String>> = None;
     // The paired device this connection is bound to: marked connected while it lives,
     // closed on revocation and re-roled live (`device_rpc.rs`).
-    let mut device_guard: Option<device_rpc::Connected> = None;
+    let mut _device_guard: Option<device_rpc::Connected> = None;
     let mut device_events = device_rpc::events().subscribe();
+    // The credential this connection answers to, from the upgrade on: a paired device's own,
+    // else the one its `hello` registers. Looked up after subscribing, so a revocation or a
+    // role change since the upgrade is either read here or arrives as an event.
+    let mut bound: Option<String> = None;
+    if let (Some(auth::Via::Device), Some(devices)) = (client.via, state.devices.as_ref()) {
+        let device = client
+            .bearer
+            .as_deref()
+            .and_then(|t| devices.find_by_token(t));
+        let Some(device) = device else {
+            close_socket(&mut socket, WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED).await;
+            return;
+        };
+        session.set_role(device_rpc::parse_role(&device.role).unwrap_or(auth::Role::Viewer));
+        bound = Some(device.id);
+    }
+    // Nothing but a ping is served, and nothing is broadcast to it, until the client said
+    // `hello`. A connection only Node could admit (no role) is Node's to police.
+    let mut greeted = client.role.is_none();
+    let hello_timeout = tokio::time::sleep(HELLO_TIMEOUT);
+    tokio::pin!(hello_timeout);
     // Self-update progress for every connection, when this process owns the updater.
     let mut update_events = (!state.expects_upstream).then(|| daemon_update::events().subscribe());
     // Text replies from native handlers that run off the connection loop (git).
@@ -2447,23 +2503,44 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
 
     loop {
         tokio::select! {
+            _ = &mut hello_timeout, if !greeted => {
+                tracing::warn!(client = %client.addr.ip, "closing a connection that sent no hello");
+                close_socket(&mut socket, WS_CLOSE_HELLO_TIMEOUT, "Hello timeout").await;
+                break;
+            }
             Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
+                if !greeted {
+                    continue;
+                }
                 let text = json!({ "type": "session", "message": frame }).to_string();
                 if socket.send(Message::Text(text)).await.is_err() {
                     break;
                 }
             }
-            Ok(event) = device_events.recv(), if device_guard.is_some() => {
-                let bound = device_guard.as_ref().map(|g| g.id().to_string()).unwrap_or_default();
+            event = device_events.recv(), if bound.is_some() => {
+                let bound = bound.clone().unwrap_or_default();
+                // Events were dropped: a revocation may be among them, so ask the store.
+                let event = event.unwrap_or_else(|_| {
+                    let device = state.devices.as_ref().and_then(|d| d.credential(&bound));
+                    match device {
+                        Some(d) => device_rpc::DeviceEvent::Role(
+                            bound.clone(),
+                            d["role"].as_str().and_then(device_rpc::parse_role).unwrap_or(auth::Role::Viewer),
+                        ),
+                        None => device_rpc::DeviceEvent::Revoked(bound.clone()),
+                    }
+                });
                 match event {
                     device_rpc::DeviceEvent::Revoked(id) if id == bound => {
                         tracing::info!(credential_id = %id, "closing a revoked device's connection");
+                        close_socket(&mut socket, WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED).await;
                         break;
                     }
                     device_rpc::DeviceEvent::Role(id, role) if id == bound => {
                         session.set_role(role);
                         agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
                     }
+                    _ if !greeted => {}
                     // Every bound client refetches; the payload names whose profile it was.
                     device_rpc::DeviceEvent::Profile(user_id) => {
                         let frame = json!({ "type": "session", "message": {
@@ -2536,6 +2613,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             Some(out) = native_rx.recv() => {
+                // Before hello only daemon-wide broadcasts can be queued here.
+                if !greeted {
+                    continue;
+                }
                 let ok = match out {
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
                     NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
@@ -2577,7 +2658,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     agent_events = None;
                     continue;
                 };
-                if agent_conn.lock().unwrap().accepts(&event)
+                if greeted
+                    && agent_conn.lock().unwrap().accepts(&event)
                     && socket.send(Message::Text(event.frame.clone())).await.is_err()
                 {
                     break;
@@ -2693,6 +2775,19 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
+                        if !greeted {
+                            match before_hello(&text) {
+                                BeforeHello::Serve => {}
+                                BeforeHello::Ignore => continue,
+                                BeforeHello::Refuse(reason) => {
+                                    tracing::warn!(client = %client.addr.ip, "refused a message before hello");
+                                    close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, reason).await;
+                                    break;
+                                }
+                            }
+                            // Node answers the handshake on a connection it serves.
+                            greeted = !role_known && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
+                        }
                         if browser_conn.as_ref().is_some_and(|b| b.claim(&text, &session)) {
                             continue;
                         }
@@ -2721,11 +2816,24 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         let native_hello = role_known
                             && matches!(link, Link::Absent)
                             && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
+                        if native_hello && greeted {
+                            close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, "Unexpected hello").await;
+                            break;
+                        }
                         if native_hello {
                             match hostsvc::hello::check(&text) {
                                 Ok(client_id) => {
                                     let role = client.role.unwrap_or(auth::Role::Viewer);
                                     let device = bind_device(&state, &client, &client_id, &text);
+                                    // No device, no session: it could be neither revoked nor re-roled.
+                                    if device.is_none() && state.devices.is_some() {
+                                        let (code, reason) = match client.via {
+                                            Some(auth::Via::Device) => (WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED),
+                                            _ => (1011, "This device could not be registered"),
+                                        };
+                                        close_socket(&mut socket, code, reason).await;
+                                        break;
+                                    }
                                     session.device_id = device.as_ref().map(|d| d.id.clone());
                                     if let Some(d) = &device {
                                         let mut conn = agent_conn.lock().unwrap();
@@ -2734,7 +2842,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                             Some((d.principal_id.clone(), d.principal_label.clone()));
                                         conn.identity.device_id = Some(d.id.clone());
                                     }
-                                    device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    greeted = true;
+                                    bound = device.as_ref().map(|d| d.id.clone());
+                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
                                     let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                                     presence_conn = Some(session_presence::Conn::new(
                                         session_presence::Identity {
@@ -2838,6 +2948,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         }
                         keep
                     }
+                    Message::Binary(_) if !greeted => {
+                        tracing::warn!(client = %client.addr.ip, "refused a binary frame before hello");
+                        close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, "Session message before hello").await;
+                        break;
+                    }
                     Message::Binary(bytes) => {
                         if let Some((op, id, body)) = uploads
                             .as_ref()
@@ -2850,7 +2965,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 None => true,
                             }
                         } else {
-                            handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
+                            handle_binary(bytes, &mut link, terminals.as_mut(), session.role()).await
                         }
                     }
                     Message::Close(_) => false,
@@ -4091,6 +4206,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
+mod connection_tests;
+
+#[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn public_assets_are_served_from_the_static_dir() {
@@ -4134,7 +4252,7 @@ mod tests {
         );
     }
 
-    fn test_state(hostnames: hostnames::Hostnames) -> Arc<AppState> {
+    pub(super) fn test_state(hostnames: hostnames::Hostnames) -> Arc<AppState> {
         Arc::new(AppState {
             server_id: "test".into(),
             upstream: watch::channel(None).1,
