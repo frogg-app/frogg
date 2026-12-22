@@ -44,7 +44,8 @@ fn env_positive(name: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-fn brand_env(key: &str) -> Option<String> {
+/// A `FROGG_*` variable under the brand's own prefix.
+pub(crate) fn brand_env(key: &str) -> Option<String> {
     std::env::var(format!("{}_{key}", crate::branding::ENV_PREFIX)).ok()
 }
 

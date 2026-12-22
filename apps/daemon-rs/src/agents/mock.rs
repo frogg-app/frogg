@@ -3,8 +3,8 @@
 //! test fake in `test-utils/fake-agent-client.ts` (`buildAssistantText`), so the
 //! suites that run against the Node fakes see the same text from Rust.
 //!
-//! Registered as `mock` always; with `FROGG_RS_FAKE_PROVIDERS=1` (test harness
-//! only) also under `claude`, `codex` and `opencode`, mirroring
+//! Registered as `mock` in tests and with `FROGG_NODE_ENV=development`; with
+//! `FROGG_RS_FAKE_PROVIDERS=1` (test harness only) also under `claude`, `codex` and `opencode`, mirroring
 //! `createTestAgentClients()`.
 //!
 //! Prompt hooks:

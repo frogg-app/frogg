@@ -1017,6 +1017,13 @@ async fn idle_agent(hub: &Arc<Hub>, provider: &str, cwd: &str) -> String {
     reply["payload"]["agentId"].as_str().unwrap().to_string()
 }
 
+#[test]
+fn a_daemon_in_use_has_no_mock_provider() {
+    assert!(mock_ids(false, false).is_empty());
+    assert_eq!(mock_ids(true, false), ["mock"]);
+    assert!(mock_ids(false, true).contains(&"claude"));
+}
+
 #[tokio::test]
 async fn auto_archive_after_the_first_turn() {
     let home = temp_home();

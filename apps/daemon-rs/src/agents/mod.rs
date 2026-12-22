@@ -112,6 +112,16 @@ fn flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The ids the mock provider takes. A daemon in use has none, since what it returns is
+/// test data (`DEV_AGENT_PROVIDER_DEFINITIONS`).
+fn mock_ids(dev: bool, fakes: bool) -> &'static [&'static str] {
+    match (dev, fakes) {
+        (_, true) => &["mock", "claude", "codex", "opencode"],
+        (true, false) => &["mock"],
+        (false, false) => &[],
+    }
+}
+
 /// Request types answered natively when the flag is on.
 pub const CLAIMED: &[&str] = &[
     "create_agent_request",
@@ -654,13 +664,14 @@ impl Hub {
             let archived = record.archived_at().is_some();
             agents.insert(id, Agent::restored(record.fields, archived));
         }
-        let mut fixed: Vec<Arc<dyn Provider>> = vec![Arc::new(mock::MockProvider::new("mock"))];
-        fixed.extend(extra);
-        if flag("FROGG_RS_FAKE_PROVIDERS") {
-            for id in ["claude", "codex", "opencode"] {
-                fixed.push(Arc::new(mock::MockProvider::new(id)));
-            }
+        let fakes = flag("FROGG_RS_FAKE_PROVIDERS");
+        let dev =
+            crate::daemon_config_store::brand_env("NODE_ENV").as_deref() == Some("development");
+        let mut fixed: Vec<Arc<dyn Provider>> = Vec::new();
+        for id in mock_ids(cfg!(test) || dev, fakes) {
+            fixed.push(Arc::new(mock::MockProvider::new(id)));
         }
+        fixed.extend(extra);
         let none = Providers {
             by_id: HashMap::new(),
             specs: Vec::new(),
