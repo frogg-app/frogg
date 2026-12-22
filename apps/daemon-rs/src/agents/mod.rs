@@ -486,8 +486,10 @@ pub struct Hub {
     /// The worker's session channel, for what Node still owns (workspaces, MCP config).
     node: std::sync::OnceLock<Arc<crate::live::LiveCtx>>,
     /// The daemon MCP server to inject into agents: its URL and the run secret
-    /// agents' bearers derive from. None when off.
+    /// agents' bearers derive from, as Node last reported them. None when off.
     mcp: Mutex<Option<(String, String)>>,
+    /// The same from this daemon, when no worker runs; replaces `mcp`.
+    local_mcp: std::sync::OnceLock<Arc<crate::mcp::LocalMcp>>,
     lifecycle: Mutex<lifecycle::LifecycleState>,
     /// What was said in each session, for search.
     text: Arc<text_index::TextIndex>,
@@ -648,6 +650,7 @@ impl Hub {
             generation: uuid::Uuid::new_v4().to_string(),
             node: std::sync::OnceLock::new(),
             mcp: Mutex::new(None),
+            local_mcp: std::sync::OnceLock::new(),
             lifecycle: Mutex::default(),
             text: Arc::new(text_index::TextIndex::new(home)),
         });
@@ -762,9 +765,22 @@ impl Hub {
         });
     }
 
-    /// The MCP injection settings, when the front owns them (no worker: `mcp/local.rs`).
-    pub fn set_mcp(&self, url: &str, token: &str) {
+    /// The MCP endpoint, when the front owns it (no worker: `mcp/local.rs`).
+    pub fn set_local_mcp(&self, local: Arc<crate::mcp::LocalMcp>) {
+        let _ = self.local_mcp.set(local);
+    }
+
+    #[cfg(test)]
+    fn set_mcp(&self, url: &str, token: &str) {
         *self.mcp.lock().unwrap() = Some((url.into(), token.into()));
+    }
+
+    /// What to inject into an agent that starts now: the MCP server's URL and run secret.
+    fn mcp_injected(&self) -> Option<(String, String)> {
+        match self.local_mcp.get() {
+            Some(local) => local.injection(),
+            None => self.mcp.lock().unwrap().clone(),
+        }
     }
 
     /// `withRuntimeFroggMcpServer`: the agent's stored MCP servers without any
@@ -781,7 +797,7 @@ impl Hub {
         {
             servers.remove(FROGG_MCP_SERVER);
         }
-        if let Some((url, token)) = self.mcp.lock().unwrap().clone() {
+        if let Some((url, token)) = self.mcp_injected() {
             if !servers.contains_key(FROGG_MCP_SERVER) {
                 let bearer = crate::mcp::derive_agent_token(&token, agent_id);
                 servers.insert(
@@ -893,7 +909,7 @@ impl Hub {
         let is_chat = chat::is_chat(&self.home, &input.cwd);
         // `connectorContext`: the running connectors go in the hidden system context
         // whenever agents get the Frogg tools.
-        let connectors = !is_chat && self.mcp.lock().unwrap().is_some();
+        let connectors = !is_chat && self.mcp_injected().is_some();
         self.apply_daemon_append_system_prompt(provider.id(), input, connectors)
             .await;
         if is_chat {

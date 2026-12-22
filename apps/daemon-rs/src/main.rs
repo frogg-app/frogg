@@ -122,7 +122,7 @@ struct AppState {
     /// The device-access stores, for a front with no worker (`device_store.rs`).
     devices: Option<Arc<device_store::Devices>>,
     /// The agent MCP endpoint's own token and settings when no worker runs (`mcp/local.rs`).
-    local_mcp: Option<mcp::LocalMcp>,
+    local_mcp: Option<Arc<mcp::LocalMcp>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
     /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
@@ -314,7 +314,7 @@ async fn main() -> anyhow::Result<()> {
             ))
         }),
         local_mcp: (channel.is_none() && !expects_upstream && mcp::enabled())
-            .then(|| mcp::LocalMcp::load(home.as_deref())),
+            .then(|| Arc::new(mcp::LocalMcp::load(home.as_deref()))),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
                 secret: secret.clone(),
@@ -614,9 +614,10 @@ async fn main() -> anyhow::Result<()> {
         )));
     }
     // With no worker the front owns the MCP token, so native agents get it from here.
-    if let Some(inject) = state.local_mcp.as_ref().and_then(|m| m.bind(bound)) {
+    if let Some(local) = state.local_mcp.as_ref() {
+        local.bind(bound);
         if let Some(hub) = state.agents.as_ref() {
-            hub.set_mcp(&inject.0, &inject.1);
+            hub.set_local_mcp(local.clone());
         }
     }
     // The web client's own server (`web_ui_server.rs`) when no worker would run Node's.
@@ -1764,7 +1765,7 @@ async fn agent_mcp(
                 agents: state.agents.clone(),
                 terminals: state.terminal_registry.clone(),
             },
-            local: state.local_mcp.as_ref(),
+            local: state.local_mcp.as_deref(),
         },
         &parts.method,
         &parts.headers,
