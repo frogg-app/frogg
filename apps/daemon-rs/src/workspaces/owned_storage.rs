@@ -184,6 +184,13 @@ fn alnum6(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// `.frogg-clone-<unique>`, as 1.7 and as `projects.rs` name it.
+fn clone_staging(name: &str) -> bool {
+    let uuid = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    name.strip_prefix(".frogg-clone-")
+        .is_some_and(|unique| alnum6(unique) || uuid(unique))
+}
+
 /// `frogg-<kind>-<pid>-<unique>`: the pid.
 fn pid_temp(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("frogg-")?;
@@ -350,7 +357,7 @@ impl DebrisScan {
         parents.dedup();
         for parent in parents {
             for name in names(&parent) {
-                if !name.strip_prefix(".frogg-clone-").is_some_and(alnum6) {
+                if !clone_staging(&name) {
                     continue;
                 }
                 let p = parent.join(&name);
@@ -646,6 +653,29 @@ async fn sweep_stale(deps: &Deps) -> Vec<PathBuf> {
         *cache().lock().unwrap() = None;
     }
     removed
+}
+
+/// Removes the scratch files earlier daemons left behind, once (`sweepFroggDebris`).
+pub fn start_debris_sweep() {
+    // Never in the temp folder or home of whoever runs the tests.
+    if cfg!(test) {
+        return;
+    }
+    tokio::task::spawn_blocking(|| sweep_debris(&DebrisScan::live(&Deps::live())));
+}
+
+fn sweep_debris(scan: &DebrisScan) {
+    let found = scan.find();
+    let (removed, bytes_freed) = remove_paths(&found);
+    if !found.is_empty() {
+        let failed = found.len() as u64 - removed;
+        tracing::info!(
+            removed,
+            failed,
+            bytes_freed,
+            "removed stale Frogg scratch files"
+        );
+    }
 }
 
 /// Removes stale worktrees shortly after start, then every few hours (no Node worker: with one,
@@ -1231,6 +1261,17 @@ mod tests {
         for d in [&dead, &live, &other] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // Interrupted clones, 1.7's and this daemon's, beside folders of the user.
+        let parent = temp_dir();
+        let uuid = uuid::Uuid::new_v4().simple();
+        let clones = [
+            parent.join(".frogg-clone-aB3dE9"),
+            parent.join(format!(".frogg-clone-{uuid}")),
+        ];
+        let kept = [parent.join(".frogg-clone-mine"), parent.join("app")];
+        for d in clones.iter().chain(&kept) {
+            std::fs::create_dir_all(d.join("sub")).unwrap();
+        }
         let target = temp_dir();
         std::os::unix::fs::symlink(&target, tmp.join("frogg-stt-999998-link")).unwrap();
         std::fs::create_dir_all(home.join("frogg-classify-home-abc123/x")).unwrap();
@@ -1239,7 +1280,7 @@ mod tests {
         let scan = DebrisScan {
             tmp_root: tmp.clone(),
             home_dir: home.clone(),
-            staging_parents: Vec::new(),
+            staging_parents: vec![parent.clone()],
             // Everything is old enough.
             now: now_ms() + DAY_MS * 2,
             alive: |pid| pid == std::process::id(),
@@ -1248,10 +1289,22 @@ mod tests {
         let mut found = scan.find();
         found.sort();
         let mut want = vec![dead.clone(), home.join("frogg-classify-home-abc123")];
+        want.extend(clones);
         want.sort();
         assert_eq!(found, want);
-        let (n, _) = remove_paths(&found);
-        assert_eq!(n, 2);
+        // Nothing goes while it may still be in use.
+        let young = DebrisScan {
+            now: now_ms(),
+            ..scan
+        };
+        assert_eq!(young.find(), [home.join("frogg-classify-home-abc123")]);
+        let scan = DebrisScan {
+            now: now_ms() + DAY_MS * 2,
+            ..young
+        };
+        sweep_debris(&scan);
+        assert!(found.iter().all(|p| !p.exists()));
+        assert!(kept.iter().all(|p| p.join("sub").exists()));
         assert!(live.exists() && other.exists() && target.exists());
     }
 
