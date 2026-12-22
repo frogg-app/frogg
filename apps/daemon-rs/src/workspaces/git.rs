@@ -118,6 +118,8 @@ pub async fn run_env(
     for (k, v) in env {
         cmd.env(k, v);
     }
+    // Behind the guard, which asks git itself, and ahead of the clock.
+    let _slot = super::git_limits::slot().await;
     let output = match tokio::time::timeout(opts.timeout, cmd.output()).await {
         Err(_) => anyhow::bail!(
             "Git command timed out after {}ms: {command}",

@@ -440,6 +440,7 @@ async fn run() -> anyhow::Result<()> {
             let registry = Arc::new(workspaces::registry::Registry::new(home, node));
             workspaces::registry::install(registry.clone());
             workspaces::registry::spawn(registry.clone());
+            workspaces::git_limits::follow_config(home);
             workspaces::reconcile::spawn(registry.clone());
             // With native agents too, descriptors, fetch_workspaces and workspace_update are
             // this front's (workspaces/directory.rs).
