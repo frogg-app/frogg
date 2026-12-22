@@ -402,6 +402,22 @@ pub struct Attention {
     pub reason: &'static str,
     pub last_message: Option<String>,
     pub permission: Option<Value>,
+    /// A delegated or internal agent: only its parent hears of it, not the user.
+    pub quiet: bool,
+}
+
+/// The next attention event the user should hear of; None once the hub is gone.
+pub async fn next_user_attention(rx: &mut broadcast::Receiver<Attention>) -> Option<Attention> {
+    loop {
+        match rx.recv().await {
+            Ok(event) if event.quiet => {}
+            Ok(event) => return Some(event),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!(dropped = n, "attention events lagged");
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 pub struct Hub {
@@ -807,13 +823,22 @@ impl Hub {
         self.events.subscribe()
     }
 
-    /// Agents that came to need attention (turn finished or failed, permission asked).
+    /// Agents that came to need attention (turn finished or failed, permission asked), `quiet`
+    /// ones included. To tell the user, read it with [`next_user_attention`].
     pub fn attention(&self) -> broadcast::Receiver<Attention> {
         self.attention.subscribe()
     }
 
     fn raise_attention(&self, agent: &Agent, reason: &'static str, permission: Option<Value>) {
+        // `isDelegatedAgent`.
+        let delegated = agent
+            .record
+            .get("labels")
+            .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
+            .and_then(Value::as_str)
+            .is_some_and(|parent| !parent.trim().is_empty());
         let _ = self.attention.send(Attention {
+            quiet: delegated || agent.record.get("internal") == Some(&json!(true)),
             agent_id: agent.str("id").unwrap_or("").to_string(),
             provider: agent.str("provider").unwrap_or("").to_string(),
             workspace_id: agent.str("workspaceId").map(str::to_owned),

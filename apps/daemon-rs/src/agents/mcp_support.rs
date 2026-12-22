@@ -503,6 +503,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The child's finish reaches its parent only; the parent's own finish reaches the user.
+    #[tokio::test]
+    async fn a_delegated_child_does_not_notify_the_user() {
+        let home = std::env::temp_dir().join(format!("frogg-quiet-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let cwd = home.to_string_lossy().into_owned();
+        let hub = Hub::load(&home);
+        let push = crate::push::native::PushService::new(&home, "srv".into());
+        let frames: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let sink = frames.clone();
+        let _conn = push.connect(
+            Box::new(move |frame| {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&frame).unwrap());
+                true
+            }),
+            Box::new(|| true),
+        );
+        push.watch_agents(&hub);
+        let mut plugins = hub.attention();
+        let mut raw = hub.attention();
+
+        let mut ids: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let mut m = json!({ "type": "create_agent_request", "requestId": "r",
+                "config": { "provider": "mock", "cwd": cwd, "title": "Kid" } });
+            if let Some(parent) = ids.first() {
+                m["callerAgentId"] = json!(parent);
+            }
+            let made = hub.create_for_mcp(m).await;
+            let id = made["payload"]["agentId"].as_str().unwrap().to_string();
+            let mut state = hub.state.lock().unwrap();
+            let agent = state.agents.get_mut(&id).unwrap();
+            agent.record.insert("workspaceId".into(), json!("w1"));
+            drop(state);
+            ids.push(id);
+        }
+        let (parent, child) = (&ids[0], &ids[1]);
+        hub.send_with(
+            child,
+            &json!({ "text": "Say 'hi' and nothing else" }),
+            false,
+            true,
+        )
+        .unwrap();
+        hub.notify_on_finish(child, parent, true);
+
+        // The first event the user hears of is the parent's, after it was told of the child.
+        let limit = Duration::from_secs(10);
+        let heard = tokio::time::timeout(limit, super::super::next_user_attention(&mut plugins))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((&heard.agent_id, heard.reason), (parent, "finished"));
+        let first = raw.recv().await.unwrap();
+        assert_eq!((&first.agent_id, first.quiet), (child, true));
+        for _ in 0..100 {
+            if !frames.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let told: Vec<Value> = frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| f["message"]["payload"]["agentId"].clone())
+            .collect();
+        assert_eq!(told, vec![json!(parent)]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn finish_body_matches_node() {
         assert_eq!(

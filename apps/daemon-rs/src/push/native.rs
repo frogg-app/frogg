@@ -155,15 +155,7 @@ impl PushService {
         let mut rx = hub.attention();
         let service = self.clone();
         tokio::spawn(async move {
-            loop {
-                let event = match rx.recv().await {
-                    Ok(event) => event,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(dropped = n, "attention events lagged");
-                        continue;
-                    }
-                    Err(_) => return,
-                };
+            while let Some(event) = crate::agents::next_user_attention(&mut rx).await {
                 service.agent_attention(event);
             }
         });
