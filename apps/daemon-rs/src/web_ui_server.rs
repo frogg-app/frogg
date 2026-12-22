@@ -419,13 +419,17 @@ impl WebUiServer {
         }
         let mut state = self.state.lock().await;
         let previous = state.settings.host.clone();
-        state.settings = Settings {
+        let settings = Settings {
             start_on_launch: start_on_launch.unwrap_or(state.settings.start_on_launch),
             host: host
                 .map(str::to_string)
                 .unwrap_or(state.settings.host.clone()),
         };
-        self.save(&state.settings);
+        if let Err(error) = self.save(&settings) {
+            tracing::warn!(%error, "could not save web client settings");
+            return Some(error);
+        }
+        state.settings = settings;
         if state.running.is_some() && state.settings.host != previous {
             self.stop_locked(&mut state).await;
             return self.start_locked(&mut state).await;
@@ -433,13 +437,9 @@ impl WebUiServer {
         None
     }
 
-    fn save(&self, settings: &Settings) {
-        let path = self.options.home.join("config.json");
-        let mut persisted = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
+    fn save(&self, settings: &Settings) -> Result<(), String> {
+        let home = &self.options.home;
+        let mut persisted = crate::daemon_config::config_for_write(home)?;
         if !persisted["features"].is_object() {
             persisted["features"] = json!({});
         }
@@ -451,9 +451,7 @@ impl WebUiServer {
             web["enabled"] = json!(settings.start_on_launch);
         }
         web["host"] = json!(settings.host);
-        if let Err(e) = crate::store::atomic::write_json_atomic(&path, &persisted) {
-            tracing::warn!(error = %e, "could not save web client settings");
-        }
+        crate::daemon_config::save_config(home, &persisted)
     }
 
     /// Whether `origin` is a page this web server served: its port, on the host name the
@@ -739,6 +737,13 @@ mod tests {
             s.update(None, Some("10.9.9.9")).await.as_deref(),
             Some("10.9.9.9 is not an interface of this machine.")
         );
+        // A damaged file is left alone, and the setting stays what it was.
+        let config = tmp.path().join("config.json");
+        std::fs::write(&config, "{,}").unwrap();
+        let refused = s.update(Some(false), Some("127.0.0.1")).await.unwrap();
+        assert!(refused.contains("Invalid JSON"), "{refused}");
+        assert_eq!(s.status().await["host"], "0.0.0.0");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "{,}");
 
         let reply = handle(
             &s,

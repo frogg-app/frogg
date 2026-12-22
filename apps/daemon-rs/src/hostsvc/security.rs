@@ -21,8 +21,7 @@ pub fn exposed(listen: &str) -> bool {
 
 /// `daemon.security.acknowledgedFindings` in config.json.
 fn acknowledged(home: Option<&Path>) -> Vec<String> {
-    home.and_then(|h| std::fs::read_to_string(h.join("config.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    home.map(crate::daemon_config::config_value)
         .and_then(|v| {
             v.pointer("/daemon/security/acknowledgedFindings")
                 .and_then(Value::as_array)
@@ -148,16 +147,28 @@ mod tests {
             json!({ "findings": [{ "id": "unclaimed", "severity": "warning", "fixAction": "claim" }] })
         );
     }
+
+    #[test]
+    fn a_damaged_config_is_not_written_over() {
+        let home = std::env::temp_dir().join(format!("frogg-sec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        set_acknowledged(&home, "unclaimed", true).unwrap();
+        assert_eq!(acknowledged(Some(&home)), ["unclaimed"]);
+        let path = home.join("config.json");
+        std::fs::write(&path, "{ \"daemon\": {}, }").unwrap();
+        assert!(set_acknowledged(&home, "unclaimed", false).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ \"daemon\": {}, }"
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }
 
 /// `setSecurityFindingAcknowledged`: adds or removes the id in
 /// `daemon.security.acknowledgedFindings` (sorted; removed when empty).
 pub fn set_acknowledged(home: &Path, finding_id: &str, acknowledge: bool) -> Result<(), String> {
-    let path = home.join("config.json");
-    let mut config: Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_else(|| json!({}));
+    let mut config = crate::daemon_config::config_for_write(home)?;
     let mut ids = acknowledged(Some(home));
     ids.retain(|id| id != finding_id);
     if acknowledge {
@@ -182,6 +193,5 @@ pub fn set_acknowledged(home: &Path, finding_id: &str, acknowledge: bool) -> Res
     } else {
         security.insert("acknowledgedFindings".into(), json!(ids));
     }
-    let text = crate::store::atomic::to_json_pretty(&config) + "\n";
-    crate::store::atomic::write_file_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
+    crate::daemon_config::save_config(home, &config)
 }

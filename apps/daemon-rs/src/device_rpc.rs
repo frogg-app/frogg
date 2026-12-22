@@ -207,10 +207,7 @@ impl Ctx<'_> {
 }
 
 fn read_config(home: &Path) -> Value {
-    std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({}))
+    crate::daemon_config::config_value(home)
 }
 
 /// Applies `f` to `daemon.auth` in config.json and writes it back.
@@ -218,10 +215,7 @@ fn patch_auth(
     home: &Path,
     f: impl FnOnce(&mut serde_json::Map<String, Value>),
 ) -> Result<(), Denied> {
-    let mut config = read_config(home);
-    if !config.is_object() {
-        config = json!({});
-    }
+    let mut config = crate::daemon_config::config_for_write(home).map_err(Denied)?;
     if !config["daemon"].is_object() {
         config["daemon"] = json!({});
     }
@@ -229,7 +223,7 @@ fn patch_auth(
         config["daemon"]["auth"] = json!({});
     }
     f(config["daemon"]["auth"].as_object_mut().expect("object"));
-    crate::store::atomic::write_json_atomic(&home.join("config.json"), &config).map_err(|e| {
+    crate::daemon_config::save_config(home, &config).map_err(|e| {
         tracing::warn!(error = %e, "could not save the access settings");
         Denied("The request failed".into())
     })
@@ -546,6 +540,31 @@ mod tests {
         principals(&home, creds);
         let devices = Devices::new(&home, "srv_t", "host", "0.0.0.0:7777");
         (home, devices)
+    }
+
+    #[test]
+    fn a_damaged_config_refuses_access_changes() {
+        let (home, devices) = setup(&[("crd_a", "owner")]);
+        let path = home.join("config.json");
+        // A trailing comma, and valid JSON whose access settings are not usable.
+        for broken in [
+            r#"{ "daemon": { "cors": { "allowedOrigins": ["http://a"] } }, }"#,
+            r#"{ "daemon": "x", "features": { "keep": 1 } }"#,
+        ] {
+            std::fs::write(&path, broken).unwrap();
+            for message in [
+                json!({ "type": "auth.settings.update.request", "trustLan": true }),
+                json!({ "type": "auth.password.set.request", "password": "long-enough" }),
+                json!({ "type": "auth.password.set.request", "password": null }),
+            ] {
+                let p = run(&devices, &home, Some("crd_a"), message);
+                let error = p["error"].as_str().unwrap_or_default();
+                assert!(error.contains("config.json"), "{p}");
+                assert_eq!(p["settings"], Value::Null);
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
