@@ -156,13 +156,13 @@ pub async fn handle(
     let diff_cwd = git::worktree_root(&cwd)
         .await
         .unwrap_or_else(|| cwd.clone());
-    let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
-    let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
-    let mut last = initial.clone();
-
-    // Edits are seen through a watch; polling remains when it can't be set up.
+    // Edits are seen through a watch; polling remains when it can't be set up. The watch and
+    // the fingerprint come first, so an edit during the snapshot still counts as a change.
     let watch = super::watch::subscribe_async(&diff_cwd).await;
     let mut changes = watch.as_ref().map(|w| w.changes());
+    let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
+    let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
+    let mut last = initial.clone();
     let (task_id, task_cwd, task_ctx) = (id.clone(), cwd.clone(), ctx.clone());
     let task = tokio::spawn(async move {
         let _watch = watch;
@@ -885,14 +885,6 @@ fn path_from_header(lines: &[&str]) -> String {
     "unknown".into()
 }
 
-fn is_metadata_line(l: &str) -> bool {
-    l.starts_with("index ")
-        || l.starts_with("--- ")
-        || l.starts_with("+++ ")
-        || l.starts_with("new file mode")
-        || l.starts_with("deleted file mode")
-}
-
 /// `/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/`
 fn parse_hunk_header(line: &str) -> Option<Value> {
     let rest = line.strip_prefix("@@ -")?;
@@ -946,16 +938,21 @@ pub fn parse_diff(text: &str) -> Vec<Value> {
         .filter(|s| !s.is_empty())
         .map(|section| {
             let lines: Vec<&str> = section.split('\n').collect();
-            let is_new = section.contains("new file mode") || section.contains("--- /dev/null");
-            let is_deleted =
-                section.contains("deleted file mode") || section.contains("+++ /dev/null");
-            let path = path_from_header(&lines);
+            // Past the first hunk a line is content, even one that reads like a header: a
+            // removed `-- x` is `--- x` there.
+            let first_hunk = lines.iter().position(|l| parse_hunk_header(l).is_some());
+            let header = &lines[..first_hunk.unwrap_or(lines.len())];
+            let has = |mode: &str, null: &str| {
+                header
+                    .iter()
+                    .any(|l| l.starts_with(mode) || l.trim_end() == null)
+            };
+            let is_new = has("new file mode", "--- /dev/null");
+            let is_deleted = has("deleted file mode", "+++ /dev/null");
+            let path = path_from_header(header);
             let mut hunks: Vec<Value> = Vec::new();
             let (mut additions, mut deletions) = (0u64, 0u64);
-            for line in lines.iter().skip(1) {
-                if is_metadata_line(line) {
-                    continue;
-                }
+            for line in &lines[header.len()..] {
                 if let Some(h) = parse_hunk_header(line) {
                     hunks.push(h);
                     continue;
@@ -1201,6 +1198,72 @@ mod tests {
         let files = snap["files"].as_array().unwrap();
         assert_eq!(files.len(), 1, "{snap}");
         assert_eq!(files[0]["path"], "f.txt");
+    }
+
+    /// Regression (WSP-27): content that reads like a header is shown and counted.
+    #[test]
+    fn content_that_reads_like_a_header_stays_in_the_diff() {
+        let text = "diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n\
+            @@ -1,3 +1,3 @@\n--- header comment\n--- /dev/null\n+++ b/other.sql\n\
+            +++ /dev/null\n+new file mode\n select 1;\n";
+        let file = &parse_diff(text)[0];
+        assert_eq!(file["path"], "q.sql");
+        assert_eq!(
+            (&file["isNew"], &file["isDeleted"]),
+            (&json!(false), &json!(false))
+        );
+        assert_eq!(
+            (&file["additions"], &file["deletions"]),
+            (&json!(3), &json!(2))
+        );
+        assert_eq!(
+            file["hunks"][0]["lines"][1],
+            json!({ "type": "remove", "content": "-- header comment" })
+        );
+        let added = "diff --git a/n b/n\nnew file mode 100644\nindex 0..1\n--- /dev/null\n\
+            +++ b/n\n@@ -0,0 +1 @@\n+x\n";
+        assert_eq!(parse_diff(added)[0]["isNew"], true);
+    }
+
+    /// Regression (WSP-26): files written while the first snapshot is made show up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn edits_during_the_first_snapshot_arrive() {
+        let repo = temp_repo();
+        for i in 0..300 {
+            std::fs::write(repo.join(format!("f{i}.txt")), "x\n").unwrap();
+        }
+        let subs = Subscriptions::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1",
+            "cwd":repo.to_str().unwrap(),"compare":{"mode":"uncommitted"},"requestId":"r"});
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = tokio::spawn({
+            let (repo, done) = (repo.clone(), done.clone());
+            async move {
+                let mut n = 0;
+                while n < 25 && !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::fs::write(repo.join(format!("late{n}.txt")), "x\n").unwrap();
+                    n += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                n
+            }
+        });
+        let out = handle(&msg, &ctx(), &subs, tx).await.unwrap();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let expected = 300 + writer.await.unwrap();
+        let mut seen = payload(&out)["files"].as_array().unwrap().len();
+        while seen < expected {
+            let update = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+                .await
+                .expect("the late files arrive")
+                .unwrap();
+            seen = update["message"]["payload"]["files"]
+                .as_array()
+                .unwrap()
+                .len();
+        }
+        subs.close_all();
     }
 
     #[tokio::test]
