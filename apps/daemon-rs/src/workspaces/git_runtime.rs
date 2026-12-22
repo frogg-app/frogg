@@ -7,7 +7,8 @@
 //! also fingerprinted (HEAD, index, refs and reflog mtimes) every second, re-read
 //! fully every [`FULL_EVERY`] when the watch couldn't be set up (every
 //! [`FULL_WATCHED`] otherwise), and right after a native git RPC ([`refresh`]). The forge's change request is polled every 20 seconds while one is
-//! open, else every two minutes, as Node does.
+//! open, else every two minutes, as Node does. Remotes are fetched in the background
+//! ([`super::background_fetch`]).
 
 use super::git::{self, Ctx, READ};
 use serde_json::{json, Value};
@@ -393,6 +394,7 @@ pub fn spawn(
     tokio::spawn(async move {
         let ctx = Ctx::load();
         let mut watches: HashMap<String, Watched> = HashMap::new();
+        let fetches = super::background_fetch::Fetches::default();
         loop {
             let list = cwds();
             let keep: HashSet<&String> = list.iter().collect();
@@ -417,6 +419,12 @@ pub fn spawn(
                 .map(|(c, _)| c.clone())
                 .collect();
             let changed = tick(&list, &watched, &ctx).await;
+            let with_origin = list
+                .iter()
+                .filter(|cwd| peek(cwd).is_some_and(|s| s.git["remoteUrl"].is_string()));
+            fetches.start(with_origin.cloned().collect(), |cwds| {
+                cwds.iter().for_each(|cwd| mark_stale(cwd));
+            });
             if !changed.is_empty() {
                 on_change(changed);
             }

@@ -13,6 +13,7 @@ pub mod archive_policy;
 pub mod archive_view;
 pub mod archived_chats;
 pub mod auto_name;
+pub mod background_fetch;
 pub mod branch_hygiene;
 pub mod branches;
 pub mod checkout;

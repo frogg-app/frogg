@@ -354,6 +354,8 @@ and branch lists, so in those calls it does not run commands that only the repos
   the repository's own config (or a submodule's) are ignored in favor of your global git config, or
   git's default. The setups written by Git LFS and git-crypt, named credential helpers such as
   `store`, and an `ssh -i <key>` deploy key keep working from the repository's config.
+- The background `git fetch origin`, run every three minutes for repositories with an open
+  workspace, never asks for credentials. A remote that needs one it cannot get is skipped.
 - Another tool set up per repository (such as nbstripout) applies to these calls once it is in your
   global git config, for example with `nbstripout --install --global`.
 
