@@ -4286,7 +4286,7 @@ fn spawn_native_workspace(
         return None;
     }
     let native = native.clone();
-    let ws = ws.handle_ctx();
+    let ws = ws.handle_ctx(&message);
     tokio::spawn(async move {
         // In a task of its own: a handler that fails must not leave the client waiting.
         let request = message.clone();
@@ -4693,16 +4693,6 @@ mod tests {
             .status()
     }
 
-    async fn get_page(uri: &str) -> (StatusCode, HeaderMap, String) {
-        let request = axum::http::Request::builder()
-            .uri(uri)
-            .header("host", "127.0.0.1:9999")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = build_router(test_state(hostnames::Hostnames::default()))
-            .into_make_service_with_connect_info::<SocketAddr>()
-            .oneshot(SocketAddr::from(([127, 0, 0, 1], 40000)))
-            .await
     #[tokio::test]
     async fn terminal_activity_is_only_taken_from_this_machine() {
         let post = |peer: &str, forwarded: bool| {
@@ -4736,6 +4726,16 @@ mod tests {
         assert_eq!(post("127.0.0.1:4000", true).await, StatusCode::FORBIDDEN);
     }
 
+    async fn get_page(uri: &str) -> (StatusCode, HeaderMap, String) {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .header("host", "127.0.0.1:9999")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = build_router(test_state(hostnames::Hostnames::default()))
+            .into_make_service_with_connect_info::<SocketAddr>()
+            .oneshot(SocketAddr::from(([127, 0, 0, 1], 40000)))
+            .await
             .unwrap()
             .oneshot(request)
             .await

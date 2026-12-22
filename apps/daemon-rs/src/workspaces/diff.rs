@@ -89,11 +89,52 @@ pub fn claims(message: &Value) -> bool {
 #[derive(Default, Clone)]
 pub struct Subscriptions {
     tasks: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    /// Per subscription id, the last request about it, while it subscribes.
+    turns: Arc<Mutex<HashMap<String, u64>>>,
+    /// The turn of the request this handle was made for ([`Self::arrived`]).
+    turn: Option<u64>,
     /// Latest `checkout.ci.watched_runs.update` set per CI watch key (`forge::ci_watch`).
     ci_runs: Arc<Mutex<HashMap<String, Vec<Value>>>>,
 }
 
 impl Subscriptions {
+    /// Takes a request in, in the order requests arrive: each is then answered from a task of
+    /// its own, and the first snapshot of a subscription is slow. Returns the handle to answer
+    /// it with.
+    pub fn arrived(&self, message: &Value) -> Self {
+        static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut handle = self.clone();
+        let Some(id) = message.get("subscriptionId").and_then(Value::as_str) else {
+            return handle;
+        };
+        if !claims(message) {
+            return handle;
+        }
+        let mut turns = self.turns.lock().unwrap();
+        if message["type"] == "subscribe_checkout_diff_request" {
+            let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            turns.insert(id.to_string(), turn);
+            handle.turn = Some(turn);
+        } else {
+            turns.remove(id);
+        }
+        // TS unsubscribes an existing subscription with the same id first.
+        self.replace(id, None);
+        handle
+    }
+
+    /// Keeps the finished subscription, unless it was closed or replaced meanwhile.
+    fn start(&self, id: &str, task: AbortHandle) -> bool {
+        let mut turns = self.turns.lock().unwrap();
+        if self.turn.is_none() || turns.get(id) != self.turn.as_ref() {
+            task.abort();
+            return false;
+        }
+        turns.remove(id);
+        self.replace(id, Some(task));
+        true
+    }
+
     pub fn insert(&self, id: &str, handle: AbortHandle) {
         self.replace(id, Some(handle));
     }
@@ -122,6 +163,7 @@ impl Subscriptions {
     }
 
     pub fn close_all(&self) {
+        self.turns.lock().unwrap().clear();
         for (_, h) in self.tasks.lock().unwrap().drain() {
             h.abort();
         }
@@ -134,7 +176,7 @@ impl Subscriptions {
     }
 }
 
-/// Handles a claimed message. `push` carries later `checkout_diff_update` envelopes.
+/// Handles a claimed message; `subs` is what [`Subscriptions::arrived`] gave for it. `push` carries later `checkout_diff_update` envelopes.
 pub async fn handle(
     message: &Value,
     ctx: &Ctx,
@@ -143,14 +185,11 @@ pub async fn handle(
 ) -> Option<Outcome> {
     let id = message.get("subscriptionId")?.as_str()?.to_string();
     if message.get("type")?.as_str()? == "unsubscribe_checkout_diff_request" {
-        subs.replace(&id, None);
         return None;
     }
     let request_id = message.get("requestId")?.as_str()?.to_string();
     let cwd = git::expand_tilde(message.get("cwd")?.as_str()?);
     let compare = Compare::parse(message.get("compare")?)?;
-    // TS unsubscribes an existing subscription with the same id first.
-    subs.replace(&id, None);
 
     // Both modes diff at the repo root (`requestWorkingTreeWatch` / snapshot repoRoot).
     let diff_cwd = git::worktree_root(&cwd)
@@ -194,7 +233,9 @@ pub async fn handle(
             }
         }
     });
-    subs.replace(&id, Some(task.abort_handle()));
+    if !subs.start(&id, task.abort_handle()) {
+        return None;
+    }
 
     let mut payload = initial;
     payload["subscriptionId"] = json!(id);
@@ -1249,7 +1290,7 @@ mod tests {
                 n
             }
         });
-        let out = handle(&msg, &ctx(), &subs, tx).await.unwrap();
+        let out = handle(&msg, &ctx(), &subs.arrived(&msg), tx).await.unwrap();
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         let expected = 300 + writer.await.unwrap();
         let mut seen = payload(&out)["files"].as_array().unwrap().len();
@@ -1266,6 +1307,37 @@ mod tests {
         subs.close_all();
     }
 
+    /// The requests of a connection are answered from separate tasks, in any order.
+    #[tokio::test]
+    async fn a_subscription_closed_or_replaced_before_its_first_snapshot_does_not_start() {
+        let repo = temp_repo();
+        let subs = Subscriptions::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1",
+            "cwd":repo.to_str().unwrap(),"compare":{"mode":"uncommitted"},"requestId":"r"});
+        let unsub = json!({"type":"unsubscribe_checkout_diff_request","subscriptionId":"s1"});
+        let answer = |message: Value, turn: Subscriptions| {
+            let tx = tx.clone();
+            async move { handle(&message, &ctx(), &turn, tx).await }
+        };
+
+        let first = subs.arrived(&msg);
+        let closed = subs.arrived(&unsub);
+        assert!(answer(unsub.clone(), closed).await.is_none());
+        assert!(answer(msg.clone(), first).await.is_none());
+        assert_eq!(subs.len(), 0);
+
+        let (first, second) = (subs.arrived(&msg), subs.arrived(&msg));
+        assert!(answer(msg.clone(), second).await.is_some());
+        assert!(answer(msg.clone(), first).await.is_none());
+        assert_eq!(subs.len(), 1);
+
+        let pending = subs.arrived(&msg);
+        subs.close_all();
+        assert!(answer(msg, pending).await.is_none());
+        assert_eq!(subs.len(), 0);
+    }
+
     #[tokio::test]
     async fn subscription_pushes_updates_and_stops_on_unsubscribe() {
         let repo = temp_repo();
@@ -1275,7 +1347,9 @@ mod tests {
         let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1","cwd":cwd,
                          "compare":{"mode":"uncommitted"},"requestId":"r"});
         assert!(claims(&msg));
-        let out = handle(&msg, &ctx(), &subs, tx.clone()).await.unwrap();
+        let out = handle(&msg, &ctx(), &subs.arrived(&msg), tx.clone())
+            .await
+            .unwrap();
         assert_eq!(
             out.reply["message"]["type"],
             "subscribe_checkout_diff_response"
@@ -1307,7 +1381,9 @@ mod tests {
 
         let unsub = json!({"type":"unsubscribe_checkout_diff_request","subscriptionId":"s1"});
         assert!(claims(&unsub));
-        assert!(handle(&unsub, &ctx(), &subs, tx).await.is_none());
+        assert!(handle(&unsub, &ctx(), &subs.arrived(&unsub), tx)
+            .await
+            .is_none());
         assert_eq!(subs.len(), 0);
         std::fs::write(repo.join("a.txt"), "after unsubscribe\n").unwrap();
         let after = tokio::time::timeout(POLL_INTERVAL * 3, rx.recv()).await;
