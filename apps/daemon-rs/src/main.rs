@@ -2701,17 +2701,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         continue;
                     }
                 };
-                if event.kind == agents::EventKind::Resync {
-                    if greeted && agent_conn.lock().unwrap().accepts(&event) {
-                        close_lagged(&mut socket, &client, "a rebuilt timeline").await;
-                        break;
-                    }
+                if !greeted || !agent_conn.lock().unwrap().accepts(&event) {
                     continue;
                 }
-                if greeted
-                    && agent_conn.lock().unwrap().accepts(&event)
-                    && socket.send(Message::Text(event.frame.clone())).await.is_err()
-                {
+                let mut ok = true;
+                for frame in event.frames() {
+                    if socket.send(Message::Text(frame.to_owned())).await.is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
                     break;
                 }
             }

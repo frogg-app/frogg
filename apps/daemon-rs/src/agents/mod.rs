@@ -187,9 +187,18 @@ pub fn claims(message: &Value) -> bool {
 pub struct Event {
     pub agent_id: String,
     pub kind: EventKind,
+    /// Read it with [`Event::frames`].
     pub frame: String,
     /// The connection (`Conn::front`) that must not receive it: a rewind's initiator.
     pub exclude: Option<String>,
+}
+
+impl Event {
+    /// The messages to send: one, or every row of a [`EventKind::ReplacementRows`].
+    pub fn frames(&self) -> impl Iterator<Item = &str> {
+        // Serialised JSON has no raw line breaks.
+        self.frame.split('\n').filter(|frame| !frame.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,11 +218,9 @@ pub enum EventKind {
     /// clients viewing the agent, except the initiator.
     Replacement,
     /// The replaced timeline's rows as `agent_stream`, for clients without
-    /// `timeline_replacement_invalidation` (COMPAT, until 2027-02-21).
+    /// `timeline_replacement_invalidation` (COMPAT, until 2027-02-21). One event, a row per
+    /// line: sent singly, a long timeline would push every connection off the feed.
     ReplacementRows,
-    /// In place of [`Self::ReplacementRows`] too many to replay: those clients are
-    /// disconnected to refetch. Carries no frame.
-    Resync,
 }
 
 /// Per-connection agent subscription state.
@@ -249,7 +256,7 @@ impl Conn {
                     && self.viewed.contains(&event.agent_id)
                     && event.exclude.as_deref() != Some(self.front.as_str())
             }
-            EventKind::ReplacementRows | EventKind::Resync => {
+            EventKind::ReplacementRows => {
                 !self.timeline_replacement
                     && (!self.selective || self.viewed.contains(&event.agent_id))
             }
@@ -971,31 +978,27 @@ impl Hub {
             frame: session_frame(replacement).to_string(),
             exclude: initiator,
         }));
-        // Sent at once, a long timeline would push every connection off the feed, also those
-        // the rows are not for.
-        if agent.timeline.rows.len() > EVENT_BACKLOG / 4 {
-            let _ = self.events.send(Arc::new(Event {
-                agent_id: id.to_string(),
-                kind: EventKind::Resync,
-                frame: String::new(),
-                exclude: None,
-            }));
-            return;
-        }
+        let mut rows = String::new();
         for row in &agent.timeline.rows {
             let mut event =
                 json!({ "type": "timeline", "provider": agent.str("provider"), "item": row.item });
             if let Some(t) = &row.turn_id {
                 event["turnId"] = json!(t);
             }
-            self.emit(
-                id,
-                EventKind::ReplacementRows,
-                json!({ "type": "agent_stream", "payload": {
-                    "agentId": id, "event": event, "timestamp": row.timestamp,
-                    "seq": row.seq, "epoch": epoch,
-                }}),
-            );
+            let message = json!({ "type": "agent_stream", "payload": {
+                "agentId": id, "event": event, "timestamp": row.timestamp,
+                "seq": row.seq, "epoch": epoch,
+            }});
+            rows.push_str(&session_frame(message).to_string());
+            rows.push('\n');
+        }
+        if !rows.is_empty() {
+            let _ = self.events.send(Arc::new(Event {
+                agent_id: id.to_string(),
+                kind: EventKind::ReplacementRows,
+                frame: rows,
+                exclude: None,
+            }));
         }
     }
 
@@ -6373,7 +6376,7 @@ fn action_response(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const FROGG_MCP_SERVER: &str = "frogg";
 

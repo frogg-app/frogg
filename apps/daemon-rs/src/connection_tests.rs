@@ -384,3 +384,41 @@ async fn a_connection_that_missed_agent_events_is_closed_to_resync() {
     let closed = until(&mut ws, |_| false).await.unwrap_err();
     assert_eq!(closed, (1013, "Client fell behind".to_string()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rewinding_a_long_chat_replays_it_to_older_clients_and_keeps_them_connected() {
+    // More rows than the agent event feed holds.
+    const ROWS: usize = 5000;
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (hub, id) = agents::tests::hub_with_long_rewinds(&served.home, ROWS).await;
+    let served = serve_home_with(served.home.clone(), |app| app.agents = Some(hub.clone())).await;
+    let (mut older, _) = join(&served, "crd_o", "older").await;
+    let (mut bystander, _) = join(&served, "crd_o", "bystander").await;
+    let mut viewer = dial(&served, "crd_o").await;
+    let mut greeting = hello("viewer");
+    greeting["capabilities"] = json!({ "timeline_replacement_invalidation": true });
+    send(&mut viewer, greeting).await;
+    let view = json!({ "type": "agent.timeline.set_subscription.request", "requestId": "v",
+        "agentIds": [id] });
+    ask(&mut viewer, view).await.unwrap();
+
+    let rewind = json!({ "type": "agent.rewind.request", "requestId": "r", "agentId": id,
+        "messageId": "second", "mode": "conversation" });
+    let reply = ask(&mut older, rewind).await.expect("not disconnected");
+    assert_eq!(reply["payload"]["ok"], true, "{reply}");
+
+    // The replay ends with the last row, and the connection still answers.
+    let last = |v: &serde_json::Value| v["message"]["payload"]["seq"] == ROWS;
+    until(&mut bystander, last).await.expect("every row");
+    let view = json!({ "type": "agent.timeline.set_subscription.request", "requestId": "v",
+        "agentIds": [] });
+    ask(&mut bystander, view).await.expect("still connected");
+
+    // A client that knows the event is told to fetch, without the rows.
+    let told = until(&mut viewer, |v| {
+        let kind = &v["message"]["type"];
+        assert_ne!(kind, "agent_stream");
+        kind == "agent.timeline.replacement"
+    });
+    assert_eq!(told.await.unwrap()["message"]["payload"]["agentId"], id);
+}

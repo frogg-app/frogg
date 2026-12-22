@@ -229,28 +229,30 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                 }
             }
             event = events.recv() => {
-                // Events the Hub never got, or a timeline to refetch: it reconnects and resyncs.
-                let stale = match &event {
-                    Ok(event) => event.kind == agents::EventKind::Resync
-                        && agent_conn.lock().unwrap().accepts(event),
-                    Err(_) => true,
-                };
-                if stale {
+                // Events the Hub never got: it reconnects and resyncs.
+                let Ok(event) = event else {
                     tracing::warn!("ending a Hub session that fell behind on agent events");
                     let _ = sink.send(Message::Close(Some(CloseFrame {
                         code: CloseCode::Restart, reason: "".into() }))).await;
                     break 1012;
-                }
-                let Ok(event) = event else { continue };
+                };
                 if let Some(message) = project_event(&ctx.hub, &daemon_id, &event) {
                     if sink.send(Message::Text(session_frame(message))).await.is_err() {
                         break 1006;
                     }
                 } else if authz.allows_permission(authz::Permission::WorkspaceRead)
                     && agent_conn.lock().unwrap().accepts(&event)
-                    && sink.send(Message::Text(event.frame.clone())).await.is_err()
                 {
-                    break 1006;
+                    let mut ok = true;
+                    for frame in event.frames() {
+                        if sink.send(Message::Text(frame.to_owned())).await.is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        break 1006;
+                    }
                 }
             }
             received = recv_node(&mut node) => {

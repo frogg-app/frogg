@@ -114,11 +114,13 @@ impl PluginHost {
                 {
                     continue;
                 }
-                if let (Some(p), Ok(frame)) = (
-                    me.current().await,
-                    serde_json::from_str::<Value>(&event.frame),
-                ) {
-                    let _ = p.notify("agents.frame", json!({ "frame": frame })).await;
+                let Some(p) = me.current().await else {
+                    continue;
+                };
+                for frame in event.frames() {
+                    if let Ok(frame) = serde_json::from_str::<Value>(frame) {
+                        let _ = p.notify("agents.frame", json!({ "frame": frame })).await;
+                    }
                 }
             }
         });

@@ -334,8 +334,6 @@ fn rewind_replacement_skips_initiator_and_unviewed() {
     assert!(!conn.accepts(&event(EventKind::Replacement, Some("me"))));
     assert!(!conn.accepts(&event(EventKind::ReplacementRows, None)));
     assert!(Conn::default().accepts(&event(EventKind::ReplacementRows, None)));
-    assert!(!conn.accepts(&event(EventKind::Resync, None)));
-    assert!(Conn::default().accepts(&event(EventKind::Resync, None)));
     assert!(!Conn::default().accepts(&event(EventKind::Replacement, None)));
 }
 
@@ -2757,6 +2755,8 @@ async fn a_history_that_could_not_be_read_is_read_again() {
 /// A provider whose rewinds move the conversation: to a fork, or to nothing at "first".
 #[derive(Default)]
 struct Rewinder {
+    /// Messages after a rewind, 1 when unset.
+    rows: usize,
     opened_with: Mutex<Option<TurnInput>>,
     moved: Mutex<Option<String>>,
 }
@@ -2773,7 +2773,13 @@ impl Provider for Rewinder {
     }
     fn load_history(&self, persistence: Value) -> provider::BoxHistory {
         let text = persistence["sessionId"].clone();
-        Box::pin(async move { Ok(vec![json!({ "type": "assistant_message", "text": text })]) })
+        let rows = self.rows.max(1);
+        Box::pin(async move {
+            Ok(vec![
+                json!({ "type": "assistant_message", "text": text });
+                rows
+            ])
+        })
     }
     fn rewind(
         &self,
@@ -2805,6 +2811,21 @@ impl Provider for Rewinder {
             }
         })
     }
+}
+
+/// A daemon with one agent whose rewinds leave `rows` messages.
+pub(crate) async fn hub_with_long_rewinds(
+    home: &std::path::Path,
+    rows: usize,
+) -> (Arc<Hub>, String) {
+    let rewinder = Rewinder {
+        rows,
+        ..Rewinder::default()
+    };
+    let hub = Hub::load_with(home, vec![Arc::new(rewinder)]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    run(&hub, &id, json!({ "text": "hello" })).await;
+    (hub, id)
 }
 
 #[tokio::test]

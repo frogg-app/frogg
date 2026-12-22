@@ -165,6 +165,8 @@ struct Meta {
     max_seq: i64,
     start_cursor: Option<Value>,
     keys: HashSet<String>,
+    /// The epoch the daemon replaced this timeline with while a tail fetch was in flight.
+    replaced_by: Option<String>,
 }
 
 /// One agent's timeline. Cheap to clone; every field is a shared signal.
@@ -253,6 +255,7 @@ impl Timeline {
             max_seq: entries.iter().map(|e| e.seq_end).max().unwrap_or(0),
             start_cursor: payload.get("startCursor").filter(|c| !c.is_null()).cloned(),
             keys: HashSet::new(),
+            replaced_by: self.meta.with_untracked(|m| m.replaced_by.clone()),
         };
         let mut rows = Vec::new();
         Self::fold_into(&mut meta, &mut rows, entries);
@@ -265,10 +268,43 @@ impl Timeline {
         self.bump();
     }
 
+    /// The daemon rebuilt this timeline (a rewind, or history that loaded late) as `epoch`.
+    /// Whether to fetch the tail now: not when `epoch` is already here, and with a fetch in
+    /// flight [`Self::settle`] decides once that lands.
+    fn replaced(&self, epoch: Option<String>) -> bool {
+        if epoch.is_some() && self.meta.with_untracked(|m| m.epoch == epoch) {
+            return false;
+        }
+        if self.syncing.get_untracked() == 0 {
+            return true;
+        }
+        self.meta.update(|m| m.replaced_by = epoch);
+        false
+    }
+
+    /// Ends a tail fetch. Whether to fetch again: the timeline was replaced meanwhile, and what
+    /// landed is from before.
+    fn settle(&self) -> bool {
+        self.syncing.update(|n| *n = n.saturating_sub(1));
+        if self.syncing.get_untracked() > 0 {
+            return false;
+        }
+        let Some(epoch) = self.meta.try_update(|m| m.replaced_by.take()).flatten() else {
+            return false;
+        };
+        self.meta
+            .with_untracked(|m| m.epoch.as_deref() != Some(epoch.as_str()))
+    }
+
     /// Prepends a page of older entries.
     pub fn prepend(&self, payload: &Value) {
         let entries = entries_of(payload, "entries");
         let mut meta = self.meta.get_untracked();
+        let epoch = str_of(payload, "epoch");
+        if epoch.is_some() && meta.epoch.is_some() && epoch != meta.epoch {
+            // Asked for before the timeline was replaced: not part of this one.
+            return;
+        }
         let mut older = Vec::new();
         Self::fold_into(&mut meta, &mut older, entries);
         meta.start_cursor = payload.get("startCursor").filter(|c| !c.is_null()).cloned();
@@ -514,24 +550,28 @@ pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
         s.insert(agent_id.clone());
         s.iter().cloned().collect()
     });
-    tl.syncing.update(|n| *n += 1);
-    let _ = client.set_agent_timeline_subscription(&ids).await;
-    let res = request_page(
-        &client,
-        &agent_id,
-        inbound::FetchAgentTimelineRequestDirection::Tail,
-        None,
-        TAIL_LIMIT,
-    )
-    .await;
-    match res {
-        Ok(p) => tl.reset_with(&p),
-        Err(e) => {
-            tl.error.set(Some(e));
-            tl.loaded.set(true);
+    loop {
+        tl.syncing.update(|n| *n += 1);
+        let _ = client.set_agent_timeline_subscription(&ids).await;
+        let res = request_page(
+            &client,
+            &agent_id,
+            inbound::FetchAgentTimelineRequestDirection::Tail,
+            None,
+            TAIL_LIMIT,
+        )
+        .await;
+        match res {
+            Ok(p) => tl.reset_with(&p),
+            Err(e) => {
+                tl.error.set(Some(e));
+                tl.loaded.set(true);
+            }
+        }
+        if !tl.settle() {
+            return;
         }
     }
-    tl.syncing.update(|n| *n = n.saturating_sub(1));
 }
 
 /// Fetches the page before the oldest loaded entry.
@@ -572,20 +612,26 @@ pub fn load_older(client: DaemonClient, tl: Timeline, agent_id: String) {
     });
 }
 
-/// Routes this client's `agent_stream` pushes for `agent_id` into `tl`. Returns the listener id.
+/// Routes this client's `agent_stream` pushes for `agent_id` into `tl`, and fetches it again when
+/// the daemon replaces it. Returns the listener id.
 pub fn listen(client: &DaemonClient, tl: Timeline, agent_id: String) -> u64 {
+    let fetcher = client.clone();
     client.subscribe(move |event| {
         let Event::Session(frame) = event else {
             return;
         };
-        if let Some(p) = stream_payload(frame, &agent_id) {
+        if let Some(p) = payload_of(frame, "agent_stream", &agent_id) {
             tl.apply_stream(&p);
+        } else if let Some(p) = payload_of(frame, "agent.timeline.replacement", &agent_id) {
+            if tl.replaced(str_of(&p, "epoch")) {
+                spawn_local(open(fetcher.clone(), tl.clone(), agent_id.clone()));
+            }
         }
     })
 }
 
-fn stream_payload(frame: &SessionFrame, agent_id: &str) -> Option<Value> {
-    if frame.kind != "agent_stream" {
+fn payload_of(frame: &SessionFrame, kind: &str, agent_id: &str) -> Option<Value> {
+    if frame.kind != kind {
         return None;
     }
     let p: Value = frame.payload().ok()?;
@@ -788,6 +834,38 @@ mod tests {
             Some("completed".into())
         );
         assert!(!before.iter().any(|(uid, _)| *uid == after[2].0));
+    }
+
+    #[test]
+    fn a_replaced_timeline_is_fetched_again() {
+        let tl = Timeline::new();
+        let text = |t: &str| json!({"type":"assistant_message","text":t});
+        let page = |epoch: &str, t: &str| json!({ "epoch": epoch, "entries": [row(1, text(t))] });
+        let shown = || tl.entries_untracked()[0].text().to_owned();
+        let begin = || tl.syncing.update(|n| *n += 1);
+        tl.reset_with(&page("a", "old"));
+        assert!(!tl.replaced(Some("a".into())), "already here");
+        assert!(tl.replaced(Some("b".into())), "nothing in flight");
+
+        // In flight: the fetch that lands decides.
+        begin();
+        assert!(!tl.replaced(Some("b".into())));
+        tl.reset_with(&page("a", "old"));
+        assert!(tl.settle(), "it was from before");
+        begin();
+        tl.reset_with(&page("b", "new"));
+        assert!(!tl.settle());
+        assert_eq!(shown(), "new");
+
+        begin();
+        assert!(!tl.replaced(Some("c".into())));
+        tl.reset_with(&page("c", "newest"));
+        assert!(!tl.settle(), "it brought the replacement");
+
+        // An older page of the timeline before does not land in this one.
+        tl.prepend(&page("b", "stale"));
+        assert_eq!(tl.entries_untracked().len(), 1);
+        assert_eq!(shown(), "newest");
     }
 
     #[test]

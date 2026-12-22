@@ -469,9 +469,11 @@ impl PluginService {
                 if targets.is_empty() {
                     continue;
                 }
-                if let Ok(frame) = serde_json::from_str::<Value>(&event.frame) {
-                    for e in targets {
-                        e.push("agents.frame", json!({ "frame": frame }));
+                for frame in event.frames() {
+                    if let Ok(frame) = serde_json::from_str::<Value>(frame) {
+                        for e in &targets {
+                            e.push("agents.frame", json!({ "frame": frame }));
+                        }
                     }
                 }
             }
