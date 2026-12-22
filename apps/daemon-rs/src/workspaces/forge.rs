@@ -3103,6 +3103,8 @@ mod tests {
         assert_eq!(jobs[1]["progress"], 0.5);
         assert_eq!(jobs[1]["needs"], json!(["githubActions:job:1"]));
 
+        // Another repository: this one's runs were only just read.
+        let repo = feature_repo();
         let gh = FakeGh::new(&[("actions/runs", 1, "", "HTTP 403: rate limit exceeded")]);
         let out = handle(
             &msg("checkout.ci.list_runs.request", &repo, json!({})),
