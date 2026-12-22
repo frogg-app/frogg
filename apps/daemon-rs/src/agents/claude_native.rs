@@ -1911,8 +1911,10 @@ impl Provider for ClaudeNativeProvider {
         self.load_history(persistence)
     }
     fn load_history(&self, persistence: Value) -> BoxHistory {
+        let dir = super::sidecar::spec_config_dir(&self.spec);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || super::sidecar::claude_native_history(&persistence))
+            let load = move || super::sidecar::claude_native_history(dir, &persistence);
+            tokio::task::spawn_blocking(load)
                 .await
                 .map(Option::unwrap_or_default)
                 .map_err(|e| e.to_string())
@@ -3218,6 +3220,10 @@ mod tests {
         let project = super::super::claude_history::project_dir(&root, &turn.cwd);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("sess-1.jsonl"), transcript("sess-1")).unwrap();
+
+        // After a restart the chat is read from the provider's own folder.
+        let handle = json!({ "sessionId": "sess-1", "metadata": { "cwd": turn.cwd } });
+        assert!(!p.load_history(handle).await.unwrap().is_empty());
 
         // Unknown target: rejected before anything changes.
         let err = p.rewind("sess-1", "zz", "both", &turn).await.unwrap_err();

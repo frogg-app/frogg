@@ -447,7 +447,10 @@ async fn ensure_process(
 /// `streamHistory`), or None when no config dir holds it. Config dirs, in order: the daemon's
 /// `$CLAUDE_CONFIG_DIR` (else `~/.claude`), as the sidecar's own env resolves it, then each
 /// stored Claude account's config dir, so a session moved to another account is still found.
-pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
+pub(super) fn claude_native_history(
+    config_dir: Option<PathBuf>,
+    persistence: &Value,
+) -> Option<Vec<Value>> {
     let session = ["nativeHandle", "sessionId"].iter().find_map(|k| {
         persistence
             .get(*k)
@@ -457,7 +460,9 @@ pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
     let cwd = persistence
         .pointer("/metadata/cwd")
         .and_then(Value::as_str)?;
-    let mut dirs = vec![super::claude_history::config_dir()];
+    // The provider's own (`spec_config_dir`), the default one, then every account's.
+    let default = super::claude_history::config_dir();
+    let mut dirs: Vec<PathBuf> = config_dir.into_iter().chain([default]).collect();
     let config = crate::daemon_config::resolve_home()
         .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -519,8 +524,9 @@ impl Provider for SidecarProvider {
         if !self.claude_based {
             return Box::pin(async { Ok(Vec::new()) });
         }
+        let dir = self.config_dir.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || claude_native_history(&persistence))
+            tokio::task::spawn_blocking(move || claude_native_history(dir, &persistence))
                 .await
                 .map(Option::unwrap_or_default)
                 .map_err(|e| e.to_string())
@@ -534,7 +540,7 @@ impl Provider for SidecarProvider {
             self.id.clone(),
             self.routes.clone(),
         );
-        let claude_based = self.claude_based;
+        let (claude_based, dir) = (self.claude_based, self.config_dir.clone());
         let labels_ready = super::claude_history::has_model_labels();
         Box::pin(async move {
             // Claude's transcripts are read natively; Node replays only what isn't on disk.
@@ -551,10 +557,11 @@ impl Provider for SidecarProvider {
                     }
                 }
                 let handle = persistence.clone();
-                let native = tokio::task::spawn_blocking(move || claude_native_history(&handle))
-                    .await
-                    .ok()
-                    .flatten();
+                let native =
+                    tokio::task::spawn_blocking(move || claude_native_history(dir, &handle))
+                        .await
+                        .ok()
+                        .flatten();
                 if let Some(items) = native {
                     return Ok(items);
                 }
