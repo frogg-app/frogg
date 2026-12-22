@@ -867,6 +867,63 @@ struct Session {
     /// Launched with `--enable goals`.
     goals: bool,
     sandbox: Mutex<ResolvedSandbox>,
+    /// What Codex waits for the user to answer, by its request id.
+    questions: Mutex<HashMap<String, Question>>,
+}
+
+/// An [`ask_permission`] that still runs.
+struct Question {
+    /// The thread that asked, when Codex named it.
+    thread: Option<String>,
+    withdraw: oneshot::Sender<()>,
+}
+
+impl Session {
+    /// Runs [`ask_permission`] so that Codex can take the question back.
+    fn ask(
+        &self,
+        provider: String,
+        out: mpsc::Sender<ProviderEvent>,
+        id: Value,
+        params: &Value,
+        asked: (Value, PermissionKind),
+    ) -> tokio::task::JoinHandle<()> {
+        let (withdraw, withdrawn) = oneshot::channel();
+        let thread = params.get("threadId").and_then(Value::as_str);
+        let question = Question {
+            thread: thread.map(str::to_owned),
+            withdraw,
+        };
+        let mut questions = self.questions.lock().unwrap();
+        questions.retain(|_, q| !q.withdraw.is_closed());
+        questions.insert(id.to_string(), question);
+        let rpc = self.rpc.clone();
+        tokio::spawn(ask_permission(provider, rpc, out, id, asked, withdrawn))
+    }
+
+    /// `serverRequest/resolved`: Codex no longer waits for this answer.
+    fn note_resolved(&self, method: &str, params: &Value) {
+        if method != "serverRequest/resolved" {
+            return;
+        }
+        let id = params.get("requestId").unwrap_or(&Value::Null).to_string();
+        if let Some(question) = self.questions.lock().unwrap().remove(&id) {
+            let _ = question.withdraw.send(());
+        }
+    }
+
+    /// Takes back what the ended turn of `thread` asked. A sub-agent that still runs keeps its
+    /// own questions, unless `all` of Codex is gone.
+    fn end_questions(&self, thread: &str, all: bool) {
+        let mut questions = self.questions.lock().unwrap();
+        for (id, question) in std::mem::take(&mut *questions) {
+            if all || question.thread.as_deref().map_or(true, |t| t == thread) {
+                let _ = question.withdraw.send(());
+            } else {
+                questions.insert(id, question);
+            }
+        }
+    }
 }
 
 /// Counts one of the manager's turns in [`Session::turns`].
@@ -1211,6 +1268,7 @@ async fn connect(
         active_turn: Mutex::default(),
         goals,
         sandbox: Mutex::default(),
+        questions: Mutex::default(),
     })
 }
 
@@ -1415,8 +1473,8 @@ async fn ask_permission(
     rpc: Arc<RpcProcess>,
     out: mpsc::Sender<ProviderEvent>,
     id: Value,
-    request: Value,
-    kind: PermissionKind,
+    (request, kind): (Value, PermissionKind),
+    withdrawn: oneshot::Receiver<()>,
 ) {
     {
         let (tx, rx) = oneshot::channel();
@@ -1439,14 +1497,27 @@ async fn ask_permission(
                 reply: tx,
             })
             .await;
+        let gone = || json!({ "behavior": "deny", "interrupt": true });
+        let mut taken_back = false;
         // A dropped reply means the turn was canceled.
         let answer = match asked {
-            Ok(()) => rx.await.ok(),
+            Ok(()) => tokio::select! {
+                biased;
+                answer = rx => answer.ok(),
+                Ok(()) = withdrawn => {
+                    taken_back = true;
+                    let resolved = json!({ "type": "permission_resolved", "provider": provider,
+                        "requestId": request_id, "resolution": gone() });
+                    let _ = out.send(ProviderEvent::Stream(resolved)).await;
+                    None
+                }
+            },
             Err(_) => None,
         }
-        .unwrap_or_else(|| json!({ "behavior": "deny", "interrupt": true }));
+        .unwrap_or_else(gone);
         let allowed = answer.get("behavior").and_then(Value::as_str) == Some("allow");
-        if !allowed && matches!(kind, PermissionKind::Command | PermissionKind::File) {
+        if !allowed && !taken_back && matches!(kind, PermissionKind::Command | PermissionKind::File)
+        {
             // `emitDeniedToolCallTimelineEvent`.
             let name = if matches!(kind, PermissionKind::Command) {
                 "shell"
@@ -1524,7 +1595,9 @@ async fn ask_permission(
                 }
             }
         };
-        let _ = rpc.respond(id, result).await;
+        if !taken_back {
+            let _ = rpc.respond(id, result).await;
+        }
     }
 }
 
@@ -1698,6 +1771,7 @@ async fn drive(
         };
         match message {
             Some(Incoming::Notification { method, params }) => {
+                session.note_resolved(&method, &params);
                 let mut events = Vec::new();
                 let outcome = mapper.on_notification(&method, &params, &mut events);
                 let terminal = match outcome {
@@ -1738,17 +1812,8 @@ async fn drive(
             Some(Incoming::Request { id, method, params }) => {
                 if let Some(result) = auto_response(&method, &params) {
                     let _ = session.rpc.respond(id, result).await;
-                } else if let Some((request, kind)) =
-                    permission_request(&provider, &method, &params, cwd)
-                {
-                    tokio::spawn(ask_permission(
-                        provider.clone(),
-                        session.rpc.clone(),
-                        out.clone(),
-                        id,
-                        request,
-                        kind,
-                    ));
+                } else if let Some(asked) = permission_request(&provider, &method, &params, cwd) {
+                    session.ask(provider.clone(), out.clone(), id, &params, asked);
                 } else {
                     let _ = session
                         .rpc
@@ -1811,6 +1876,7 @@ async fn compact(
         while let Ok(Some(message)) = tokio::time::timeout_at(deadline, incoming.recv()).await {
             match message {
                 Incoming::Notification { method, params } => {
+                    session.note_resolved(&method, &params);
                     let done = method == "thread/compacted"
                         || method == "item/completed"
                             && params.pointer("/item/type").and_then(Value::as_str)
@@ -2048,6 +2114,7 @@ async fn run(
     )
     .await;
     *session.active_turn.lock().unwrap() = None;
+    session.end_questions(&thread_id, matches!(driven, Driven::Stopped));
     *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
     report_end(driven, &provider, &out).await;
 }
@@ -2125,11 +2192,15 @@ impl BetweenTurns {
             };
             let thread = session.thread_id.lock().unwrap().clone();
             match message {
-                None | Some(Incoming::Exit { .. }) => return self.forget(&session),
+                None | Some(Incoming::Exit { .. }) => {
+                    session.end_questions("", true);
+                    return self.forget(&session);
+                }
                 Some(Incoming::Request { id, method, params }) => {
                     self.request(&session, id, &method, &params).await;
                 }
                 Some(Incoming::Notification { method, params }) => {
+                    session.note_resolved(&method, &params);
                     let Some(thread) = thread else { continue };
                     if mapper.thread_id != thread {
                         mapper = self.mapper(&session, &thread);
@@ -2222,6 +2293,8 @@ impl BetweenTurns {
         *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
         if matches!(driven, Driven::Yielded) {
             *session.handover.lock().unwrap() = Some(mapper);
+        } else {
+            session.end_questions(&thread, matches!(driven, Driven::Stopped));
         }
         report_end(driven, &self.provider, &out).await;
     }
@@ -2234,7 +2307,7 @@ impl BetweenTurns {
             return;
         }
         let asked = permission_request(&self.provider, method, params, &self.cwd);
-        let Some((request, kind)) = asked else {
+        let Some(asked) = asked else {
             let _ = session
                 .rpc
                 .respond_error(id, -32601, &format!("Unsupported request: {method}"))
@@ -2242,9 +2315,10 @@ impl BetweenTurns {
             return;
         };
         let (out, canceled) = self.open();
-        let (provider, rpc) = (self.provider.clone(), session.rpc.clone());
+        let provider = self.provider.clone();
+        let answered = session.ask(provider.clone(), out.clone(), id, params, asked);
         tokio::spawn(async move {
-            ask_permission(provider.clone(), rpc, out.clone(), id, request, kind).await;
+            let _ = answered.await;
             let end = if *canceled.borrow() {
                 json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
             } else {

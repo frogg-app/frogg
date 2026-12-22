@@ -139,6 +139,19 @@ def text_turn(thread, turn, text):
     note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
 
 
+def withdrawn_turn(thread, turn, resolves):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    send({"id": 903, "method": "mcpServer/elicitation/request",
+          "params": {"threadId": thread, "turnId": turn, "serverName": "asker", "mode": "form",
+                     "message": "Which one?", "requestedSchema": {"type": "object", "properties": {}}}})
+    time.sleep(0.3)
+    if resolves:
+        note("serverRequest/resolved", {"threadId": thread, "requestId": 903})
+        time.sleep(0.6)
+    note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-w", "delta": "went on"})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
 def ask(rid, thread, turn):
     send({"id": rid, "method": "item/commandExecution/requestApproval",
           "params": {"itemId": "cmd-%d" % rid, "threadId": thread, "turnId": turn, "command": "ls", "cwd": "/work"}})
@@ -258,6 +271,8 @@ while True:
             approval_turn(thread, turn)
         elif text.startswith("steer"):
             steer_turn(thread, turn)
+        elif text.startswith("withdraw") or text.startswith("moves-on"):
+            withdrawn_turn(thread, turn, text.startswith("withdraw"))
         elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:

@@ -3937,6 +3937,35 @@ impl Hub {
                 let frame = self.append_row(agent, id, item, turn);
                 self.emit(id, EventKind::Stream, frame);
             }
+            // The provider no longer waits for an answer: nobody has to give one.
+            "permission_resolved" => {
+                let request_id = event.get("requestId").cloned().unwrap_or(Value::Null);
+                let open = agent.permissions.len();
+                agent
+                    .permissions
+                    .retain(|p| p.request.get("id") != Some(&request_id));
+                if agent.permissions.len() == open {
+                    return;
+                }
+                if agent.permissions.is_empty() {
+                    agent.drop_permission_attention();
+                }
+                let resolution = event.get("resolution").cloned().unwrap_or(Value::Null);
+                self.emit(
+                    id,
+                    EventKind::Stream,
+                    json!({ "type": "agent_stream", "payload": {
+                        "agentId": id, "event": event, "timestamp": now(),
+                    }}),
+                );
+                self.emit(
+                    id,
+                    EventKind::All,
+                    json!({ "type": "agent_permission_resolved", "payload": {
+                        "agentId": id, "requestId": request_id, "resolution": resolution }}),
+                );
+                self.publish(&mut state, id);
+            }
             // A provider that owns its conversation ids (ACP `session/new`)
             // reports the id; later turns and restarts resume it. Saved at once: a restart
             // during the first turn must find the session.

@@ -3352,6 +3352,54 @@ async fn a_session_keeps_its_account_when_the_active_one_changes() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_codex_takes_back_leaves_the_chat() {
+    let home = temp_home();
+    let (provider, log) = codex::tests::logged("codex", &[]);
+    let hub = Hub::load_with(&home, vec![Arc::new(provider)]);
+    let cwd = home.to_str().unwrap();
+    // Codex says so, or just ends the turn.
+    for prompt in ["withdraw", "moves-on"] {
+        let config = json!({ "provider": "codex", "cwd": cwd });
+        let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+        let mut events = hub.subscribe();
+        let state = || {
+            let state = hub.state.lock().unwrap();
+            let agent = &state.agents[&id];
+            (agent.permissions.len(), agent.status)
+        };
+        let sent = json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": prompt });
+        call(&hub, &conn(), sent).await;
+        let reached = |wanted: (usize, &'static str)| {
+            let state = &state;
+            async move {
+                for _ in 0..200 {
+                    if state() == wanted {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                panic!("{prompt}: {:?} instead of {wanted:?}", state());
+            }
+        };
+        reached((1, "running")).await;
+        if prompt == "withdraw" {
+            // The card goes while the turn runs on.
+            reached((0, "running")).await;
+        }
+        reached((0, "idle")).await;
+        let mut resolved = false;
+        while let Ok(event) = events.try_recv() {
+            resolved |= event.frame.contains("\"agent_permission_resolved\"");
+        }
+        assert!(resolved, "{prompt}");
+    }
+    std::fs::remove_file(log).ok();
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_codex_starts_by_itself_shows_in_the_chat() {
     let home = temp_home();
     let (provider, log) = codex::tests::logged("codex", &[]);

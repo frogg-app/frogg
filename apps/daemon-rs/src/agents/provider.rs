@@ -143,7 +143,8 @@ pub enum ProviderEvent {
     /// An `AgentStreamEvent` (`timeline`, `turn_*`, `thread_started`, ...).
     Stream(Value),
     /// An `AgentPermissionRequest`; the turn waits for the client's
-    /// `AgentPermissionResponse` on `reply` (dropped when the turn is canceled).
+    /// `AgentPermissionResponse` on `reply` (dropped when the turn is canceled). A
+    /// `permission_resolved` stream event with its `requestId` takes the request back.
     Permission {
         request: Value,
         reply: oneshot::Sender<Value>,
