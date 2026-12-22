@@ -15,6 +15,7 @@ import os
 import sys
 
 LOG = os.environ.get("FAKE_CODEX_LOG")
+ARCHIVED = {"thread-archived", "thread-archived-raced"}
 
 if "--version" in sys.argv[1:]:
     print("codex-cli " + os.environ.get("FAKE_CODEX_VERSION", "0.130.0"))
@@ -169,8 +170,20 @@ while True:
     elif method == "thread/resume":
         if params.get("threadId") == "thread-known" or str(params.get("threadId")).startswith(("rw-", "fork-of-")):
             send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
+        elif params.get("threadId") in ARCHIVED:
+            tid = params["threadId"]
+            send({"id": fid, "error": {"code": -32600, "message": "session %s is archived. Run `codex unarchive %s` to unarchive it first." % (tid, tid)}})
+        elif str(params.get("threadId")).startswith("thread-archived"):
+            send({"id": fid, "result": {"thread": {"id": params["threadId"]}}})
         else:
             send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
+    elif method == "thread/unarchive":
+        tid = params.get("threadId")
+        ARCHIVED.discard(tid)
+        if tid == "thread-archived-raced":
+            send({"id": fid, "error": {"code": -32600, "message": "no archived rollout found for thread id " + tid}})
+        else:
+            send({"id": fid, "result": {}})
     elif method == "thread/start":
         send({"id": fid, "result": {"thread": {"id": THREAD}}})
         note("thread/started", {"thread": {"id": THREAD}})

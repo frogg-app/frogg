@@ -950,6 +950,41 @@ fn prompt_expansion_and_slash_parsing() {
 }
 
 #[tokio::test]
+async fn a_thread_that_cannot_be_resumed_fails_the_turn() {
+    if !has_python() {
+        eprintln!("python3 missing; skipping");
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let started = || {
+        let all = frames(&log);
+        all.iter().any(|f| f["method"] == "thread/start")
+    };
+    let events = turn(&provider, input("a", "thread-gone", "hi", None), |_| None).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["type"], "turn_failed");
+    assert_eq!(
+        events[0]["error"],
+        "Failed to resume Codex thread thread-gone: no rollout found"
+    );
+    // Archived in Codex: brought back, also when something else already did.
+    for (agent, thread) in [("b", "thread-archived"), ("c", "thread-archived-raced")] {
+        let events = turn(&provider, input(agent, thread, "hi", None), |_| None).await;
+        assert_eq!(events[0]["sessionId"], thread);
+        assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    }
+    assert!(!started());
+    // An id Codex reported is resumed even when it looks like one the manager made up.
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut reported = input("d", &id, "hi", None);
+    reported.persistence = Some(json!({ "sessionId": id, "nativeHandle": id }));
+    let events = turn(&provider, reported, |_| None).await;
+    assert_eq!(events[0]["type"], "turn_failed");
+    assert!(!started());
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
 async fn a_dead_app_server_is_replaced_and_the_thread_resumed() {
     if !has_python() {
         eprintln!("python3 missing; skipping");

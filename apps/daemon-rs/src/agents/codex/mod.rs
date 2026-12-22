@@ -3,8 +3,8 @@
 //!
 //! One `codex app-server` process per agent, spawned on the first turn and kept
 //! for the agent's later turns (killed when the provider is dropped). A turn
-//! resumes the agent's thread (`session_id`), or starts one when the app-server
-//! does not know it, reports the real thread id through `thread_started`, then
+//! resumes the agent's thread (`TurnInput::resume_id`), or starts one when it
+//! has none, reports the real thread id through `thread_started`, then
 //! sends `turn/start` and maps the app-server's notifications to timeline items
 //! until `turn/completed`. Approval requests become permission prompts.
 //!
@@ -1127,7 +1127,13 @@ fn is_archived_error(message: &str, thread: &str) -> bool {
         )
 }
 
-/// Resumes `session_id`, or starts a thread when the app-server does not know it.
+/// `isCodexAlreadyUnarchivedError`.
+fn is_unarchived_error(message: &str, thread: &str) -> bool {
+    message.contains(&format!("no archived rollout found for thread id {thread}"))
+}
+
+/// Resumes the agent's thread, or starts one when it has none. A thread that cannot be resumed
+/// is an error: a new one in its place would silently lose the conversation.
 async fn ensure_thread(
     session: &Session,
     input: &TurnInput,
@@ -1137,50 +1143,50 @@ async fn ensure_thread(
         return Ok(id);
     }
     let rpc = &session.rpc;
-    let mut resume = json!({ "threadId": input.session_id });
+    let thread = input.resume_id();
+    let mut resume = json!({ "threadId": thread });
     if let Some(c) = &policy.config {
         resume["config"] = c.clone();
     }
-    let resumed = if input.session_id.is_empty() {
-        Err(String::new())
-    } else {
-        match rpc
-            .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
-            .await
-        {
-            Err(e) if is_archived_error(&e, &input.session_id) => {
-                rpc.request(
-                    "thread/unarchive",
-                    json!({ "threadId": input.session_id }),
-                    Some(REQUEST_TIMEOUT),
-                )
-                .await?;
-                rpc.request("thread/resume", resume, Some(REQUEST_TIMEOUT))
-                    .await
-            }
-            other => other,
-        }
-    };
-    let id = match resumed {
-        Ok(response) => response
+    let id = if thread.is_empty() {
+        let response = rpc
+            .request(
+                "thread/start",
+                thread_start_params(input, policy),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await?;
+        response
             .pointer("/thread/id")
             .and_then(Value::as_str)
-            .unwrap_or(&input.session_id)
-            .to_string(),
-        Err(_) => {
-            let response = rpc
+            .ok_or("Codex app-server did not return thread id")?
+            .to_string()
+    } else {
+        let mut resumed = rpc
+            .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
+            .await;
+        if matches!(&resumed, Err(e) if is_archived_error(e, thread)) {
+            let unarchived = rpc
                 .request(
-                    "thread/start",
-                    thread_start_params(input, policy),
+                    "thread/unarchive",
+                    json!({ "threadId": thread }),
                     Some(REQUEST_TIMEOUT),
                 )
-                .await?;
-            response
-                .pointer("/thread/id")
-                .and_then(Value::as_str)
-                .ok_or("Codex app-server did not return thread id")?
-                .to_string()
+                .await;
+            resumed = match unarchived {
+                Err(e) if !is_unarchived_error(&e, thread) => Err(e),
+                _ => {
+                    rpc.request("thread/resume", resume, Some(REQUEST_TIMEOUT))
+                        .await
+                }
+            };
         }
+        resumed
+            .map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .unwrap_or(thread)
+            .to_string()
     };
     *session.thread_id.lock().unwrap() = Some(id.clone());
     Ok(id)

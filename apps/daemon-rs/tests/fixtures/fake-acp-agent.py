@@ -166,7 +166,7 @@ def main():
         params = msg.get("params") or {}
         if method == "initialize":
             send({"id": rid, "result": {"protocolVersion": 1,
-                                        "agentCapabilities": {"loadSession": True,
+                                        "agentCapabilities": {"loadSession": os.environ.get("FAKE_ACP_NO_LOAD") != "1",
                                                               "sessionCapabilities": {"close": {}}}}})
         elif method == "session/new":
             sid = "acp-%d" % (len(sessions) + 1)

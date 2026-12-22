@@ -189,7 +189,12 @@ impl Hub {
                     continue;
                 };
                 let agent = state.agents.get_mut(&id).unwrap();
-                if let Some(reason) = busy_reason(agent) {
+                let lost = || {
+                    self.provider_of(agent)
+                        .is_some_and(|p| !p.can_reopen(&id))
+                        .then_some("not_resumable")
+                };
+                if let Some(reason) = busy_reason(agent).or_else(lost) {
                     if only.is_some() {
                         skipped.push((id, reason));
                     }

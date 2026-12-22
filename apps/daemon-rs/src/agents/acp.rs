@@ -7,9 +7,9 @@
 //! modes and capabilities. The agent process and its ACP session stay alive
 //! between turns, keyed by Frogg agent id. A fresh agent gets `session/new`; an
 //! agent whose stored session id came from an earlier ACP session (after a daemon
-//! restart) gets `session/load` (or `session/resume`), falling back to
-//! `session/new` when the agent no longer knows it. A new ACP session id reaches
-//! the manager through `thread_started`.
+//! restart) gets `session/load` (or `session/resume`); when that fails the turn
+//! does, rather than losing the conversation to a new session. A new ACP session id
+//! reaches the manager through `thread_started`.
 //!
 //! Turn: `session/prompt`, `session/update` notifications mapped to timeline
 //! items as `translateSessionUpdate` does, `session/request_permission` to a
@@ -1512,6 +1512,16 @@ async fn serve_client_request(
 // ---------------------------------------------------------------------------
 // Process and session lifecycle.
 
+/// How the agent reopens an earlier session, when it can.
+fn reopen_method(caps: &Value) -> Option<&'static str> {
+    if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
+        return Some("session/load");
+    }
+    caps.pointer("/sessionCapabilities/resume")
+        .is_some_and(|r| !r.is_null() && r != &json!(false))
+        .then_some("session/resume")
+}
+
 impl Inner {
     fn client_capabilities(&self) -> Value {
         let mut caps = self.cfg.client_capabilities.clone();
@@ -1529,15 +1539,15 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let (session, fresh, _) = self.new_session(&input.cwd, mcp, &input.session_id).await?;
+        let (session, fresh, _) = self.new_session(&input.cwd, mcp, input.resume_id()).await?;
         session
             .auto_accept
             .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
         Ok((session, fresh))
     }
 
-    /// Spawns and initializes the agent, then reopens `resume_id` (when the
-    /// agent can) or opens a new session. Returns the session, whether its id
+    /// Spawns and initializes the agent, then reopens `resume_id`, or opens a new
+    /// session when it is empty. Returns the session, whether its id
     /// differs from `resume_id`, and the session response.
     async fn new_session(
         &self,
@@ -1598,25 +1608,28 @@ impl Inner {
 
         // A stored id from an earlier ACP session: reopen it.
         let mut reopened = None;
-        let can_load = caps.get("loadSession").and_then(Value::as_bool) == Some(true);
-        let can_resume = caps
-            .get("sessionCapabilities")
-            .and_then(|s| s.get("resume"))
-            .is_some_and(|r| !r.is_null() && r != &json!(false));
-        if (can_load || can_resume) && !resume_id.is_empty() {
+        if !resume_id.is_empty() {
             let mut params = base.clone();
             params["sessionId"] = json!(resume_id);
-            let method = if can_load {
-                "session/load"
-            } else {
-                "session/resume"
-            };
             // session/load replays history as session/update; the manager
             // already has the timeline, so the replay is dropped.
-            let result = rpc.request(method, params, Some(INIT_TIMEOUT)).await;
+            let result = match reopen_method(&caps) {
+                Some(method) => rpc
+                    .request(method, params, Some(INIT_TIMEOUT))
+                    .await
+                    .map_err(|e| format!("Failed to resume {} session: {e}", self.cfg.id)),
+                None => Err(format!(
+                    "{} does not support ACP session resume",
+                    self.cfg.id
+                )),
+            };
             while incoming.try_recv().is_ok() {}
-            if let Ok(response) = result {
-                reopened = Some(response);
+            match result {
+                Ok(response) => reopened = Some(response),
+                Err(error) => {
+                    rpc.kill().await;
+                    return Err(error);
+                }
             }
         }
         let (acp_id, response, fresh) = match reopened {
@@ -1933,6 +1946,13 @@ async fn until_canceled(cancel: &mut watch::Receiver<bool>) {
 impl Provider for AcpProvider {
     fn id(&self) -> &str {
         &self.inner.cfg.id
+    }
+
+    fn can_reopen(&self, agent_id: &str) -> bool {
+        let sessions = self.inner.sessions.lock().unwrap();
+        sessions
+            .get(agent_id)
+            .is_none_or(|s| reopen_method(&s.caps).is_some())
     }
 
     fn available(&self) -> bool {

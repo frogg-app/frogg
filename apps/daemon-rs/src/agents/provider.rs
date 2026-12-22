@@ -90,6 +90,26 @@ pub struct TurnInput {
     pub mcp_servers: Option<Value>,
 }
 
+impl TurnInput {
+    /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
+    /// for a new agent; the provider's own comes with a `nativeHandle`.
+    pub fn resume_id(&self) -> &str {
+        let reported = self
+            .persistence
+            .as_ref()
+            .and_then(|p| p.get("nativeHandle"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| !h.is_empty());
+        let made_up =
+            || uuid::Uuid::parse_str(&self.session_id).is_ok_and(|u| u.get_version_num() == 4);
+        if reported || !made_up() {
+            &self.session_id
+        } else {
+            ""
+        }
+    }
+}
+
 pub enum ProviderEvent {
     /// An `AgentStreamEvent` (`timeline`, `turn_*`, `thread_started`, ...).
     Stream(Value),
@@ -178,6 +198,10 @@ pub trait Provider: Send + Sync {
     /// is empty.
     fn assigns_session_id(&self) -> bool {
         false
+    }
+    /// False when closing the agent's process would lose its conversation.
+    fn can_reopen(&self, _agent_id: &str) -> bool {
+        true
     }
     /// The full persistence handle for an agent's conversation, read after each
     /// turn; replaces the stored one when Some.

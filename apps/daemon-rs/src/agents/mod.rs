@@ -2642,6 +2642,15 @@ impl Hub {
         let assigns = self
             .provider(provider_id)
             .is_some_and(|p| p.assigns_session_id());
+        // Marks the id as the provider's own (`TurnInput::resume_id`).
+        if let Some(handle) = persistence
+            .as_object_mut()
+            .filter(|_| resume.is_some() && !assigns)
+        {
+            handle
+                .entry("nativeHandle")
+                .or_insert_with(|| json!(session_id));
+        }
         record.insert(
             "persistence".into(),
             if assigns && resume.is_none() {
