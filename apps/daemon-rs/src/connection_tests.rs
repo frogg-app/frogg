@@ -496,6 +496,35 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     assert!(!home.join("uploads/upload_u").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_cannot_resize_a_terminal_it_opens() {
+    let served = serve_devices(&[("crd_o", "operator"), ("crd_v", "viewer")]).await;
+    let home = served.home.clone();
+    let registry = terminals::Registry::new(Some(home.clone()));
+    let shared = registry.clone();
+    let served = serve_home_with(home.clone(), |app| {
+        app.terminal_registry = Some(shared);
+        app.native_workspaces = true;
+    })
+    .await;
+    let (mut desk, _) = join(&served, "crd_o", "desk").await;
+    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let create = json!({ "type": "create_terminal_request", "requestId": "t",
+        "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
+    let made = ask(&mut desk, create).await.unwrap();
+    let id = made["payload"]["terminal"]["id"].as_str().unwrap();
+    let session = registry.session(id).unwrap();
+    let before = session.size();
+    let open = json!({ "type": "subscribe_terminal_request", "requestId": "s", "terminalId": id,
+        "restore": { "mode": "visible-snapshot", "size": { "rows": 11, "cols": 33 } } });
+    let seen = ask(&mut viewer, open.clone()).await.unwrap();
+    assert!(seen["payload"]["slot"].is_number(), "{seen}");
+    assert_eq!(session.size(), before);
+    ask(&mut desk, open).await.unwrap();
+    assert_eq!(session.size(), (11, 33));
+}
+
 /// A device event and a client frame that are both waiting when the connection loop wakes.
 /// One thread, so nothing runs between the steps that set this up.
 #[test]

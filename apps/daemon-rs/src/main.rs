@@ -4012,7 +4012,15 @@ async fn handle_text(
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
                 if raw.get().contains("terminal") {
-                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                    if let Ok(mut message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        // Subscribing with a size resizes the terminal, which a viewer may not.
+                        if !matches!(role, Some(r) if r >= auth::Role::Developer) {
+                            if let Some(restore) = message.get_mut("restore") {
+                                if let Some(restore) = restore.as_object_mut() {
+                                    restore.remove("size");
+                                }
+                            }
+                        }
                         let node = !matches!(upstream, Link::Absent);
                         match terminals.request(&message, node) {
                             terminals::Action::Reply(reply) => {
