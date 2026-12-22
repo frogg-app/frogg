@@ -112,6 +112,50 @@ struct Http {
     client: Client<HttpConnector, Full<Bytes>>,
 }
 
+/// Splits an SSE stream into records. It works on bytes: a network chunk can end inside a
+/// character or a line break.
+#[derive(Default)]
+struct SseRecords {
+    buf: Vec<u8>,
+    /// How far `buf` was searched for the end of a record.
+    searched: usize,
+}
+
+impl SseRecords {
+    /// The JSON `data:` of each record `chunk` completes.
+    fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(end) = self.record_end() {
+            let record: Vec<u8> = self.buf.drain(..end).collect();
+            self.searched = 0;
+            let record = String::from_utf8_lossy(&record);
+            let data: Vec<&str> = record
+                .lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(|l| l.strip_prefix(' ').unwrap_or(l))
+                .collect();
+            if !data.is_empty() {
+                out.extend(serde_json::from_str(&data.join("\n")).ok());
+            }
+        }
+        // The last bytes may be the start of a record's end.
+        self.searched = self.buf.len().saturating_sub(2);
+        out
+    }
+
+    /// Past the first empty line.
+    fn record_end(&self) -> Option<usize> {
+        (self.searched..self.buf.len()).find_map(|at| {
+            let rest = &self.buf[at..];
+            [&b"\n\n"[..], b"\n\r\n"]
+                .into_iter()
+                .find(|end| rest.starts_with(end))
+                .map(|end| at + end.len())
+        })
+    }
+}
+
 fn encode(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
@@ -222,26 +266,14 @@ impl Http {
         let (tx, rx) = mpsc::channel(256);
         let mut body = res.into_body();
         tokio::spawn(async move {
-            let mut buf = String::new();
+            let mut records = SseRecords::default();
             while let Some(Ok(frame)) = body.frame().await {
                 let Ok(chunk) = frame.into_data() else {
                     continue;
                 };
-                buf.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-                while let Some(end) = buf.find("\n\n") {
-                    let record: String = buf.drain(..end + 2).collect();
-                    let data: Vec<&str> = record
-                        .lines()
-                        .filter_map(|l| l.strip_prefix("data:"))
-                        .map(|l| l.strip_prefix(' ').unwrap_or(l))
-                        .collect();
-                    if data.is_empty() {
-                        continue;
-                    }
-                    if let Ok(v) = serde_json::from_str::<Value>(&data.join("\n")) {
-                        if tx.send(v).await.is_err() {
-                            return;
-                        }
+                for value in records.push(&chunk) {
+                    if tx.send(value).await.is_err() {
+                        return;
                     }
                 }
             }

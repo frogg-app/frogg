@@ -269,6 +269,19 @@ async fn missing_binary_fails_the_turn() {
 }
 
 #[test]
+fn event_records_survive_any_chunking() {
+    let stream =
+        "data: {\"t\":\"h\u{e9}llo \u{1f438}\"}\r\n\r\n: ping\n\ndata: {\"n\":\ndata: 2}\n\n";
+    let expected = [json!({ "t": "h\u{e9}llo \u{1f438}" }), json!({ "n": 2 })];
+    for size in 1..=stream.len() {
+        let mut records = SseRecords::default();
+        let chunks = stream.as_bytes().chunks(size);
+        let got: Vec<Value> = chunks.flat_map(|c| records.push(c)).collect();
+        assert_eq!(got, expected, "chunks of {size}");
+    }
+}
+
+#[test]
 fn translator_materializes_deltas_once() {
     let mut t = Translator::new("s");
     let stream = |actions: Vec<Action>| -> Vec<Value> {
