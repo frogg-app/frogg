@@ -3082,7 +3082,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
                                     }
                                     greeted = true;
                                     bound = device.as_ref().map(|d| d.id.clone());
-                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id).stamping(state.home.as_deref()));
                                     let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                                     presence_conn = Some(session_presence::Conn::new(
                                         session_presence::Identity {

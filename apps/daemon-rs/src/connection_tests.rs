@@ -18,7 +18,8 @@ impl Drop for Served {
 
 const LOCAL_TOKEN: &str = "local-token-secret";
 
-/// Devices are `(id, role)`; the bearer of each is its id.
+/// Devices are `(id, role)`; the bearer of each is its id. Device events are process-wide, so a
+/// test that changes or revokes a device gives it an id no other test uses.
 async fn serve_devices(creds: &[(&str, &str)]) -> Served {
     let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).unwrap();
@@ -186,14 +187,14 @@ async fn nothing_but_ping_is_served_before_hello() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_gone", "operator")]).await;
     let (mut owner, _) = join(&served, "crd_o", "owner").await;
-    let (mut live, _) = join(&served, "crd_d", "phone").await;
-    let mut silent = dial(&served, "crd_d").await;
+    let (mut live, _) = join(&served, "crd_gone", "phone").await;
+    let mut silent = dial(&served, "crd_gone").await;
     send(&mut silent, json!({ "type": "ping" })).await;
     until(&mut silent, |v| v["type"] == "pong").await.unwrap();
     let revoke =
-        json!({ "type": "auth.device.revoke.request", "requestId": "r", "deviceId": "crd_d" });
+        json!({ "type": "auth.device.revoke.request", "requestId": "r", "deviceId": "crd_gone" });
     assert_eq!(
         ask(&mut owner, revoke).await.unwrap()["payload"]["revoked"],
         true
@@ -204,19 +205,19 @@ async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
             (4401, "Device access revoked".to_string())
         );
     }
-    assert!(served.devices.credential("crd_d").is_none());
+    assert!(served.devices.credential("crd_gone").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_viewer_cannot_make_itself_an_owner() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_v", "viewer")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_raised", "viewer")]).await;
     let raise = json!({ "type": "device.set_level.request", "requestId": "r",
-        "deviceId": "crd_v", "level": "owner" });
+        "deviceId": "crd_raised", "level": "owner" });
     // Without a hello the connection is closed, not served as an owner.
-    let mut silent = dial(&served, "crd_v").await;
+    let mut silent = dial(&served, "crd_raised").await;
     assert_eq!(ask(&mut silent, raise.clone()).await.unwrap_err().0, 4002);
     // After hello every owner-only identity request is refused.
-    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let (mut viewer, _) = join(&served, "crd_raised", "phone").await;
     for kind in [
         "device.set_level",
         "email.config.get",
@@ -233,7 +234,7 @@ async fn a_viewer_cannot_make_itself_an_owner() {
         assert_eq!(reply["payload"]["code"], "access_denied", "{kind}");
     }
     assert_eq!(
-        served.devices.credential("crd_v").unwrap()["role"],
+        served.devices.credential("crd_raised").unwrap()["role"],
         "viewer"
     );
     // Reads stay open to it, and an owner may still raise it.
@@ -379,6 +380,32 @@ async fn broadcasts_reach_only_the_roles_they_are_for() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_device_list_says_when_a_device_was_last_seen() {
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let list = json!({ "type": "auth.device.list.request", "requestId": "l" });
+    let reply = ask(&mut owner, list.clone()).await.unwrap();
+    assert_eq!(reply["payload"]["devices"][1]["lastSeenAt"], json!(null));
+    let (device, _) = join(&served, "crd_d", "phone").await;
+    let reply = ask(&mut owner, list.clone()).await.unwrap();
+    let hello = reply["payload"]["devices"][1]["lastSeenAt"].clone();
+    let at = |v: &serde_json::Value| push::time::parse_iso_ms(v.as_str().unwrap()).unwrap();
+    assert!((push::time::parse_iso_ms(&now_iso8601()).unwrap() - at(&hello)).abs() < 60_000);
+    // Leaving counts as being seen.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drop(device);
+    for _ in 0..100 {
+        let reply = ask(&mut owner, list.clone()).await.unwrap();
+        let device = &reply["payload"]["devices"][1];
+        if device["connected"] == false && at(&device["lastSeenAt"]) > at(&hello) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("not stamped when it left");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_large_message_is_taken_and_a_refused_socket_takes_little() {
     let served = serve_devices(&[("crd_o", "owner")]).await;
     let (mut owner, _) = join(&served, "crd_o", "desk").await;
@@ -478,7 +505,7 @@ async fn rewinding_a_long_chat_replays_it_to_older_clients_and_keeps_them_connec
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_low", "operator")]).await;
     let home = served.home.clone();
     let served = serve_home_with(home.clone(), |app| {
         app.terminal_registry = Some(terminals::Registry::new(Some(home.clone())));
@@ -487,7 +514,7 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     })
     .await;
     let (mut owner, _) = join(&served, "crd_o", "desk").await;
-    let (mut device, _) = join(&served, "crd_d", "phone").await;
+    let (mut device, _) = join(&served, "crd_low", "phone").await;
     let create = json!({ "type": "create_terminal_request", "requestId": "t",
         "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
     let made = ask(&mut device, create).await.unwrap();
@@ -524,7 +551,7 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     assert!(appears("uploads/upload_u/a.txt", 5_000).await);
 
     let lower = json!({ "type": "auth.device.set_role.request", "requestId": "l",
-        "credentialId": "crd_d", "role": "viewer" });
+        "credentialId": "crd_low", "role": "viewer" });
     let reply = ask(&mut owner, lower).await.unwrap();
     assert_eq!(reply["payload"]["error"], serde_json::Value::Null);
     device.send(typed("after")).await.unwrap();

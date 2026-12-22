@@ -48,18 +48,31 @@ pub fn events() -> &'static broadcast::Sender<DeviceEvent> {
 static CONNECTED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
 /// Marks a credential connected while the guard lives (`listConnectedDeviceIds`).
-pub struct Connected(String);
+pub struct Connected(String, Option<std::path::PathBuf>);
+
+impl Connected {
+    /// Stamps the device's last seen time when the connection ends: a phone connected for days
+    /// was seen today, not when it said hello.
+    pub fn stamping(mut self, home: Option<&Path>) -> Self {
+        self.1 = home.map(Path::to_path_buf);
+        self
+    }
+}
 
 pub fn connect(credential_id: &str) -> Connected {
     let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());
     *map.get_or_insert_with(HashMap::new)
         .entry(credential_id.to_string())
         .or_default() += 1;
-    Connected(credential_id.to_string())
+    Connected(credential_id.to_string(), None)
 }
 
 impl Drop for Connected {
     fn drop(&mut self) {
+        let home = self.1.as_deref();
+        if let Some(store) = home.and_then(crate::identity::IdentityStore::shared) {
+            store.touch(&self.0);
+        }
         let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = map.as_mut() {
             if let Some(n) = map.get_mut(&self.0) {
@@ -153,6 +166,12 @@ impl Ctx<'_> {
         let id = device["id"].as_str().unwrap_or("").to_string();
         device["current"] = json!(self.caller == Some(id.as_str()));
         device["connected"] = json!(is_connected(&id));
+        // Stamped in the identity store, in milliseconds.
+        let seen = crate::identity::IdentityStore::shared(self.home)
+            .and_then(|store| store.device(&id)?.last_seen_at);
+        if let Some(seen) = seen {
+            device["lastSeenAt"] = json!(crate::push::time::format_iso_ms(seen));
+        }
         device
     }
 
