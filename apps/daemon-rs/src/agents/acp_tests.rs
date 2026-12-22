@@ -582,6 +582,29 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn a_refused_mode_fails_the_turn_before_the_prompt() {
+        let mut config = fake_config();
+        config
+            .env
+            .push(("FAKE_ACP_REFUSE_MODE".into(), "plan".into()));
+        let provider = AcpProvider::new(config);
+        for mode in ["plan", "no-such-mode"] {
+            let mut next = input("m1", "", "hi");
+            next.mode_id = Some(mode.into());
+            let events = turn(&provider, next, None, false).await;
+            let last = events.last().unwrap();
+            assert_eq!(last["type"], "turn_failed", "{events:?}");
+            assert!(last["error"].as_str().unwrap().contains(mode), "{last}");
+            assert!(items(&events).is_empty(), "{events:?}");
+        }
+        // The session is still there for a mode it accepts.
+        let mut next = input("m1", "acp-1", "hi");
+        next.mode_id = Some("default".into());
+        let events = turn(&provider, next, None, false).await;
+        assert_eq!(types(&events).last().unwrap(), "turn_completed");
+    }
+
+    #[tokio::test]
     async fn applies_the_thinking_level_and_features() {
         let mut config = fake_config();
         config.id = "cursor".into();

@@ -1810,8 +1810,13 @@ impl Inner {
     }
 
     /// Applies the configured mode, model, thinking level and features before a prompt
-    /// (`applyConfiguredOverrides`, `setModeWithSelection`, `setModelWithSelection`).
-    async fn apply_overrides(&self, session: &Session, input: &TurnInput) -> Vec<Value> {
+    /// (`applyConfiguredOverrides`, `setModeWithSelection`, `setModelWithSelection`). A mode
+    /// that cannot be set is an error: the agent would work with permissions nobody chose.
+    async fn apply_overrides(
+        &self,
+        session: &Session,
+        input: &TurnInput,
+    ) -> Result<Vec<Value>, String> {
         let mut events = Vec::new();
         let acp = &session.acp_id;
         if let Some(mode) = input.mode_id.as_deref() {
@@ -1834,7 +1839,8 @@ impl Inner {
                     Ok(Some(event)) => events.push(event),
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::warn!(provider = %self.cfg.id, mode, %error, "ACP mode switch failed")
+                        tracing::warn!(provider = %self.cfg.id, mode, %error, "ACP mode switch failed");
+                        return Err(format!("Could not switch to mode '{mode}': {error}"));
                     }
                 }
             }
@@ -1926,7 +1932,7 @@ impl Inner {
                 self.write_option(session, id, find, value).await;
             }
         }
-        events
+        Ok(events)
     }
 
     async fn write_mode(
@@ -2132,8 +2138,16 @@ impl Inner {
                 .await;
         }
         send(json!({ "type": "turn_started", "provider": provider })).await;
-        for event in self.apply_overrides(&session, &input).await {
-            send(event).await;
+        match self.apply_overrides(&session, &input).await {
+            Ok(events) => {
+                for event in events {
+                    send(event).await;
+                }
+            }
+            Err(error) => {
+                send(json!({ "type": "turn_failed", "provider": provider, "error": error })).await;
+                return;
+            }
         }
         if *cancel.borrow() {
             send(json!({ "type": "turn_canceled", "provider": provider, "reason": "Interrupted" }))

@@ -199,7 +199,10 @@ def main():
                 send({"id": rid, "error": {"code": -32002, "message": "Resource not found"}})
         elif method == "session/set_mode":
             sys.stderr.write("set_mode %s\n" % params.get("modeId"))
-            send({"id": rid, "result": {}})
+            if params.get("modeId") == os.environ.get("FAKE_ACP_REFUSE_MODE"):
+                send({"id": rid, "error": {"code": -32602, "message": "mode refused"}})
+            else:
+                send({"id": rid, "result": {}})
         elif method == "session/set_config_option":
             option = next(o for o in OPTIONS if o["id"] == params["configId"])
             if params["value"] in [c["value"] for c in option["options"]]:
