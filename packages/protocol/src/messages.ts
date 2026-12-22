@@ -2155,8 +2155,8 @@ export const AuthDeviceSetRoleRequestSchema = z.object({
   role: DeviceRoleSchema,
 });
 
-// Team bug report (`daemon.bug_report.submit`): the daemon forwards it to the Discord
-// plugin configured under `teamBugReports` in config.json. Gated on `features.bugReport`.
+// In-app bug report (`daemon.bug_report.submit`): the daemon sends it to the destination
+// configured under `bugReports` (config.json, else the brand). Gated on `features.bugReport`.
 export const DaemonBugReportSubmitRequestSchema = z.object({
   type: z.literal("daemon.bug_report.submit.request"),
   requestId: z.string(),

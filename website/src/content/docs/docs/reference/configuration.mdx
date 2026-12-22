@@ -283,6 +283,24 @@ These are credentials for voice features, not agent providers.
 | `log.file.rotate.maxSize`  | `10m`                   | |
 | `log.file.rotate.maxFiles` | `3`                     | |
 
+## `bugReports`
+
+Where the in-app **Report bug** button sends reports. Read on every report, so no restart is
+needed; the button appears for clients that connect after it is set. With no destination there
+is no button.
+
+| Value | Meaning |
+| ----- | ------- |
+| unset | Use the brand's `services.bugReports` default, if any |
+| `false` | Off, even when the brand sets a default |
+| `true` | The brand's default; on the upstream Frogg brand with no default, the local Discord triage service |
+| `{ "type": "discord", "url"?, "key"? }` | POST to the Discord triage service's `/api/report` (default `http://127.0.0.1:7464/api/report`). `key` is the service's `uiKey` when it is not on loopback. The bot token stays in that service |
+| `{ "type": "gitlab", "baseUrl", "project", "labels"?, "token"? }` | Create an issue through the GitLab issues API, e.g. `"baseUrl": "https://git.example.com", "project": "team/app"` (path or numeric id). The token needs the `api` scope; `FROGG_BUG_REPORTS_TOKEN` overrides `token` |
+| `{ "type": "webhook", "url", "headers"? }` | POST the report as JSON (`kind`, `title`, `description`, `steps`, `diagnostics[]`, `reporter`, `daemonVersion`). A JSON reply with `url` is shown as the report's link |
+
+Tokens, keys and headers stay on the daemon: they are not sent to clients or included in errors.
+Clients see only `server_info.features.bugReport`.
+
 ## Reload behaviour
 
 `frogg reload` applies these without a restart: `daemon.relay.enabled`,

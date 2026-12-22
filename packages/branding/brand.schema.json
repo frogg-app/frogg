@@ -299,6 +299,39 @@
         "collectorUrl": {
           "type": "string",
           "format": "uri"
+        },
+        "bugReports": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "discord" },
+                "url": { "type": "string", "format": "uri" }
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "gitlab" },
+                "baseUrl": { "type": "string", "format": "uri" },
+                "project": { "type": "string", "minLength": 1 },
+                "labels": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              },
+              "required": ["type", "baseUrl", "project"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "webhook" },
+                "url": { "type": "string", "format": "uri" }
+              },
+              "required": ["type", "url"],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "additionalProperties": false

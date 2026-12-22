@@ -162,6 +162,8 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     UPDATE_MODE: brand.distribution.updateMode,
     // Usage statistics (usage-stats/reporter.ts) and the built-in skills' docs links.
     COLLECTOR_URL: brand.services.collectorUrl ?? "",
+    // The brand's default bug report destination (bug_report.rs), JSON; "" when unset.
+    BUG_REPORTS: brand.services.bugReports ? JSON.stringify(brand.services.bugReports) : "",
     DOCS_URL: brand.links.docs ?? brand.links.website ?? "",
     // The pairing page (pair_page.rs, a port of pairing-code-page.ts and pair-page-server.ts).
     PAIRING_URL: brand.services.pairingUrl ?? "",
