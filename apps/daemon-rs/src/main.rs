@@ -560,7 +560,7 @@ async fn run() -> anyhow::Result<()> {
         workspaces::storage::install_hub(hub.clone());
     }
     if home.is_some() && !state.expects_upstream {
-        workspaces::owned_storage::start_alert_monitor();
+        workspaces::owned_storage::start_alert_monitor(state.push.clone());
         workspaces::branch_hygiene::start_sweep();
         workspaces::owned_storage::start_stale_sweep();
     }

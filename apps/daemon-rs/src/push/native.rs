@@ -138,6 +138,12 @@ impl PushService {
         !compute_notification_plan(&states, Some(&target), true, now_ms()).should_push
     }
 
+    /// A push about the host rather than an agent or terminal.
+    pub fn push_kind(self: &Arc<Self>, kind: &str, title: &str, body: &str) {
+        self.push(json!({ "title": title, "body": body,
+            "data": { "serverId": self.server_id, "kind": kind } }));
+    }
+
     /// Sends `payload` to every active token, dropping the ones Expo rejects.
     pub fn push(self: &Arc<Self>, payload: Value) {
         let tokens = self.store.lock().unwrap().active(now_ms());

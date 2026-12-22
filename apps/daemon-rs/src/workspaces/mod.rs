@@ -26,6 +26,7 @@ pub mod git;
 pub mod git_guard;
 pub mod git_metadata;
 pub mod git_runtime;
+mod host_counters;
 pub mod https;
 pub mod icons;
 pub mod labels;

@@ -12,16 +12,18 @@
 //! just before removal; their branch is deleted only when its patch is already upstream).
 //!
 //! Differences from TS: `daemon.heapUsedBytes` reports the process RSS (there is no JS heap);
-//! the alert push notification is not sent (connected clients still get the status).
+//! a restart does not push an alert phones already had (`storage-alert.json`).
 
 use super::git::{self, Opts};
+use super::host_counters;
 use super::storage::{
     self, default_branch_refs, find_merged_into, inside, last_activity, list_linked, now_ms,
     resolve, s, Deps, RawWorktree,
 };
+use crate::push::native::PushService;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const GIT: Opts<'static> = Opts {
@@ -1002,6 +1004,80 @@ fn alert_level() -> &'static Mutex<Option<String>> {
     L.get_or_init(Mutex::default)
 }
 
+static PUSH: std::sync::OnceLock<Arc<PushService>> = std::sync::OnceLock::new();
+
+/// The level phones were last told about, kept across restarts.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PushedLevel {
+    level: String,
+}
+
+const PUSHED_FILE: &str = "storage-alert.json";
+
+/// `isAtOrAbove`'s order.
+fn rank(level: &str) -> u8 {
+    match level {
+        "critical" => 2,
+        "warn" => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a level change is worth a push: it rises, over what phones already heard before a
+/// restart too, and reaches the level the owner asked to hear about.
+fn alert_pushes(level: &str, previous: &str, told: &str, notify_at: &str) -> bool {
+    rank(level) > rank(previous).max(rank(told)) && rank(level) >= rank(notify_at)
+}
+
+/// `formatStorageAlertNotification`.
+fn alert_notification(alert: &Value, host: &str) -> (String, String) {
+    let gib = |k: &str| {
+        let bytes = alert[k].as_u64().unwrap_or(0);
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    };
+    let what = if alert["level"] == "critical" {
+        "very large"
+    } else {
+        "growing"
+    };
+    let body = if alert["reclaimableBytes"].as_u64().unwrap_or(0) > 0 {
+        format!(
+            "{} in use, {} of it reclaimable by clearing stale worktrees and agent storage.",
+            gib("totalBytes"),
+            gib("reclaimableBytes")
+        )
+    } else {
+        format!("{} in use.", gib("totalBytes"))
+    };
+    (format!("Storage is {what} on {host}"), body)
+}
+
+/// Tells phones about a risen level (`broadcastStorageAlert`).
+fn push_alert(home: &Path, alert: &Value, previous: &str) {
+    let level = alert["level"].as_str().unwrap_or("ok");
+    let file = home.join(PUSHED_FILE);
+    let told = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<PushedLevel>(&b).ok())
+        .map_or_else(String::new, |p| p.level);
+    let config = alerts_config(home);
+    let notify_at = config["notifyAt"].as_str().unwrap_or("warn");
+    if alert_pushes(level, previous, &told, notify_at) {
+        if let Some(push) = PUSH.get() {
+            let (title, body) = alert_notification(alert, &crate::hostname());
+            push.push_kind("storage_alert", &title, &body);
+        }
+    } else if rank(level) >= rank(&told) {
+        return; // nothing new was said, and the level did not fall
+    }
+    let saved = json!(PushedLevel {
+        level: level.to_string(),
+    });
+    if let Err(e) = std::fs::write(&file, saved.to_string()) {
+        tracing::warn!(error = %e, "could not save the pushed storage level");
+    }
+}
+
 /// `StorageAlertMonitor.check`: measures and broadcasts a level change.
 async fn check_alert(deps: &Deps, refresh: bool) {
     let Some(previous) = alert_level().lock().unwrap().clone() else {
@@ -1011,6 +1087,7 @@ async fn check_alert(deps: &Deps, refresh: bool) {
     let alert = evaluate_alert(&report, &alerts_config(&deps.home));
     let level = alert["level"].as_str().unwrap_or("ok").to_string();
     *alert_level().lock().unwrap() = Some(level.clone());
+    push_alert(&deps.home, &alert, &previous);
     if level != previous {
         crate::fanout::send(
             json!({ "type": "session", "message": { "type": "status", "payload": {
@@ -1021,7 +1098,10 @@ async fn check_alert(deps: &Deps, refresh: bool) {
 }
 
 /// Starts the hourly growing-storage check (no Node worker: this front broadcasts).
-pub fn start_alert_monitor() {
+pub fn start_alert_monitor(push: Option<Arc<PushService>>) {
+    if let Some(push) = push {
+        let _ = PUSH.set(push);
+    }
     *alert_level().lock().unwrap() = Some("ok".into());
     tokio::spawn(async {
         tokio::time::sleep(ALERT_INITIAL_DELAY).await;
@@ -1037,60 +1117,21 @@ pub fn start_alert_monitor() {
 #[derive(Clone, Copy)]
 struct Counters {
     at: Instant,
-    idle: u64,
-    total: u64,
-    process_ticks: u64,
+    cpu: host_counters::CpuTimes,
+    process_secs: f64,
 }
 
 fn read_counters() -> Counters {
-    let (mut idle, mut total, mut process_ticks) = (0, 0, 0);
-    if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
-        if let Some(line) = stat.lines().find(|l| l.starts_with("cpu ")) {
-            let v: Vec<u64> = line
-                .split_whitespace()
-                .skip(1)
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            // user nice system idle iowait irq (as os.cpus: user+nice+sys+idle+irq)
-            if v.len() >= 6 {
-                idle = v[3];
-                total = v[0] + v[1] + v[2] + v[3] + v[5];
-            }
-        }
-    }
-    if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
-        if let Some(rest) = stat.rsplit(')').next() {
-            let f: Vec<&str> = rest.split_whitespace().collect();
-            // fields after the comm: state is f[0]; utime f[11], stime f[12]
-            if f.len() > 12 {
-                process_ticks =
-                    f[11].parse::<u64>().unwrap_or(0) + f[12].parse::<u64>().unwrap_or(0);
-            }
-        }
-    }
     Counters {
         at: Instant::now(),
-        idle,
-        total,
-        process_ticks,
+        cpu: host_counters::cpu_times(),
+        process_secs: host_counters::process_cpu_secs(),
     }
 }
 
 fn last_counters() -> &'static Mutex<Option<Counters>> {
     static L: std::sync::OnceLock<Mutex<Option<Counters>>> = std::sync::OnceLock::new();
     L.get_or_init(Mutex::default)
-}
-
-fn meminfo() -> (u64, u64) {
-    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kb = |key: &str| {
-        text.lines()
-            .find(|l| l.starts_with(key))
-            .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .unwrap_or(0)
-            * 1024
-    };
-    (kb("MemTotal:"), kb("MemFree:"))
 }
 
 fn round1(v: f64) -> f64 {
@@ -1118,46 +1159,19 @@ pub async fn sample_metrics(home: &Path) -> Value {
     };
     let current = read_counters();
     *last_counters().lock().unwrap() = Some(current);
-    let total = current.total.saturating_sub(previous.total);
+    let total = current.cpu.total.saturating_sub(previous.cpu.total);
     let usage = (total > 0).then(|| {
-        let busy = total.saturating_sub(current.idle.saturating_sub(previous.idle));
+        let busy = total.saturating_sub(current.cpu.idle.saturating_sub(previous.cpu.idle));
         round1((busy as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
     });
-    // SAFETY: sysconf has no preconditions.
-    #[cfg(unix)]
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-    #[cfg(not(unix))]
-    let hz = 100.0;
     let elapsed = current.at.duration_since(previous.at).as_secs_f64();
     let process_cpu = (elapsed > 0.0).then(|| {
-        let secs = current.process_ticks.saturating_sub(previous.process_ticks) as f64 / hz;
+        let secs = (current.process_secs - previous.process_secs).max(0.0);
         round1(secs / elapsed * 100.0)
     });
-    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    let model = cpuinfo
-        .lines()
-        .find(|l| l.starts_with("model name"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, m)| m.trim().to_string())
-        .filter(|m| !m.is_empty());
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let load: Option<Vec<f64>> = std::fs::read_to_string("/proc/loadavg").ok().map(|t| {
-        t.split_whitespace()
-            .take(3)
-            .map(|x| x.parse().unwrap_or(0.0))
-            .collect()
-    });
-    let uptime = std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
-        .unwrap_or(0.0)
-        .round();
-    let (mem_total, mem_free) = meminfo();
-    let rss = std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|t| t.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .unwrap_or(0)
-        * 4096;
+    let (mem_total, mem_free) = host_counters::memory();
+    let rss = host_counters::rss();
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -1173,9 +1187,9 @@ pub async fn sample_metrics(home: &Path) -> Value {
         "hostname": crate::hostname(),
         "platform": platform,
         "arch": arch,
-        "uptimeSeconds": uptime,
-        "cpu": { "cores": cores, "model": model, "usagePercent": usage,
-                 "loadAverage": if cfg!(windows) { Value::Null } else { json!(load) } },
+        "uptimeSeconds": host_counters::uptime_secs().round(),
+        "cpu": { "cores": cores, "model": host_counters::cpu_model(), "usagePercent": usage,
+                 "loadAverage": host_counters::load_average() },
         "memory": { "totalBytes": mem_total, "freeBytes": mem_free,
                     "usedBytes": mem_total.saturating_sub(mem_free) },
         "daemon": { "pid": std::process::id(), "rssBytes": rss, "heapUsedBytes": rss,
@@ -1259,6 +1273,33 @@ mod tests {
         assert_eq!(a["truncated"], true);
         let off = evaluate_alert(&report, &json!({ "enabled": false }));
         assert_eq!(off["level"], "ok");
+    }
+
+    #[test]
+    fn a_risen_level_is_pushed_once() {
+        // Rising, and high enough for the owner's setting.
+        assert!(alert_pushes("warn", "ok", "", "warn"));
+        assert!(alert_pushes("critical", "warn", "warn", "critical"));
+        assert!(!alert_pushes("warn", "ok", "", "critical"));
+        // Falling.
+        assert!(!alert_pushes("warn", "critical", "critical", "warn"));
+        // After a restart the monitor starts at ok again: phones know already.
+        assert!(!alert_pushes("warn", "ok", "warn", "warn"));
+        assert!(alert_pushes("critical", "ok", "warn", "warn"));
+
+        let home = temp_dir();
+        let told = || std::fs::read_to_string(home.join(PUSHED_FILE)).unwrap_or_default();
+        let at = |level: &str| json!({ "level": level });
+        push_alert(&home, &at("warn"), "ok");
+        assert_eq!(told(), r#"{"level":"warn"}"#);
+        push_alert(&home, &at("ok"), "warn");
+        assert_eq!(told(), r#"{"level":"ok"}"#, "the next rise is news again");
+
+        let alert = json!({ "level": "critical", "totalBytes": 55u64 << 30,
+            "reclaimableBytes": 3u64 << 29 });
+        let (title, body) = alert_notification(&alert, "box");
+        assert_eq!(title, "Storage is very large on box");
+        assert!(body.starts_with("55.0 GiB in use, 1.5 GiB of it reclaimable"));
     }
 
     #[tokio::test]
