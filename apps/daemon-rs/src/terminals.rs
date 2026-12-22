@@ -2267,7 +2267,8 @@ mod tests {
         let info = create(&r, "/tmp");
         let session = r.session(&info.id).unwrap();
         session
-            .write_input(b"stty -echo; printf 'W%.0s' $(seq 100); echo; echo DO''NE\n")
+            // Cleared first: behind a long prompt the echoed command wraps too.
+            .write_input(b"printf '\\033[H\\033[J'; printf 'W%.0s' $(seq 100); echo; echo DO''NE\n")
             .unwrap();
         for _ in 0..200 {
             if session.visible_text().contains("DONE") {
