@@ -57,6 +57,32 @@ pub fn usage_sub(row: &Value) -> String {
     parts.join(" · ")
 }
 
+/// The providers that get a default-account picker: every one with an account or a saved default,
+/// in the order the accounts are listed.
+pub fn default_providers(accounts: &[Value], defaults: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let saved = defaults
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys().cloned());
+    for p in accounts.iter().map(|a| s(a, "provider")).chain(saved) {
+        if !p.is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The `defaultAccounts` patch for one provider; the host leaves the others as they are.
+pub fn default_patch(provider: &str, account: &str) -> Value {
+    let v = if account.is_empty() {
+        Value::Null
+    } else {
+        json!(account)
+    };
+    json!({ provider: v })
+}
+
 #[component]
 pub fn PeopleUsage() -> impl IntoView {
     if config::feature_untracked("userProfilesV4") != Some(true) {
@@ -143,27 +169,26 @@ pub fn PeopleUsage() -> impl IntoView {
                         let quota = p.get("quotaUsd").and_then(Value::as_f64);
                         let spent = f(&p, "spentUsd");
                         let defaults = p.get("defaultAccounts").cloned().unwrap_or_default();
-                        let mut options = vec![SelectOption::new("", "Host default")];
-                        options.extend(accts.iter().map(|a| SelectOption::new(
-                            format!("{}|{}", s(a, "provider"), s(a, "id")),
-                            format!("{} · {}", s(a, "provider"), s(a, "name")),
-                        )));
-                        let current = defaults.as_object().and_then(|m| m.iter().next()).map(|(prov, a)| format!("{prov}|{}", a.as_str().unwrap_or(""))).unwrap_or_default();
-                        let sel = RwSignal::new(current.clone());
-                        let set_default = Callback::new(move |v: String| {
-                            let prev = sel.get_untracked();
-                            sel.set(v.clone());
-                            let mut map = serde_json::Map::new();
-                            if let Some((prov, _)) = prev.split_once('|') {
-                                map.insert(prov.to_owned(), Value::Null);
+                        let pickers = default_providers(&accts, &defaults).into_iter().map(|prov| {
+                            let mut options = vec![SelectOption::new("", format!("{prov} · Host default"))];
+                            options.extend(accts.iter().filter(|a| s(a, "provider") == prov).map(|a| {
+                                SelectOption::new(s(a, "id"), format!("{prov} · {}", s(a, "name")))
+                            }));
+                            let current = s(&defaults, &prov);
+                            // A saved default whose account is gone still shows, so it can be cleared.
+                            if !current.is_empty() && !options.iter().any(|o| o.value == current) {
+                                options.push(SelectOption::new(current.clone(), format!("{prov} · {current}")));
                             }
-                            if let Some((prov, acct)) = v.split_once('|') {
-                                map.insert(prov.to_owned(), json!(acct));
-                            }
-                            act.run("default", async move {
-                                ns(&need()?, "user.policy.set.request", json!({ "userId": user.get_value(), "defaultAccounts": map })).await
-                            }, move |_| policies.reload());
-                        });
+                            let sel = RwSignal::new(current);
+                            let set_default = Callback::new(move |v: String| {
+                                let map = default_patch(&prov, &v);
+                                sel.set(v);
+                                act.run("default", async move {
+                                    ns(&need()?, "user.policy.set.request", json!({ "userId": user.get_value(), "defaultAccounts": map })).await
+                                }, move |_| policies.reload());
+                            });
+                            view! { <Select options=options value=sel on_change=set_default chip=true /> }
+                        }).collect_view();
                         let set_quota = Callback::new(move |q: Option<f64>| {
                             act.run("quota", async move {
                                 ns(&need()?, "user.policy.set.request", json!({ "userId": user.get_value(), "quotaUsd": q })).await
@@ -172,7 +197,7 @@ pub fn PeopleUsage() -> impl IntoView {
                         let pct = quota.filter(|q| *q > 0.0).map(|q| spent / q * 100.0);
                         view! {
                             <Item title=s(&p, "displayName") sub=format!("{} this month", usd(spent))>
-                                <Select options=options value=sel on_change=set_default chip=true />
+                                {pickers}
                                 {owner.then(|| view! {
                                     <NumField value=Signal::derive(move || quota) on_change=set_quota unit="$/mo" placeholder="no cap" />
                                 })}
@@ -228,6 +253,22 @@ pub fn PeopleUsage() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_is_set_per_provider() {
+        let accounts = [
+            json!({ "provider": "claude", "id": "a" }),
+            json!({ "provider": "codex", "id": "b" }),
+            json!({ "provider": "claude", "id": "c" }),
+        ];
+        let saved = json!({ "codex": "b", "gone": "x" });
+        assert_eq!(
+            default_providers(&accounts, &saved),
+            ["claude", "codex", "gone"]
+        );
+        assert_eq!(default_patch("claude", "c"), json!({ "claude": "c" }));
+        assert_eq!(default_patch("codex", ""), json!({ "codex": null }));
+    }
 
     #[test]
     fn bars_scale_to_the_largest_total() {
