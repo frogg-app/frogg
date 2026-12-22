@@ -543,7 +543,7 @@ fn workspace_id_at_path(registry: &Registry, path: &str) -> Option<String> {
         .filter(|w| w.archived_at.is_none())
         .map(|w| (w, resolve(&w.cwd)))
         .filter(|(_, cwd)| Some(cwd) != home.as_ref())
-        .filter(|(_, cwd)| target.starts_with(&format!("{}/", cwd.trim_end_matches('/'))))
+        .filter(|(_, cwd)| std::path::Path::new(&target).starts_with(cwd))
         .max_by_key(|(_, cwd)| cwd.len())
         .map(|(w, _)| w.workspace_id.clone())
 }

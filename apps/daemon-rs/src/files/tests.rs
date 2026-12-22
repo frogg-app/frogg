@@ -179,6 +179,29 @@ fn malformed_requests_stay_with_node() {
 }
 
 #[test]
+fn resolve_folds_dots_and_never_climbs_above_the_root() {
+    let is = |path: &str, expected: &str| assert_eq!(resolve(path), Path::new(expected), "{path}");
+    #[cfg(not(windows))]
+    {
+        is("/a/./b/../c/", "/a/c");
+        is("/../../a", "/a");
+        is("/", "/");
+    }
+    #[cfg(windows)]
+    {
+        is(r"D:\proj\.\a\..\b", r"D:\proj\b");
+        is("D:/proj/", r"D:\proj");
+        is(r"D:\..\..\x", r"D:\x");
+        is(r"D:\", r"D:\");
+        is(r"\\server\share\a\..\b", r"\\server\share\b");
+    }
+    assert_eq!(
+        resolve("x/../y"),
+        std::env::current_dir().unwrap().join("y")
+    );
+}
+
+#[test]
 fn helpers_match_node() {
     assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(iso_from_ms(1_767_225_604_500), "2026-01-01T00:00:04.500Z");

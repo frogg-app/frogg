@@ -937,14 +937,9 @@ fn is_windows_absolute(path: &str) -> bool {
         || path.starts_with("\\\\")
 }
 
-fn normalize(path: &str) -> String {
-    crate::files::resolve(path).to_string_lossy().into_owned()
-}
-
 /// `isPathWithinRoot` from `session.ts`.
 pub fn within(root: &str, candidate: &str) -> bool {
-    let (root, candidate) = (normalize(root), normalize(candidate));
-    candidate == root || candidate.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    crate::files::resolve(candidate).starts_with(crate::files::resolve(root))
 }
 
 fn same_path(a: &str, b: &str) -> bool {
@@ -2644,6 +2639,12 @@ mod tests {
         assert!(within("/a/b", "/a/b/c"));
         assert!(within("/a/b/", "/a/b"));
         assert!(!within("/a/b", "/a/bc"));
+        assert!(within("/", "/a"));
+        #[cfg(windows)]
+        {
+            assert!(within(r"D:\proj", r"d:/proj/sub"));
+            assert!(!within(r"D:\proj", r"C:\proj\sub"));
+        }
         let roots = vec!["/a".to_string(), "/a/b".to_string()];
         assert_eq!(owner_root("/a/b/c", &roots).as_deref(), Some("/a/b"));
         assert_eq!(owner_root("/z", &roots), None);

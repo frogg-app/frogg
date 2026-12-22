@@ -150,6 +150,10 @@ fn io_err(error: std::io::Error, syscall: &str, path: &Path) -> FsError {
         Some(libc::EISDIR) => ("EISDIR", "illegal operation on a directory"),
         Some(libc::EBUSY) => ("EBUSY", "resource busy or locked"),
         Some(libc::EMFILE) => ("EMFILE", "too many open files"),
+        // Windows has error numbers of its own.
+        _ if error.kind() == std::io::ErrorKind::NotFound => {
+            ("ENOENT", "no such file or directory")
+        }
         _ => return FsError::Message(error.to_string()),
     };
     FsError::Io {
@@ -159,9 +163,10 @@ fn io_err(error: std::io::Error, syscall: &str, path: &Path) -> FsError {
 }
 
 // ---------------------------------------------------------------------------
-// Node `path` semantics (POSIX).
+// Node `path` semantics of the host.
 
-/// `path.resolve(p)`: absolute against the process cwd, lexically normalised.
+/// `path.resolve(p)`: absolute against the process cwd, lexically normalised. A Windows
+/// path keeps its drive or share.
 pub(crate) fn resolve(p: &str) -> PathBuf {
     let joined = if Path::new(p).is_absolute() {
         PathBuf::from(p)
@@ -170,21 +175,22 @@ pub(crate) fn resolve(p: &str) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("/"))
             .join(p)
     };
-    let mut out = PathBuf::from("/");
+    let mut out = PathBuf::new();
     for component in joined.components() {
         match component {
             Component::ParentDir => {
                 out.pop();
             }
-            Component::Normal(part) => out.push(part),
-            _ => {}
+            Component::CurDir => {}
+            // The drive and the root come first and stay: `pop` stops at the root.
+            part => out.push(part),
         }
     }
     out
 }
 
 fn user_home() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    crate::agents::user_home()
 }
 
 fn has_home_prefix(value: &str) -> bool {
@@ -294,7 +300,7 @@ fn canonicalize(target: &Path) -> Result<PathBuf, FsError> {
                 }
                 return Ok(real);
             }
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let Some(parent) = current.parent().map(Path::to_path_buf) else {
                     return Ok(absolute);
                 };
