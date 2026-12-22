@@ -902,3 +902,118 @@ fn unreverted_drops_messages_from_the_revert_point() {
         3
     );
 }
+
+/// What reaches the chat between turns, until a turn that said `last`. Requests are allowed.
+async fn idle_until(idle: &mut mpsc::UnboundedReceiver<Background>, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), idle.recv());
+        let next = next.await.unwrap_or_else(|_| panic!("only {seen:?}"));
+        match next.unwrap() {
+            Background::Event { event, .. } => seen.push(format!("event:{}", event["type"])),
+            Background::Turn { mut events, .. } => {
+                let mut said = Vec::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        ProviderEvent::Permission { request, reply } => {
+                            seen.push(format!("ask:{}", request["title"].as_str().unwrap()));
+                            reply.send(json!({ "behavior": "allow" })).unwrap();
+                        }
+                        ProviderEvent::Stream(event) => said.push(event),
+                        ProviderEvent::DeferredPermission { .. } => {}
+                    }
+                }
+                assert!(crate::agents::provider::is_terminal(said.last().unwrap()));
+                seen.push(format!("turn:{}", texts(&said)));
+                if texts(&said) == last {
+                    return seen;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_opencode_does_between_turns_reaches_the_chat() {
+    let provider = OpenCodeProvider::new(launch());
+    let (sink, mut idle) = mpsc::unbounded_channel();
+    provider.watch_background(sink);
+    let events = turn(&provider, input("w1", "", "wake"), None, None).await;
+    assert_eq!(texts(&events), "ok");
+    assert_eq!(
+        idle_until(&mut idle, "woke once").await,
+        ["ask:Run shell command", "turn:", "turn:woke once"]
+    );
+    // The next turn does not end with what is left of the one before.
+    let session = session_of(&events);
+    for prompt in ["hello", "again"] {
+        let events = turn(&provider, input("w1", &session, prompt), None, None).await;
+        assert_eq!(last(&events)["type"], "turn_completed");
+        let said = if prompt == "hello" {
+            "Hello there"
+        } else {
+            "ok"
+        };
+        assert_eq!(texts(&events), said);
+    }
+    assert!(idle.try_recv().is_err());
+    // A closed agent is not read any more.
+    let followed = Arc::downgrade(&provider.followed.lock().unwrap()["w1"]);
+    provider.close("w1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(followed.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn a_dropped_event_stream_is_caught_up_with() {
+    let provider = OpenCodeProvider::new(launch());
+    let allow = Some(json!({ "behavior": "allow" }));
+    for (prompt, said, end) in [
+        ("drop", "one two three", "turn_completed"),
+        ("drop-late", "one two three", "turn_completed"),
+        ("drop-ask", "one reply once", "turn_completed"),
+        ("drop-fail", "one ", "turn_failed"),
+    ] {
+        let events = turn(&provider, input(prompt, "", prompt), allow.clone(), None).await;
+        assert_eq!(texts(&events), said, "{prompt}: {events:#?}");
+        assert_eq!(last(&events)["type"], end, "{prompt}");
+        let asked = events.iter().filter(|e| e["type"] == "permission").count();
+        assert_eq!(asked, usize::from(prompt == "drop-ask"), "{prompt}");
+        let echoes = items(&events)
+            .iter()
+            .filter(|i| i["type"] == "user_message")
+            .count();
+        assert_eq!(echoes, 1, "{prompt}");
+        if end == "turn_failed" {
+            assert_eq!(last(&events)["error"], "it broke");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dead_server_fails_the_turn() {
+    let provider = Arc::new(OpenCodeProvider::new(launch()));
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let handle = tokio::spawn(provider.run_turn(input("z1", "", "hang"), tx, cancel));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !provider.running.lock().unwrap().contains_key("z1") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let server = provider.server.lock().await.clone().unwrap();
+    server.child.lock().await.kill().await.unwrap();
+    let mut end = Value::Null;
+    while let Ok(Some(ProviderEvent::Stream(e))) =
+        tokio::time::timeout(Duration::from_secs(20), rx.recv()).await
+    {
+        end = e;
+    }
+    handle.await.unwrap();
+    assert_eq!(end["type"], "turn_failed");
+    assert_eq!(end["error"], "OpenCode event stream closed");
+    let events = turn(&provider, input("z1", "", "hello"), None, None).await;
+    assert_eq!(last(&events)["type"], "turn_completed");
+}

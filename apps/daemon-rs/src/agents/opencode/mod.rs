@@ -5,8 +5,10 @@
 //! turn (or history load) and respawned if it exits; it is ready once its stdout
 //! says `listening on`. A turn reuses the agent's OpenCode session (the stored
 //! `sessionId` when the server knows it) or creates one, reports its id through
-//! `thread_started`, opens `/global/event`, sends `prompt_async` and maps the
-//! session's events to timeline items until it goes idle or errors. Permission
+//! `thread_started`, reads `/global/event`, sends `prompt_async` and maps the
+//! session's events to timeline items until it goes idle or errors; between
+//! turns the session is still read, and a dropped stream is caught up with (see
+//! [`events`]). Permission
 //! and question prompts become [`ProviderEvent::Permission`]; cancel posts
 //! `session/{id}/abort`.
 //!
@@ -33,6 +35,7 @@
 //! rotated per runtime env.
 
 mod agent_env;
+mod events;
 pub mod mapper;
 
 use std::collections::{HashMap, HashSet};
@@ -53,9 +56,10 @@ use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
-    TurnInput,
+    Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
+    ProviderEvent, TurnInput,
 };
+use events::{Followed, FollowedAgents, TurnGuard};
 use mapper::{Action, Presentation, Translator};
 
 pub const PROVIDER: &str = "opencode";
@@ -435,7 +439,13 @@ pub struct OpenCodeProvider {
     children: Children,
     /// Running turns by agent id, for steering.
     running: Arc<Mutex<HashMap<String, Running>>>,
+    /// The sessions read between turns, by agent id.
+    followed: FollowedAgents,
+    /// Where what happens between turns goes ([`Provider::watch_background`]).
+    background: Sink,
 }
+
+type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<Background>>>>;
 
 type Children = Arc<Mutex<HashMap<String, HashMap<String, Presentation>>>>;
 
@@ -476,6 +486,8 @@ impl OpenCodeProvider {
             active: Arc::default(),
             children: Arc::default(),
             running: Arc::default(),
+            followed: Arc::default(),
+            background: Arc::default(),
         }
     }
 }
@@ -1079,21 +1091,27 @@ fn spawn_permission(
     out: mpsc::Sender<ProviderEvent>,
     directory: String,
     request: Value,
-) {
+    asked: Arc<Mutex<HashMap<String, bool>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (tx, rx) = oneshot::channel();
-        let asked = out
+        let sent = out
             .send(ProviderEvent::Permission {
                 request: request.clone(),
                 reply: tx,
             })
             .await;
-        let answer = match asked {
+        let answer = match sent {
             Ok(()) => rx.await.ok(),
             Err(_) => None,
         }
         .unwrap_or_else(|| json!({ "behavior": "deny", "interrupt": true }));
-        let id = encode(request["id"].as_str().unwrap_or(""));
+        let id = request["id"].as_str().unwrap_or("");
+        // Not there: answered elsewhere.
+        if asked.lock().unwrap().remove(id).is_none() {
+            return;
+        }
+        let id = encode(id);
         let deny = answer.get("behavior").and_then(Value::as_str) != Some("allow");
         if request["kind"] == "question" {
             let _ = if deny {
@@ -1130,7 +1148,7 @@ fn spawn_permission(
                 Some(body),
             )
             .await;
-    });
+    })
 }
 
 /// Posts a command endpoint in the background; its error (not a timeout,
@@ -1170,6 +1188,8 @@ struct TurnCtx {
     modes: Arc<Mutex<Option<Value>>>,
     children: Children,
     running: Arc<Mutex<HashMap<String, Running>>>,
+    followed: FollowedAgents,
+    background: Sink,
 }
 
 /// How a turn's prompt is sent.
@@ -1179,25 +1199,12 @@ enum Dispatch {
     Summarize,
 }
 
-async fn run(
-    ctx: TurnCtx,
-    input: TurnInput,
+/// Stamps `provider_id` on what leaves a turn for `out`. It lasts for permission tasks still
+/// answering after the turn; the receiver resolves once the terminal event is through.
+fn forward(
+    provider_id: String,
     out: mpsc::Sender<ProviderEvent>,
-    mut cancel: watch::Receiver<bool>,
-) {
-    let TurnCtx {
-        id: provider_id,
-        launch,
-        slot,
-        sessions,
-        modes,
-        children,
-        running,
-    } = ctx;
-    let agent_id = input.agent_id.clone();
-    // Stamps this provider's id on what leaves the turn. The forwarder
-    // outlives the turn for permission tasks still answering; the turn waits
-    // only until its terminal event is through.
+) -> (mpsc::Sender<ProviderEvent>, oneshot::Receiver<()>) {
     let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
     let (done_tx, done_rx) = oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -1227,62 +1234,37 @@ async fn run(
             }
         }
     });
-    let shared = Shared {
-        children: &children,
-        running: &running,
-    };
-    run_inner(
-        &launch,
-        &slot,
-        &sessions,
-        &modes,
-        shared,
-        input,
-        tx,
-        &mut cancel,
-    )
-    .await;
-    running.lock().unwrap().remove(&agent_id);
-    let _ = done_rx.await;
+    (tx, done_rx)
 }
 
-/// Provider state a turn reads and updates.
-struct Shared<'a> {
-    children: &'a Children,
-    running: &'a Mutex<HashMap<String, Running>>,
+async fn run(
+    ctx: TurnCtx,
+    input: TurnInput,
+    out: mpsc::Sender<ProviderEvent>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let agent_id = input.agent_id.clone();
+    let (tx, done) = forward(ctx.id.clone(), out);
+    if let Err(error) = run_inner(&ctx, input, tx.clone(), &mut cancel).await {
+        let failed = json!({ "type": "turn_failed", "provider": PROVIDER, "error": error });
+        let _ = tx.send(ProviderEvent::Stream(failed)).await;
+    }
+    drop(tx);
+    ctx.running.lock().unwrap().remove(&agent_id);
+    let _ = done.await;
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Err when the turn could not begin.
 async fn run_inner(
-    launch: &OpenCodeLaunch,
-    slot: &ServerSlot,
-    sessions: &Mutex<HashMap<String, String>>,
-    modes: &Mutex<Option<Value>>,
-    shared: Shared<'_>,
+    ctx: &TurnCtx,
     input: TurnInput,
     out: mpsc::Sender<ProviderEvent>,
     cancel: &mut watch::Receiver<bool>,
-) {
-    let fail = |message: String| {
-        let out = out.clone();
-        async move {
-            let _ = out
-                .send(ProviderEvent::Stream(json!({
-                    "type": "turn_failed", "provider": PROVIDER, "error": message,
-                })))
-                .await;
-        }
-    };
-    let server = match server_with_modes(slot, launch, modes).await {
-        Ok(s) => s,
-        Err(e) => return fail(e).await,
-    };
+) -> Result<(), String> {
+    let server = server_with_modes(&ctx.slot, &ctx.launch, &ctx.modes).await?;
     let http = server.http.clone();
-    let session = match ensure_session(&http, sessions, &input).await {
-        Ok(s) => s,
-        Err(e) => return fail(e).await,
-    };
-    if let Err(error) = agent_env::bind(&launch.home, &session, input.agent_env()) {
+    let session = ensure_session(&http, &ctx.sessions, &input).await?;
+    if let Err(error) = agent_env::bind(&ctx.launch.home, &session, input.agent_env()) {
         tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
     }
     let _ = out
@@ -1292,30 +1274,41 @@ async fn run_inner(
         .await;
     if *cancel.borrow() {
         let _ = out.send(ProviderEvent::Stream(canceled())).await;
-        return;
+        return Ok(());
     }
 
-    let mut events = match http.sse("/global/event").await {
-        Ok(rx) => rx,
-        Err(e) => return fail(e).await,
-    };
-    // Wait for `server.connected` so no event of this turn is missed.
-    let connected = tokio::time::timeout(STREAM_READY_TIMEOUT, async {
-        while let Some(record) = events.recv().await {
-            if mapper::unwrap_global(&record).is_some_and(|e| e["type"] == "server.connected") {
-                return true;
-            }
+    let known = ctx.followed.lock().unwrap().get(&input.agent_id).cloned();
+    let known = known.filter(|f| f.session == session && Arc::ptr_eq(&f.server, &server));
+    let is_new = known.is_none();
+    let followed = known.unwrap_or_else(|| {
+        Followed::new(
+            server.clone(),
+            session.clone(),
+            &input,
+            ctx.children.clone(),
+        )
+    });
+    *followed.input.lock().unwrap() = input.clone();
+    let _turn = TurnGuard::new(&followed);
+    // OpenCode may be at work by itself; a cancel must not wait for that.
+    let mut feed = tokio::select! {
+        biased;
+        _ = until_canceled(cancel) => {
+            let _ = out.send(ProviderEvent::Stream(canceled())).await;
+            return Ok(());
         }
-        false
-    })
-    .await;
-    if connected != Ok(true) {
-        return fail("OpenCode event stream did not connect".into()).await;
+        feed = followed.feed.lock() => feed,
+    };
+    // Before the prompt, so no event of this turn is missed.
+    followed.connect(&mut feed).await?;
+    let sink = ctx.background.lock().unwrap().clone();
+    if let Some(sink) = sink.filter(|_| is_new && !input.is_internal()) {
+        let (agents, running) = (&ctx.followed, &ctx.running);
+        events::keep(&followed, agents, running, sink, &ctx.id, &input.agent_id);
     }
+    followed.catch_up(&mut feed, &out).await;
 
-    if let Err(e) = register_mcp(&server, &input).await {
-        return fail(e).await;
-    }
+    register_mcp(&server, &input).await?;
 
     let directory = input.cwd.clone();
     let session_path = format!("/session/{}", encode(&session));
@@ -1336,50 +1329,35 @@ async fn run_inner(
             }
         }
     }
-    let mut translator = Translator::new(&session);
+    feed.translator.next_turn();
     if matches!(dispatch, Dispatch::Prompt) {
-        translator.pending_user_text = Some(input.prompt.clone());
+        feed.translator.pending_user_text = Some(input.prompt.clone());
     }
     // Children of earlier turns: discovered once per session, then followed
     // across turns, with a fresh status snapshot each turn.
-    let mut known = shared
-        .children
-        .lock()
-        .unwrap()
-        .get(&session)
-        .cloned()
-        .unwrap_or_default();
-    for event in discover_children(&http, &session, &directory, &mut known).await {
+    for event in followed.find_children(&mut feed).await {
         if out.send(ProviderEvent::Stream(event)).await.is_err() {
-            return;
+            return Ok(());
         }
     }
-    for (child, presentation) in &known {
-        translator.adopt_child(child, presentation.clone());
-    }
-    shared
-        .children
-        .lock()
-        .unwrap()
-        .insert(session.clone(), known);
     // Command endpoints answer when the work ends, so they run beside the
     // event loop; a failure they report ends the turn.
-    let (dispatch_tx, mut dispatch_rx) = mpsc::channel::<String>(1);
+    let (dispatch_tx, dispatch_rx) = mpsc::channel::<String>(1);
     let model = input.model.as_deref().filter(|m| !m.trim().is_empty());
+    // Names this turn's messages, should the events be interrupted.
+    let mut message = Some(events::new_message_id());
     match dispatch {
         Dispatch::Prompt => {
-            if let Err(e) = http
-                .ok(
-                    "POST",
-                    &format!("{session_path}/prompt_async"),
-                    Some(&directory),
-                    Some(prompt_body(&input)),
-                )
-                .await
-            {
-                return fail(e).await;
-            }
-            shared.running.lock().unwrap().insert(
+            let mut body = prompt_body(&input);
+            body["messageID"] = json!(message);
+            http.ok(
+                "POST",
+                &format!("{session_path}/prompt_async"),
+                Some(&directory),
+                Some(body),
+            )
+            .await?;
+            ctx.running.lock().unwrap().insert(
                 input.agent_id.clone(),
                 Running {
                     http: http.clone(),
@@ -1389,7 +1367,8 @@ async fn run_inner(
             );
         }
         Dispatch::Summarize => {
-            translator.suppress_assistant = true;
+            message = None;
+            feed.translator.suppress_assistant = true;
             let mut body = json!({});
             if let Some(m) = model {
                 let parsed = parse_model(m);
@@ -1406,7 +1385,7 @@ async fn run_inner(
         }
         Dispatch::Command(name, args) => {
             let full = prompt_body(&input);
-            let mut body = json!({ "command": name, "arguments": args });
+            let mut body = json!({ "command": name, "arguments": args, "messageID": message });
             if let Some(m) = model {
                 body["model"] = json!(m);
             }
@@ -1424,87 +1403,17 @@ async fn run_inner(
             );
         }
     }
-
-    let auto = auto_accept(&input);
-    let mut interrupted = false;
-    let grace = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
-    tokio::pin!(grace);
-    loop {
-        let record = tokio::select! {
-            r = events.recv() => r,
-            Some(error) = dispatch_rx.recv(), if !interrupted => {
-                return fail(error).await;
-            }
-            _ = until_canceled(cancel), if !interrupted => {
-                interrupted = true;
-                grace.as_mut().reset(tokio::time::Instant::now() + CANCEL_GRACE);
-                let abort_path = format!("{session_path}/abort");
-                let abort = http.call("POST", &abort_path, Some(&directory), None);
-                let _ = tokio::time::timeout(ABORT_TIMEOUT, abort).await;
-                continue;
-            }
-            _ = &mut grace, if interrupted => {
-                let _ = out.send(ProviderEvent::Stream(canceled())).await;
-                return;
-            }
-        };
-        let Some(record) = record else {
-            if interrupted {
-                let _ = out.send(ProviderEvent::Stream(canceled())).await;
-                return;
-            }
-            // The server may have died; the next turn starts a new one.
-            if !server.alive().await {
-                let mut guard = slot.lock().await;
-                if guard.as_ref().is_some_and(|s| Arc::ptr_eq(s, &server)) {
-                    *guard = None;
-                }
-            }
-            return fail("OpenCode event stream closed".into()).await;
-        };
-        let Some(ev) = mapper::unwrap_global(&record) else {
-            continue;
-        };
-        let actions = translator.translate(&ev);
-        if actions
-            .iter()
-            .any(|a| matches!(a, Action::Stream(e) if e["type"] == "provider_subagent"))
-        {
-            shared
-                .children
-                .lock()
-                .unwrap()
-                .insert(session.clone(), translator.known_children());
-        }
-        for action in actions {
-            match action {
-                Action::Stream(mut e) => {
-                    let terminal = super::provider::is_terminal(&e);
-                    if terminal && interrupted {
-                        e = canceled();
-                    }
-                    if out.send(ProviderEvent::Stream(e)).await.is_err() || terminal {
-                        return;
-                    }
-                }
-                Action::Permission(request) => {
-                    if auto && request["kind"] == "tool" {
-                        let id = encode(request["id"].as_str().unwrap_or(""));
-                        let _ = http
-                            .call(
-                                "POST",
-                                &format!("/permission/{id}/reply"),
-                                Some(&directory),
-                                Some(json!({ "reply": "once" })),
-                            )
-                            .await;
-                    } else {
-                        spawn_permission(http.clone(), out.clone(), directory.clone(), request);
-                    }
-                }
-            }
-        }
-    }
+    followed
+        .drive(
+            &mut feed,
+            message.as_deref(),
+            false,
+            dispatch_rx,
+            &out,
+            cancel,
+        )
+        .await;
+    Ok(())
 }
 
 impl Provider for OpenCodeProvider {
@@ -1592,6 +1501,7 @@ impl Provider for OpenCodeProvider {
         );
         let agent_id = agent_id.to_string();
         let home = self.launch.home.clone();
+        self.followed.lock().unwrap().remove(&agent_id);
         Box::pin(async move {
             let session = sessions.lock().unwrap().remove(&agent_id);
             if let Some(session) = &session {
@@ -1776,6 +1686,10 @@ impl Provider for OpenCodeProvider {
         })
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.background.lock().unwrap() = Some(sink);
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -1790,6 +1704,8 @@ impl Provider for OpenCodeProvider {
             modes: self.modes.clone(),
             children: self.children.clone(),
             running: self.running.clone(),
+            followed: self.followed.clone(),
+            background: self.background.clone(),
         };
         let active = self.active.clone();
         active.fetch_add(1, Ordering::SeqCst);

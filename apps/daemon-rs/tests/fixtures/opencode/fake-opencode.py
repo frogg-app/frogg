@@ -15,11 +15,17 @@ prompt_async, abort, messages, permission and question replies, and the
   task       a running `task` tool, a child session of this one, then done
              ("task-deep": the child starts a grandchild session too)
   poke       the last child session (of any turn) answers again, then idles
+  wake       after its turn: a permission request; once answered a run of its own
+             ("woke <reply>")
+  drop       the event streams end mid-answer; the rest is missed, then idle
+  drop-ask   the same, with a permission request missed; its answer ends the turn
+  drop-late  the same, but the run goes on after the streams are back
+  drop-fail  the same, the run ends with an error
   steer      stays busy until a second prompt_async arrives, then replies
              "steered <its text>"
 
 GET session/{id}/children lists child sessions; GET /session/status reports
-the busy ones (none: children finish within their turn).
+the busy ones; GET /permission and /question list the open requests.
 
 Also: GET /agent, /command and /provider; POST /mcp; POST
 session/{id}/command (replies "command <name> <args>") and
@@ -74,6 +80,8 @@ PROVIDERS = {
 
 
 REVERTS = {}
+STATUS = {}  # session -> its last status, unless idle
+REQUESTS = {}  # request id -> its properties
 
 
 def next_id(prefix):
@@ -89,7 +97,22 @@ def log(entry):
             f.write(json.dumps(entry) + "\n")
 
 
+def drop_streams():
+    with LOCK:
+        subs = list(SUBSCRIBERS)
+        SUBSCRIBERS.clear()
+    for q in subs:
+        q.put(None)
+
+
 def publish(kind, props):
+    if kind == "session.status":
+        if props["status"]["type"] == "idle":
+            STATUS.pop(props["sessionID"], None)
+        else:
+            STATUS[props["sessionID"]] = props["status"]
+    if kind in ("permission.asked", "question.asked"):
+        REQUESTS[props["id"]] = props
     record = {"directory": "/x", "payload": {"type": kind, "properties": props}}
     with LOCK:
         subs = list(SUBSCRIBERS)
@@ -127,8 +150,49 @@ def idle(session):
     publish("session.idle", {"sessionID": session})
 
 
-def run_prompt(session, text):
-    uid = next_id("msg")
+def ask_permission(session, kind="permission"):
+    rid = next_id("per")
+    PENDING[rid] = (session, kind)
+    publish("permission.asked", {"id": rid, "sessionID": session, "permission": "bash",
+                                 "patterns": ["rm *"], "metadata": {"command": "rm -rf build"}})
+
+
+def interrupted_answer(session, text):
+    mid = next_id("msg")
+    info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
+    publish("message.updated", {"info": info})
+    pid = next_id("prt")
+    delta = {"sessionID": session, "messageID": mid, "partID": pid, "field": "text"}
+    part = {"id": pid, "sessionID": session, "messageID": mid, "type": "text", "text": "one two ",
+            "time": {"start": 1}}
+    publish("message.part.delta", dict(delta, delta="one "))
+    time.sleep(0.2)
+    message = {"info": info, "parts": [part]}
+    SESSIONS[session].append(message)
+    drop_streams()
+    publish("message.part.delta", dict(delta, delta="two "))
+    if text.startswith("drop-ask"):
+        ask_permission(session)
+        return
+    if text.startswith("drop-fail"):
+        message["info"] = dict(info, error={"name": "Boom", "data": {"message": "it broke"}})
+        STATUS.pop(session, None)
+        return
+    if text.startswith("drop-late"):
+        time.sleep(1.5)
+        publish("message.part.delta", dict(delta, delta="three"))
+        part["text"] = "one two three"
+        part["time"] = {"start": 1, "end": 2}
+        publish("message.part.updated", {"part": part})
+        idle(session)
+        return
+    part["text"] = "one two three"
+    part["time"] = {"start": 1, "end": 2}
+    STATUS.pop(session, None)
+
+
+def run_prompt(session, text, uid=None):
+    uid = uid or next_id("msg")
     user_info = {"id": uid, "sessionID": session, "role": "user", "time": {"created": 1}}
     SESSIONS[session].append({"info": user_info, "parts": [
         {"id": next_id("prt"), "type": "text", "text": text, "sessionID": session, "messageID": uid}]})
@@ -142,10 +206,14 @@ def run_prompt(session, text):
         assistant(session, "Hello there", [tool, step])
         idle(session)
     elif text.startswith("perm"):
-        rid = next_id("per")
-        PENDING[rid] = (session, "permission")
-        publish("permission.asked", {"id": rid, "sessionID": session, "permission": "bash",
-                                     "patterns": ["rm *"], "metadata": {"command": "rm -rf build"}})
+        ask_permission(session)
+    elif text.startswith("wake"):
+        assistant(session, "ok")
+        idle(session)
+        time.sleep(0.2)
+        ask_permission(session, "wake")
+    elif text.startswith("drop"):
+        interrupted_answer(session, text)
     elif text.startswith("ask"):
         rid = next_id("que")
         PENDING[rid] = (session, "question")
@@ -272,7 +340,10 @@ class Handler(BaseHTTPRequestHandler):
             MCP[body["name"]] = body["config"]
             return self.reply(200, {body["name"]: {"status": "connected"}})
         if method == "GET" and path == "/session/status":
-            return self.reply(200, {})
+            return self.reply(200, STATUS)
+        if method == "GET" and path in ("/permission", "/question"):
+            kind = {"/permission": "per_", "/question": "que_"}[path]
+            return self.reply(200, [r for r in REQUESTS.values() if r["id"].startswith(kind)])
         if method == "POST" and path == "/session":
             sid = next_id("ses")
             SESSIONS[sid] = []
@@ -297,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, True)
             if method == "POST" and parts[2:] == ["command"]:
                 text = "command %s %s" % (body.get("command"), body.get("arguments"))
-                threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
+                threading.Thread(target=run_prompt, args=(sid, text, body.get("messageID")), daemon=True).start()
                 return self.reply(200, {})
             if method == "POST" and parts[2:] == ["summarize"]:
                 threading.Thread(target=summarize, args=(sid,), daemon=True).start()
@@ -317,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                     waiting[1] = text
                     waiting[0].set()
                     return self.reply(204)
-                threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
+                threading.Thread(target=run_prompt, args=(sid, text, body.get("messageID")), daemon=True).start()
                 return self.reply(204)
             if method == "POST" and parts[2:] == ["abort"]:
                 ev = ABORTS.pop(sid, None)
@@ -327,10 +398,14 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and parts[0] in ("permission", "question") and len(parts) == 3:
             rid = parts[1]
             session, kind = PENDING.pop(rid, (None, None))
+            REQUESTS.pop(rid, None)
             if session is None:
                 return self.reply(404, {"name": "NotFoundError"})
             self.reply(200, True)
-            if kind == "permission":
+            if kind == "wake":
+                publish("session.status", {"sessionID": session, "status": {"type": "busy"}})
+                assistant(session, "woke " + body.get("reply"))
+            elif kind == "permission":
                 ok = body.get("reply") in ("once", "always")
                 state = ({"status": "completed", "input": {"command": "rm -rf build"}, "output": "done"}
                          if ok else {"status": "error", "input": {"command": "rm -rf build"},
@@ -364,14 +439,20 @@ class Handler(BaseHTTPRequestHandler):
             send({"payload": {"type": "server.connected", "properties": {}}})
             while True:
                 try:
-                    send(q.get(timeout=1))
+                    record = q.get(timeout=1)
                 except queue.Empty:
                     continue
+                if record is None:
+                    self.close_connection = True
+                    self.wfile.write(b"0\r\n\r\n")
+                    return
+                send(record)
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
             with LOCK:
-                SUBSCRIBERS.remove(q)
+                if q in SUBSCRIBERS:
+                    SUBSCRIBERS.remove(q)
 
     def do_GET(self):
         self.route("GET")
