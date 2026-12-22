@@ -175,6 +175,16 @@ pub fn mention(host_id: &str, payload: &Value) {
     if !lines.is_empty() {
         toast = toast.detail(lines.join(" · "));
     }
+    if !agent.is_empty() {
+        let (host, agent) = (host_id.to_owned(), agent.to_owned());
+        toast = toast.action("Open", move || {
+            let app = crate::state::get();
+            if app.hosts.active_id.get_untracked().as_deref() != Some(host.as_str()) {
+                app.conn.activate(&host);
+            }
+            app.ui.open_chat(agent.clone());
+        });
+    }
     app.toasts.push(toast);
 
     let mobile = crate::state::notify::mobile();
