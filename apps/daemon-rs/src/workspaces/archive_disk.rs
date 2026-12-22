@@ -92,7 +92,8 @@ pub async fn check_safe_to_remove(worktree: &str) -> Result<(), &'static str> {
 }
 
 /// `snapshotWorktree`: commits uncommitted state (index plus untracked files) to
-/// `refs/frogg/archive/<id>` without touching the tree or branch.
+/// `refs/frogg/archive/<id>` without touching the tree or branch. With nothing uncommitted, a
+/// snapshot from an earlier archive goes: a restore would bring its old contents back.
 pub async fn snapshot_worktree(
     worktree: &str,
     workspace_id: &str,
@@ -104,6 +105,7 @@ pub async fn snapshot_worktree(
     )
     .await?;
     if !has_real_changes(&status.stdout) {
+        drop_snapshot(worktree, workspace_id).await;
         return Ok(None);
     }
     let index = std::env::temp_dir().join(format!(
@@ -149,6 +151,14 @@ pub async fn snapshot_worktree(
     .await;
     let _ = std::fs::remove_file(&index);
     result
+}
+
+/// Removes a workspace's snapshot ref, if it has one.
+pub async fn drop_snapshot(repo: &str, workspace_id: &str) {
+    let r = snapshot_ref(workspace_id);
+    if let Err(error) = git::run(repo, &["update-ref", "-d", &r], opts(30)).await {
+        tracing::warn!(%error, workspace_id, "an old archive snapshot could not be removed");
+    }
 }
 
 pub fn find_build_output_dirs(root: &Path) -> Vec<PathBuf> {
@@ -470,11 +480,20 @@ mod tests {
             commit
         );
         assert_eq!(sh_out(&repo, &["status", "--porcelain"]).lines().count(), 2);
+        // A status that cannot be read is not a clean tree: the snapshot stays.
+        let index = std::fs::read(repo.join(".git/index")).unwrap();
+        std::fs::write(repo.join(".git/index"), "broken").unwrap();
+        assert!(snapshot_worktree(&cwd, "w1").await.is_err());
+        std::fs::write(repo.join(".git/index"), index).unwrap();
+        sh(&repo, &["rev-parse", "--verify", "refs/frogg/archive/w1"]);
         let files = sh_out(&repo, &["ls-tree", "--name-only", &commit]);
         assert!(files.contains("new.txt"));
         assert_eq!(check_safe_to_remove(&cwd).await, Err("uncommitted"));
         sh(&repo, &["checkout", "--", "a.txt"]);
         std::fs::remove_file(repo.join("new.txt")).unwrap();
+        // Archived again while clean: the earlier snapshot is out of date.
+        assert_eq!(snapshot_worktree(&cwd, "w1").await.unwrap(), None);
+        assert_eq!(sh_out(&repo, &["for-each-ref", "refs/frogg"]), "");
         // No remote: the commit is not on one.
         assert_eq!(check_safe_to_remove(&cwd).await, Err("unpushed"));
         std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();

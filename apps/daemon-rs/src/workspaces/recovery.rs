@@ -228,20 +228,30 @@ fn map_cwd(previous_root: &str, cwd: &str, new_root: &str) -> Result<(), String>
     Ok(())
 }
 
-/// `applyArchiveSnapshot`: restores the shelved uncommitted files without moving HEAD.
+/// `applyArchiveSnapshot`: restores the shelved uncommitted files without moving HEAD. The
+/// snapshot goes once they are back; after a failed restore it is the only copy.
 async fn apply_snapshot(worktree: &str, workspace_id: &str) -> bool {
     let r = archive_disk::snapshot_ref(workspace_id);
     let exists = git::run(worktree, &["rev-parse", "--verify", "--quiet", &r], PROBE)
         .await
         .is_ok_and(|o| o.code == 0);
-    exists
+    let restored = exists
         && git::run(
             worktree,
             &["restore", "--source", &r, "--worktree", "--", "."],
             WRITE,
         )
         .await
-        .is_ok()
+        .inspect_err(|error| tracing::warn!(%error, workspace_id, "archive snapshot not restored"))
+        .is_ok();
+    if restored {
+        archive_disk::drop_snapshot(worktree, workspace_id).await;
+    } else if exists {
+        // The next archive of a clean tree drops the snapshot, so it is kept under another name.
+        let kept = r.replacen("/archive/", "/unrestored/", 1);
+        let _ = git::run(worktree, &["update-ref", &kept, &r], WRITE).await;
+    }
+    restored
 }
 
 #[cfg(test)]
@@ -350,7 +360,15 @@ mod tests {
             .unwrap();
         sh(&repo, &["checkout", "--", "a.txt"]);
         std::fs::remove_file(repo.join("new.txt")).unwrap();
+        // A restore that fails keeps the only copy.
+        std::fs::write(repo.join(".git/index.lock"), "").unwrap();
+        assert!(!apply_snapshot(&cwd, "w1").await);
+        std::fs::remove_file(repo.join(".git/index.lock")).unwrap();
+        for r in ["refs/frogg/archive/w1", "refs/frogg/unrestored/w1"] {
+            sh(&repo, &["rev-parse", "--verify", r]);
+        }
         assert!(apply_snapshot(&cwd, "w1").await);
+        assert!(!apply_snapshot(&cwd, "w1").await, "used once");
         assert_eq!(
             std::fs::read_to_string(repo.join("a.txt")).unwrap(),
             "changed"
