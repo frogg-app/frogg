@@ -612,6 +612,13 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn the_agent_knows_which_one_it_is() {
+        let provider = provider();
+        let events = turn(&provider, input("who-1", "", "whoami"), None, false).await;
+        assert_eq!(texts(&events), [json!(format!("who-1 in {}", cwd()))]);
+    }
+
+    #[tokio::test]
     async fn permission_round_trip() {
         let provider = provider();
         let events = turn(

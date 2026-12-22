@@ -116,6 +116,9 @@ async fn runs_a_turn_and_resumes_its_session() {
         .unwrap();
     let session = started["sessionId"].as_str().unwrap().to_string();
     assert!(session.starts_with("ses_"));
+    let bound = launch().home.join(format!("agent-env/{session}.json"));
+    let bound: Value = serde_json::from_str(&std::fs::read_to_string(bound).unwrap()).unwrap();
+    assert_eq!(bound["FROGG_AGENT_ID"], "a1");
     let items = items(&events);
     let text: String = items
         .iter()

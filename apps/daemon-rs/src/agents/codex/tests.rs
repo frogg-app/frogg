@@ -815,6 +815,9 @@ async fn custom_spec_images_and_mcp_reach_codex() {
         .find(|f| f.get("env").is_some())
         .unwrap();
     assert_eq!(env["env"]["OPENAI_BASE_URL"], "http://localhost:1234/");
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    assert!(env["env"]["FROGG_AGENT_ID"].is_string());
+    assert_eq!(env["env"]["FROGG_AGENT_CWD"], json!(cwd));
     let start = &turn_starts(&log)[0];
     assert_eq!(start["input"][0]["text"], "look");
     assert_eq!(

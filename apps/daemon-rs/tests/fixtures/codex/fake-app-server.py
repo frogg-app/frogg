@@ -159,7 +159,7 @@ while True:
     if method == "initialize":
         if LOG:
             with open(LOG, "a") as f:
-                f.write(json.dumps({"env": {k: os.environ.get(k) for k in ("OPENAI_BASE_URL", "CODEX_HOME")}}) + "\n")
+                f.write(json.dumps({"env": {k: os.environ.get(k) for k in ("OPENAI_BASE_URL", "CODEX_HOME", "FROGG_AGENT_ID", "FROGG_AGENT_CWD")}}) + "\n")
         send({"id": fid, "result": {"userAgent": "fake"}})
     elif method == "collaborationMode/list":
         send({"id": fid, "result": {"data": [

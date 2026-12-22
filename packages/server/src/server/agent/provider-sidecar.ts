@@ -246,7 +246,11 @@ export async function runProviderSidecar(
     // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
     const launch = {
       agentId,
-      env: accountEnv(params.accountId),
+      env: {
+        ...accountEnv(params.accountId),
+        FROGG_AGENT_ID: agentId,
+        FROGG_AGENT_CWD: config.cwd,
+      },
       ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
     };
     const handle = params.handle as AgentPersistenceHandle | null | undefined;

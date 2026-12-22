@@ -5,7 +5,7 @@ Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mod
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
 "then wake", "then ask", "echo answer", "after notice",
-"echo state", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
+"echo state", "echo agent", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
 frames around a sub-agent. Uses no credentials and makes no network calls.
@@ -196,6 +196,8 @@ def handle_user(msg):
               "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}})
     elif "echo state" in prompt:
         text_turn("resume=%s mode=%s model=%s" % (state["resume"], state["mode"], state["model"]))
+    elif "echo agent" in prompt:
+        text_turn("%s in %s" % (os.environ.get("FROGG_AGENT_ID"), os.environ.get("FROGG_AGENT_CWD")))
     elif "echo args" in prompt:
         text_turn(" ".join(argv))
     elif "echo uuid" in prompt:

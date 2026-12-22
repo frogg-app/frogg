@@ -2506,7 +2506,9 @@ async fn open_session(
     }
     let (launch, temp_dir) = prepare_launch(flavor, input).await?;
     let argv = launch_argv(flavor, input, &launch);
-    let spawned = PiProcess::spawn(&argv, &input.cwd, &flavor.env);
+    let mut env = flavor.env.clone();
+    env.extend(input.agent_env());
+    let spawned = PiProcess::spawn(&argv, &input.cwd, &env);
     let (process, events) = match spawned {
         Ok(p) => p,
         Err(e) => {

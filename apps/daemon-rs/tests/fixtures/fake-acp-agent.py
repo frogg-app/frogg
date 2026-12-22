@@ -10,6 +10,7 @@ Prompts:
   and reports the output.
 - anything else: a reasoning chunk, two assistant chunks, a tool call with an
   update, a plan, then end_turn with usage.
+- contains "whoami": reports FROGG_AGENT_ID and FROGG_AGENT_CWD.
 - contains "options": reports each config option's value and how often it was set.
 - contains "echo": reports the prompt block types and the session's MCP
   server names ("blocks text,image mcp frogg").
@@ -94,6 +95,12 @@ def prompt(rid, params):
         chosen = outcome.get("optionId", outcome.get("outcome"))
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-perm",
                      "content": {"type": "text", "text": "chose " + str(chosen)}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    if "whoami" in text:
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-who",
+                     "content": {"type": "text", "text": "%s in %s" % (
+                         os.environ.get("FROGG_AGENT_ID"), os.environ.get("FROGG_AGENT_CWD"))}})
         send({"id": rid, "result": {"stopReason": "end_turn"}})
         return
     if "options" in text:

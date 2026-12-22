@@ -32,6 +32,7 @@
 //! Frogg bridge plugin, rewind, importable sessions, and server generations
 //! rotated per runtime env.
 
+mod agent_env;
 pub mod mapper;
 
 use std::collections::{HashMap, HashSet};
@@ -287,10 +288,25 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
         .args(&args)
         .current_dir(&launch.home)
         .envs(launch.env.iter().cloned())
+        // Not those of whatever started the daemon: see `agent_env`.
+        .env_remove("FROGG_AGENT_ID")
+        .env_remove("FROGG_AGENT_CWD")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let set = launch.env.iter().rfind(|(k, _)| k == agent_env::CONFIG_ENV);
+    let config = set
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(agent_env::CONFIG_ENV).ok());
+    match agent_env::install(&launch.home, config.as_deref()) {
+        Ok(config) => {
+            command.env(agent_env::CONFIG_ENV, config);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "commands OpenCode runs will not know which agent they belong to")
+        }
+    }
     let mut child = super::procs::spawn(command)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);
@@ -1236,6 +1252,9 @@ async fn run_inner(
         Ok(s) => s,
         Err(e) => return fail(e).await,
     };
+    if let Err(error) = agent_env::bind(&launch.home, &session, input.agent_env()) {
+        tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
+    }
     let _ = out
         .send(ProviderEvent::Stream(json!({
             "type": "thread_started", "provider": PROVIDER, "sessionId": session,
@@ -1542,8 +1561,12 @@ impl Provider for OpenCodeProvider {
             self.active.clone(),
         );
         let agent_id = agent_id.to_string();
+        let home = self.launch.home.clone();
         Box::pin(async move {
             let session = sessions.lock().unwrap().remove(&agent_id);
+            if let Some(session) = &session {
+                agent_env::unbind(&home, session);
+            }
             let server = slot.lock().await.clone();
             if let (Some(session), Some(server)) = (session, server.as_ref()) {
                 server.mcp_agents.lock().unwrap().remove(&agent_id);

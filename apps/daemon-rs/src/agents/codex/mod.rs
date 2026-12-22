@@ -1827,7 +1827,8 @@ async fn run(
                 .await;
         }
     };
-    let env = launch_env(&ctx.launch, &input.provider_account_id);
+    let mut env = launch_env(&ctx.launch, &input.provider_account_id);
+    env.extend(input.agent_env());
     // A switched account needs a process launched on its CODEX_HOME, and one that died
     // between turns is replaced: `ensure_thread` resumes the conversation in the new one.
     let existing = live_session(&ctx.sessions, &input.agent_id).filter(|s| s.env == env);

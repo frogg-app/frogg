@@ -606,6 +606,7 @@ impl ClaudeNativeProvider {
         if let Some(dir) = account_config_dir(&input.provider_account_id) {
             env.push(("CLAUDE_CONFIG_DIR".into(), dir));
         }
+        env.extend(input.agent_env());
         let append = [
             str_of(config, "systemPrompt"),
             str_of(config, "daemonAppendSystemPrompt"),
@@ -2413,6 +2414,13 @@ mod tests {
 
     fn last_type(events: &[Value]) -> &str {
         events.last().and_then(|e| e["type"].as_str()).unwrap_or("")
+    }
+
+    #[tokio::test]
+    async fn the_agent_knows_which_one_it_is() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a7", "echo agent"), None, Value::Null).await;
+        assert_eq!(texts(&events), "a7 in /tmp");
     }
 
     #[tokio::test]

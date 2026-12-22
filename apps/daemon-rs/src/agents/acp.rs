@@ -1539,7 +1539,9 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let (session, fresh, _) = self.new_session(&input.cwd, mcp, input.resume_id()).await?;
+        let (session, fresh, _) = self
+            .new_session(&input.cwd, mcp, input.resume_id(), input.agent_env())
+            .await?;
         session
             .auto_accept
             .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
@@ -1554,6 +1556,7 @@ impl Inner {
         cwd: &str,
         mcp: Vec<Value>,
         resume_id: &str,
+        agent_env: Vec<(String, String)>,
     ) -> Result<(Arc<Session>, bool, Value), String> {
         let (command, args) = self
             .cfg
@@ -1564,7 +1567,7 @@ impl Inner {
             command: command.clone(),
             args: args.to_vec(),
             cwd: cwd.into(),
-            env: self.cfg.env.clone(),
+            env: [self.cfg.env.clone(), agent_env].concat(),
             tagged: true,
         };
         let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
@@ -1714,7 +1717,7 @@ impl Inner {
 
     /// A throwaway session for catalog and draft queries (`PROBE_ENV` session).
     async fn probe(&self, cwd: &str) -> Result<(Arc<Session>, Value), String> {
-        let (session, _, response) = self.new_session(cwd, Vec::new(), "").await?;
+        let (session, _, response) = self.new_session(cwd, Vec::new(), "", Vec::new()).await?;
         Ok((session, response))
     }
 

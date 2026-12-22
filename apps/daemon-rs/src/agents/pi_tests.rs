@@ -343,6 +343,7 @@ async fn pi_images_mcp_and_extension_at_launch() {
     );
     assert!(reply["images"].is_null());
     assert_eq!(reply["extension"], true);
+    assert_eq!(reply["agent"], "m1");
     let argv: Vec<&str> = reply["argv"]
         .as_array()
         .unwrap()

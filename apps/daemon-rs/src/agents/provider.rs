@@ -91,6 +91,18 @@ pub struct TurnInput {
 }
 
 impl TurnInput {
+    /// What tells a command the agent runs whose it is (`buildLaunchContext`); the CLI links an
+    /// agent it starts to this one. Empty outside an agent.
+    pub fn agent_env(&self) -> Vec<(String, String)> {
+        if self.agent_id.is_empty() {
+            return Vec::new();
+        }
+        vec![
+            ("FROGG_AGENT_ID".into(), self.agent_id.clone()),
+            ("FROGG_AGENT_CWD".into(), self.cwd.clone()),
+        ]
+    }
+
     /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
     /// for a new agent; the provider's own comes with a `nativeHandle`.
     pub fn resume_id(&self) -> &str {

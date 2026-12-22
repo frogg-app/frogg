@@ -2277,16 +2277,20 @@ fn is_drive(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
 
-/// `escapeMarkdownImageSource`: a Windows or POSIX path as a `file:` URI.
-fn markdown_image_source(path: &str) -> String {
-    let source = if let Some(uri) = windows_file_uri(path) {
+/// The `file:` URI of an absolute path; any other as it is.
+pub(super) fn file_uri(path: &str) -> String {
+    if let Some(uri) = windows_file_uri(path) {
         uri
     } else if path.starts_with('/') {
         format!("file://{}", encode_file_path(path))
     } else {
         path.to_string()
-    };
-    source.replace('\\', "\\\\").replace(')', "\\)")
+    }
+}
+
+/// `escapeMarkdownImageSource`: a Windows or POSIX path as a `file:` URI.
+fn markdown_image_source(path: &str) -> String {
+    file_uri(path).replace('\\', "\\\\").replace(')', "\\)")
 }
 
 /// `renderProviderImageOutputAsAssistantMarkdown` for a base64 image.

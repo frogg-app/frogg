@@ -135,8 +135,8 @@ describe("provider sidecar", () => {
     await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
     await sidecar.request("session.open", { agentId: "a2", config });
     expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
-      { CLAUDE_CONFIG_DIR: "/acct/picked" },
-      { CLAUDE_CONFIG_DIR: "/acct/active" },
+      { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
+      { CLAUDE_CONFIG_DIR: "/acct/active", FROGG_AGENT_ID: "a2", FROGG_AGENT_CWD: home },
     ]);
     sidecar.input.end();
   });
