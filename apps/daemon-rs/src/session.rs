@@ -262,10 +262,14 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
-        assert_eq!(
-            owner.admit(r#"{"type":"brand_new_event"}"#),
-            Admission::Denied(None)
-        );
+        // With no request to answer, 1.7 sends an error status.
+        match owner.admit(r#"{"type":"brand_new_event"}"#) {
+            Admission::Denied(Some(err)) => {
+                assert_eq!(err["message"]["type"], "status");
+                assert_eq!(err["message"]["payload"]["status"], "error");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
         assert_eq!(
             owner.admit(r#"{"type":"device.set_level.request","requestId":"r"}"#),
             Admission::Allowed
