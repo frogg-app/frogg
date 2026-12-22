@@ -3872,7 +3872,10 @@ impl Hub {
         let Some(agent) = state.agents.get_mut(id) else {
             return;
         };
-        event["turnId"] = json!(turn_id);
+        let in_turn = !turn_id.is_empty();
+        if in_turn {
+            event["turnId"] = json!(turn_id);
+        }
         let kind = event
             .get("type")
             .and_then(Value::as_str)
@@ -3888,12 +3891,13 @@ impl Hub {
                 ) {
                     return;
                 }
-                if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
+                // Outside a turn it is not the reply to anything asked here.
+                if in_turn && item["type"] == "assistant_message" {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         agent.turn_text.push_str(t);
                     }
                 }
-                let turn = (!turn_id.is_empty()).then(|| turn_id.to_string());
+                let turn = in_turn.then(|| turn_id.to_string());
                 let frame = self.append_row(agent, id, item, turn);
                 self.emit(id, EventKind::Stream, frame);
             }

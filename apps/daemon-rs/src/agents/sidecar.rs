@@ -122,7 +122,8 @@ impl Router {
                 });
                 tokio::spawn(turn.run(out, cancel_rx, None));
             }
-            Some("provider_subagent") => {
+            // The timeline: turns another process added to the conversation, a terminal say.
+            Some("provider_subagent" | "timeline") => {
                 let _ = sink.send(Background::Event {
                     agent_id: agent.to_string(),
                     event,
@@ -1126,6 +1127,21 @@ mod tests {
         assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
         assert_eq!(seen[1]["item"]["text"], "sub-agent finished");
         assert!(provider.routes.map.lock().unwrap().is_empty());
+    }
+
+    /// The conversation was continued in a terminal.
+    #[tokio::test]
+    async fn messages_added_between_turns_reach_the_manager() {
+        let Some(provider) = fake() else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        collect(&provider, input("a1", "then terminal"), None).await;
+        let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
+        let Ok(Some(Background::Event { agent_id, event })) = next.await else {
+            panic!("no event");
+        };
+        assert_eq!(agent_id, "a1");
+        assert_eq!(event["item"]["text"], "from a terminal");
     }
 
     /// After a restart or an idle unload the agent has no session: the rewind carries what

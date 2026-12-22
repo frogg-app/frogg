@@ -2,6 +2,7 @@
 """A stand-in for provider-sidecar.js speaking its JSON-RPC protocol (sidecar.rs tests)."""
 import json
 import sys
+import time
 
 
 def send(frame):
@@ -45,6 +46,10 @@ for line in sys.stdin:
             event(agent, {"type": "timeline", "provider": "claude",
                           "item": {"type": "assistant_message", "text": json.dumps(config) if params.get("prompt") == "config" else "hi"}})
             event(agent, {"type": "turn_completed", "provider": "claude"})
+            if "terminal" in params.get("prompt", ""):
+                time.sleep(0.3)
+                event(agent, {"type": "timeline", "provider": "claude",
+                              "item": {"type": "user_message", "text": "from a terminal"}})
             if "wake" in params.get("prompt", ""):
                 # A sub-agent finished: the session answers in a turn of its own.
                 event(agent, {"type": "turn_started", "provider": "claude", "turnId": "auto-2"})

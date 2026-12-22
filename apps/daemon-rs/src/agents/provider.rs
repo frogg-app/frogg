@@ -181,7 +181,7 @@ pub enum Background {
         events: mpsc::Receiver<ProviderEvent>,
         cancel: watch::Sender<bool>,
     },
-    /// A `provider_subagent` event outside any turn.
+    /// A `provider_subagent` or `timeline` event outside any turn.
     Event { agent_id: String, event: Value },
 }
 

@@ -551,6 +551,26 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
 }
 
 #[tokio::test]
+async fn what_a_terminal_adds_to_a_chat_is_shown() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let mut events = hub.subscribe();
+    for (kind, text) in [
+        ("user_message", "from a terminal"),
+        ("assistant_message", "ok"),
+    ] {
+        let item = json!({ "type": kind, "text": text });
+        hub.apply_stream(&id, "", json!({ "type": "timeline", "item": item }));
+        let frame = events.recv().await.unwrap().frame.to_string();
+        assert!(frame.contains(text) && !frame.contains("turnId"), "{frame}");
+    }
+    let state = hub.state.lock().unwrap();
+    assert_eq!(state.agents[&id].timeline.rows.len(), 2);
+    assert_eq!(state.agents[&id].turn_text, "");
+}
+
+#[tokio::test]
 async fn variables_given_at_creation_reach_the_provider_and_are_not_stored() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
