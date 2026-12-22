@@ -4,12 +4,13 @@
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash",
-"echo state", "echo args", "echo content". Frames follow what the real CLI (2.1.x) sends:
+"echo state", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
 frames around a sub-agent. Uses no credentials and makes no network calls.
 """
 import json
+import os
 import sys
 import threading
 
@@ -157,6 +158,8 @@ def handle_user(msg):
         text_turn("resume=%s mode=%s model=%s" % (state["resume"], state["mode"], state["model"]))
     elif "echo args" in prompt:
         text_turn(" ".join(argv))
+    elif "echo uuid" in prompt:
+        text_turn(msg.get("uuid", "none"))
     elif "echo content" in prompt:
         text_turn(",".join(b["type"] + (":" + b["source"]["media_type"] if b["type"] == "image" else "")
                            for b in content))
@@ -191,7 +194,10 @@ for line in sys.stdin:
                 send({"type": "result", "subtype": "error_during_execution", "is_error": True,
                       "session_id": session})
         elif sub == "rewind_files":
-            ok(rid, {"canRewind": True})
+            if os.environ.get("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING") == "true":
+                ok(rid, {"canRewind": True})
+            else:
+                ok(rid, {"canRewind": False, "error": "File rewinding is not enabled."})
         else:
             send({"type": "control_response",
                   "response": {"subtype": "error", "request_id": rid, "error": "unknown " + sub}})

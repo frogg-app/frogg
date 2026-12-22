@@ -187,6 +187,8 @@ pub struct ClaudeNativeProvider {
     /// Session ids minted by a rewind to the first turn: started with `--session-id`
     /// until the CLI has written their transcript.
     fresh: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Client message id -> the uuid its prompt carries in the transcript (rewind targets).
+    prompt_ids: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl ClaudeNativeProvider {
@@ -203,7 +205,19 @@ impl ClaudeNativeProvider {
             modes,
             rewound: Arc::default(),
             fresh: Arc::default(),
+            prompt_ids: Arc::default(),
         }
+    }
+
+    /// The user frame for a prompt, remembering the uuid it gets under the client's id for it.
+    fn prompt_frame(&self, prompt: &str, images: &[ImageInput], message_id: Option<&str>) -> Value {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut frame = user_frame(prompt, images);
+        frame["uuid"] = json!(uuid);
+        if let Some(id) = message_id {
+            self.prompt_ids.lock().unwrap().insert(id.into(), uuid);
+        }
+        frame
     }
 
     fn binary(&self) -> Vec<String> {
@@ -429,6 +443,11 @@ impl ClaudeNativeProvider {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         env.push(("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-ts".into()));
+        // `enableFileCheckpointing`: without it the CLI refuses `rewind_files`.
+        env.push((
+            "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".into(),
+            "true".into(),
+        ));
         if let Some(dir) = account_config_dir(&input.provider_account_id) {
             env.push(("CLAUDE_CONFIG_DIR".into(), dir));
         }
@@ -1435,10 +1454,11 @@ impl Provider for ClaudeNativeProvider {
         agent_id: &str,
         prompt: String,
         images: Vec<ImageInput>,
-        _message_id: Option<String>,
+        message_id: Option<String>,
         _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
+        let frame = self.prompt_frame(&prompt, &images, message_id.as_deref());
         Box::pin(async move {
             let Some(session) =
                 session.filter(|s| s.alive.load(Ordering::SeqCst) && s.busy.load(Ordering::SeqCst))
@@ -1446,7 +1466,7 @@ impl Provider for ClaudeNativeProvider {
                 return Ok(false);
             };
             // The CLI queues a user frame sent mid-turn and reads it at the next step.
-            session.write(&user_frame(&prompt, &images)).await?;
+            session.write(&frame).await?;
             Ok(true)
         })
     }
@@ -1511,9 +1531,11 @@ impl Provider for ClaudeNativeProvider {
             self.rewound.clone(),
             self.fresh.clone(),
         );
+        // A message sent through this daemon goes by the client's id for it.
+        let known = self.prompt_ids.lock().unwrap().get(message_id).cloned();
         let (session_id, message_id, mode) = (
             session_id.to_string(),
-            message_id.to_string(),
+            known.unwrap_or_else(|| message_id.to_string()),
             mode.to_string(),
         );
         let spec = self.spec.clone();
@@ -1623,6 +1645,7 @@ impl Provider for ClaudeNativeProvider {
             modes: Value::Null,
             rewound: self.rewound.clone(),
             fresh: self.fresh.clone(),
+            prompt_ids: self.prompt_ids.clone(),
         };
         Box::pin(async move {
             let fail = |error: String| {
@@ -1680,10 +1703,9 @@ impl Provider for ClaudeNativeProvider {
             *session.route.lock().unwrap() = Some(tx);
             session.busy.store(true, Ordering::SeqCst);
             let known = session.session_id.lock().unwrap().clone();
-            if let Err(e) = session
-                .write(&user_frame(&input.prompt, &input.images))
-                .await
-            {
+            let frame =
+                this.prompt_frame(&input.prompt, &input.images, input.message_id.as_deref());
+            if let Err(e) = session.write(&frame).await {
                 *session.route.lock().unwrap() = None;
                 session.busy.store(false, Ordering::SeqCst);
                 let _ = out.send(fail(format!("could not reach claude: {e}"))).await;
@@ -2351,6 +2373,29 @@ mod tests {
         turn.persistence = Some(json!({ "provider": "claude", "sessionId": next }));
         let events = run(&p, turn, None, Value::Null).await;
         assert!(texts(&events).starts_with(&format!("resume={next}")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_in_this_session_can_be_rewound_to() {
+        let root = std::env::temp_dir().join(format!("claude-rewind-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let mut turn = input("a1", "echo uuid");
+        turn.cwd = cwd.to_string_lossy().into_owned();
+        turn.message_id = Some("client-2".into());
+        let uuid = texts(&run(&p, turn.clone(), None, Value::Null).await);
+        let project = super::super::claude_history::project_dir(&root, &turn.cwd);
+        std::fs::create_dir_all(&project).unwrap();
+        // The CLI writes the prompt under the uuid it came with.
+        let written = transcript("sess-1").replace("\"u2\"", &format!("\"{uuid}\""));
+        std::fs::write(project.join("sess-1.jsonl"), written).unwrap();
+        p.rewind("sess-1", "client-2", "both", &turn).await.unwrap();
+        let next = p.session_after_rewind("sess-1").expect("moved session");
+        assert!(project.join(format!("{next}.jsonl")).is_file());
         std::fs::remove_dir_all(&root).ok();
     }
 
