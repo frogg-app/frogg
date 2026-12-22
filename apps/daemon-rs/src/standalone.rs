@@ -205,6 +205,18 @@ pub fn finish(code: i32) -> ! {
     std::process::exit(code);
 }
 
+/// The daemon's own image again, for an exec in this pid.
+#[cfg(unix)]
+pub(crate) fn reexec_command(
+    exe: &std::path::Path,
+    args: &[std::ffi::OsString],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.args(args);
+    crate::sdnotify::restore_to(&mut command);
+    command
+}
+
 fn reexec() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -213,7 +225,7 @@ fn reexec() {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(&exe).args(&args).exec();
+        let err = reexec_command(&exe, &args).exec();
         eprintln!("restart: exec {} failed: {err}", exe.display());
     }
     #[cfg(not(unix))]
