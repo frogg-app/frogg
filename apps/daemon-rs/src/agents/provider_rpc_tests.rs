@@ -236,7 +236,7 @@ async fn account_rename_materialises_default() {
     let (r, _) = d
         .rpc(
             json!({ "type": "provider.account.rename.request", "requestId": "r",
-            "accountId": "default:claude", "name": "two words" }),
+            "accountId": "default:claude", "name": "two\nlines" }),
         )
         .await;
     assert!(r["payload"]["error"]
