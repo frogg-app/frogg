@@ -3,11 +3,14 @@
 //!
 //! Recognises provider usage-limit text and pulls a reset time out of it when
 //! one is stated: Claude's `usage limit reached|<epoch>` and `resets 3pm (UTC)`,
-//! Codex's `try again in 2 hours 5 minutes`. Wall-clock resets in a named zone
-//! other than UTC, and free-form absolute dates, count as a limit with an
-//! unknown reset (the resume then waits the default 30 minutes).
+//! Codex's `try again in 2 hours 5 minutes`, clock times in any named zone and
+//! dates. A limit with no readable reset time waits the default 30 minutes.
 
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use regex::Regex;
+use serde_json::Value;
 use std::sync::OnceLock;
 
 pub const GRACE_MS: i64 = 60_000;
@@ -61,7 +64,7 @@ fn reset_time(text: &str, now_ms: i64) -> Option<i64> {
             return Some(now_ms + ms);
         }
     }
-    clock_time_utc(text, now_ms)
+    clock_time(text, now_ms).or_else(|| absolute_time(text, now_ms))
 }
 
 fn parse_duration(input: &str) -> i64 {
@@ -80,30 +83,108 @@ fn parse_duration(input: &str) -> i64 {
         .sum()
 }
 
-/// `resets 11:20am` / `resets 3pm (UTC)`: the next such time after `now`, in UTC.
-fn clock_time_utc(text: &str, now_ms: i64) -> Option<i64> {
+/// `resets 11:20am` / `resets 3pm (Australia/Sydney)`: the next such time after `now` in the
+/// named zone, UTC when none is given.
+fn clock_time(text: &str, now_ms: i64) -> Option<i64> {
     let re =
         Regex::new(r"(?i)resets?(?: at)? (\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?")
             .unwrap();
     let m = re.captures(text)?;
-    let zone = m.get(4).map(|z| z.as_str().trim()).unwrap_or("UTC");
-    if !zone.eq_ignore_ascii_case("UTC") {
-        return None;
-    }
-    let mut hours: i64 = m[1].parse::<i64>().ok()? % 12;
-    if m[3].eq_ignore_ascii_case("pm") {
+    let time = wall_clock(&m[1], m.get(2).map(|v| v.as_str()), &m[3])?;
+    next_time(time, &zone(m.get(4).map(|z| z.as_str()))?, now_ms)
+}
+
+/// A reset given as a date (`resets Oct 6, 1pm (Europe/London)`), or Codex's `try again at
+/// 3:05 PM` / `try again at Oct 6th, 2025 3:05 PM`, which are in this computer's zone.
+fn absolute_time(text: &str, now_ms: i64) -> Option<i64> {
+    let re = Regex::new(
+        r"(?i)(try again at|resets?(?: at| on)?) (?:([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}),?)?(?: at)? )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?",
+    )
+    .unwrap();
+    let m = re.captures(text)?;
+    let zone = match m.get(8) {
+        Some(name) => zone(Some(name.as_str()))?,
+        None if m[1].to_ascii_lowercase().starts_with("try") => TimeZone::system(),
+        None => TimeZone::UTC,
+    };
+    let time = wall_clock(&m[5], m.get(6).map(|v| v.as_str()), &m[7])?;
+    let Some(month) = m.get(2) else {
+        return next_time(time, &zone, now_ms);
+    };
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|name| month.as_str().eq_ignore_ascii_case(name))? as i8
+        + 1;
+    let day: i8 = m[3].parse().ok()?;
+    let this_year = Timestamp::from_millisecond(now_ms)
+        .ok()?
+        .to_zoned(zone.clone())
+        .year();
+    let years = match m.get(4) {
+        Some(year) => vec![year.as_str().parse().ok()?],
+        // A limit resets within weeks, so a date in the past belongs to next year.
+        None => vec![this_year, this_year + 1],
+    };
+    years
+        .into_iter()
+        .filter_map(|year| instant(Date::new(year, month, day).ok()?.to_datetime(time), &zone))
+        .find(|at| *at > now_ms)
+}
+
+fn wall_clock(hours: &str, minutes: Option<&str>, half: &str) -> Option<Time> {
+    let mut hours: i8 = hours.parse::<i8>().ok()? % 12;
+    if half.eq_ignore_ascii_case("pm") {
         hours += 12;
     }
-    let minutes: i64 = m.get(2).map_or(Some(0), |v| v.as_str().parse().ok())?;
-    if minutes > 59 {
-        return None;
+    let minutes = minutes.map_or(Some(0), |v| v.parse().ok())?;
+    Time::new(hours, minutes, 0, 0).ok()
+}
+
+fn zone(name: Option<&str>) -> Option<TimeZone> {
+    match name.map(str::trim).unwrap_or("") {
+        "" => Some(TimeZone::UTC),
+        n if ["utc", "gmt", "z"].contains(&n.to_ascii_lowercase().as_str()) => Some(TimeZone::UTC),
+        n => TimeZone::get(n).ok(),
     }
-    let day = now_ms.div_euclid(86_400_000) * 86_400_000;
-    let mut candidate = day + hours * 3_600_000 + minutes * MINUTE_MS;
-    if candidate <= now_ms {
-        candidate += 86_400_000;
+}
+
+fn instant(at: DateTime, zone: &TimeZone) -> Option<i64> {
+    Some(at.to_zoned(zone.clone()).ok()?.timestamp().as_millisecond())
+}
+
+fn next_time(time: Time, zone: &TimeZone, now_ms: i64) -> Option<i64> {
+    let today = Timestamp::from_millisecond(now_ms)
+        .ok()?
+        .to_zoned(zone.clone())
+        .date();
+    [today, today.tomorrow().ok()?]
+        .into_iter()
+        .filter_map(|day| instant(day.to_datetime(time), zone))
+        .find(|at| *at > now_ms)
+}
+
+/// The limit a turn's last event reports: the reset time the provider gave with it, else the
+/// one its notice text states (`detect` in `usage-limit-auto-resume.ts`).
+pub fn of_event(event: Option<&Value>, notice: Option<&str>, now_ms: i64) -> Option<Option<i64>> {
+    let given = event
+        .and_then(|e| e.get("usageLimit"))
+        .filter(|l| l.is_object());
+    let resets_at = given
+        .and_then(|l| l.get("resetsAt"))
+        .and_then(Value::as_str)
+        .and_then(|at| at.parse::<Timestamp>().ok())
+        .map(|at| at.as_millisecond());
+    if resets_at.is_some() {
+        return Some(resets_at);
     }
-    Some(candidate)
+    let from_text = notice.and_then(|text| detect(text, now_ms));
+    match (given, from_text) {
+        (_, Some(Some(at))) => Some(Some(at)),
+        (Some(_), _) => Some(None),
+        (None, from_text) => from_text,
+    }
 }
 
 /// When to send the resume prompt: the reset (or now + 30 min when unknown or
@@ -149,6 +230,41 @@ mod tests {
             detect("You've hit your limit · resets 11pm (UTC)", now),
             Some(Some(day + 23 * 3_600_000))
         );
+        // 22:13 UTC is 09:13 the next morning in Sydney (UTC+11): 3pm there is 04:00 UTC.
+        assert_eq!(
+            detect("You've hit your limit · resets 3pm (Australia/Sydney)", now),
+            Some(Some(day + 28 * 3_600_000))
+        );
+        assert_eq!(
+            detect("You've hit your limit · resets 3pm (Nowhere/Land)", now),
+            Some(None)
+        );
+        // Weekly limits name the day. 1pm in New York is 18:00 UTC.
+        assert_eq!(
+            detect(
+                "You've hit your weekly limit · resets Nov 17, 1pm (America/New_York)",
+                now
+            ),
+            Some(Some(day + (3 * 24 + 18) * 3_600_000))
+        );
         assert_eq!(resume_at(None, now), now + UNKNOWN_RESET_MS + GRACE_MS);
+    }
+
+    #[test]
+    fn the_reset_time_a_provider_gives_beats_its_wording() {
+        let now = 1_700_000_000_000;
+        let event = serde_json::json!({ "type": "turn_failed",
+            "usageLimit": { "resetsAt": "2023-11-15T00:00:00.000Z" } });
+        let at = Some(Some(1_700_006_400_000));
+        assert_eq!(of_event(Some(&event), Some("unfamiliar"), now), at);
+        assert_eq!(of_event(Some(&event), None, now), at);
+        // Reported without a time: the notice may still have one.
+        let bare = serde_json::json!({ "usageLimit": { "resetsAt": null } });
+        assert_eq!(of_event(Some(&bare), Some("unfamiliar"), now), Some(None));
+        assert_eq!(
+            of_event(Some(&bare), Some("usage limit reached|1700006400"), now),
+            at
+        );
+        assert_eq!(of_event(None, Some("unfamiliar"), now), None);
     }
 }

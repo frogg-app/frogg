@@ -273,6 +273,26 @@ impl Session {
     }
 }
 
+/// Claude reports a refused turn as a rate-limit event with the reset time, then a
+/// `rate_limit` reply; the turn's last event carries it (`observeUsageLimit`).
+fn note_usage_limit(frame: &Value, limit: &mut Option<Value>) {
+    match str_of(frame, "type") {
+        Some("rate_limit_event")
+            if frame.pointer("/rate_limit_info/status") == Some(&json!("rejected")) =>
+        {
+            let at = frame
+                .pointer("/rate_limit_info/resetsAt")
+                .and_then(Value::as_f64)
+                .map(|seconds| crate::files::iso_from_ms((seconds * 1000.0) as i64));
+            *limit = Some(json!({ "resetsAt": at }));
+        }
+        Some("assistant") if str_of(frame, "error") == Some("rate_limit") => {
+            limit.get_or_insert_with(|| json!({ "resetsAt": null }));
+        }
+        _ => {}
+    }
+}
+
 /// `isAssistantishMessage`: the frames that mean Claude is at work.
 fn starts_turn(frame: &Value) -> bool {
     match str_of(frame, "type") {
@@ -2127,7 +2147,8 @@ impl Turn {
         // as no result will end it.
         let mut only_asks = background;
         let mut asked = false;
-        let terminal = loop {
+        let mut usage_limit = None;
+        let mut terminal = loop {
             if only_asks && asked && prompts.is_empty() {
                 break json!({ "type": "turn_completed", "provider": provider });
             }
@@ -2245,6 +2266,7 @@ impl Turn {
                     }
                 }
                 Frame::Message(frame) => {
+                    note_usage_limit(&frame, &mut usage_limit);
                     only_asks &= !starts_turn(&frame);
                     if str_of(&frame, "type") == Some("command_lifecycle")
                         && str_of(&frame, "state") != Some("queued")
@@ -2326,6 +2348,11 @@ impl Turn {
                 }
             }
         };
+        if let Some(limit) =
+            usage_limit.filter(|_| str_of(&terminal, "type") != Some("turn_canceled"))
+        {
+            terminal["usageLimit"] = limit;
+        }
         if str_of(&terminal, "type") != Some("turn_completed") {
             let stopped = session.tasks.lock().unwrap().cancel_foreground();
             for event in mapper.flush().into_iter().chain(stopped) {
@@ -2423,6 +2450,19 @@ mod tests {
         let Some(p) = fake("") else { return };
         let events = run(&p, input("a7", "echo agent"), None, Value::Null).await;
         assert_eq!(texts(&events), "a7 in /tmp");
+    }
+
+    #[tokio::test]
+    async fn a_refused_turn_carries_the_reset_time() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a8", "hit limit"), None, Value::Null).await;
+        let last = events.last().unwrap();
+        assert_eq!(
+            last["usageLimit"]["resetsAt"], "2100-01-01T00:00:00.000Z",
+            "{last}"
+        );
+        let events = run(&p, input("a8", "say hi"), None, Value::Null).await;
+        assert!(events.last().unwrap().get("usageLimit").is_none());
     }
 
     #[tokio::test]

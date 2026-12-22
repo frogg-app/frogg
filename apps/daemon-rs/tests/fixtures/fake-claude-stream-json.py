@@ -200,6 +200,10 @@ def handle_user(msg):
         text_turn("%s in %s" % (os.environ.get("FROGG_AGENT_ID"), os.environ.get("FROGG_AGENT_CWD")))
     elif "echo args" in prompt:
         text_turn(" ".join(argv))
+    elif "hit limit" in prompt:
+        send({"type": "rate_limit_event", "session_id": session,
+              "rate_limit_info": {"status": "rejected", "resetsAt": 4102444800}})
+        text_turn("Not today.")
     elif "echo uuid" in prompt:
         text_turn(msg.get("uuid", "none"))
     elif "echo content" in prompt:

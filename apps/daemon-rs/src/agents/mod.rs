@@ -4132,21 +4132,21 @@ impl Hub {
         terminal: Option<&Value>,
     ) {
         let now = usage_limit::now_ms();
-        let signal = match kind {
+        let notice = match kind {
             "turn_failed" => terminal.and_then(|t| {
                 ["error", "diagnostic"].iter().find_map(|key| {
                     t.get(*key)
                         .and_then(Value::as_str)
-                        .and_then(|text| usage_limit::detect(text, now))
+                        .filter(|text| usage_limit::detect(text, now).is_some())
                 })
             }),
             "turn_completed" => agent
                 .last_message
                 .as_deref()
-                .filter(|m| m.len() <= usage_limit::MAX_NOTICE_CHARS)
-                .and_then(|m| usage_limit::detect(m, now)),
-            _ => None,
+                .filter(|m| m.len() <= usage_limit::MAX_NOTICE_CHARS),
+            _ => return,
         };
+        let signal = usage_limit::of_event(terminal, notice, now);
         let Some(resets_at) = signal else {
             if kind == "turn_completed" {
                 agent.resume_attempts = 0;
