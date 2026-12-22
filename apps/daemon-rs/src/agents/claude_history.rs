@@ -174,8 +174,9 @@ pub(super) fn replay_timestamp(value: Option<&Value>) -> Option<String> {
 
 // ---- task state (`task-state.ts`) --------------------------------------------------------------
 
+/// Claude's to-do list, kept from its task tools.
 #[derive(Default)]
-struct TaskState {
+pub struct TaskState {
     /// Insertion-ordered, as a JS Map.
     tasks: Vec<(String, Value)>,
     calls: HashMap<String, (String, Value)>,
@@ -222,8 +223,20 @@ fn to_task_item(v: &Value) -> Option<Value> {
 }
 
 impl TaskState {
-    /// `ClaudeTaskState.observe`.
-    fn observe(&mut self, message: &Value) -> Option<Value> {
+    /// The list a transcript leaves, for a session that resumes it.
+    pub fn of_transcript(path: &Path) -> Self {
+        let mut tasks = Self::default();
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        for entry in parse_records(&text) {
+            if !truthy(entry.get("isSidechain")) {
+                tasks.observe(&entry);
+            }
+        }
+        tasks
+    }
+
+    /// `ClaudeTaskState.observe`: the list as a `todo` item, when `message` changed it.
+    pub fn observe(&mut self, message: &Value) -> Option<Value> {
         let message = message.as_object()?;
         let content = record(message.get("message")).and_then(|m| m.get("content"));
         let blocks: &[Value] = content

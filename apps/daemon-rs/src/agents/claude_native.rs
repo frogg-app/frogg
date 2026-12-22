@@ -34,7 +34,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::claude_history::LiveConverter;
+use super::claude_history::{LiveConverter, TaskState};
 use super::provider::{
     Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
     ProviderEvent, ProviderSpec, TurnInput,
@@ -110,6 +110,8 @@ struct Session {
     owner: Mutex<Option<Arc<Owner>>>,
     /// The session's sub-agents.
     tasks: SharedTasks,
+    /// Claude's to-do list, which goes on from turn to turn.
+    todos: Arc<Mutex<TaskState>>,
     /// The CLI reports when it reads each prompt (`msg_lifecycle_v1`).
     reports_prompts: AtomicBool,
     next: AtomicU64,
@@ -745,6 +747,7 @@ fn spawn_session(
         route: Mutex::default(),
         owner: Mutex::default(),
         tasks: Arc::default(),
+        todos: Arc::default(),
         reports_prompts: AtomicBool::new(false),
         next: AtomicU64::new(1),
         alive: AtomicBool::new(true),
@@ -1181,6 +1184,7 @@ struct TurnMapper {
     /// What the context holds after a compaction, until the next request says.
     compacted: Option<f64>,
     tasks: SharedTasks,
+    todos: Arc<Mutex<TaskState>>,
 }
 
 impl TurnMapper {
@@ -1328,9 +1332,11 @@ impl TurnMapper {
                     .and_then(Value::as_str)
                     .is_some_and(|id| self.streamed.contains(id));
                 // Live user frames are tool results, never the prompt (no replay).
+                let todos = self.todos.lock().unwrap().observe(frame);
                 let items = self.converter.convert(frame);
-                items
+                todos
                     .into_iter()
+                    .chain(items)
                     .map(|item| self.subagent_card(item))
                     .collect::<Vec<_>>()
                     .into_iter()
@@ -1637,6 +1643,18 @@ impl ClaudeNativeProvider {
             model.as_deref(),
         )
         .map_err(|e| format!("could not start claude ({}): {e}", plan.command))?;
+        if let Some(id) = resume.filter(|_| !fresh) {
+            // Claude refers to the tasks it has by id alone.
+            let dirs = transcript_dirs(&self.spec, &input.provider_account_id);
+            let cwd = input.cwd.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                super::claude_history::find_transcript(&dirs, &cwd, &id)
+                    .map(|path| TaskState::of_transcript(&path))
+            });
+            if let Ok(Some(todos)) = read.await {
+                *session.todos.lock().unwrap() = todos;
+            }
+        }
         if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref(), plan.chat).await
         {
             session.kill().await;
@@ -2321,7 +2339,10 @@ impl Turn {
             compacted: None,
             context_window: *session.context_window.lock().unwrap(),
             tasks: session.tasks.clone(),
+            todos: session.todos.clone(),
         };
+        // Whether Claude has written anything in this turn yet.
+        let mut said = false;
         // The mode Frogg holds; the CLI's own changes are reported against it.
         let mut announced_mode = session.mode.lock().unwrap().clone();
         let mut interrupted = false;
@@ -2493,6 +2514,7 @@ impl Turn {
                         && session.reports_prompts.load(Ordering::SeqCst)
                         && frame.pointer("/origin/kind") == Some(&json!("task-notification"))
                     {
+                        said = false;
                         continue;
                     }
                     if str_of(&frame, "type") == Some("result") {
@@ -2501,6 +2523,18 @@ impl Turn {
                         break if interrupted {
                             json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
                         } else if ok {
+                            // A command the CLI answers itself (`/usage`, `/context`) runs no
+                            // model: its text is only here (`appendResultEvents`).
+                            let text = str_of(&frame, "result").map_or("", str::trim);
+                            let no_output = num(frame.pointer("/usage/output_tokens")) == Some(0.0);
+                            if !text.is_empty() && no_output && !said {
+                                let mut item = json!({ "type": "assistant_message", "text": text });
+                                if let Some(id) = str_of(&frame, "uuid") {
+                                    item["messageId"] = json!(id);
+                                }
+                                let _ =
+                                    out.send(ProviderEvent::Stream(mapper.timeline(item))).await;
+                            }
                             let mut e = json!({ "type": "turn_completed", "provider": provider });
                             if let Some(u) = usage(&frame, &session, &mapper) {
                                 e["usage"] = u;
@@ -2533,6 +2567,7 @@ impl Turn {
                         };
                     }
                     for event in mapper.map(&frame) {
+                        said |= event.pointer("/item/type") == Some(&json!("assistant_message"));
                         if out.send(ProviderEvent::Stream(event)).await.is_err() {
                             break;
                         }
@@ -2688,6 +2723,56 @@ mod tests {
         let events = run(&p, input("a1", "/rewind u1"), None, Value::Null).await;
         assert_eq!(last_type(&events), "turn_failed");
         p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_the_cli_answers_itself_shows_its_text() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a1", "/usage"), None, Value::Null).await;
+        assert_eq!(texts(&events), "Session: 12% used");
+        assert_eq!(last_type(&events), "turn_completed");
+        // Not twice when it also came as a message.
+        let events = run(&p, input("a1", "/usage said"), None, Value::Null).await;
+        assert_eq!(texts(&events), "Session: 12% used");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_to_do_list_shows_live_and_goes_on_after_a_restart() {
+        let root = std::env::temp_dir().join(format!("claude-todo-{}", uuid::Uuid::new_v4()));
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let todo = |events: &[Value]| {
+            let mut items = events.iter().map(|e| &e["item"]);
+            items.rfind(|i| i["type"] == "todo").cloned().unwrap()["items"].clone()
+        };
+        let events = run(&p, input("a1", "task create"), None, Value::Null).await;
+        assert_eq!(todo(&events)[0]["text"], "Write tests");
+        assert_eq!(todo(&events)[0]["status"], "pending");
+        // The next turn names the task by its id only.
+        let events = run(&p, input("a1", "task finish"), None, Value::Null).await;
+        assert_eq!(todo(&events)[0]["text"], "Write tests");
+        assert_eq!(todo(&events)[0]["status"], "completed");
+        p.close("a1").await.unwrap();
+
+        let project = super::super::claude_history::project_dir(&root, "/tmp");
+        std::fs::create_dir_all(&project).unwrap();
+        let rows = [
+            json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use",
+                "id": "c1", "name": "TaskCreate", "input": { "subject": "Old task" } }] } }),
+            json!({ "type": "user", "toolUseResult": { "task": { "id": "1" } },
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "c1" }] } }),
+        ];
+        let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(project.join("old-1.jsonl"), text).unwrap();
+        let mut turn = input("a2", "task finish");
+        turn.persistence = Some(json!({ "sessionId": "old-1", "nativeHandle": "old-1" }));
+        let events = run(&p, turn, None, Value::Null).await;
+        assert_eq!(todo(&events)[0]["text"], "Old task");
+        assert_eq!(todo(&events)[0]["status"], "completed");
+        p.close("a2").await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]

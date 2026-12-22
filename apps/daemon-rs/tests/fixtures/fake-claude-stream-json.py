@@ -4,7 +4,7 @@
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
-"then wake", "then ask", "echo answer", "after notice",
+"/usage", "task create", "task finish", "then wake", "then ask", "echo answer", "after notice",
 "echo state", "echo agent", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
@@ -108,6 +108,30 @@ def handle_user(msg):
         pending["elicit-1"] = lambda answer: text_turn("answer " + str(answer.get("action")), "msg-e")
         send({"type": "control_request", "request_id": "elicit-1",
               "request": {"subtype": "elicitation", "mcp_server_name": "s", "message": "Your name?"}})
+        return
+    if "/usage" in prompt:
+        # Answered without a model turn: the text comes on the result alone.
+        text = "Session: 12% used"
+        if "said" in prompt:
+            send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+                  "message": {"id": "msg-u", "role": "assistant",
+                              "content": [{"type": "text", "text": text}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "session_id": session,
+              "result": text, "uuid": "res-1", "usage": {"input_tokens": 0, "output_tokens": 0}})
+        return
+    if "task create" in prompt or "task finish" in prompt:
+        # The result carries the task's id; later calls name the task by it.
+        name, given, answer = (
+            ("TaskCreate", {"subject": "Write tests"}, {"task": {"id": "1", "subject": "Write tests"}})
+            if "create" in prompt else
+            ("TaskUpdate", {"taskId": "1", "status": "completed"}, {"success": True, "taskId": "1"}))
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+              "message": {"id": "msg-k", "role": "assistant", "content": [
+                  {"type": "tool_use", "id": "tu-" + name, "name": name, "input": given}]}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+              "tool_use_result": answer, "message": {"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": "tu-" + name, "content": "ok"}]}})
+        text_turn("Done", "msg-2")
         return
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
