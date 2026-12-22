@@ -4559,6 +4559,35 @@ impl Hub {
             .collect()
     }
 
+    /// What each of `provider`'s agents offers now, by agent id.
+    fn features_of(&self, provider: &dyn Provider) -> HashMap<String, Option<Value>> {
+        let state = self.state.lock().unwrap();
+        let own = state.agents.iter().filter(|(_, a)| {
+            a.str("provider") == Some(provider.id()) && a.str("archivedAt").is_none()
+        });
+        own.map(|(id, a)| {
+            let config = a.record.get("config").unwrap_or(&Value::Null);
+            (id.clone(), provider.features(id, config))
+        })
+        .collect()
+    }
+
+    /// What a model can do is known once the provider has listed its models, and clients may
+    /// have been shown its agents before that.
+    fn publish_changed_features(
+        &self,
+        provider: &dyn Provider,
+        before: HashMap<String, Option<Value>>,
+    ) {
+        let after = self.features_of(provider);
+        let mut state = self.state.lock().unwrap();
+        for (id, features) in after {
+            if before.get(&id).is_some_and(|b| *b != features) {
+                self.publish(&mut state, &id);
+            }
+        }
+    }
+
     /// `providerSnapshotManager.listProviders({ cwd, wait: true })`: one entry per
     /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
     /// `ready` with models and modes, `unavailable` when disabled, not built or not
@@ -4589,8 +4618,10 @@ impl Hub {
             let Some(provider) = provider.filter(|p| p.available()) else {
                 return entry;
             };
+            let before = self.features_of(&*provider);
             match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
                 Ok(Ok(discovered)) => {
+                    self.publish_changed_features(&*provider, before);
                     entry["status"] = json!("ready");
                     entry["models"] = json!(self.effective_models(&l.id, discovered));
                     entry["modes"] = provider.modes();

@@ -580,9 +580,11 @@ impl ClaudeNativeProvider {
         if ultracode {
             settings.insert("ultracode".into(), json!(true));
         }
-        if config.pointer("/featureValues/fast_mode") == Some(&json!(true)) {
-            settings.insert("fastMode".into(), json!(true));
-        }
+        // Said even when off, as Claude's own settings may turn it on.
+        let model = input.model.as_deref().or(str_of(config, "model"));
+        let fast = config.pointer("/featureValues/fast_mode") == Some(&json!(true))
+            && super::claude_history::supports_fast_mode(model) != Some(false);
+        settings.insert("fastMode".into(), json!(fast));
         let disabled = strings(skills.as_ref().and_then(|s| s.get("claudeDisabled")));
         if !disabled.is_empty() {
             let overrides: Map<String, Value> =
@@ -1630,6 +1632,7 @@ impl ClaudeNativeProvider {
                 .insert(input.agent_id.clone(), commands_of(&commands));
         }
         if let Some(models) = session.init.lock().unwrap().get("models").cloned() {
+            record_fast_models(&models);
             *self.models.lock().unwrap() = Some(models);
         }
         self.sessions
@@ -1720,6 +1723,17 @@ fn model_ids(model: &Value) -> Vec<&str> {
         .collect();
     ids.dedup();
     ids
+}
+
+fn record_fast_models(models: &Value) {
+    let ids = models
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("supportsFastMode") == Some(&json!(true)))
+        .flat_map(model_ids)
+        .map(str::to_owned);
+    super::claude_history::record_fast_models(ids);
 }
 
 /// `buildClaudeModelDefinitions`: `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
@@ -1829,6 +1843,18 @@ impl Provider for ClaudeNativeProvider {
             .then_some(session.pid)
             .flatten()
     }
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        Some(super::claude_history::features(config))
+    }
+    fn check_feature(&self, config: &Value, id: &str, value: &Value) -> Result<(), String> {
+        super::claude_history::check_feature(config, id, value)
+    }
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        Some(super::claude_history::draft_features(
+            self.models(cwd),
+            config,
+        ))
+    }
     fn supports_steer(&self) -> bool {
         true
     }
@@ -1892,6 +1918,7 @@ impl Provider for ClaudeNativeProvider {
                     let reply = initialize(&session, None, false).await;
                     session.kill().await;
                     let reported = reply?["models"].clone();
+                    record_fast_models(&reported);
                     *cache.lock().unwrap() = Some(reported.clone());
                     reported
                 }
@@ -2876,6 +2903,18 @@ mod tests {
     #[tokio::test]
     async fn models_come_from_initialize() {
         let Some(p) = fake("") else { return };
+        let draft = json!({ "model": "opus", "featureValues": { "fast_mode": true } });
+        let features = p.draft_features("/tmp", &draft).unwrap().await.unwrap();
+        assert_eq!(features[0]["id"], "fast_mode");
+        assert_eq!(features[0]["value"], true);
+        let dated = json!({ "model": "claude-opus-9-20991231" });
+        assert_eq!(p.features("a1", &dated).unwrap()[0]["value"], false);
+        let other = json!({ "model": "default" });
+        assert_eq!(p.features("a1", &other), Some(json!([])));
+        let on = json!(true);
+        assert!(p.check_feature(&draft, "fast_mode", &on).is_ok());
+        assert!(p.check_feature(&other, "fast_mode", &on).is_err());
+        assert!(p.check_feature(&draft, "warp", &on).is_err());
         let models = p.models("/tmp").await.unwrap();
         assert_eq!(models[0]["id"], "default");
         assert_eq!(models[1]["label"], "Opus");

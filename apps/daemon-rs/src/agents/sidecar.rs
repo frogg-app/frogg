@@ -298,6 +298,15 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
     config
 }
 
+/// What a `models.list` reply tells about Claude's models.
+fn record_catalog(reply: &Value) {
+    super::claude_history::record_model_labels(&reply["models"]);
+    if let Some(fast) = reply.get("fastModels").and_then(Value::as_array) {
+        let ids = fast.iter().filter_map(Value::as_str).map(str::to_owned);
+        super::claude_history::record_fast_models(ids);
+    }
+}
+
 /// `session.open`'s params, which `session.rewind` takes too.
 fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
     let account = input.provider_account_id.clone().map(|a| json!(a));
@@ -497,7 +506,7 @@ impl Provider for SidecarProvider {
                             .request("models.list", json!({}), Some(RPC_TIMEOUT))
                             .await
                         {
-                            super::claude_history::record_model_labels(&reply["models"]);
+                            record_catalog(&reply);
                         }
                     }
                 }
@@ -555,6 +564,20 @@ impl Provider for SidecarProvider {
                 .await?;
             Ok(reply.get("status").and_then(Value::as_str) == Some("accepted"))
         })
+    }
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        self.claude_based
+            .then(|| super::claude_history::features(config))
+    }
+    fn check_feature(&self, config: &Value, id: &str, value: &Value) -> Result<(), String> {
+        if !self.claude_based {
+            return Ok(());
+        }
+        super::claude_history::check_feature(config, id, value)
+    }
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        self.claude_based
+            .then(|| super::claude_history::draft_features(self.models(cwd), config))
     }
     fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
@@ -655,7 +678,7 @@ impl Provider for SidecarProvider {
                 .await?;
             let models = reply.get("models").cloned().unwrap_or(json!([]));
             if claude_based {
-                super::claude_history::record_model_labels(&models);
+                record_catalog(&reply);
             }
             Ok(models)
         })

@@ -35,6 +35,8 @@ import type {
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import { claudeModelSupportsFastMode } from "./providers/claude/feature-definitions.js";
+import { hasClaudeModelCatalog } from "./providers/claude/model-catalog.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema, type ProviderOverride } from "./provider-launch-config.js";
 import { readFileSync } from "node:fs";
@@ -137,7 +139,15 @@ async function applyConfig(
     notice ??= thinkingNotice ?? null;
     requested.thinkingOptionId = changes.thinkingOptionId;
   }
-  for (const [featureId, value] of Object.entries(changes.featureValues ?? {})) {
+  const features = { ...changes.featureValues };
+  if (changes.model !== undefined) {
+    // A model without a feature switched it off; the daemon still has it on for this one.
+    for (const { id, value } of session.features ?? []) {
+      const asked = requested.featureValues?.[id];
+      if (!(id in features) && asked !== undefined && asked !== value) features[id] = asked;
+    }
+  }
+  for (const [featureId, value] of Object.entries(features)) {
     await session.setFeature?.(featureId, value);
     requested.featureValues = { ...requested.featureValues, [featureId]: value };
   }
@@ -258,6 +268,14 @@ export async function runProviderSidecar(
     }
   };
 
+  /** Claude ignores fast mode for a model it does not know to have it, and it learns that here. */
+  const knowModels = async (settings: ConfigChanges) => {
+    if (settings.featureValues?.fast_mode !== true || hasClaudeModelCatalog()) return;
+    await client.fetchCatalog({ scope: "global", force: false }).catch((error: unknown) => {
+      logger.warn({ err: error }, "Could not read the model list; fast mode may stay off");
+    });
+  };
+
   const openSession = async (params: Params, temporary: boolean) => {
     const agentId = String(params.agentId);
     const config = params.config as AgentSessionConfig;
@@ -284,6 +302,7 @@ export async function runProviderSidecar(
       return { persistence: existing.session.describePersistence() };
     }
     const requested = requestedConfig(config);
+    await knowModels(requested);
     // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
     const launch = {
       agentId,
@@ -339,6 +358,7 @@ export async function runProviderSidecar(
     "session.open": async (params) => await openInTurn(params, false),
     "session.configure": async (params) => {
       const agentId = String(params.agentId);
+      await knowModels(params.changes as ConfigChanges);
       await opening.get(agentId)?.catch(() => undefined);
       const open = sessions.get(agentId);
       // Not open: `session.open` brings the stored settings.
@@ -374,7 +394,10 @@ export async function runProviderSidecar(
       const catalog = await client.fetchCatalog(
         cwd ? { scope: "workspace", cwd, force: false } : { scope: "global", force: false },
       );
-      return { models: catalog.models };
+      const fastModels = catalog.models
+        .flatMap((model) => [model.id, ...(model.aliases ?? [])])
+        .filter((id) => claudeModelSupportsFastMode(id));
+      return { models: catalog.models, fastModels };
     },
     "session.permission": async (params) => {
       await requireSession(params).respondToPermission(

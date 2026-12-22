@@ -227,7 +227,7 @@ for line in sys.stdin:
                     hooks.extend(m.get("hookCallbackIds", []))
             ok(rid, {"commands": [{"name": "review", "description": "Review", "argumentHint": ""}],
                      "models": [{"value": "default", "displayName": "Default"},
-                                {"value": "opus", "displayName": "Opus",
+                                {"value": "opus", "supportsFastMode": True, "displayName": "Opus",
                                  "resolvedModel": "claude-opus-9", "supportsEffort": True,
                                  "supportsAdaptiveThinking": True,
                                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}]})

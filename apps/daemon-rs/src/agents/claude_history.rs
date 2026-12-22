@@ -615,8 +615,78 @@ pub fn record_model_labels(models: &Value) {
     }
 }
 
+/// The ids of the models with a fast mode, once a catalogue has been read.
+static FAST_MODELS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+/// Records the models of a Claude catalogue that have a fast mode, by every id they answer to.
+pub fn record_fast_models(ids: impl IntoIterator<Item = String>) {
+    let mut fast = FAST_MODELS.write().unwrap();
+    fast.get_or_insert_with(Default::default).extend(ids);
+}
+
+/// `claudeModelSupportsFastMode`: the id Claude reported, or that id with a date after it. None
+/// before any catalogue has been read.
+pub fn supports_fast_mode(model: Option<&str>) -> Option<bool> {
+    let fast = FAST_MODELS.read().unwrap();
+    let fast = fast.as_ref()?;
+    let model = model.unwrap_or("").trim();
+    Some(fast.contains(model) || undated(model).is_some_and(|m| fast.contains(m)))
+}
+
+/// `buildClaudeFeatures`.
+pub fn features(config: &Value) -> Value {
+    let model = config.get("model").and_then(Value::as_str);
+    if supports_fast_mode(model) != Some(true) {
+        return serde_json::json!([]);
+    }
+    serde_json::json!([{
+        "type": "toggle", "id": "fast_mode", "label": "Fast",
+        "description": "Lower latency Opus responses at higher token cost",
+        "tooltip": "Toggle fast mode", "icon": "zap",
+        "value": config.pointer("/featureValues/fast_mode") == Some(&Value::Bool(true)),
+    }])
+}
+
+/// `listFeatures`: [`features`], after reading the catalogue with `models` if none was yet.
+pub fn draft_features(
+    models: super::provider::BoxValue,
+    config: &Value,
+) -> super::provider::BoxValue {
+    let config = config.clone();
+    Box::pin(async move {
+        if supports_fast_mode(None).is_none() {
+            models.await?;
+        }
+        Ok(features(&config))
+    })
+}
+
+/// `setFeature`'s checks. `web_access` is a chat's (`chat::features`).
+pub fn check_feature(config: &Value, id: &str, value: &Value) -> Result<(), String> {
+    let model = config.get("model").and_then(Value::as_str);
+    match id {
+        "fast_mode" if value == &Value::Bool(true) && supports_fast_mode(model) == Some(false) => {
+            Err(format!(
+                "Claude fast mode is not available for model '{}'",
+                model.unwrap_or("default")
+            ))
+        }
+        "fast_mode" | "web_access" => Ok(()),
+        other => Err(format!("Unknown Claude feature: {other}")),
+    }
+}
+
 pub fn has_model_labels() -> bool {
     !MODEL_LABELS.read().unwrap().is_empty()
+}
+
+/// The id without a dated suffix, when it has one.
+fn undated(model: &str) -> Option<&str> {
+    model
+        .rsplit_once('-')
+        .filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(base, _)| base)
 }
 
 /// `resolveClaudeModelLabel` (`lookupClaudeModelByAnyId`): exact id, the id
@@ -624,12 +694,8 @@ pub fn has_model_labels() -> bool {
 fn model_label(model: &str) -> String {
     let labels = MODEL_LABELS.read().unwrap();
     let find = |id: &str| labels.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone());
-    let undated = model
-        .rsplit_once('-')
-        .filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
-        .map(|(base, _)| base);
     find(model)
-        .or_else(|| undated.and_then(find))
+        .or_else(|| undated(model).and_then(find))
         .or_else(|| {
             labels
                 .iter()
