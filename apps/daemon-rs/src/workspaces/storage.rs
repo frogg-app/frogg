@@ -10,8 +10,9 @@
 //! docker's build cache (`docker builder prune -f`). Every target is re-validated before removal.
 //!
 //! Differences from TS:
-//! - "Live" agents are the non-archived agent records (TS: agents loaded in the manager). This
-//!   can only mark more trees in use, never fewer.
+//! - "Live" agents are the non-archived agent records and what the hub holds (TS: agents loaded
+//!   in the manager). An open or pinned workspace, a terminal and a running setup also keep a
+//!   worktree. This can only mark more trees in use, never fewer.
 //! - `daemon.storage.list` / `.clean` (owned-storage categories) live in `owned_storage.rs`.
 
 use super::git::{self, Opts};
@@ -129,6 +130,9 @@ pub struct Workspace {
     pub display_name: String,
     pub base_branch: Option<String>,
     pub main_repo_root: Option<String>,
+    /// Not archived.
+    pub open: bool,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +160,67 @@ pub struct Deps {
     pub docker: bool,
     /// Provider config dirs; their `worktrees/` is searched for repositories.
     pub account_dirs: Vec<PathBuf>,
+    /// Folders of agents the hub holds (saved or not) and of running worktree setups.
+    pub busy: Vec<PathBuf>,
+    /// Folders of open terminals.
+    pub terminals: Vec<PathBuf>,
+    /// Why it is not known what is in use, if it is not. Nothing is removed then.
+    pub unknown: Option<String>,
+    /// Reads all of this again; without it [`Deps::fresh`] is a copy.
+    pub reload: Option<Arc<dyn Fn() -> Deps + Send + Sync>>,
+}
+
+static HUB: std::sync::OnceLock<Arc<crate::agents::Hub>> = std::sync::OnceLock::new();
+
+/// The agents this daemon runs: one started a moment ago may have no record on disk yet.
+pub fn install_hub(hub: Arc<crate::agents::Hub>) {
+    let _ = HUB.set(hub);
+}
+
+/// Folders of agents whose record cannot be used, or why that cannot be told.
+fn unreadable_agents(dir: &Path, skipped: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let list = |d: &Path| std::fs::read_dir(d).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+    let entries = match list(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        other => other.map_err(|e| format!("the agents folder cannot be read: {e}"))?,
+    };
+    for entry in entries {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            list(&entry.path()).map_err(|e| format!("an agents folder cannot be read: {e}"))?;
+        }
+    }
+    let mut cwds = Vec::new();
+    for path in skipped {
+        let record = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let cwd = record.as_ref().and_then(|r| r["cwd"].as_str());
+        let Some((record, cwd)) = record.as_ref().zip(cwd) else {
+            return Err("an agent record cannot be read".into());
+        };
+        if !record["archivedAt"].is_string() {
+            cwds.push(resolve(cwd));
+        }
+    }
+    Ok(cwds)
+}
+
+/// Each path as given and with its links resolved: git lists worktrees by their real path.
+fn with_real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for p in paths {
+        if !seen.insert(p.clone()) {
+            continue;
+        }
+        if let Ok(real) = std::fs::canonicalize(&p) {
+            if seen.insert(real.clone()) {
+                out.push(real);
+            }
+        }
+        out.push(p);
+    }
+    out
 }
 
 impl Deps {
@@ -182,6 +247,8 @@ impl Deps {
                 display_name: w.display_name,
                 base_branch: w.base_branch,
                 main_repo_root: w.main_repo_root,
+                open: w.archived_at.is_none(),
+                pinned: w.pinned_at.is_some(),
             })
             .collect();
         let index = crate::store::agents::AgentIndex::scan(&ctx.home.join("agents"));
@@ -206,6 +273,22 @@ impl Deps {
             .map(|a| a.id.clone())
             .collect();
         let account_dirs = crate::agents::accounts::account_config_dirs(&ctx.home, &user_home());
+        let mut busy = super::setup::running_worktrees();
+        busy.extend(HUB.get().into_iter().flat_map(|hub| hub.held_cwds()));
+        let mut busy: Vec<PathBuf> = busy.iter().map(|p| resolve(p)).collect();
+        let unknown = match unreadable_agents(&ctx.home.join("agents"), &index.skipped) {
+            Ok(cwds) => {
+                busy.extend(cwds);
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        let terminals = super::archive::native_terminals()
+            .map(|t| t.list(None, None))
+            .unwrap_or_default()
+            .iter()
+            .map(|t| resolve(&t.cwd))
+            .collect();
         Self {
             home: ctx.home.clone(),
             worktrees_base: ctx.worktrees_root.clone(),
@@ -216,22 +299,62 @@ impl Deps {
             live_ids,
             docker: true,
             account_dirs,
+            busy,
+            terminals,
+            unknown,
+            reload: Some(Arc::new(Self::live)),
+        }
+    }
+
+    /// What is in use now. Asked again before each removal: a cleanup can run for minutes, and
+    /// what was free when it began may have an agent in it by then.
+    pub(super) fn fresh(&self) -> Self {
+        match &self.reload {
+            Some(reload) => reload(),
+            None => self.clone(),
+        }
+    }
+
+    /// Whether what is in use could be read at all.
+    pub(super) fn ensure_known(&self) -> anyhow::Result<()> {
+        crate::store::registry::ensure_readable(&self.home)?;
+        match &self.unknown {
+            Some(reason) => Err(anyhow::anyhow!("{reason}")),
+            None => Ok(()),
         }
     }
 
     pub(super) fn live_cwds(&self) -> Vec<PathBuf> {
-        self.agents
-            .iter()
-            .filter(|a| self.live_ids.contains(&a.id))
-            .map(|a| resolve(&a.cwd))
-            .collect()
+        let mut out = self.busy.clone();
+        out.extend(
+            self.agents
+                .iter()
+                .filter(|a| self.live_ids.contains(&a.id))
+                .map(|a| resolve(&a.cwd)),
+        );
+        with_real_paths(out)
     }
 
-    /// Registered project roots and live agents' cwds (`listReferencedPaths`).
+    /// Every folder that keeps the worktree around it: registered project roots, live agents,
+    /// running setups, open terminals, and open or pinned workspaces.
     pub(super) fn referenced(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self.projects.iter().map(|p| resolve(&p.root)).collect();
+        out.extend(self.terminals.iter().cloned());
+        for w in self.workspaces.iter().filter(|w| w.open || w.pinned) {
+            out.push(resolve(&w.cwd));
+            out.extend(w.worktree_root.as_deref().map(resolve));
+        }
+        let mut out = with_real_paths(out);
         out.extend(self.live_cwds());
         out
+    }
+
+    /// Whether anything in [`Self::referenced`] is inside `worktree`.
+    pub(super) fn in_use(&self, worktree: &Path) -> bool {
+        let real = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+        self.referenced()
+            .iter()
+            .any(|c| inside(worktree, c) || inside(&real, c))
     }
 }
 
@@ -2081,12 +2204,20 @@ pub async fn preview_cleanup(
 }
 
 async fn remove(deps: &Deps, removal: Removal, bytes: u64) -> anyhow::Result<u64> {
-    // Whether anything still uses it was read from the registry.
-    crate::store::registry::ensure_readable(&deps.home)?;
+    deps.ensure_known()?;
     match removal {
         Removal::Docker => prune_docker_build_cache().await,
         Removal::Worktree(w) => {
             let repo = s(&w.repo_root);
+            // Reading its git state took a while: look once more.
+            let now = deps.fresh();
+            now.ensure_known()?;
+            if now.in_use(&w.raw.path) {
+                anyhow::bail!("in use");
+            }
+            if !w.missing && uncommitted_count(&w.raw.path).await != 0 {
+                anyhow::bail!("it has uncommitted changes");
+            }
             if w.missing {
                 git::run(&repo, &["worktree", "prune"], git::WRITE).await?;
             } else if w.owner == "frogg" {
@@ -2142,14 +2273,20 @@ pub async fn run_cleanup(
             sink.send(progress(removed.len(), skipped.len(), freed, Some(t)))
                 .await;
         }
-        let v = validate(deps, t, true).await;
+        // The first pass measures, which can take minutes on a large tree; the second decides.
+        let mut now = deps.fresh();
+        let mut v = validate(&now, t, true).await;
+        if v.removal.is_some() && t.kind != "docker_build_cache" {
+            now = deps.fresh();
+            v = validate(&now, t, true).await;
+        }
         let (Some(removal), true) = (v.removal, v.item["safe"] == true) else {
             let reason = v.item["reason"].as_str().unwrap_or("unsafe").to_string();
             skipped.push(json!({ "kind": t.kind, "path": t.path, "reason": reason }));
             continue;
         };
         let bytes = v.item["bytes"].as_u64().unwrap_or(0);
-        match remove(deps, removal, bytes).await {
+        match remove(&now, removal, bytes).await {
             Ok(b) => {
                 removed.push(json!({ "kind": t.kind, "path": t.path, "bytes": b }));
                 freed += b;
@@ -2192,6 +2329,10 @@ mod tests {
             live_ids: HashSet::new(),
             docker: false,
             account_dirs: Vec::new(),
+            busy: Vec::new(),
+            terminals: Vec::new(),
+            unknown: None,
+            reload: None,
         }
     }
 
@@ -2365,5 +2506,76 @@ mod tests {
             .iter()
             .any(|e| e["name"] == "a.txt" && e["ignored"] == false));
         assert!(list_dir(&d, &s(&outside)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_looks_again_before_each_removal() {
+        let home = temp_dir();
+        let repo = temp_repo();
+        std::fs::write(repo.join(".gitignore"), "node_modules\n").unwrap();
+        std::fs::write(repo.join("package.json"), "{}").unwrap();
+        let cache = repo.join("node_modules");
+        std::fs::create_dir_all(&cache).unwrap();
+        let wt = home.join("worktrees/abcd1234/done");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        sh(&repo, &["worktree", "add", "-q", "-b", "done", &s(&wt)]);
+        let base = deps(&home, &repo);
+        let targets = [target("build_cache", &cache), target("worktree", &wt)];
+        // An agent starts in both after the request began.
+        let mut d = base.clone();
+        let (inner, busy) = (base.clone(), vec![repo.clone(), wt.clone()]);
+        d.reload = Some(Arc::new(move || Deps {
+            busy: busy.clone(),
+            ..inner.clone()
+        }));
+        let (removed, skipped, _) = run_cleanup(&d, &targets, None).await;
+        assert!(removed.is_empty(), "{removed:?}");
+        assert!(skipped.iter().all(|s| s["reason"] == "in_use"));
+        assert!(cache.exists() && wt.exists());
+        // One that starts between the check and the removal of the worktree.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let (inner, busy) = (base.clone(), wt.clone());
+        d.reload = Some(Arc::new(move || {
+            let mut now = inner.clone();
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
+                now.busy.push(busy.clone());
+            }
+            now
+        }));
+        // `remove` asks once more itself, through the same reader.
+        d.reload = d.reload.map(|f| {
+            fn keep(d: Deps, f: Arc<dyn Fn() -> Deps + Send + Sync>) -> Deps {
+                let g = f.clone();
+                Deps {
+                    reload: Some(Arc::new(move || keep(g(), g.clone()))),
+                    ..d
+                }
+            }
+            let f: Arc<dyn Fn() -> Deps + Send + Sync> = f;
+            Arc::new(move || keep(f(), f.clone())) as Arc<dyn Fn() -> Deps + Send + Sync>
+        });
+        let (removed, skipped, _) = run_cleanup(&d, &targets[1..], None).await;
+        assert!(removed.is_empty(), "{removed:?}");
+        assert_eq!(skipped[0]["reason"], "failed");
+        assert!(wt.exists());
+        assert_eq!(run_cleanup(&base, &targets, None).await.0.len(), 2);
+        assert!(!cache.exists() && !wt.exists());
+    }
+
+    #[test]
+    fn unusable_agent_records_count_as_in_use_or_unknown() {
+        let dir = temp_dir();
+        assert_eq!(unreadable_agents(&dir.join("none"), &[]), Ok(Vec::new()));
+        let file = dir.join("a.json");
+        std::fs::write(&file, r#"{"cwd":"/w/x","labels":3}"#).unwrap();
+        let skipped = [file.clone()];
+        assert_eq!(
+            unreadable_agents(&dir, &skipped),
+            Ok(vec![PathBuf::from("/w/x")])
+        );
+        std::fs::write(&file, r#"{"cwd":"/w/x","archivedAt":"2026-01-01"}"#).unwrap();
+        assert_eq!(unreadable_agents(&dir, &skipped), Ok(Vec::new()));
+        std::fs::write(&file, "{").unwrap();
+        assert!(unreadable_agents(&dir, &skipped).is_err());
     }
 }

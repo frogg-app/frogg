@@ -17,7 +17,7 @@
 use super::git::{self, Opts};
 use super::storage::{
     self, default_branch_refs, find_merged_into, inside, last_activity, list_linked, now_ms,
-    resolve, s, Deps,
+    resolve, s, Deps, RawWorktree,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -436,6 +436,7 @@ async fn is_dirty(worktree: &Path) -> bool {
             "status",
             "--porcelain",
             "--untracked-files=normal",
+            "--ignore-submodules=none",
         ],
         GIT,
     )
@@ -446,65 +447,121 @@ async fn is_dirty(worktree: &Path) -> bool {
     }
 }
 
+/// Commits on `head` that no remote has. Unknown counts as unpushed.
+async fn has_unpushed(repo: &Path, head: Option<&str>) -> bool {
+    let Some(head) = head else { return true };
+    let args = ["rev-list", "--count", head, "--not", "--remotes"];
+    match git::run(&s(repo), &args, GIT).await {
+        Ok(o) => o.stdout.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+/// One linked worktree's staleness. Whatever cannot be read keeps it.
+async fn describe(
+    deps: &Deps,
+    repo: &Path,
+    raw: &RawWorktree,
+    siblings: &[RawWorktree],
+    bases: &[String],
+) -> StaleEntry {
+    let retention_ms = (retention_days(&deps.home) * DAY_MS as f64) as i64;
+    let owner = if inside(&deps.worktrees_base, &raw.path) {
+        "frogg"
+    } else {
+        "external"
+    };
+    let mut e = StaleEntry {
+        path: raw.path.clone(),
+        repo_root: repo.to_path_buf(),
+        owner,
+        branch: raw.branch.clone(),
+        missing: false,
+        merged: false,
+        bytes: 0,
+        stale: false,
+    };
+    let kept = raw.locked || deps.in_use(&raw.path);
+    match std::fs::symlink_metadata(&raw.path) {
+        Ok(_) => {}
+        Err(err) => {
+            // Only a folder that is truly gone; one that cannot be looked at may hold work.
+            e.missing = err.kind() == std::io::ErrorKind::NotFound;
+            // The entry of a detached HEAD may be all that keeps its commits.
+            e.stale = e.missing && !kept && raw.branch.is_some();
+            return e;
+        }
+    }
+    if raw.prunable {
+        return e; // the folder is there, but its link to the repository is broken
+    }
+    // Read activity before running git status in the worktree.
+    let idle = now_ms() - last_activity(&raw.path).await;
+    let dirty = is_dirty(&raw.path).await;
+    e.merged = find_merged_into(&s(repo), raw.head.as_deref(), bases)
+        .await
+        .is_some();
+    // Its folder goes with everything inside, another worktree included.
+    let holds_worktree = siblings
+        .iter()
+        .any(|w| w.path != raw.path && inside(&raw.path, &w.path) && w.path.exists());
+    e.stale = !kept
+        && !dirty
+        && !holds_worktree
+        && if e.merged {
+            idle >= MERGED_GRACE_MS
+        } else {
+            retention_ms > 0
+                && idle >= retention_ms
+                // A detached HEAD that is not merged holds commits no branch keeps.
+                && raw.branch.is_some()
+                && !has_unpushed(repo, raw.head.as_deref()).await
+        };
+    e
+}
+
 /// `WorktreeInventory.list`: every linked worktree of a known repository with its staleness.
 /// `measure_all`: size every present tree, else only stale ones.
 pub async fn inventory(deps: &Deps, measure_all: bool) -> Vec<StaleEntry> {
-    let referenced = deps.referenced();
-    let retention_ms = (retention_days(&deps.home) * DAY_MS as f64) as i64;
-    let now = now_ms();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for repo in storage::discover_repo_roots(deps) {
         let bases = default_branch_refs(&s(&repo)).await;
-        for raw in list_linked(&repo).await {
+        let linked = list_linked(&repo).await;
+        for raw in &linked {
             if !seen.insert(raw.path.clone()) {
                 continue;
             }
-            let owner = if inside(&deps.worktrees_base, &raw.path) {
-                "frogg"
-            } else {
-                "external"
-            };
-            let is_ref = referenced.iter().any(|c| inside(&raw.path, c));
-            let mut e = StaleEntry {
-                path: raw.path.clone(),
-                repo_root: repo.clone(),
-                owner,
-                branch: raw.branch.clone(),
-                missing: false,
-                merged: false,
-                bytes: 0,
-                stale: false,
-            };
-            if raw.prunable || std::fs::symlink_metadata(&raw.path).is_err() {
-                e.missing = true;
-                e.stale = !raw.locked;
-            } else {
-                let activity = last_activity(&raw.path).await;
-                let dirty = is_dirty(&raw.path).await;
-                e.merged = find_merged_into(&s(&repo), raw.head.as_deref(), &bases)
-                    .await
-                    .is_some();
-                let idle = now - activity;
-                // A detached HEAD that is not merged holds commits no branch keeps.
-                let unreachable = raw.branch.is_none() && !e.merged;
-                e.stale = !raw.locked
-                    && !is_ref
-                    && !dirty
-                    && !unreachable
-                    && if e.merged {
-                        idle >= MERGED_GRACE_MS
-                    } else {
-                        retention_ms > 0 && idle >= retention_ms
-                    };
-                if measure_all || e.stale {
-                    e.bytes = storage::size_of(&raw.path, false).await;
-                }
+            let mut e = describe(deps, &repo, raw, &linked, &bases).await;
+            if !e.missing && (measure_all || e.stale) {
+                e.bytes = storage::size_of(&raw.path, false).await;
             }
             out.push(e);
         }
     }
     out
+}
+
+/// Looks at one entry of the inventory again, with everything read anew: an agent may have
+/// started or written work since. None keeps it.
+async fn still_stale(deps: &Deps, e: &StaleEntry) -> Option<StaleEntry> {
+    let now = deps.fresh();
+    now.ensure_known().ok()?;
+    let linked = list_linked(&e.repo_root).await;
+    let raw = linked.iter().find(|w| w.path == e.path)?;
+    let bases = default_branch_refs(&s(&e.repo_root)).await;
+    let mut entry = describe(&now, &e.repo_root, raw, &linked, &bases).await;
+    entry.bytes = e.bytes;
+    if !entry.stale || entry.missing != e.missing {
+        return None;
+    }
+    // The history checks above take seconds in a large repository, so what can change by the
+    // second is read last.
+    let now = deps.fresh();
+    let free = now.ensure_known().is_ok()
+        && !now.in_use(&e.path)
+        && (entry.missing || !is_dirty(&e.path).await);
+    free.then_some(entry)
 }
 
 fn is_protected_branch(b: &str) -> bool {
@@ -555,7 +612,7 @@ async fn delete_merged_branch(e: &StaleEntry) {
 /// `removeStale(owner)`: (bytes freed, removed count).
 pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
     let (mut freed, mut count) = (0, 0);
-    if let Err(error) = crate::store::registry::ensure_readable(&deps.home) {
+    if let Err(error) = deps.ensure_known() {
         tracing::warn!(%error, "stale worktrees stay: what is in use is unknown");
         return (freed, count);
     }
@@ -563,23 +620,17 @@ pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
         if !e.stale || e.owner != owner {
             continue;
         }
-        // Frogg-owned removal forces past git's checks: re-verify just before deleting.
-        if !e.missing {
-            let referenced = deps.referenced();
-            if referenced.iter().any(|c| inside(&e.path, c)) || is_dirty(&e.path).await {
-                continue;
-            }
-        }
+        // Frogg-owned removal forces past git's own checks.
+        let Some(e) = still_stale(deps, &e).await else {
+            continue;
+        };
         let repo = s(&e.repo_root);
-        let res = if e.missing {
-            git::run(&repo, &["worktree", "prune"], git::WRITE)
-                .await
-                .map(|_| ())
-        } else if e.owner == "frogg" {
+        let res = if !e.missing && e.owner == "frogg" {
             super::archive_disk::delete_worktree(Some(&repo), &s(&e.path), None, &deps.ctx, &[])
                 .await
         } else {
-            // No --force: git re-checks cleanliness and the lock.
+            // No --force: git re-checks cleanliness and the lock. For a missing folder this
+            // drops its entry only, where a prune would drop every other missing one too.
             git::run(&repo, &["worktree", "remove", &s(&e.path)], git::WRITE)
                 .await
                 .map(|_| ())
@@ -1071,7 +1122,7 @@ pub async fn sample_metrics(home: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspaces::testutil::temp_dir;
+    use crate::workspaces::testutil::{sh, temp_dir, temp_repo};
 
     #[test]
     fn temp_names_match_the_ts_patterns() {
@@ -1162,6 +1213,10 @@ mod tests {
             live_ids: Default::default(),
             docker: false,
             account_dirs: Vec::new(),
+            busy: Vec::new(),
+            terminals: Vec::new(),
+            unknown: None,
+            reload: None,
         };
         let report = list(&deps, true).await;
         let cats = report["categories"].as_array().unwrap();
@@ -1197,5 +1252,219 @@ mod tests {
                 .unwrap()
                 > 0
         );
+    }
+
+    /// A pushed repository with one Frogg worktree on branch `feat`, a commit ahead of main,
+    /// pushed, untouched for a month. Everything is in temp folders.
+    struct Old {
+        home: PathBuf,
+        repo: PathBuf,
+        wt: PathBuf,
+        deps: Deps,
+    }
+
+    fn age(wt: &Path) {
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        let git_dir = storage::read_git_dir(wt).unwrap();
+        for p in [
+            wt.to_path_buf(),
+            git_dir.join("HEAD"),
+            git_dir.join("index"),
+        ] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+    }
+
+    fn old_commit(wt: &Path, file: &str) {
+        std::fs::write(wt.join(file), file).unwrap();
+        sh(wt, &["add", "."]);
+        let out = std::process::Command::new("git")
+            .args(["commit", "-qm", file, "--date=2020-01-01T00:00:00Z"])
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .current_dir(wt)
+            .status();
+        assert!(out.unwrap().success());
+    }
+
+    fn old_worktree() -> Old {
+        let home = temp_dir().canonicalize().unwrap();
+        let repo = temp_repo().canonicalize().unwrap();
+        let top = repo.parent().unwrap();
+        sh(top, &["init", "-q", "--bare", "origin.git"]);
+        let origin = s(&top.join("origin.git"));
+        sh(&repo, &["remote", "add", "origin", &origin]);
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        let wt = home.join("worktrees/abcd1234/feat");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat", &s(&wt)]);
+        old_commit(&wt, "b.txt");
+        sh(&wt, &["push", "-q", "origin", "feat"]);
+        age(&wt);
+        let ctx = git::Ctx::for_home(home.clone());
+        let deps = Deps {
+            home: home.clone(),
+            worktrees_base: ctx.worktrees_root.clone(),
+            ctx: std::sync::Arc::new(ctx),
+            projects: vec![storage::Project {
+                project_id: "p".into(),
+                root: s(&repo),
+                name: "p".into(),
+            }],
+            workspaces: Vec::new(),
+            agents: Vec::new(),
+            live_ids: Default::default(),
+            docker: false,
+            account_dirs: Vec::new(),
+            busy: Vec::new(),
+            terminals: Vec::new(),
+            unknown: None,
+            reload: None,
+        };
+        Old {
+            home,
+            repo,
+            wt,
+            deps,
+        }
+    }
+
+    fn workspace(cwd: &Path, open: bool, pinned: bool) -> storage::Workspace {
+        storage::Workspace {
+            workspace_id: "w".into(),
+            cwd: s(cwd),
+            worktree_root: None,
+            title: None,
+            display_name: "w".into(),
+            base_branch: None,
+            main_repo_root: None,
+            open,
+            pinned,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_pushed_worktree_goes_and_its_branch_stays() {
+        let mut o = old_worktree();
+        // An archived workspace alone does not keep it.
+        o.deps.workspaces.push(workspace(&o.wt, false, false));
+        assert_eq!(remove_stale(&o.deps, "external").await.1, 0);
+        assert!(o.wt.exists());
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        assert!(!o.wt.exists());
+        sh(&o.repo, &["rev-parse", "--verify", "refs/heads/feat"]);
+    }
+
+    #[tokio::test]
+    async fn worktrees_with_work_or_a_user_are_kept() {
+        type Change = fn(&mut Old);
+        let cases: &[(&str, Change)] = &[
+            ("untracked file", |o| {
+                std::fs::write(o.wt.join("new.txt"), "x").unwrap();
+                age(&o.wt);
+            }),
+            ("uncommitted change", |o| {
+                std::fs::write(o.wt.join("a.txt"), "changed").unwrap();
+                age(&o.wt);
+            }),
+            ("unpushed commit", |o| {
+                old_commit(&o.wt, "c.txt");
+                age(&o.wt);
+            }),
+            ("detached unmerged head", |o| {
+                sh(&o.wt, &["checkout", "-q", "--detach"]);
+                age(&o.wt);
+            }),
+            ("locked", |o| sh(&o.repo, &["worktree", "lock", &s(&o.wt)])),
+            ("recent", |o| {
+                std::fs::File::open(&o.wt)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now())
+                    .unwrap();
+            }),
+            ("open workspace", |o| {
+                o.deps
+                    .workspaces
+                    .push(workspace(&o.wt.join("sub"), true, false))
+            }),
+            ("pinned archived workspace", |o| {
+                o.deps.workspaces.push(workspace(&o.wt, false, true))
+            }),
+            ("agent or setup", |o| o.deps.busy.push(o.wt.join("sub"))),
+            ("terminal", |o| o.deps.terminals.push(o.wt.clone())),
+            ("agent through a link", |o| {
+                let link = o.home.join("link");
+                std::os::unix::fs::symlink(&o.wt, &link).unwrap();
+                o.deps.busy.push(link);
+            }),
+            ("project root", |o| o.deps.projects[0].root = s(&o.wt)),
+            ("another worktree inside", |o| {
+                std::fs::write(o.repo.join(".git/info/exclude"), "inner\n").unwrap();
+                let inner = s(&o.wt.join("inner"));
+                sh(&o.repo, &["worktree", "add", "-q", "-b", "inner", &inner]);
+                age(&o.wt);
+            }),
+            ("unknown agents", |o| o.deps.unknown = Some("x".into())),
+            ("unreadable status", |o| {
+                let index = storage::read_git_dir(&o.wt).unwrap().join("index");
+                std::fs::write(index, "broken").unwrap();
+                age(&o.wt);
+            }),
+            ("unreadable registry", |o| {
+                let file = crate::store::Layout::new(&o.home).workspaces_file();
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "{").unwrap();
+            }),
+            ("retention off", |o| {
+                std::fs::write(
+                    o.home.join("config.json"),
+                    r#"{"daemon":{"worktreeRetentionDays":0}}"#,
+                )
+                .unwrap();
+            }),
+        ];
+        for (name, change) in cases {
+            let mut o = old_worktree();
+            change(&mut o);
+            assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0, "{name}");
+            assert!(o.wt.join("b.txt").exists(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_started_during_the_clean_keeps_its_worktree() {
+        let mut o = old_worktree();
+        // Free when the clean began and at the first look; the agent is there at the last one.
+        let (calls, base, wt) = (
+            std::sync::atomic::AtomicUsize::new(0),
+            o.deps.clone(),
+            o.wt.clone(),
+        );
+        o.deps.reload = Some(std::sync::Arc::new(move || {
+            let mut now = base.clone();
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                now.busy.push(wt.clone());
+            }
+            now
+        }));
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0);
+        assert!(o.wt.exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_worktree_loses_only_its_own_entry() {
+        let mut o = old_worktree();
+        let other = o.home.join("worktrees/abcd1234/other");
+        sh(
+            &o.repo,
+            &["worktree", "add", "-q", "-b", "other", &s(&other)],
+        );
+        for wt in [&o.wt, &other] {
+            std::fs::remove_dir_all(wt).unwrap();
+        }
+        o.deps.workspaces.push(workspace(&other, true, false));
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        let left = list_linked(&o.repo).await;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, other);
     }
 }

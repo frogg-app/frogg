@@ -30,6 +30,32 @@ const TRUNCATION_MARKER: &str = "\n...<output truncated in the middle>...\n";
 struct Runs {
     snapshots: HashMap<String, Value>,
     cancels: HashMap<String, watch::Sender<bool>>,
+    /// The worktree of each setup until it has ended.
+    running: Vec<String>,
+}
+
+/// Worktrees a setup is running in.
+pub fn running_worktrees() -> Vec<String> {
+    runs().lock().unwrap().running.clone()
+}
+
+/// Lists a worktree in [`running_worktrees`] while it lives.
+struct Running(String);
+
+impl Running {
+    fn new(worktree: &str) -> Self {
+        runs().lock().unwrap().running.push(worktree.into());
+        Self(worktree.into())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut runs = runs().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = runs.running.iter().position(|p| *p == self.0) {
+            runs.running.swap_remove(i);
+        }
+    }
 }
 
 fn runs() -> &'static Mutex<Runs> {
@@ -38,6 +64,7 @@ fn runs() -> &'static Mutex<Runs> {
         Mutex::new(Runs {
             snapshots: HashMap::new(),
             cancels: HashMap::new(),
+            running: Vec::new(),
         })
     })
 }
@@ -391,6 +418,7 @@ pub struct Job {
 /// Runs setup commands, emitting `workspace_setup_progress` to `push` and
 /// caching the snapshot. Ok(results) on success; Err((message, started)).
 pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (String, bool)> {
+    let _running = Running::new(&job.worktree_path);
     let (cancel_tx, mut cancel) = watch::channel(false);
     runs()
         .lock()

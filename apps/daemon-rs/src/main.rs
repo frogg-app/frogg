@@ -555,6 +555,9 @@ async fn run() -> anyhow::Result<()> {
     }
     // No worker: this front measures Frogg-owned storage and broadcasts the growing-storage
     // alert (`storage-alerts.ts`). With one, Node does.
+    if let Some(hub) = state.agents.as_ref() {
+        workspaces::storage::install_hub(hub.clone());
+    }
     if home.is_some() && !state.expects_upstream {
         workspaces::owned_storage::start_alert_monitor();
         workspaces::branch_hygiene::start_sweep();

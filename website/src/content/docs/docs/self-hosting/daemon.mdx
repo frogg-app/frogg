@@ -138,12 +138,15 @@ Host settings → **Resources** is its own section when the daemon supports it
 ### Stale worktrees
 
 A worktree is stale when it is not locked, has no uncommitted or untracked changes, it is not
-a registered project root, no live agent runs inside it, and either its `HEAD` is merged into
-the default branch and it has been idle a day, or it has been idle longer than the retention
-period (7 days). Merged includes squash, rebase and cherry-pick merges: a branch whose changes
-already landed upstream under different commits counts as merged. An open workspace with no
-agent running in it does not keep a worktree. A detached `HEAD` that is not merged is never stale. Removing a worktree keeps its
-branch, so committed work survives; ignored files such as `node_modules` go with it.
+a registered project root, nothing uses it, and either its `HEAD` is merged into the default
+branch and it has been idle a day, or all its commits are pushed and it has been idle longer
+than the retention period (7 days). An open or pinned workspace, a live agent, an open terminal
+or a running setup inside it counts as use. Merged includes squash, rebase and cherry-pick
+merges: a branch whose changes already landed upstream under different commits counts as merged.
+A detached `HEAD` that is not merged is never stale. Whatever cannot be read, such as a damaged
+agent record, keeps the worktree, and all of this is checked again just before each removal.
+Removing a worktree keeps its branch unless that branch is merged; ignored files such as
+`node_modules` go with it.
 
 The daemon removes stale worktrees 5 minutes after start and every 6 hours. Set
 `daemon.worktreeRetentionDays` in `config.json` to change the retention period, or `0` to

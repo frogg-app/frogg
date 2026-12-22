@@ -107,6 +107,21 @@ impl Hub {
             .values()
             .any(|a| a.status == "running" || a.active_turn.is_some())
     }
+
+    /// Folders of the agents that are not archived or still have a process.
+    pub fn held_cwds(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .values()
+            .filter(|a| {
+                a.process_live
+                    || a.active_turn.is_some()
+                    || !a.record.get("archivedAt").is_some_and(Value::is_string)
+            })
+            .filter_map(|a| a.record.get("cwd")?.as_str().map(str::to_owned))
+            .collect()
+    }
 }
 
 /// Why an agent cannot be unloaded now, if it cannot.
