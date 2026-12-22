@@ -245,6 +245,7 @@ async fn run() -> anyhow::Result<()> {
         plugins::host::set_supervised(args.node.clone(), &args.worker);
     }
     let mut lifecycle_rx = None;
+    let retry_bind = cli.supervise.is_some();
     let supervised = match cli.supervise {
         Some(spec) if spec.no_worker => {
             let lock = prepare_standalone(&spec, home.as_deref(), &config)?;
@@ -256,6 +257,11 @@ async fn run() -> anyhow::Result<()> {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
         None => None,
     };
+
+    // Before any work starts: a daemon that cannot listen must not resume chats or stop the
+    // processes of another one. Clients that connect now wait until it serves.
+    let listener =
+        bind_listener(config.listen, retry_bind, std::time::Duration::from_secs(1)).await?;
 
     // A fixed upstream keeps its sender alive for the life of the process.
     let (fixed_upstream, mut upstream) = watch::channel(config.upstream.clone());
@@ -600,7 +606,6 @@ async fn run() -> anyhow::Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.refresh()).await;
     }
 
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let bound = listener.local_addr()?;
     relay::transport::set_front_addr(bound);
     // `createTerminalActivityUrl`: hooks in our terminals report here.
@@ -780,6 +785,30 @@ async fn run() -> anyhow::Result<()> {
     .await?;
     drop(fixed_upstream);
     exit(code_rx.await.unwrap_or(0));
+}
+
+/// Opens the daemon's port. A service (`retry`) waits for one that is taken, or for an address
+/// that is not up yet, as Node's supervisor does: from `delay`, doubling up to 30 seconds.
+async fn bind_listener(
+    listen: SocketAddr,
+    retry: bool,
+    mut delay: std::time::Duration,
+) -> anyhow::Result<tokio::net::TcpListener> {
+    use std::io::ErrorKind::{AddrInUse, AddrNotAvailable};
+    loop {
+        match tokio::net::TcpListener::bind(listen).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) if retry && matches!(error.kind(), AddrInUse | AddrNotAvailable) => {
+                tracing::error!(%listen, %error, ?delay, "cannot listen; trying again after a delay");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(30));
+            }
+            Err(error) => {
+                tracing::error!(%listen, %error, "cannot listen");
+                anyhow::bail!("cannot listen on {listen}: {error}");
+            }
+        }
+    }
 }
 
 /// Leaves the daemon; a standalone run releases its PID lock (and re-executes on restart).
@@ -4473,6 +4502,20 @@ mod tests {
             devices: None,
             plugins: None,
         })
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_is_waited_for_when_supervised() {
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = holder.local_addr().unwrap();
+        let delay = std::time::Duration::from_millis(20);
+        assert!(bind_listener(listen, false, delay).await.is_err());
+        let waiting = tokio::spawn(bind_listener(listen, true, delay));
+        tokio::time::sleep(delay * 3).await;
+        assert!(!waiting.is_finished());
+        drop(holder);
+        let bound = waiting.await.unwrap().unwrap();
+        assert_eq!(bound.local_addr().unwrap(), listen);
     }
 
     async fn status_for(host: Option<&str>, hostnames: hostnames::Hostnames) -> StatusCode {
