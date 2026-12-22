@@ -49,6 +49,7 @@ mod live;
 mod local_token;
 mod mcp;
 mod netclass;
+mod oom_score;
 mod pager;
 mod pair_page;
 mod pairing_qr;

@@ -142,7 +142,7 @@ impl Deps for SystemDeps {
         if cfg!(test) {
             panic!("tests must not hand off a real service install");
         }
-        let mut command = crate::command::hidden_std(program);
+        let mut command = crate::command::daemon_std(program);
         command
             .args(args)
             .env_clear()

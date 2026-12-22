@@ -232,7 +232,7 @@ pub(crate) fn reexec_command(
     exe: &std::path::Path,
     args: &[std::ffi::OsString],
 ) -> std::process::Command {
-    let mut command = crate::command::hidden_std(exe);
+    let mut command = crate::command::daemon_std(exe);
     command.args(args);
     crate::sdnotify::restore_to(&mut command);
     command

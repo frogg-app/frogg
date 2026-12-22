@@ -262,6 +262,7 @@ impl PtySession {
             .slave
             .spawn_command(command)
             .context("spawning the child process")?;
+        crate::oom_score::raise_pid(child.process_id());
         let mut reader = pair
             .master
             .try_clone_reader()

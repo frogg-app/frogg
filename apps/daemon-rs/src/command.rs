@@ -132,6 +132,14 @@ pub fn hidden(program: impl AsRef<OsStr>) -> Command {
 
 /// [`hidden`] for a blocking caller.
 pub fn hidden_std(program: impl AsRef<OsStr>) -> std::process::Command {
+    let mut command = daemon_std(program);
+    crate::oom_score::raise(&mut command);
+    command
+}
+
+/// [`hidden_std`] for what is a daemon or starts one (a restart, an update): it is not marked to
+/// be killed first when memory runs out.
+pub fn daemon_std(program: impl AsRef<OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
@@ -151,7 +159,7 @@ pub fn successor(program: impl AsRef<OsStr>) -> std::process::Command {
     // SAFETY: a plain query about this process.
     let console = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
     if console.is_null() {
-        hidden_std(program)
+        daemon_std(program)
     } else {
         std::process::Command::new(program)
     }
