@@ -47,8 +47,22 @@ fn marker_payload(message: &str, marker: &str) -> Option<Value> {
     serde_json::from_str(rest.trim()).ok()
 }
 
-/// How long a Pi tree navigation may take before the rewind fails.
-const TREE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an answer (`params.rpcTimeoutMs`) and the result of an extension command
+/// (`params.extensionTimeoutMs`, such as a Pi tree navigation) may take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeouts {
+    rpc: Duration,
+    extension: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            rpc: RPC_TIMEOUT,
+            extension: Duration::from_secs(30),
+        }
+    }
+}
 
 /// How often usage is polled while a turn runs (`PiUsagePoller`).
 const USAGE_POLL: Duration = Duration::from_secs(3);
@@ -73,6 +87,9 @@ pub struct PiFlavor {
     pub env: Vec<(String, String)>,
     /// Where the sign-in accounts are read.
     pub frogg_home: Option<PathBuf>,
+    pub timeouts: Timeouts,
+    /// `--smol`, `--slow` and `--plan` with their models (Oh My Pi's `params`).
+    pub role_args: Vec<String>,
 }
 
 impl PiFlavor {
@@ -88,6 +105,8 @@ impl PiFlavor {
             default_thinking: Some("medium"),
             env: Vec::new(),
             frogg_home: crate::daemon_config::resolve_home(),
+            timeouts: Timeouts::default(),
+            role_args: Vec::new(),
         }
     }
 
@@ -101,6 +120,8 @@ impl PiFlavor {
             default_thinking: None,
             env: Vec::new(),
             frogg_home: crate::daemon_config::resolve_home(),
+            timeouts: Timeouts::default(),
+            role_args: Vec::new(),
         }
     }
 
@@ -113,6 +134,47 @@ impl PiFlavor {
             env,
             ..self.clone()
         })
+    }
+
+    /// `PiProviderParamsSchema` and `OmpProviderParamsSchema`. The folder for sessions goes
+    /// into the environment, where the program, the import list and the history all look.
+    fn apply_params(&mut self, params: &Value) {
+        let text = |key: &str| non_empty(params, key).map(str::to_owned);
+        let ms = |key: &str| {
+            let ms = params.get(key).and_then(Value::as_u64).filter(|ms| *ms > 0);
+            ms.map(Duration::from_millis)
+        };
+        if let Some(dir) = text("sessionDir") {
+            let layout = self.layout();
+            let dir = super::expand_home(&dir).to_string_lossy().into_owned();
+            self.env.retain(|(k, _)| k != layout.session_dir_env);
+            self.env.push((layout.session_dir_env.into(), dir));
+        }
+        if let Some(timeout) = ms("rpcTimeoutMs") {
+            self.timeouts.rpc = timeout;
+        }
+        if self.is_omp() {
+            for (key, flag) in [
+                ("smolModel", "--smol"),
+                ("slowModel", "--slow"),
+                ("planModel", "--plan"),
+            ] {
+                if let Some(model) = text(key) {
+                    self.role_args.extend([flag.into(), model]);
+                }
+            }
+        } else if let Some(timeout) = ms("extensionTimeoutMs") {
+            self.timeouts.extension = timeout;
+        }
+    }
+
+    /// Where it keeps its session files.
+    fn layout(&self) -> &'static pi_sessions::Layout {
+        if self.is_omp() {
+            &pi_sessions::OMP
+        } else {
+            &pi_sessions::PI
+        }
     }
 
     fn is_omp(&self) -> bool {
@@ -153,6 +215,7 @@ pub struct PiProcess {
     child: tokio::sync::Mutex<Child>,
     exited: Arc<AtomicBool>,
     pid: Option<u32>,
+    timeouts: Timeouts,
     /// `host_tool_*` frames, until [`omp_tools::register`] takes them.
     host_calls: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
 }
@@ -162,6 +225,7 @@ impl PiProcess {
         argv: &[String],
         cwd: &str,
         env: &[(String, String)],
+        timeouts: Timeouts,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Value>)> {
         let (bin, args) = argv
             .split_first()
@@ -259,6 +323,7 @@ impl PiProcess {
             });
         }
         let process = Arc::new(Self {
+            timeouts,
             stdin: tokio::sync::Mutex::new(stdin),
             pending,
             next_id: AtomicU64::new(1),
@@ -2331,6 +2396,7 @@ fn launch_argv(flavor: &PiFlavor, input: &TurnInput, launch: &Launch) -> Vec<Str
     let mut argv = flavor.probe_argv();
     if let Some(approval) = launch.approval {
         argv.extend(["--approval-mode".into(), approval.into()]);
+        argv.extend(flavor.role_args.iter().cloned());
     }
     if let Some(model) = &input.model {
         argv.extend(["--model".into(), model.clone()]);
@@ -2456,8 +2522,9 @@ async fn probe(
     command: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let (process, _events) = PiProcess::spawn(&flavor.probe_argv(), cwd, &flavor.env)
-        .map_err(|e| format!("Could not start {}: {e}", flavor.command[0]))?;
+    let (process, _events) =
+        PiProcess::spawn(&flavor.probe_argv(), cwd, &flavor.env, flavor.timeouts)
+            .map_err(|e| format!("Could not start {}: {e}", flavor.command[0]))?;
     let result = process.request(command, Some(timeout)).await;
     process.kill().await;
     result
@@ -2466,7 +2533,14 @@ async fn probe(
 /// Whether Pi has its MCP adapter extension (`detectMcpAdapter`); Pi only
 /// reads `--mcp-config` through it.
 async fn has_mcp_adapter(flavor: &PiFlavor, cwd: &str) -> bool {
-    match probe(flavor, cwd, json!({ "type": "get_commands" }), RPC_TIMEOUT).await {
+    match probe(
+        flavor,
+        cwd,
+        json!({ "type": "get_commands" }),
+        flavor.timeouts.rpc,
+    )
+    .await
+    {
         Ok(data) => data
             .get("commands")
             .and_then(Value::as_array)
@@ -2560,6 +2634,7 @@ impl PiProvider {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        flavor.apply_params(&spec.params);
         Self::new(flavor)
     }
 
@@ -2595,7 +2670,10 @@ fn handle_for(flavor: &PiFlavor, session: &Session, input: &TurnInput) -> Value 
 async fn refresh_state(session: &Session) -> Result<Value, String> {
     let state = session
         .process
-        .request(json!({ "type": "get_state" }), Some(RPC_TIMEOUT))
+        .request(
+            json!({ "type": "get_state" }),
+            Some(session.process.timeouts.rpc),
+        )
         .await?;
     if let Some(id) = non_empty(&state, "sessionId") {
         *session.session_id.lock().unwrap() = id.to_string();
@@ -2642,7 +2720,7 @@ async fn open_session(
     let argv = launch_argv(flavor, input, &launch);
     let mut env = flavor.env.clone();
     env.extend(input.agent_env());
-    let spawned = PiProcess::spawn(&argv, &input.cwd, &env);
+    let spawned = PiProcess::spawn(&argv, &input.cwd, &env, flavor.timeouts);
     let (process, events) = match spawned {
         Ok(p) => p,
         Err(e) => {
@@ -2693,7 +2771,7 @@ async fn open_session(
                 .process
                 .request(
                     json!({ "type": "set_subagent_subscription", "level": level }),
-                    Some(RPC_TIMEOUT),
+                    Some(session.process.timeouts.rpc),
                 )
                 .await;
             if subscribed.is_ok() {
@@ -2721,7 +2799,7 @@ async fn apply_settings(session: &Session, input: &TurnInput) -> Result<(), Stri
             .process
             .request(
                 json!({ "type": "set_model", "provider": provider, "modelId": model_id }),
-                Some(RPC_TIMEOUT),
+                Some(session.process.timeouts.rpc),
             )
             .await?;
         if info.is_object() {
@@ -2735,7 +2813,7 @@ async fn apply_settings(session: &Session, input: &TurnInput) -> Result<(), Stri
             .process
             .request(
                 json!({ "type": "set_thinking_level", "level": thinking }),
-                Some(RPC_TIMEOUT),
+                Some(session.process.timeouts.rpc),
             )
             .await?;
         *session.thinking.lock().unwrap() = thinking;
@@ -2986,7 +3064,7 @@ async fn side_command(
             let set = process
                 .request(
                     json!({ "type": "set_auto_compaction", "enabled": enabled }),
-                    Some(RPC_TIMEOUT),
+                    Some(process.timeouts.rpc),
                 )
                 .await;
             out.push(assistant_text(
@@ -3149,7 +3227,7 @@ async fn run(
                     // A slash command may finish without a turn and without saying
                     // so (`completePromptIfHandledWithoutTurn`).
                     let state = process
-                        .request(json!({ "type": "get_state" }), Some(RPC_TIMEOUT))
+                        .request(json!({ "type": "get_state" }), Some(process.timeouts.rpc))
                         .await;
                     let idle = state
                         .ok()
@@ -3242,8 +3320,8 @@ async fn drive(
                 if *cancel.borrow() {
                     mapper.interrupted = true;
                     // COMPAT(piClearQueueFallback): older binaries lack clear_queue.
-                    let _ = session.process.request(json!({ "type": "clear_queue" }), Some(RPC_TIMEOUT)).await;
-                    let _ = session.process.request(json!({ "type": "abort" }), Some(RPC_TIMEOUT)).await;
+                    let _ = session.process.request(json!({ "type": "clear_queue" }), Some(session.process.timeouts.rpc)).await;
+                    let _ = session.process.request(json!({ "type": "abort" }), Some(session.process.timeouts.rpc)).await;
                     abort_deadline = Some(tokio::time::Instant::now() + ABORT_SETTLE);
                 }
                 Vec::new()
@@ -3426,7 +3504,10 @@ async fn read_history(
         let leaf = session.leaf.lock().unwrap().clone();
         if let Ok(data) = session
             .process
-            .request(json!({ "type": "get_messages" }), Some(RPC_TIMEOUT))
+            .request(
+                json!({ "type": "get_messages" }),
+                Some(session.process.timeouts.rpc),
+            )
             .await
         {
             let messages = data
@@ -3446,9 +3527,12 @@ async fn read_history(
     let mut argv = flavor.probe_argv();
     argv.extend(["--session".into(), file.clone()]);
     let (process, _events) =
-        PiProcess::spawn(&argv, &cwd, &flavor.env).map_err(|e| e.to_string())?;
+        PiProcess::spawn(&argv, &cwd, &flavor.env, flavor.timeouts).map_err(|e| e.to_string())?;
     let messages = process
-        .request(json!({ "type": "get_messages" }), Some(RPC_TIMEOUT))
+        .request(
+            json!({ "type": "get_messages" }),
+            Some(process.timeouts.rpc),
+        )
         .await;
     process.kill().await;
     let messages = messages?
@@ -3522,7 +3606,7 @@ async fn rewind_session(
             .process
             .request(
                 json!({ "type": "branch", "entryId": message_id }),
-                Some(TREE_TIMEOUT),
+                Some(session.process.timeouts.rpc),
             )
             .await?;
         if data.get("cancelled") == Some(&json!(true)) {
@@ -3547,7 +3631,10 @@ async fn navigate_tree(session: &Session, target: &str) -> Result<(), String> {
     let events = &mut reader.events;
     while events.try_recv().is_ok() {}
     let frame = json!({ "type": "prompt", "message": format!("/frogg_tree {payload}") });
-    session.process.request(frame, Some(RPC_TIMEOUT)).await?;
+    session
+        .process
+        .request(frame, Some(session.process.timeouts.rpc))
+        .await?;
     let wait = async {
         while let Some(event) = events.recv().await {
             if str_of(&event, "type") == Some("process_exit") {
@@ -3571,7 +3658,7 @@ async fn navigate_tree(session: &Session, target: &str) -> Result<(), String> {
         }
         Err("Pi session closed".to_string())
     };
-    tokio::time::timeout(TREE_TIMEOUT, wait)
+    tokio::time::timeout(session.process.timeouts.extension, wait)
         .await
         .map_err(|_| format!("Pi extension result timed out for request {request_id}"))?
 }
@@ -3911,10 +3998,15 @@ async fn list_commands(
 ) -> Result<Value, String> {
     let command = json!({ "type": flavor.commands_rpc() });
     let data = match live {
-        Some(session) => session.process.request(command, Some(RPC_TIMEOUT)).await?,
+        Some(session) => {
+            session
+                .process
+                .request(command, Some(session.process.timeouts.rpc))
+                .await?
+        }
         None => {
             let flavor = flavor.for_account(&account)?;
-            probe(&flavor, &cwd, command, RPC_TIMEOUT).await?
+            probe(&flavor, &cwd, command, flavor.timeouts.rpc).await?
         }
     };
     let raw = data
@@ -3995,11 +4087,7 @@ impl Provider for PiProvider {
     }
 
     fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
-        let layout = if self.flavor.is_omp() {
-            &pi_sessions::OMP
-        } else {
-            &pi_sessions::PI
-        };
+        let layout = self.flavor.layout();
         let env = self.flavor.env.clone();
         Box::pin(async move {
             let read = move || pi_sessions::list(layout, &env, cwd.as_deref(), limit);
@@ -4118,7 +4206,11 @@ impl Provider for PiProvider {
             if omp {
                 session.process.send(&frame).await?;
             } else {
-                match session.process.request(frame, Some(RPC_TIMEOUT)).await {
+                match session
+                    .process
+                    .request(frame, Some(session.process.timeouts.rpc))
+                    .await
+                {
                     Err(error) if error == "Unknown command: steer" => return Ok(false),
                     Err(error) => return Err(error),
                     Ok(_) => {}
@@ -4142,7 +4234,7 @@ impl Provider for PiProvider {
         let agent_id = agent_id.to_string();
         Some(Box::pin(async move {
             // A turn that just began may still be starting its process.
-            let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+            let deadline = tokio::time::Instant::now() + flavor.timeouts.rpc;
             let session = loop {
                 let session = sessions.lock().unwrap().get(&agent_id).cloned();
                 if let Some(session) = session.filter(|s| s.process.is_alive()) {

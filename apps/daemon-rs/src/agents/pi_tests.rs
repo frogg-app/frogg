@@ -1178,3 +1178,43 @@ async fn a_chat_runs_on_the_account_chosen_for_it() {
     let events = collect(&provider, on("c", "work"), Value::Null, None).await;
     assert_eq!(launch_reply(&events)["account"], "/set");
 }
+
+#[tokio::test]
+async fn the_params_of_a_provider_reach_the_program_and_the_import_list() {
+    for omp in [false, true] {
+        let Some((base, dir)) = fake(omp) else { return };
+        let sessions = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let spec = super::super::provider::ProviderSpec {
+            id: "mine".into(),
+            extends: if omp { "omp" } else { "pi" }.into(),
+            command: Some(base.flavor.command.clone()),
+            env: base.flavor.env.iter().cloned().collect(),
+            params: json!({ "sessionDir": sessions, "rpcTimeoutMs": 7000,
+                "extensionTimeoutMs": 8000, "smolModel": "tiny", "planModel": "big" }),
+            ..Default::default()
+        };
+        let provider = PiProvider::from_spec(&spec);
+        let flavor = &provider.flavor;
+        let extension = Duration::from_secs(if omp { 30 } else { 8 });
+        assert_eq!(flavor.timeouts.rpc, Duration::from_secs(7));
+        assert_eq!(flavor.timeouts.extension, extension);
+        let launch = Launch {
+            approval: omp.then_some("yolo"),
+            ..Default::default()
+        };
+        let argv = launch_argv(flavor, &input("p", "hi"), &launch).join(" ");
+        assert_eq!(argv.contains("--smol tiny --plan big"), omp, "{argv}");
+        let key = flavor.layout().session_dir_env;
+        let set: Vec<_> = flavor.env.iter().filter(|(k, _)| k == key).collect();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set[0].1, sessions.to_string_lossy());
+
+        let header = json!({ "type": "session", "id": "s1", "cwd": dir.0 });
+        let said = json!({ "type": "message", "message": { "role": "user", "content": "hello" } });
+        std::fs::write(sessions.join("a.jsonl"), format!("{header}\n{said}\n")).unwrap();
+        let cwd = dir.0.to_string_lossy().into_owned();
+        let found = provider.importable_sessions(Some(cwd), 5).await.unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    }
+}
