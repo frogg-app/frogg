@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -57,6 +57,8 @@ pub struct RpcProcess {
     child: tokio::sync::Mutex<Child>,
     tagged: bool,
     pid: Option<u32>,
+    /// The child closed stdout, refused a write or was killed; it answers nothing more.
+    closed: Arc<AtomicBool>,
 }
 
 fn id_key(id: &Value) -> String {
@@ -70,6 +72,16 @@ impl RpcProcess {
     /// The child's PID, if it was known at spawn.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Whether the child is gone, so a cached process must be replaced.
+    pub fn exited(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+            // Something it started may still hold its stdout open.
+            || self
+                .child
+                .try_lock()
+                .is_ok_and(|mut child| matches!(child.try_wait(), Ok(Some(_))))
     }
 
     pub fn spawn(
@@ -114,7 +126,9 @@ impl RpcProcess {
                 }
             });
         }
+        let closed = Arc::new(AtomicBool::new(false));
         let process = Arc::new(Self {
+            closed: closed.clone(),
             stdin: tokio::sync::Mutex::new(stdin),
             pending: pending.clone(),
             next_id: AtomicU64::new(1),
@@ -161,7 +175,8 @@ impl RpcProcess {
                     (None, None) => {}
                 }
             }
-            // Fail every request still waiting.
+            // Fail every request still waiting; `request` refuses later ones.
+            closed.store(true, Ordering::SeqCst);
             for (_, waiter) in pending.lock().unwrap().drain() {
                 let _ = waiter.send(Err("provider process exited".into()));
             }
@@ -185,11 +200,14 @@ impl RpcProcess {
         let mut line = frame.to_string();
         line.push('\n');
         let mut stdin = self.stdin.lock().await;
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        stdin.flush().await.map_err(|e| e.to_string())
+        let sent = match stdin.write_all(line.as_bytes()).await {
+            Ok(()) => stdin.flush().await,
+            failed => failed,
+        };
+        sent.map_err(|e| {
+            self.closed.store(true, Ordering::SeqCst);
+            e.to_string()
+        })
     }
 
     /// Sends a request and waits for its result (`None` timeout waits forever).
@@ -202,6 +220,11 @@ impl RpcProcess {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id.to_string(), tx);
+        // Checked after the insert: the reader sets it before it fails what is pending.
+        if self.closed.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().remove(&id.to_string());
+            return Err("provider process exited".into());
+        }
         let sent = self
             .write(json!({ "id": id, "method": method, "params": params }))
             .await;
@@ -234,6 +257,7 @@ impl RpcProcess {
     }
 
     pub async fn kill(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let _ = self.child.lock().await.start_kill();
     }
 }

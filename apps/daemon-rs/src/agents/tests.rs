@@ -860,6 +860,7 @@ impl Provider for Steerable {
         prompt: String,
         _images: Vec<provider::ImageInput>,
         _message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> provider::BoxSteer {
         let slot = self.steered.clone();
         Box::pin(async move {
@@ -940,6 +941,138 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
         .collect();
     assert_eq!(users, ["first", "also this"]);
     std::fs::remove_dir_all(home).ok();
+}
+
+/// Asks for permission, then runs until canceled. Takes a steered prompt only when `steers`.
+struct Asker {
+    steers: bool,
+    steered: Mutex<Vec<(String, bool)>>,
+    prompts: Mutex<Vec<String>>,
+    answers: Arc<Mutex<Vec<Option<Value>>>>,
+}
+
+impl Provider for Asker {
+    fn id(&self) -> &str {
+        "asker"
+    }
+    fn supports_steer(&self) -> bool {
+        true
+    }
+    fn steer(
+        &self,
+        _agent: &str,
+        prompt: String,
+        _images: Vec<provider::ImageInput>,
+        _message_id: Option<String>,
+        clear_permissions: bool,
+    ) -> provider::BoxSteer {
+        self.steered
+            .lock()
+            .unwrap()
+            .push((prompt, clear_permissions));
+        let accepted = self.steers;
+        Box::pin(async move { Ok(accepted) })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.prompts.lock().unwrap().push(input.prompt);
+        let answers = self.answers.clone();
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            let request = json!({ "id": "p1", "kind": "tool", "name": "Bash" });
+            let _ = out.send(ProviderEvent::Permission { request, reply }).await;
+            tokio::spawn(async move {
+                let answer = answer.await.ok();
+                answers.lock().unwrap().push(answer);
+            });
+            // A replaced cancel channel never cancels.
+            if cancel.wait_for(|c| *c).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            let canceled = json!({ "type": "turn_canceled", "reason": "interrupted" });
+            let _ = out.send(ProviderEvent::Stream(canceled)).await;
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_system_notice_leaves_the_running_turn_stoppable_and_its_question_open() {
+    for steers in [true, false] {
+        let home = temp_home();
+        let provider = Arc::new(Asker {
+            steers,
+            steered: Mutex::default(),
+            prompts: Mutex::default(),
+            answers: Arc::default(),
+        });
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        let reply = call(
+            &hub,
+            &conn(),
+            json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "go",
+                    "config": { "provider": "asker", "cwd": home.to_str().unwrap() } }),
+        )
+        .await;
+        let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+        let until = |ready: Box<dyn Fn(&Agent) -> bool>| {
+            let (hub, id) = (hub.clone(), id.clone());
+            async move {
+                for _ in 0..200 {
+                    if ready(&hub.state.lock().unwrap().agents[&id]) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("timed out");
+            }
+        };
+        until(Box::new(|a| !a.permissions.is_empty())).await;
+        let turn = hub.state.lock().unwrap().agents[&id].active_turn.clone();
+
+        hub.send_system(&id, "child finished", false).unwrap();
+        until(Box::new(move |a| steers || a.queue.len() == 1)).await;
+        for _ in 0..200 {
+            if !provider.steered.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *provider.steered.lock().unwrap(),
+            [("child finished".to_string(), false)]
+        );
+        {
+            let state = hub.state.lock().unwrap();
+            let agent = &state.agents[&id];
+            assert_eq!(agent.active_turn, turn, "the same turn goes on");
+            assert_eq!(agent.permissions.len(), 1);
+            assert_eq!(agent.status, "running");
+        }
+        assert!(provider.answers.lock().unwrap().is_empty());
+
+        call(
+            &hub,
+            &conn(),
+            json!({ "type": "cancel_agent_request", "requestId": "x", "agentId": id }),
+        )
+        .await;
+        until(Box::new(|a| a.status == "idle")).await;
+        assert_eq!(*provider.prompts.lock().unwrap(), ["go"]);
+        // Nothing is left to answer, live or after a restart.
+        let restarted = Hub::load_with(&home, vec![provider.clone()]);
+        for hub in [&hub, &restarted] {
+            let state = hub.state.lock().unwrap();
+            let agent = &state.agents[&id];
+            assert!(agent.permissions.is_empty());
+            assert_eq!(agent.record["requiresAttention"], false);
+            assert_eq!(agent.record["attentionReason"], Value::Null);
+        }
+        std::fs::remove_dir_all(home).ok();
+    }
 }
 
 /// Hands the manager turns its session starts by itself.

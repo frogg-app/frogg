@@ -14,12 +14,21 @@ def event(agent, ev):
     send({"method": "session.event", "params": {"agentId": agent, "event": ev}})
 
 
+config = {}
+
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, rid = msg.get("method"), msg.get("params", {}), msg.get("id")
     agent = params.get("agentId")
     if method == "session.open":
+        config = params.get("config")
         send({"id": rid, "result": {"persistence": None}})
+    elif method == "session.configure":
+        if params["changes"].get("modeId") == "nope":
+            send({"id": rid, "error": {"code": -32000, "message": "Invalid mode"}})
+        else:
+            text = json.dumps(params["changes"], separators=(",", ":"))
+            send({"id": rid, "result": {"notice": {"type": "info", "message": text}}})
     elif method == "session.turn":
         if "background" in params.get("prompt", ""):
             # A background sub-agent opened a turn of its own; the new prompt closes it.
@@ -33,7 +42,7 @@ for line in sys.stdin:
             pass
         else:
             event(agent, {"type": "timeline", "provider": "claude",
-                          "item": {"type": "assistant_message", "text": "hi"}})
+                          "item": {"type": "assistant_message", "text": json.dumps(config) if params.get("prompt") == "config" else "hi"}})
             event(agent, {"type": "turn_completed", "provider": "claude"})
             if "wake" in params.get("prompt", ""):
                 # A sub-agent finished: the session answers in a turn of its own.

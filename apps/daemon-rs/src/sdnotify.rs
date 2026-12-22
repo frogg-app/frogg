@@ -5,7 +5,23 @@
 //! runtime stops pinging and systemd restarts the service. Without `NOTIFY_SOCKET` (launchd,
 //! Windows, a terminal) every call is a no-op.
 
+use std::ffi::OsString;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+const KEYS: [&str; 3] = ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"];
+
+/// What [`Notifier::from_env`] took out of the environment, for [`restore_to`].
+static TAKEN: OnceLock<Vec<(&'static str, OsString)>> = OnceLock::new();
+
+/// Gives `command` the variables `from_env` cleared. Only for re-executing the daemon in its
+/// own pid: the new image must keep pinging, or systemd's watchdog kills it.
+#[cfg(unix)]
+pub fn restore_to(command: &mut std::process::Command) {
+    if let Some(taken) = TAKEN.get() {
+        command.envs(taken.iter().map(|(k, v)| (k, v)));
+    }
+}
 
 pub struct Notifier {
     #[cfg(unix)]
@@ -24,7 +40,14 @@ impl Notifier {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|usec| *usec > 0)
             .map(Duration::from_micros);
-        for key in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] {
+        let taken: Vec<_> = KEYS
+            .iter()
+            .filter_map(|key| Some((*key, std::env::var_os(key)?)))
+            .collect();
+        if path.is_some() {
+            let _ = TAKEN.set(taken);
+        }
+        for key in KEYS {
             std::env::remove_var(key);
         }
         #[cfg(unix)]
@@ -122,6 +145,36 @@ mod tests {
         let n = server.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"WATCHDOG=1");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_reexec_keeps_the_variables_children_do_not_get() {
+        let set = [
+            ("NOTIFY_SOCKET", "/tmp/frogg-test-missing/notify.sock"),
+            ("WATCHDOG_USEC", "30000000"),
+            ("WATCHDOG_PID", "4242"),
+        ];
+        for (key, value) in set {
+            std::env::set_var(key, value);
+        }
+        let first = Notifier::from_env();
+        assert!(first.enabled());
+        assert_eq!(first.watchdog, Some(Duration::from_secs(30)));
+
+        let output = |command: &mut std::process::Command| {
+            let out = command
+                .args(["-c", "echo $NOTIFY_SOCKET,$WATCHDOG_USEC,$WATCHDOG_PID"])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        // Ordinary children do not see them.
+        assert_eq!(output(&mut std::process::Command::new("sh")), ",,");
+        let mut reexec = crate::standalone::reexec_command("sh".as_ref(), &[]);
+        assert_eq!(
+            output(&mut reexec),
+            "/tmp/frogg-test-missing/notify.sock,30000000,4242"
+        );
     }
 
     #[test]

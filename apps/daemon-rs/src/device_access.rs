@@ -341,7 +341,7 @@ pub async fn login(
     let Some(hash) = password_hash else {
         return Some(error(409, "This daemon has no password configured"));
     };
-    let ok = tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
+    let ok = tokio::task::spawn_blocking(move || crate::auth::verify_password(&password, &hash))
         .await
         .unwrap_or(false);
     if !ok {
@@ -497,6 +497,56 @@ mod tests {
         ] {
             assert!(parse_login(&obj(bad.clone())).is_none(), "{bad}");
         }
+    }
+
+    /// A password set through `auth.password.set` signs in on both paths; an old bcrypt hash
+    /// still does; a wrong password is refused.
+    #[tokio::test]
+    async fn a_password_set_by_rpc_signs_in() {
+        let home = std::env::temp_dir().join(format!("frogg-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let devices = crate::device_store::Devices::new(&home, "srv", "host", "127.0.0.1:0");
+        let unset = crate::auth::AuthConfig::default();
+        let ctx = crate::device_rpc::Ctx {
+            devices: Some(&devices),
+            home: &home,
+            auth: &unset,
+            caller: None,
+        };
+        let reply = crate::device_rpc::handle(
+            &ctx,
+            &json!({ "type": "auth.password.set.request", "requestId": "r", "password": "correct horse" }),
+        )
+        .unwrap();
+        assert_eq!(reply["payload"]["error"], Value::Null);
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(home.join("config.json")).unwrap()).unwrap();
+        let saved = config["daemon"]["auth"]["password"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(saved.starts_with("scrypt$"));
+
+        for hash in [saved, bcrypt::hash("correct horse", 4).unwrap()] {
+            let auth = crate::auth::AuthConfig {
+                password_hash: Some(hash.clone()),
+                ..Default::default()
+            };
+            let limiter = AuthFailureLimiter::default();
+            for (password, status) in [("correct horse", 201), ("wrong horse", 401)] {
+                let response = login(
+                    Store::Native(&devices, &auth),
+                    &limiter,
+                    "192.0.2.7",
+                    Some(hash.clone()),
+                    Ok(obj(json!({ "password": password }))),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), status, "{password} against {hash}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

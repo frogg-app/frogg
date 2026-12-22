@@ -125,12 +125,7 @@ impl PluginHost {
         let me = Arc::downgrade(self);
         let mut attention = hub.attention();
         tokio::spawn(async move {
-            loop {
-                let a = match attention.recv().await {
-                    Ok(a) => a,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return,
-                };
+            while let Some(a) = crate::agents::next_user_attention(&mut attention).await {
                 let Some(me) = me.upgrade() else { return };
                 if let Some(p) = me.current().await {
                     let message = if a.reason == "permission" {

@@ -85,7 +85,7 @@ struct CorsSection {
 
 #[derive(Debug, Default, Deserialize)]
 struct AuthSection {
-    /// Already a bcrypt hash on disk; never a plaintext password.
+    /// Already a hash (scrypt, or legacy bcrypt) on disk; never a plaintext password.
     #[serde(default)]
     password: Option<String>,
     #[serde(default, rename = "trustLan")]

@@ -1587,6 +1587,7 @@ impl Provider for OpenCodeProvider {
         prompt: String,
         images: Vec<ImageInput>,
         _message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         let turn = self.running.lock().unwrap().get(agent_id).cloned();
         let running = self.running.clone();

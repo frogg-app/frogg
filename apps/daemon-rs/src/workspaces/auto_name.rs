@@ -156,11 +156,76 @@ pub fn render_attachment(a: &Value) -> String {
                         .unwrap_or_default()
                 ));
                 lines.push(cs("body"));
+                lines.extend(render_review_context(
+                    c.get("context").unwrap_or(&Value::Null),
+                ));
             }
         }
         _ => {}
     }
     lines.join("\n")
+}
+
+/// The diff hunk a review comment sits on, its target line marked with `>`.
+fn render_review_context(context: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(header) = context.get("hunkHeader").and_then(Value::as_str) {
+        lines.push(header.to_string());
+    }
+    let target = context.get("targetLine").unwrap_or(&Value::Null);
+    let number = |line: &Value, key: &str| {
+        let n = line.get(key).and_then(Value::as_i64);
+        format!("{:>2}", n.map_or_else(|| "-".into(), |n| n.to_string()))
+    };
+    for line in context
+        .get("lines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let is_target = ["oldLineNumber", "newLineNumber", "type", "content"]
+            .iter()
+            .all(|k| line.get(*k) == target.get(*k));
+        let marker = match line.get("type").and_then(Value::as_str) {
+            Some("add") => "+",
+            Some("remove") => "-",
+            _ => " ",
+        };
+        lines.push(format!(
+            "{}{} {} {marker}{}",
+            if is_target { "> " } else { "  " },
+            number(line, "oldLineNumber"),
+            number(line, "newLineNumber"),
+            line.get("content").and_then(Value::as_str).unwrap_or("")
+        ));
+    }
+    lines
+}
+
+/// `buildAgentPrompt` as one text: forked chat history first, then what the user typed, then
+/// the other attachments. Images travel separately.
+pub fn prompt_with_attachments(text: &str, attachments: Option<&Value>) -> String {
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for a in attachments.and_then(Value::as_array).into_iter().flatten() {
+        let rendered = render_attachment(a);
+        if rendered.trim().is_empty() {
+            continue;
+        }
+        let kind = |k: &str| a.get(k).and_then(Value::as_str);
+        if kind("type") == Some("text") && kind("contextKind") == Some("chat_history") {
+            before.push(rendered);
+        } else {
+            after.push(rendered);
+        }
+    }
+    if before.is_empty() && after.is_empty() {
+        return text.to_string();
+    }
+    if !text.trim().is_empty() {
+        before.push(text.trim().to_string());
+    }
+    before.extend(after);
+    before.join("\n\n")
 }
 
 /// `buildAgentBranchNameSeed`.
@@ -421,6 +486,40 @@ pub fn spawn_for_directory(
 mod tests {
     use super::super::testutil::*;
     use super::*;
+
+    #[test]
+    fn prompts_carry_their_attachments() {
+        assert_eq!(prompt_with_attachments(" hi ", None), " hi ");
+        assert_eq!(prompt_with_attachments("hi", Some(&json!([]))), "hi");
+        let line = |old: Value, new: Value, kind: &str, content: &str| {
+            json!({ "oldLineNumber": old,
+            "newLineNumber": new, "type": kind, "content": content })
+        };
+        let target = line(Value::Null, json!(12), "add", "new");
+        let prompt = prompt_with_attachments(
+            " do it ",
+            Some(&json!([
+                { "type": "uploaded_file", "id": "u", "fileName": "a.pdf", "path": "/p/a.pdf",
+                  "mimeType": "application/pdf", "size": 3 },
+                { "type": "text", "contextKind": "chat_history", "text": "User: earlier" },
+                { "type": "review", "mode": "uncommitted", "cwd": "/w", "comments": [{
+                    "filePath": "a.rs", "side": "new", "lineNumber": 12, "body": "why?",
+                    "context": { "hunkHeader": "@@ -1 +1 @@", "targetLine": target,
+                        "lines": [line(json!(1), json!(1), "context", "same"), target] } }] },
+            ])),
+        );
+        let (before, rest) = prompt.split_once("\n\ndo it\n\n").unwrap();
+        assert_eq!(before, "User: earlier");
+        assert!(rest.starts_with(
+            "Uploaded file: a.pdf\nPath: /p/a.pdf\nMIME: application/pdf\nSize: 3 bytes\n\n"
+        ));
+        assert!(
+            rest.ends_with(
+                "Comment 1: a.rs:new:12\nwhy?\n@@ -1 +1 @@\n   1  1  same\n>  - 12 +new"
+            ),
+            "{rest}"
+        );
+    }
 
     #[test]
     fn seeds_render_prompt_and_attachments() {

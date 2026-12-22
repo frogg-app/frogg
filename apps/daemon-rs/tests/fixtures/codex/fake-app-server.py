@@ -3,7 +3,9 @@
 
 Prompts pick the script: "approve" asks a command approval, "hang" waits for
 turn/interrupt, "steer" waits for turn/steer, "spawn" runs a sub-agent on a
-child thread, a plan-mode turn proposes a plan, anything else runs a full turn.
+child thread, a plan-mode turn proposes a plan, "exit-idle" exits after its turn,
+"exit-start" exits without answering turn/start, "refuse" answers it with an error,
+anything else runs a full turn.
 `--version` prints $FAKE_CODEX_VERSION (default 0.130.0). Threads named
 "rw-*" read back two user turns (paginated when "rw-paged*") for rewind. Every received frame is
 appended to $FAKE_CODEX_LOG as one JSON line (initialize also logs the env).
@@ -194,8 +196,13 @@ while True:
         turns += 1
         turn = "turn-%d" % turns
         thread = params.get("threadId")
-        send({"id": fid, "result": {"turn": {"id": turn}}})
         text = " ".join(i.get("text", "") for i in params["input"])
+        if text.startswith("exit-start"):
+            sys.exit(1)
+        if text.startswith("refuse"):
+            send({"id": fid, "error": {"code": -32600, "message": "refused"}})
+            continue
+        send({"id": fid, "result": {"turn": {"id": turn}}})
         plan = (params.get("collaborationMode") or {}).get("mode") == "plan"
         if plan:
             plan_turn(thread, turn)
@@ -209,5 +216,7 @@ while True:
             hang_turn(thread, turn)
         else:
             full_turn(thread, turn)
+            if text.startswith("exit-idle"):
+                sys.exit(1)
     else:
         send({"id": fid, "error": {"code": -32601, "message": "unknown " + str(method)}})

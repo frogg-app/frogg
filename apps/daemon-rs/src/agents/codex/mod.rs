@@ -801,6 +801,15 @@ struct Session {
     goals: bool,
 }
 
+/// The agent's app-server, unless its process has died.
+fn live_session(
+    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+    agent_id: &str,
+) -> Option<Arc<Session>> {
+    let session = sessions.lock().unwrap().get(agent_id).cloned();
+    session.filter(|s| !s.rpc.exited())
+}
+
 #[derive(Clone, Default)]
 pub struct CodexLaunch {
     pub command: String,
@@ -1712,14 +1721,9 @@ async fn run(
         }
     };
     let env = launch_env(&ctx.launch, &input.provider_account_id);
-    // A switched account needs a process launched on its CODEX_HOME.
-    let existing = ctx
-        .sessions
-        .lock()
-        .unwrap()
-        .get(&input.agent_id)
-        .filter(|s| s.env == env)
-        .cloned();
+    // A switched account needs a process launched on its CODEX_HOME, and one that died
+    // between turns is replaced: `ensure_thread` resumes the conversation in the new one.
+    let existing = live_session(&ctx.sessions, &input.agent_id).filter(|s| s.env == env);
     let session = match existing {
         Some(s) => s,
         None => match connect(
@@ -1852,6 +1856,12 @@ async fn run(
         }
         Err(e) => {
             *session.subs.lock().unwrap() = mapper.subs;
+            // A refusal leaves the app-server usable. One that died or stopped answering is
+            // dropped, so the next message starts another.
+            if session.rpc.exited() || e == "turn/start timed out" {
+                drop_session();
+                session.rpc.kill().await;
+            }
             return fail(e).await;
         }
     }
@@ -2188,6 +2198,7 @@ impl Provider for CodexProvider {
         prompt: String,
         images: Vec<ImageInput>,
         message_id: Option<String>,
+        _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
         let turns = self.turns.clone();
@@ -2254,7 +2265,7 @@ impl Provider for CodexProvider {
             .lock()
             .unwrap()
             .values()
-            .find(|s| s.thread_id.lock().unwrap().as_deref() == Some(session_id))
+            .find(|s| s.thread_id.lock().unwrap().as_deref() == Some(session_id) && !s.rpc.exited())
             .cloned();
         let launch = self.launch.clone();
         let known_turn = self.turns.lock().unwrap().get(message_id).cloned();
@@ -2343,7 +2354,7 @@ impl Provider for CodexProvider {
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {
-        self.sessions.lock().unwrap().get(agent_id)?.rpc.pid()
+        live_session(&self.sessions, agent_id)?.rpc.pid()
     }
 
     /// Kills the agent's app-server.
@@ -2361,7 +2372,7 @@ impl Provider for CodexProvider {
     /// app-server, else a scratch one; the filesystem when that fails) and
     /// `$CODEX_HOME/prompts`, and `/goal` when the binary supports goals.
     fn list_commands(&self, agent_id: Option<&str>, cwd: &str, _config: Value) -> BoxValue {
-        let session = agent_id.and_then(|id| self.sessions.lock().unwrap().get(id).cloned());
+        let session = agent_id.and_then(|id| live_session(&self.sessions, id));
         let launch = self.launch.clone();
         let goals_cell = self.goals.clone();
         let cwd = cwd.to_string();

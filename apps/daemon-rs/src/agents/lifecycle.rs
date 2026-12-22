@@ -349,7 +349,7 @@ impl Hub {
         }
         let mut resumed = Vec::new();
         for id in due {
-            match self.send(&id, &json!({ "text": continuation_prompt() })) {
+            match self.send_system(&id, &continuation_prompt(), true) {
                 Ok(_) => {
                     tracing::info!(agent = %id, "resumed agent interrupted by daemon restart");
                     resumed.push(id);
@@ -387,6 +387,7 @@ mod tests {
     struct Lc {
         prompts: Mutex<Vec<(String, String)>>,
         closed: Mutex<Vec<String>>,
+        configured: Mutex<Vec<Value>>,
     }
 
     impl Provider for Lc {
@@ -395,6 +396,15 @@ mod tests {
         }
         fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
             Some(json!({ "provider": "lc", "sessionId": format!("s-{agent_id}") }))
+        }
+        fn configure(&self, _agent_id: &str, changes: Value) -> provider::BoxValue {
+            self.configured.lock().unwrap().push(changes.clone());
+            Box::pin(async move {
+                if changes["modeId"] == "nope" {
+                    return Err("Invalid mode".into());
+                }
+                Ok(Value::Null)
+            })
         }
         fn close(&self, agent_id: &str) -> provider::BoxResult {
             self.closed.lock().unwrap().push(agent_id.to_string());
@@ -496,6 +506,88 @@ mod tests {
         )
         .await;
         r["payload"]["agent"]["processState"].clone()
+    }
+
+    #[tokio::test]
+    async fn attachments_reach_the_provider_on_create_and_send() {
+        let home = home();
+        let provider = Arc::new(Lc::default());
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        let file = json!([{ "type": "uploaded_file", "id": "u", "fileName": "a.txt",
+            "mimeType": "text/plain", "size": 1, "path": "/p/a.txt" }]);
+        // No typed text: the attachment alone starts the turn.
+        let reply = call(
+            &hub,
+            json!({ "type": "create_agent_request", "requestId": "c", "attachments": file,
+                "config": { "provider": "lc", "cwd": home.to_str().unwrap() } }),
+        )
+        .await;
+        let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+        settle(&hub, &id).await;
+        call(
+            &hub,
+            json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+                "text": "read it", "attachments": file }),
+        )
+        .await;
+        settle(&hub, &id).await;
+        let rendered = "Uploaded file: a.txt\nPath: /p/a.txt\nMIME: text/plain\nSize: 1 bytes";
+        let sent: Vec<String> = provider
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.0.clone())
+            .collect();
+        assert_eq!(
+            sent,
+            [rendered.to_string(), format!("read it\n\n{rendered}")]
+        );
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
+    async fn changed_settings_are_applied_to_the_live_session() {
+        let home = home();
+        let lc = Arc::new(Lc::default());
+        let hub = Hub::load_with(&home, vec![lc.clone()]);
+        let id = agent(&hub, &home).await;
+        let set = |mode: &str| {
+            json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": mode })
+        };
+        // No session yet: the stored mode is enough.
+        assert_eq!(
+            call(&hub, set("bypassPermissions")).await["payload"]["accepted"],
+            true
+        );
+        assert!(lc.configured.lock().unwrap().is_empty());
+        send(&hub, &id, "block").await;
+        until(|| !lc.prompts.lock().unwrap().is_empty()).await;
+
+        assert_eq!(call(&hub, set("plan")).await["payload"]["accepted"], true);
+        call(
+            &hub,
+            json!({ "type": "agent.config.apply.request", "requestId": "a", "agentId": id,
+                "config": { "modelId": "m2", "thinkingOptionId": null,
+                    "featureValues": { "fast": true } } }),
+        )
+        .await;
+        assert_eq!(
+            *lc.configured.lock().unwrap(),
+            [
+                json!({ "modeId": "plan" }),
+                json!({ "model": "m2", "thinkingOptionId": null, "featureValues": { "fast": true } }),
+            ]
+        );
+        // Refused by the session: the request fails and the stored mode goes back.
+        let refused = call(&hub, set("nope")).await;
+        assert_eq!(refused["payload"]["accepted"], false);
+        assert_eq!(refused["payload"]["error"], "Invalid mode");
+        let config = hub.state.lock().unwrap().agents[&id].record["config"].clone();
+        assert_eq!(config["modeId"], "plan");
+        assert_eq!(config["model"], "m2");
+        std::fs::remove_dir_all(home).ok();
     }
 
     #[tokio::test]
@@ -695,6 +787,53 @@ mod tests {
         // The flag is cleared on disk, so a third start does not resume again.
         let hub3 = Hub::load_with(&home, vec![Arc::new(Lc::default())]);
         assert!(hub3.resume_interrupted(now_ms()).is_empty());
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    /// Assigns its own session ids, like Claude: reports one, then runs until canceled.
+    struct Assigning;
+
+    impl Provider for Assigning {
+        fn id(&self) -> &str {
+            "assigning"
+        }
+        fn assigns_session_id(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _input: TurnInput,
+            out: mpsc::Sender<ProviderEvent>,
+            mut cancel: watch::Receiver<bool>,
+        ) -> provider::BoxFut {
+            Box::pin(async move {
+                let started = json!({ "type": "thread_started", "sessionId": "real-1" });
+                let _ = out.send(ProviderEvent::Stream(started)).await;
+                let _ = cancel.wait_for(|c| *c).await;
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_during_the_first_turn_keeps_the_session() {
+        let home = home();
+        let hub = Hub::load_with(&home, vec![Arc::new(Assigning)]);
+        let reply = call(
+            &hub,
+            json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "go",
+                "config": { "provider": "assigning", "cwd": home.to_str().unwrap() } }),
+        )
+        .await;
+        let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+        let session =
+            |hub: &Arc<Hub>| hub.state.lock().unwrap().agents[&id].record["persistence"].clone();
+        until(|| session(&hub).is_object()).await;
+        // On disk already, so a crash keeps it too.
+        let crashed = Hub::load_with(&home, vec![Arc::new(Assigning)]);
+        let handle = session(&crashed);
+        assert_eq!(handle["sessionId"], "real-1");
+        assert_eq!(handle["metadata"]["cwd"], home.to_str().unwrap());
+        assert_eq!(hub.mark_interrupted_turns(), vec![id.clone()]);
         std::fs::remove_dir_all(home).ok();
     }
 

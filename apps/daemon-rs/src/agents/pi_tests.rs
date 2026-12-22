@@ -788,7 +788,7 @@ async fn steer_into_turn(omp: bool) {
     assert!(provider.supports_steer());
     // No session yet: the manager falls back to interrupt-and-queue.
     assert!(!provider
-        .steer("st", "x".into(), vec![], None)
+        .steer("st", "x".into(), vec![], None, true)
         .await
         .unwrap());
     let (tx, mut rx) = mpsc::channel(64);
@@ -805,11 +805,11 @@ async fn steer_into_turn(omp: bool) {
     }
     // Slash commands are not steered.
     assert!(!provider
-        .steer("st", "/compact".into(), vec![], None)
+        .steer("st", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
     assert!(provider
-        .steer("st", "also this".into(), vec![], None)
+        .steer("st", "also this".into(), vec![], None, true)
         .await
         .unwrap());
     while let Some(ProviderEvent::Stream(event)) = rx.recv().await {
@@ -825,7 +825,7 @@ async fn steer_into_turn(omp: bool) {
     );
     // Idle again: nothing to steer into.
     assert!(!provider
-        .steer("st", "late".into(), vec![], None)
+        .steer("st", "late".into(), vec![], None, true)
         .await
         .unwrap());
 }

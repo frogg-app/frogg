@@ -299,6 +299,9 @@ struct Agent {
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
     queue: VecDeque<Queued>,
+    /// Full prompts of recent messages with attachments, by client message id, for matching
+    /// a provider's echo to its row (`sender::reconcile_echo`).
+    attached_prompts: VecDeque<(String, String)>,
     waiters: Vec<oneshot::Sender<()>>,
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
@@ -399,6 +402,22 @@ pub struct Attention {
     pub reason: &'static str,
     pub last_message: Option<String>,
     pub permission: Option<Value>,
+    /// A delegated or internal agent: only its parent hears of it, not the user.
+    pub quiet: bool,
+}
+
+/// The next attention event the user should hear of; None once the hub is gone.
+pub async fn next_user_attention(rx: &mut broadcast::Receiver<Attention>) -> Option<Attention> {
+    loop {
+        match rx.recv().await {
+            Ok(event) if event.quiet => {}
+            Ok(event) => return Some(event),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!(dropped = n, "attention events lagged");
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 pub struct Hub {
@@ -804,13 +823,22 @@ impl Hub {
         self.events.subscribe()
     }
 
-    /// Agents that came to need attention (turn finished or failed, permission asked).
+    /// Agents that came to need attention (turn finished or failed, permission asked), `quiet`
+    /// ones included. To tell the user, read it with [`next_user_attention`].
     pub fn attention(&self) -> broadcast::Receiver<Attention> {
         self.attention.subscribe()
     }
 
     fn raise_attention(&self, agent: &Agent, reason: &'static str, permission: Option<Value>) {
+        // `isDelegatedAgent`.
+        let delegated = agent
+            .record
+            .get("labels")
+            .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
+            .and_then(Value::as_str)
+            .is_some_and(|parent| !parent.trim().is_empty());
         let _ = self.attention.send(Attention {
+            quiet: delegated || agent.record.get("internal") == Some(&json!(true)),
             agent_id: agent.str("id").unwrap_or("").to_string(),
             provider: agent.str("provider").unwrap_or("").to_string(),
             workspace_id: agent.str("workspaceId").map(str::to_owned),
@@ -1580,7 +1608,61 @@ impl Hub {
                 vec![session_frame(reply)]
             }));
         }
+        if matches!(
+            kind,
+            "set_agent_mode_request"
+                | "set_agent_model_request"
+                | "set_agent_thinking_request"
+                | "set_agent_feature_request"
+                | "agent.config.apply.request"
+        ) {
+            return self.change_config(message, conn);
+        }
         frames(self.handle_now(message, conn))
+    }
+
+    /// Stores changed settings, in order with the connection's other requests, then applies
+    /// them to the agent's live session. The reply waits for the session: one that refuses a
+    /// setting rejects the request and the stored settings go back.
+    fn change_config(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let live = {
+            let state = self.state.lock().unwrap();
+            Self::resolve(&state, key).ok().and_then(|id| {
+                let agent = &state.agents[&id];
+                let provider = self.provider(agent.str("provider")?)?;
+                let before = agent.record.get("config").cloned().unwrap_or(json!({}));
+                agent.process_live.then_some((id, provider, before))
+            })
+        };
+        let mut reply = self.handle_now(message, conn);
+        let mut changes = config_changes(message);
+        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
+            // Only a feature is refused here; what else a bundle holds is already stored.
+            changes.remove("featureValues");
+        }
+        let Some((id, provider, before)) = live.filter(|_| !changes.is_empty()) else {
+            return Dispatch::Now(reply);
+        };
+        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        let hub = self.clone();
+        Dispatch::Later(Box::pin(async move {
+            let payload = &mut reply[0]["message"]["payload"];
+            match applied.await {
+                Ok(notice) if !notice.is_null() => payload["notice"] = notice,
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = hub.mutate(&id, |agent| {
+                        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                        restore_config(config, &before, &changes);
+                        Ok(())
+                    });
+                    payload["accepted"] = json!(false);
+                    payload["error"] = json!(err_text(error));
+                }
+            }
+            reply
+        }))
     }
 
     /// An agent whose provider loads history asynchronously and has not yet.
@@ -2256,15 +2338,24 @@ impl Hub {
             state.agents.insert(id.clone(), agent);
             self.publish(&mut state, &id);
         }
-        if let Some(prompt) = message
+        let prompt = message
             .get("initialPrompt")
             .and_then(Value::as_str)
-            .filter(|p| !p.trim().is_empty())
-        {
+            .unwrap_or("");
+        let has = |key: &str| {
+            message
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        };
+        if !prompt.trim().is_empty() || has("images") || has("attachments") {
             let client_message_id = message.get("clientMessageId").cloned();
             let mut send = json!({ "text": prompt });
             if let Some(images) = message.get("images") {
                 send["images"] = images.clone();
+            }
+            if let Some(attachments) = message.get("attachments") {
+                send["attachments"] = attachments.clone();
             }
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
@@ -2707,16 +2798,28 @@ impl Hub {
     /// Queues a prompt. An idle agent starts a turn now; a running one is
     /// interrupted and the prompt runs next (the continuation queue).
     fn send(self: &Arc<Self>, key: &str, message: &Value) -> Result<String, String> {
-        self.send_with(key, message, true)
+        self.send_with(key, message, true, true)
     }
 
-    /// [`Self::send`]; with `interrupt` false a prompt sent during a turn waits for it
-    /// to end instead of cutting it short (finish notices to a busy caller).
+    /// [`Self::send`] for a prompt no user typed (finish notices, restart continuations,
+    /// agent tools): the user's pending questions and approvals stay open. With `interrupt`
+    /// false a running turn is never cut short: a prompt that cannot be steered into it
+    /// runs after it.
+    fn send_system(
+        self: &Arc<Self>,
+        key: &str,
+        text: &str,
+        interrupt: bool,
+    ) -> Result<String, String> {
+        self.send_with(key, &json!({ "text": text }), interrupt, false)
+    }
+
     fn send_with(
         self: &Arc<Self>,
         key: &str,
         message: &Value,
         interrupt: bool,
+        from_user: bool,
     ) -> Result<String, String> {
         let text = message
             .get("text")
@@ -2851,10 +2954,23 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
+        let prompt = crate::workspaces::auto_name::prompt_with_attachments(
+            &text,
+            message.get("attachments"),
+        );
+        if prompt != text {
+            agent
+                .attached_prompts
+                .push_back((message_id.clone(), prompt.clone()));
+            // Not every provider echoes prompts.
+            if agent.attached_prompts.len() > 8 {
+                agent.attached_prompts.pop_front();
+            }
+        }
         agent.queue.push_back(Queued {
             text: match summary {
-                Some(summary) => prepend_clean_cut_summary(&text, &summary),
-                None => text,
+                Some(summary) => prepend_clean_cut_summary(&prompt, &summary),
+                None => prompt,
             },
             images,
             message_id: Some(message_id),
@@ -2863,7 +2979,6 @@ impl Hub {
         // Steer by default, as Node does: an interrupt cancels the turn and its
         // background subagents. A provider that cannot steer is interrupted.
         let steer = running
-            && interrupt
             && message.get("activeTurnBehavior").and_then(Value::as_str) != Some("interrupt")
             && agent.cancel.is_some()
             && self
@@ -2873,7 +2988,8 @@ impl Hub {
         // denies them with its reason, as Node does.
         let answer = steer.then(|| json!({ "behavior": "deny", "message": STEER_DENIAL }));
         // Only the user's own message answers the user's pending question or approval.
-        if sender_agent.is_none() {
+        let answers = from_user && sender_agent.is_none();
+        if answers {
             self.clear_permissions(agent, &id, false, answer);
         }
         if steer {
@@ -2883,15 +2999,15 @@ impl Hub {
             drop(state);
             let hub = self.clone();
             let steered = id.clone();
-            tokio::spawn(async move { hub.steer(&steered, queued).await });
+            tokio::spawn(async move { hub.steer(&steered, queued, answers, interrupt).await });
             return Ok(id);
         }
-        if running && interrupt {
+        if !running {
+            Self::begin_turn(agent);
+        } else if interrupt {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
-        } else {
-            Self::begin_turn(agent);
         }
         self.persist(agent);
         self.publish(&mut state, &id);
@@ -2904,9 +3020,10 @@ impl Hub {
         Ok(id)
     }
 
-    /// Delivers a prompt into the running turn; when the provider cannot take it,
-    /// falls back to interrupt-and-queue (or a new turn if the old one ended).
-    async fn steer(self: &Arc<Self>, id: &str, queued: Queued) {
+    /// Delivers a prompt into the running turn; when the provider cannot take it, queues it,
+    /// ending the turn with `interrupt` (or starts a new turn if the old one ended).
+    /// `answers`: the prompt answers the turn's open permission prompts.
+    async fn steer(self: &Arc<Self>, id: &str, queued: Queued, answers: bool, interrupt: bool) {
         let provider = {
             let state = self.state.lock().unwrap();
             state
@@ -2921,6 +3038,7 @@ impl Hub {
                 queued.text.clone(),
                 queued.images.clone(),
                 queued.message_id.clone(),
+                answers,
             )
             .await
             .unwrap_or_else(|error| {
@@ -2937,7 +3055,7 @@ impl Hub {
             };
             agent.queue.push_back(queued);
             if agent.status == "running" {
-                if let Some(cancel) = &agent.cancel {
+                if let Some(cancel) = agent.cancel.as_ref().filter(|_| interrupt) {
                     let _ = cancel.send(true);
                 }
                 false
@@ -3174,7 +3292,11 @@ impl Hub {
         match kind.as_str() {
             "timeline" => {
                 let item = event.get("item").cloned().unwrap_or(Value::Null);
-                if sender::reconcile_echo(&mut agent.timeline.rows, &item) {
+                if sender::reconcile_echo(
+                    &mut agent.timeline.rows,
+                    &item,
+                    &mut agent.attached_prompts,
+                ) {
                     return;
                 }
                 if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
@@ -3186,12 +3308,12 @@ impl Hub {
                 self.emit(id, EventKind::Stream, frame);
             }
             // A provider that owns its conversation ids (ACP `session/new`)
-            // reports the id; later turns and restarts resume it.
+            // reports the id; later turns and restarts resume it. Saved at once: a restart
+            // during the first turn must find the session.
             "thread_started" => {
                 if let Some(session) = event.get("sessionId").and_then(Value::as_str) {
-                    if let Some(Value::Object(persistence)) = agent.record.get_mut("persistence") {
-                        persistence.insert("sessionId".into(), json!(session));
-                        persistence.insert("nativeHandle".into(), json!(session));
+                    if self.note_session(agent, session) {
+                        self.persist(agent);
                     }
                 }
             }
@@ -3412,6 +3534,9 @@ impl Hub {
                 }
             }
         }
+        if agent.permissions.is_empty() {
+            agent.drop_permission_attention();
+        }
     }
 
     /// Queues a resume prompt when a turn ended on a provider usage limit
@@ -3497,7 +3622,7 @@ impl Hub {
                 return;
             }
         }
-        if let Err(error) = self.send(id, &json!({ "text": usage_limit::RESUME_PROMPT })) {
+        if let Err(error) = self.send_system(id, usage_limit::RESUME_PROMPT, true) {
             tracing::warn!(agent = id, %error, "auto-resume prompt failed");
         }
     }
@@ -4816,6 +4941,38 @@ impl Hub {
         respond(&id, None)
     }
 
+    /// Records the provider's session id in the agent's handle, making one when the agent
+    /// has none yet. True when the handle changed.
+    fn note_session(&self, agent: &mut Agent, session: &str) -> bool {
+        if session.is_empty() {
+            return false;
+        }
+        let before = agent.record.get("persistence").cloned();
+        // The provider's own handle when it is already this session's (Pi's names a file).
+        let own = agent
+            .str("id")
+            .and_then(|id| {
+                self.provider(agent.str("provider")?)?
+                    .persistence_handle(id)
+            })
+            .filter(|h| h.get("sessionId").and_then(Value::as_str) == Some(session));
+        let handle = match (own, before.clone()) {
+            (Some(own), _) => own,
+            (None, Some(Value::Object(mut handle))) => {
+                handle.insert("sessionId".into(), json!(session));
+                handle.insert("nativeHandle".into(), json!(session));
+                Value::Object(handle)
+            }
+            (None, _) => json!({
+                "provider": agent.str("provider"), "sessionId": session, "nativeHandle": session,
+                "metadata": { "conversationId": session, "cwd": agent.str("cwd") },
+            }),
+        };
+        let changed = before.as_ref() != Some(&handle);
+        agent.record.insert("persistence".into(), handle);
+        changed
+    }
+
     /// Merges what the provider reports about its conversation into the handle.
     fn refresh_persistence(&self, agent: &mut Agent) {
         let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
@@ -5121,8 +5278,14 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
+        let had_prompts = !agent.permissions.is_empty();
         self.clear_permissions(agent, &id, false, None);
         let snapshot = self.snapshot(agent);
+        if had_prompts {
+            // An idle agent (an open plan approval) has no turn end to do this.
+            self.persist(agent);
+            self.publish(&mut state, &id);
+        }
         Ok((id, snapshot))
     }
 
@@ -5491,6 +5654,7 @@ impl Agent {
             cancel: None,
             cancel_rx: None,
             queue: VecDeque::new(),
+            attached_prompts: VecDeque::new(),
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
@@ -5508,7 +5672,18 @@ impl Agent {
     fn restored(record: Map<String, Value>, _archived: bool) -> Self {
         let mut agent = Self::fresh(record);
         agent.status = "closed";
+        // Open prompts do not survive a restart.
+        agent.drop_permission_attention();
         agent
+    }
+
+    /// Stops asking for attention for a permission prompt that is gone.
+    fn drop_permission_attention(&mut self) {
+        if self.str("attentionReason") == Some("permission") {
+            self.record.insert("requiresAttention".into(), json!(false));
+            self.record.insert("attentionReason".into(), Value::Null);
+            self.record.insert("attentionTimestamp".into(), Value::Null);
+        }
     }
 
     /// The status Node reports for the stored record (`lastStatus`): a closed agent
@@ -5761,6 +5936,60 @@ fn rpc_error(request_id: &str, request_type: &str, error: &str) -> Value {
     json!({ "type": "rpc_error", "payload": {
         "requestId": request_id, "requestType": request_type, "error": error, "code": "agent_error",
     }})
+}
+
+/// The settings a config request changes, under their stored config keys.
+fn config_changes(message: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    let mut take = |from: &Value, key: &str, to: &str| {
+        if let Some(value) = from.get(key) {
+            out.insert(to.into(), value.clone());
+        }
+    };
+    match message.get("type").and_then(Value::as_str) {
+        Some("set_agent_feature_request") => {
+            if let Some(feature) = message.get("featureId").and_then(Value::as_str) {
+                let value = message.get("value").cloned().unwrap_or(Value::Null);
+                out.insert("featureValues".into(), json!({ feature: value }));
+            }
+        }
+        Some("agent.config.apply.request") => {
+            let config = message.get("config").unwrap_or(&Value::Null);
+            take(config, "modelId", "model");
+            take(config, "modeId", "modeId");
+            take(config, "thinkingOptionId", "thinkingOptionId");
+            if let Some(features) = config.get("featureValues").and_then(Value::as_object) {
+                if !features.is_empty() {
+                    out.insert("featureValues".into(), json!(features));
+                }
+            }
+        }
+        Some("set_agent_mode_request") => take(message, "modeId", "modeId"),
+        Some("set_agent_model_request") => take(message, "modelId", "model"),
+        _ => take(message, "thinkingOptionId", "thinkingOptionId"),
+    }
+    out
+}
+
+/// Puts refused `changes` back to their value in `before`, except any changed again since.
+fn restore_config(config: &mut Value, before: &Value, changes: &Map<String, Value>) {
+    let Some(config) = config.as_object_mut() else {
+        return;
+    };
+    for (key, value) in changes {
+        let old = before.get(key);
+        if let (Some(current), Value::Object(features)) = (config.get_mut(key), value) {
+            restore_config(current, old.unwrap_or(&Value::Null), features);
+            continue;
+        }
+        if config.get(key).unwrap_or(&Value::Null) != value {
+            continue;
+        }
+        match old {
+            Some(old) => config.insert(key.clone(), old.clone()),
+            None => config.remove(key),
+        };
+    }
 }
 
 fn action_response(

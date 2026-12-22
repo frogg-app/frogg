@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
@@ -141,6 +141,8 @@ pub struct SidecarProvider {
     handles: Arc<Mutex<HashMap<String, Value>>>,
     /// Agents with a session open in the sidecar; the sidecar stops when the last closes.
     open: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Settings changed while an agent's session was still opening, applied as it opens.
+    early: Arc<Mutex<HashMap<String, Map<String, Value>>>>,
     /// Each agent's last listed slash commands, answered while its session is unloaded.
     commands: Arc<Mutex<HashMap<String, Value>>>,
     capabilities: Value,
@@ -168,6 +170,7 @@ impl SidecarProvider {
             routes: Arc::default(),
             handles: Arc::default(),
             open: Arc::default(),
+            early: Arc::default(),
             commands: Arc::default(),
             capabilities: claude_capabilities(),
             modes: claude_modes(),
@@ -213,6 +216,21 @@ pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Option<Arc<dyn P
     }
     let launch = launch()?;
     Some(Arc::new(SidecarProvider::from_spec(launch, spec)))
+}
+
+/// Overlays changed settings on a config: null removes one, features merge by id.
+fn merge_config(config: &mut Map<String, Value>, changes: &Map<String, Value>) {
+    for (key, value) in changes {
+        match (config.get_mut(key), value) {
+            (Some(Value::Object(current)), Value::Object(new)) => current.extend(new.clone()),
+            (_, Value::Null) => {
+                config.remove(key);
+            }
+            _ => {
+                config.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 /// The running sidecar, started (or restarted after an exit) on demand.
@@ -410,6 +428,7 @@ impl Provider for SidecarProvider {
         prompt: String,
         images: Vec<ImageInput>,
         message_id: Option<String>,
+        clear_permissions: bool,
     ) -> BoxSteer {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         Box::pin(async move {
@@ -421,6 +440,7 @@ impl Provider for SidecarProvider {
                 .request(
                     "session.steer",
                     json!({ "agentId": agent, "prompt": prompt, "messageId": message_id,
+                            "clearPermissions": clear_permissions,
                             "images": images.iter().map(|i| json!({
                                 "data": i.data, "mimeType": i.mime_type })).collect::<Vec<_>>() }),
                     Some(RPC_TIMEOUT),
@@ -429,8 +449,36 @@ impl Provider for SidecarProvider {
             Ok(reply.get("status").and_then(Value::as_str) == Some("accepted"))
         })
     }
+    fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
+        let (slot, agent) = (self.process_handle(), agent_id.to_string());
+        {
+            let open = self.open.lock().unwrap();
+            if !open.contains(&agent) {
+                if let Some(changes) = changes.as_object() {
+                    let mut early = self.early.lock().unwrap();
+                    merge_config(early.entry(agent).or_default(), changes);
+                }
+                return Box::pin(async { Ok(Value::Null) });
+            }
+        }
+        Box::pin(async move {
+            // A sidecar that exited gets the stored settings when the session reopens.
+            let Some(process) = slot.lock().await.clone() else {
+                return Ok(Value::Null);
+            };
+            let reply = process
+                .request(
+                    "session.configure",
+                    json!({ "agentId": agent, "changes": changes }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await?;
+            Ok(reply.get("notice").cloned().unwrap_or(Value::Null))
+        })
+    }
     fn close(&self, agent_id: &str) -> BoxResult {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
+        self.early.lock().unwrap().remove(agent_id);
         self.handles.lock().unwrap().remove(agent_id);
         self.routes.map.lock().unwrap().remove(agent_id);
         let open = self.open.clone();
@@ -564,7 +612,7 @@ impl Provider for SidecarProvider {
             self.routes.clone(),
             self.handles.clone(),
         );
-        let open = self.open.clone();
+        let (open, early) = (self.open.clone(), self.early.clone());
         Box::pin(async move {
             let fail =
                 |error: String| json!({ "type": "turn_failed", "provider": id, "error": error });
@@ -576,7 +624,6 @@ impl Provider for SidecarProvider {
                 }
             };
             let agent = input.agent_id.clone();
-            open.lock().unwrap().insert(agent.clone());
             let (token, rx) = {
                 let mut map = routes.map.lock().unwrap();
                 routes.open(&mut map, &agent)
@@ -590,11 +637,19 @@ impl Provider for SidecarProvider {
                 None => config.remove("mcpServers"),
             };
             let account = input.provider_account_id.clone().map(|a| json!(a));
+            let skills = crate::skills::launch_policy();
+            {
+                let mut open = open.lock().unwrap();
+                open.insert(agent.clone());
+                if let Some(changes) = early.lock().unwrap().remove(&agent) {
+                    merge_config(&mut config, &changes);
+                }
+            }
             let opened = process
                 .request(
                     "session.open",
                     json!({ "agentId": agent, "config": config, "handle": input.persistence,
-                            "accountId": account, "skills": crate::skills::launch_policy() }),
+                            "accountId": account, "skills": skills }),
                     Some(RPC_TIMEOUT),
                 )
                 .await;
@@ -900,6 +955,29 @@ mod tests {
         assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
         assert_eq!(seen[1]["item"]["text"], "sub-agent finished");
         assert!(provider.routes.map.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn changed_settings_reach_the_live_session() {
+        let Some(provider) = fake() else { return };
+        // Changed while the session was still opening.
+        let early = json!({ "modeId": "plan", "featureValues": { "fast_mode": true } });
+        provider.configure("a1", early).await.unwrap();
+        let mut first = input("a1", "config");
+        first.config = json!({ "modeId": "bypassPermissions", "model": "m1",
+            "featureValues": { "x": 1 } });
+        let events = collect(&provider, first, None).await;
+        let seen: Value =
+            serde_json::from_str(events[1]["item"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(seen["modeId"], "plan");
+        assert_eq!(seen["model"], "m1");
+        assert_eq!(seen["featureValues"], json!({ "x": 1, "fast_mode": true }));
+
+        let changes = json!({ "modeId": "default", "model": null });
+        let notice = provider.configure("a1", changes.clone()).await.unwrap();
+        assert_eq!(notice["message"], changes.to_string());
+        let refused = provider.configure("a1", json!({ "modeId": "nope" })).await;
+        assert_eq!(refused.unwrap_err(), "Invalid mode");
     }
 
     #[tokio::test]
