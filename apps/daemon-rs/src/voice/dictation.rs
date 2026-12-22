@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const DEFAULT_FINAL_TIMEOUT_MS: u64 = 10_000;
 pub const DEFAULT_AUTO_COMMIT_SECONDS: f64 = 15.0;
+/// The least audio worth a live transcript.
+const OPEN_SEGMENT_MIN_MS: usize = 400;
 const FINAL_TIMEOUT_MAX_MS: u64 = 5 * 60 * 1000;
 const FINAL_TIMEOUT_PER_PENDING_SEGMENT_MS: u64 = 15 * 1000;
 const FINAL_TIMEOUT_PER_PENDING_AUDIO_SECOND_MS: u64 = 1500;
@@ -132,6 +134,24 @@ fn new_segment_id() -> String {
 
 fn msg(kind: &str, payload: Value) -> DictationOutput {
     DictationOutput::Emit(json!({ "type": kind, "payload": payload }))
+}
+
+/// The text so far: the committed segments, then the open one's live transcript.
+fn partial(id: &str, state: &StreamState) -> DictationOutput {
+    let text = state
+        .committed_segment_ids
+        .iter()
+        .chain([&state.stt_segment_id])
+        .map(|s| state.transcript(s))
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string();
+    msg(
+        "dictation_stream_partial",
+        json!({ "dictationId": id, "text": text }),
+    )
 }
 
 fn is_buffer_too_small_error(message: &str) -> bool {
@@ -360,6 +380,38 @@ impl DictationManager {
         out
     }
 
+    /// The audio spoken since the last commit, for a live transcript: `(segment, pcm)`. None
+    /// while there is too little of it, only silence, or once the stream is finishing.
+    pub fn open_segment(&self, id: &str) -> Option<(String, Vec<u8>)> {
+        let state = self.streams.get(id)?;
+        let enough = STT_SAMPLE_RATE as usize * 2 * OPEN_SEGMENT_MIN_MS / 1000;
+        (!state.finish_requested
+            && state.stt_pcm.len() >= enough
+            && !self.is_silent(state.peak_since_commit))
+        .then(|| (state.stt_segment_id.clone(), state.stt_pcm.clone()))
+    }
+
+    /// The live transcript of an open segment, shown after the committed text. One that arrives
+    /// after its segment was committed or dropped is ignored.
+    pub fn on_open_transcript(
+        &mut self,
+        id: &str,
+        segment: &str,
+        text: &str,
+    ) -> Vec<DictationOutput> {
+        let Some(state) = self.streams.get_mut(id) else {
+            return Vec::new();
+        };
+        if state.finish_requested
+            || state.stt_segment_id != segment
+            || state.transcript(segment) == text
+        {
+            return Vec::new();
+        }
+        state.set_transcript(segment, text);
+        vec![partial(id, state)]
+    }
+
     /// The session's `committed` event. Applied internally whenever a `Commit` is
     /// produced; public for completeness.
     pub fn on_committed(&mut self, id: &str, segment: &str) -> Vec<DictationOutput> {
@@ -548,18 +600,7 @@ impl DictationManager {
         if state.finish_requested && state.awaiting_final_commit && is_final {
             state.awaiting_final_commit = false;
         }
-        let partial = state
-            .committed_segment_ids
-            .iter()
-            .map(|s| state.transcript(s))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim()
-            .to_string();
-        out.push(msg(
-            "dictation_stream_partial",
-            json!({ "dictationId": id, "text": partial }),
-        ));
+        out.push(partial(id, state));
         self.maybe_seal(id, out);
         self.maybe_finalize(id, out);
     }
@@ -856,6 +897,45 @@ mod tests {
         let out = m.on_transcript("d", &c1[0].0, "hello", true);
         assert!(emits(&out)
             .contains(&r#"{"type":"dictation_stream_final","payload":{"dictationId":"d","text":"hello world"}}"#.to_string()));
+    }
+
+    #[test]
+    fn open_segment_shows_text_before_the_commit() {
+        let text = |out: &[DictationOutput]| match out {
+            [DictationOutput::Emit(v)] => v["payload"]["text"].as_str().unwrap().to_owned(),
+            other => panic!("{other:?}"),
+        };
+        let mut m = DictationManager::new(true, None, Some(1.0));
+        m.set_silence_peak_threshold(Some(300));
+        m.start("d", FMT);
+        let half = b64(&tone(12_000, 4000));
+        m.chunk("d", 0, &b64(&tone(2_400, 4000)), FMT);
+        assert!(m.open_segment("d").is_none(), "too short");
+        m.chunk("d", 1, &half, FMT);
+        let (first, pcm) = m.open_segment("d").unwrap();
+        assert_eq!(pcm.len(), 28_800);
+        assert_eq!(text(&m.on_open_transcript("d", &first, "hello")), "hello");
+        assert!(m.on_open_transcript("d", &first, "hello").is_empty());
+        // Committed: a late live transcript is dropped, the text stays until the final one.
+        assert_eq!(commits(&m.chunk("d", 2, &half, FMT))[0].0, first);
+        assert!(m.on_open_transcript("d", &first, "late").is_empty());
+        m.chunk("d", 3, &half, FMT);
+        let (second, _) = m.open_segment("d").unwrap();
+        assert_eq!(
+            text(&m.on_open_transcript("d", &second, "wor")),
+            "hello wor"
+        );
+        assert_eq!(
+            text(&m.on_transcript("d", &first, "Hello,", true)),
+            "Hello, wor"
+        );
+        m.finish("d", 3);
+        assert!(m.open_segment("d").is_none());
+        assert!(m.on_open_transcript("d", &second, "x").is_empty());
+        // Silence is not transcribed.
+        m.start("s", FMT);
+        m.chunk("s", 0, &b64(&tone(12_000, 10)), FMT);
+        assert!(m.open_segment("s").is_none());
     }
 
     #[test]

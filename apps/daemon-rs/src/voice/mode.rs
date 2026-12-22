@@ -8,22 +8,24 @@
 //! transcribed (OpenAI or local) and sent to the agent as spoken input. The agent's
 //! `speak` tool calls, or its final reply when it made none, are synthesized and streamed
 //! back as `audio_output`, one chunk per sentence group, each waiting for the client's
-//! `audio_played`. Speech from the user (barge-in) or `abort_request` stops playback and
-//! interrupts the agent.
+//! `audio_played`. Words from the user (barge-in) or `abort_request` stop playback and
+//! interrupt the agent; a noise without words only holds back the next sentence.
 //!
 //! Differences from Node: utterances are transcribed in one batch when the VAD reports
-//! the end of speech (Node streams STT during the utterance and fires `voice_input_state`
-//! on the first partial transcript; here it fires on VAD speech start).
+//! the end of speech. With local speech the utterance is also transcribed while it goes on,
+//! until it holds words, which is when `voice_input_state` fires and the agent stops, as on
+//! Node's first partial transcript. A remote service would charge for each pass, so there both
+//! wait for the end of the utterance.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use super::config::ProviderKind;
+use super::config::{ProviderKind, Route};
 use super::models::{self, Unavailable, Use};
 use super::openai::STT_SAMPLE_RATE;
 use super::resample::{parse_pcm_rate_from_format, Pcm16MonoResampler};
@@ -39,6 +41,8 @@ const MAX_TTS_SEGMENT_CHARS: usize = 260;
 pub(crate) const PREROLL_MS: usize = 1500;
 /// The longest a sentence waits for the client's `audio_played`.
 const PLAYBACK_WAIT: Duration = Duration::from_secs(120);
+/// Between two looks for words in the utterance going on.
+const WORDS_INTERVAL: Duration = Duration::from_millis(400);
 pub(crate) const DEFAULT_INPUT_RATE: u32 = 16_000;
 
 fn enabled_instruction() -> String {
@@ -309,7 +313,16 @@ enum Cmd {
         session: String,
         event: SessionEvent,
     },
-    Transcribed(Result<Transcript, String>),
+    /// Whether the utterance going on holds words yet.
+    Words {
+        utterance: u64,
+        found: bool,
+    },
+    Transcribed {
+        /// The agent was already interrupted for this utterance.
+        heard: bool,
+        result: Result<Transcript, String>,
+    },
     Close,
 }
 
@@ -336,6 +349,7 @@ impl VoiceMode {
             state: None,
             playbacks: Arc::default(),
             epoch: Arc::new(epoch),
+            hold: Arc::new(watch::channel(false).0),
             turn: None,
         };
         tokio::spawn(actor.run(rx));
@@ -381,6 +395,12 @@ struct Active {
     capturing: bool,
     capture: Vec<u8>,
     preroll: VecDeque<u8>,
+    /// Counts utterances, so a late [`Cmd::Words`] is told apart.
+    utterance: u64,
+    /// The utterance holds words: the agent was interrupted.
+    heard: bool,
+    /// When to look for words next; None while a transcription runs.
+    next_look: Option<Instant>,
     /// The agent's voice-caller registration (`voice::callers`).
     caller_token: u64,
 }
@@ -396,6 +416,8 @@ struct Actor {
     playbacks: Playbacks,
     /// Bumped to stop the current playback (barge-in, abort, disable).
     epoch: Arc<watch::Sender<u64>>,
+    /// True from the start of an utterance until it is transcribed: no new sentence starts.
+    hold: Arc<watch::Sender<bool>>,
     turn: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -428,7 +450,8 @@ impl Actor {
                         self.on_vad(event).await;
                     }
                 }
-                Cmd::Transcribed(result) => self.on_transcript(result).await,
+                Cmd::Words { utterance, found } => self.on_words(utterance, found).await,
+                Cmd::Transcribed { heard, result } => self.on_transcript(heard, result).await,
             }
         }
         self.disable(true).await;
@@ -526,7 +549,7 @@ impl Actor {
             .cloned()
             .ok_or("Voice turn detection is not configured")?;
         let local = self.speech.config().local.to_json();
-        let (session, rate, mut events) = sidecar.open_session(&local, "vad").await?;
+        let (session, rate, mut events) = sidecar.open_session(&local, "vad", None).await?;
         if let Err(error) = self
             .hub
             .set_system_prompt(&agent_id, Some(build_voice_prompt(base.as_deref(), true)))
@@ -558,6 +581,9 @@ impl Actor {
             capturing: false,
             capture: Vec::new(),
             preroll: VecDeque::new(),
+            utterance: 0,
+            heard: false,
+            next_look: None,
             caller_token: 0,
         });
         // `registerVoiceBridgeForAgent`: the agent's MCP session gets `speak`, and its
@@ -567,6 +593,7 @@ impl Actor {
             emit: self.emit.clone(),
             playbacks: self.playbacks.clone(),
             epoch: self.epoch.subscribe(),
+            hold: self.hold.subscribe(),
         };
         let speaker = Arc::new(speaker);
         let token = super::callers::register(
@@ -589,6 +616,7 @@ impl Actor {
     /// Leaves voice mode; `restore` writes the "voice mode is off" block back.
     async fn disable(&mut self, restore: bool) {
         self.abort(false).await;
+        self.hold.send_replace(false);
         self.active.store(false, Ordering::SeqCst);
         let Some(state) = self.state.take() else {
             return;
@@ -648,7 +676,55 @@ impl Actor {
         let for_vad = state.to_vad.process_chunk(&pcm)?;
         let session = state.vad_session.clone();
         let sidecar = self.speech.sidecar().cloned().ok_or("no sidecar")?;
+        self.look_for_words();
         sidecar.append(&session, &for_vad).await
+    }
+
+    /// Transcribes the utterance so far, one pass at a time, until it holds words.
+    fn look_for_words(&mut self) {
+        let config = self.speech.config();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        if !state.capturing || state.heard || state.next_look.is_none_or(|t| t > Instant::now()) {
+            return;
+        }
+        let Some(route @ Route::Local) = self.speech.servable(config.voice_stt_route()) else {
+            return;
+        };
+        state.next_look = None;
+        let (pcm, utterance) = (state.capture.clone(), state.utterance);
+        let (speech, tx) = (self.speech.clone(), self.tx.clone());
+        let language = config.voice_language.clone();
+        tokio::spawn(async move {
+            let found = speech
+                .transcribe(&route, &pcm, STT_SAMPLE_RATE, &language, None, "voice")
+                .await
+                .is_ok_and(|t| !spoken_text(&t).is_empty());
+            let _ = tx.send(Cmd::Words { utterance, found });
+        });
+    }
+
+    async fn on_words(&mut self, utterance: u64, found: bool) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        // Over already: its transcript decides.
+        if state.utterance != utterance || !state.capturing {
+            return;
+        }
+        state.next_look = Some(Instant::now() + WORDS_INTERVAL);
+        if found && !state.heard {
+            state.heard = true;
+            self.interrupt().await;
+        }
+    }
+
+    /// Barge-in: the user said something, so stop talking and stop the agent.
+    async fn interrupt(&mut self) {
+        self.send(json!({ "type": "voice_input_state", "payload": { "isSpeaking": true } }))
+            .await;
+        self.abort(true).await;
     }
 
     async fn on_vad(&mut self, event: SessionEvent) {
@@ -658,19 +734,20 @@ impl Actor {
                 if let Some(state) = self.state.as_mut() {
                     state.capturing = true;
                     state.capture = state.preroll.drain(..).collect();
+                    state.utterance += 1;
+                    state.heard = false;
+                    state.next_look = Some(Instant::now());
                 }
-                self.send(
-                    json!({ "type": "voice_input_state", "payload": { "isSpeaking": true } }),
-                )
-                .await;
-                // Barge-in: stop talking and interrupt the agent.
-                self.abort(true).await;
+                // It may be a cough: the agent works on until there are words.
+                self.hold.send_replace(true);
+                self.look_for_words();
             }
             SessionEvent::SpeechStopped => {
                 let Some(state) = self.state.as_mut() else {
                     return;
                 };
                 state.capturing = false;
+                let heard = state.heard;
                 let pcm = std::mem::take(&mut state.capture);
                 self.send(
                     json!({ "type": "voice_input_state", "payload": { "isSpeaking": false } }),
@@ -679,9 +756,10 @@ impl Actor {
                 self.send(activity("system", "Transcribing audio...")).await;
                 let config = self.speech.config();
                 let Some(route) = self.speech.servable(config.voice_stt_route()) else {
-                    let _ = self.tx.send(Cmd::Transcribed(Err(
-                        "Voice speech-to-text is not configured".into(),
-                    )));
+                    let _ = self.tx.send(Cmd::Transcribed {
+                        heard,
+                        result: Err("Voice speech-to-text is not configured".into()),
+                    });
                     return;
                 };
                 let (speech, tx) = (self.speech.clone(), self.tx.clone());
@@ -690,7 +768,7 @@ impl Actor {
                     let result = speech
                         .transcribe(&route, &pcm, STT_SAMPLE_RATE, &language, None, "voice")
                         .await;
-                    let _ = tx.send(Cmd::Transcribed(result));
+                    let _ = tx.send(Cmd::Transcribed { heard, result });
                 });
             }
             SessionEvent::Error(error) => {
@@ -704,7 +782,12 @@ impl Actor {
         }
     }
 
-    async fn on_transcript(&mut self, result: Result<Transcript, String>) {
+    async fn on_transcript(&mut self, heard: bool, result: Result<Transcript, String>) {
+        let capturing = self.state.as_ref().is_some_and(|s| s.capturing);
+        // Unless the user speaks again, the agent may go on talking.
+        if !capturing {
+            self.hold.send_replace(false);
+        }
         let t = match result {
             Ok(t) => t,
             Err(error) => {
@@ -713,12 +796,7 @@ impl Actor {
                 return;
             }
         };
-        let low = t.is_low_confidence == Some(true);
-        let text = if low {
-            String::new()
-        } else {
-            t.text.trim().to_owned()
-        };
+        let text = spoken_text(&t).to_owned();
         let mut payload = json!({
             "text": text,
             "requestId": uuid::Uuid::new_v4().to_string(),
@@ -744,7 +822,16 @@ impl Actor {
         let Some(agent_id) = self.state.as_ref().map(|s| s.agent_id.clone()) else {
             return;
         };
-        self.abort(false).await;
+        if heard {
+            self.abort(false).await;
+        } else {
+            self.interrupt().await;
+            if !capturing {
+                let done =
+                    json!({ "type": "voice_input_state", "payload": { "isSpeaking": false } });
+                self.send(done).await;
+            }
+        }
         let ctx = TurnCtx {
             hub: self.hub.clone(),
             conn: self.conn.clone(),
@@ -752,9 +839,19 @@ impl Actor {
             emit: self.emit.clone(),
             playbacks: self.playbacks.clone(),
             epoch: self.epoch.subscribe(),
+            hold: self.hold.subscribe(),
             agent_id,
         };
         self.turn = Some(tokio::spawn(ctx.run(text)));
+    }
+}
+
+/// What was said; empty for a transcript the service calls likely noise.
+fn spoken_text(t: &Transcript) -> &str {
+    if t.is_low_confidence == Some(true) {
+        ""
+    } else {
+        t.text.trim()
     }
 }
 
@@ -765,6 +862,7 @@ struct TurnCtx {
     emit: mpsc::Sender<Value>,
     playbacks: Playbacks,
     epoch: watch::Receiver<u64>,
+    hold: watch::Receiver<bool>,
     agent_id: String,
 }
 
@@ -801,6 +899,7 @@ struct Speaker {
     emit: mpsc::Sender<Value>,
     playbacks: Playbacks,
     epoch: watch::Receiver<u64>,
+    hold: watch::Receiver<bool>,
 }
 
 impl TurnCtx {
@@ -810,6 +909,7 @@ impl TurnCtx {
             emit: self.emit.clone(),
             playbacks: self.playbacks.clone(),
             epoch: self.epoch.clone(),
+            hold: self.hold.clone(),
         }
     }
 
@@ -929,6 +1029,7 @@ impl Speaker {
                     return;
                 }
             };
+            let _ = self.hold.clone().wait_for(|held| !held).await;
             if self.cancelled(started) || audio.is_empty() {
                 return;
             }
@@ -1004,6 +1105,85 @@ mod tests {
         let v = capability_for(&c, &models::State::default(), |_| true);
         assert_eq!(v["dictation"], json!({ "enabled": true, "reason": "" }));
         assert_eq!(v["voice"], json!({ "enabled": true, "reason": "" }));
+    }
+
+    /// A noise without words leaves the agent and its reply alone; words stop both.
+    #[tokio::test]
+    async fn only_words_interrupt_the_agent() {
+        let home = std::env::temp_dir().join(format!("frogg-voice-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (emit, mut sent) = mpsc::channel(64);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut actor = Actor {
+            speech: Speech::start(Some(home.clone()), None),
+            hub: Hub::load(&home),
+            emit,
+            tx,
+            active: Arc::default(),
+            conn: Arc::new(Mutex::new(agents::Conn::default())),
+            state: Some(Active {
+                agent_id: "a".into(),
+                base_prompt: None,
+                vad_session: "v".into(),
+                vad_rate: 16_000,
+                input_rate: 16_000,
+                to_vad: Pcm16MonoResampler::new(16_000, 16_000),
+                to_stt: Pcm16MonoResampler::new(16_000, STT_SAMPLE_RATE),
+                capturing: false,
+                capture: Vec::new(),
+                preroll: VecDeque::new(),
+                utterance: 0,
+                heard: false,
+                next_look: None,
+                caller_token: 0,
+            }),
+            playbacks: Arc::default(),
+            epoch: Arc::new(watch::channel(0).0),
+            hold: Arc::new(watch::channel(false).0),
+            turn: Some(tokio::spawn(std::future::pending())),
+        };
+        let mut speaking = || {
+            let mut out = Vec::new();
+            while let Ok(m) = sent.try_recv() {
+                if m["type"] == "voice_input_state" {
+                    out.push(m["payload"]["isSpeaking"] == true);
+                }
+            }
+            out
+        };
+        let said = |text: &str| {
+            Ok(Transcript {
+                text: text.into(),
+                ..Default::default()
+            })
+        };
+        // A cough: the next sentence waits for the verdict, nothing is cancelled.
+        actor.on_vad(SessionEvent::SpeechStarted).await;
+        assert!(*actor.hold.borrow());
+        actor.on_words(1, false).await;
+        actor.on_vad(SessionEvent::SpeechStopped).await;
+        actor.on_transcript(false, said(" ")).await;
+        assert!(!*actor.hold.borrow());
+        assert_eq!(*actor.epoch.borrow(), 0);
+        assert!(actor.turn.as_ref().is_some_and(|t| !t.is_finished()));
+        assert_eq!(speaking(), vec![false]);
+        // Words while the user still speaks stop it at once, and only once.
+        actor.on_vad(SessionEvent::SpeechStarted).await;
+        actor.on_words(1, true).await;
+        assert_eq!(*actor.epoch.borrow(), 0, "a look at the last utterance");
+        actor.on_words(2, true).await;
+        actor.on_words(2, true).await;
+        assert_eq!(*actor.epoch.borrow(), 1);
+        assert!(actor.turn.is_none());
+        assert_eq!(speaking(), vec![true]);
+        // Words known only at the end of the utterance.
+        actor.turn = Some(tokio::spawn(std::future::pending()));
+        actor.on_vad(SessionEvent::SpeechStarted).await;
+        actor.on_vad(SessionEvent::SpeechStopped).await;
+        actor.on_transcript(false, said("stop")).await;
+        assert_eq!(*actor.epoch.borrow(), 2);
+        assert_eq!(speaking(), vec![false, true, false]);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

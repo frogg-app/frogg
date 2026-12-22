@@ -19,6 +19,7 @@ use super::model::{self, ModelConfig};
 use super::orchestrator::{Orchestrator, TurnEvent};
 use super::text::{to_spoken_text, Conversation, SegmentCutter};
 use super::{fillers, notebook, Runtime};
+use crate::voice::native_speech::Endpointing;
 use crate::voice::openai::STT_SAMPLE_RATE;
 use crate::voice::resample::{parse_pcm_rate_from_format, Pcm16MonoResampler};
 use crate::voice::sidecar::{b64, unb64, SessionEvent};
@@ -1064,7 +1065,14 @@ impl Inner {
             .cloned()
             .ok_or("Companion turn detection is not configured")?;
         let local = speech.config().local.to_json();
-        let (session, rate, mut events) = sidecar.open_session(&local, "vad").await?;
+        let conversation = self.conversation();
+        let endpointing = Endpointing {
+            confirm_ms: conversation.interrupt_delay_ms.unwrap_or(120),
+            silence_ms: conversation.pause_ms,
+        };
+        let (session, rate, mut events) = sidecar
+            .open_session(&local, "vad", Some(endpointing))
+            .await?;
         let input = crate::voice::mode::DEFAULT_INPUT_RATE;
         self.st.lock().unwrap().vad = Some(Vad {
             session: session.clone(),
