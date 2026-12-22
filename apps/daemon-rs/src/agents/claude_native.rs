@@ -1433,6 +1433,8 @@ impl Provider for ClaudeNativeProvider {
     }
     fn close(&self, agent_id: &str) -> BoxResult {
         let session = self.sessions.lock().unwrap().remove(agent_id);
+        // The manager keeps the handle; a closed session's must not outlive a clean cut.
+        self.handles.lock().unwrap().remove(agent_id);
         Box::pin(async move {
             if let Some(session) = session {
                 session.kill().await;

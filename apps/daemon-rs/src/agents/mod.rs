@@ -4908,10 +4908,37 @@ impl Hub {
                 true,
             ),
         };
-        let mut state = self.state.lock().unwrap();
-        let Some(agent) = state.agents.get_mut(&id) else {
-            return respond(&id, Some(format!("Agent {id} not found")));
+        // A turn may have started while the summary was written. Checked before the session is
+        // closed, and again after, so the cut never replaces a conversation in use.
+        let idle = |agent: Option<&Agent>| {
+            match agent {
+            None => Err(format!("Agent {id} not found")),
+            Some(a) if a.status == "running" => Err(
+                "The agent started another turn before the clean cut was made. Try again when it is done."
+                    .to_string(),
+            ),
+            Some(a) => Ok(a.str("provider").unwrap_or("").to_string()),
+        }
         };
+        let old_provider = idle(self.state.lock().unwrap().agents.get(&id));
+        let old_provider = match old_provider {
+            Ok(provider) => self.provider(&provider),
+            Err(e) => return respond(&id, Some(e)),
+        };
+        // The open session holds the old conversation: closed before the next turn can reach it.
+        if let Some(old) = old_provider {
+            if let Err(error) = old.close(&id).await {
+                tracing::warn!(agent = %id, %error, "could not close the session a clean cut replaces");
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        if let Err(e) = idle(state.agents.get(&id)) {
+            return respond(&id, Some(e));
+        }
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.process_live = false;
+        agent.process_since_ms = None;
+        agent.idle_since_ms = None;
         let previous_session = agent
             .record
             .get("persistence")

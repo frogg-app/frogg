@@ -720,8 +720,127 @@ async fn clean_cut_uses_the_cheapest_model_and_cuts_children() {
     assert_eq!(marker["summary"], "S");
     assert_eq!(marker["summaryModel"], "probe-haiku-1");
     drop(state);
-    // Internal summary sessions are released.
-    assert_eq!(probe.closed.lock().unwrap().len(), 2);
+    // Internal summary sessions are released, and the cut chats' old sessions closed.
+    let mut closed = probe.closed.lock().unwrap().clone();
+    closed.retain(|a| !a.starts_with("internal-"));
+    assert_eq!(probe.closed.lock().unwrap().len(), 4);
+    assert_eq!(closed, vec![parent, child]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Keeps one conversation per open session, like Claude; summaries wait for `gate`.
+#[derive(Default)]
+struct Keeper {
+    open: Arc<Mutex<HashMap<String, String>>>,
+    slow: std::sync::atomic::AtomicBool,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+impl Provider for Keeper {
+    fn id(&self) -> &str {
+        "keeper"
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
+        let session = self.open.lock().unwrap().get(agent_id).cloned()?;
+        Some(json!({ "provider": "keeper", "sessionId": session, "metadata": {} }))
+    }
+    fn close(&self, agent_id: &str) -> provider::BoxResult {
+        let (open, agent) = (self.open.clone(), agent_id.to_string());
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            open.lock().unwrap().remove(&agent);
+            Ok(())
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let resumed = input
+            .persistence
+            .as_ref()
+            .and_then(|p| p["sessionId"].as_str().map(str::to_owned));
+        self.open
+            .lock()
+            .unwrap()
+            .entry(input.agent_id.clone())
+            .or_insert_with(|| resumed.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
+        let wait = input.agent_id.starts_with("internal-")
+            && self.slow.load(std::sync::atomic::Ordering::SeqCst);
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if wait {
+                gate.notified().await;
+            }
+            for event in [
+                json!({ "type": "timeline", "item": { "type": "assistant_message", "text": "ok" } }),
+                json!({ "type": "turn_completed" }),
+            ] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_clean_cut_leaves_the_old_conversation_behind() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+            "config": { "provider": "keeper", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let session = || {
+        hub.state.lock().unwrap().agents[&id].record["persistence"]["sessionId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    run(&hub, &id, json!({ "text": "one" })).await;
+    let first = session().unwrap();
+    let reply = call(&hub, &conn(), cut.clone()).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    assert_eq!(session(), None);
+    run(&hub, &id, json!({ "text": "two" })).await;
+    let second = session().unwrap();
+    assert_ne!(second, first);
+
+    // A message sent while the summary is written wins: the cut is refused, not half made.
+    keeper.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let cutting = tokio::spawn({
+        let hub = hub.clone();
+        async move { call(&hub, &conn(), cut).await }
+    });
+    while !keeper
+        .open
+        .lock()
+        .unwrap()
+        .keys()
+        .any(|a| a.starts_with("internal-"))
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "running";
+    keeper.gate.notify_one();
+    let reply = cutting.await.unwrap();
+    assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+    assert_eq!(session(), Some(second));
     std::fs::remove_dir_all(home).ok();
 }
 
