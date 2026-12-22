@@ -303,15 +303,19 @@ async fn archive_record(registry: &Registry, workspace_id: &str) {
     }
 }
 
+/// Records the setup as running (`beginWorktreeSetupStatus`), so call it before an agent can
+/// launch in the worktree.
 pub fn setup_job(made: &CreatedWorktree) -> setup::Job {
-    setup::Job {
+    let job = setup::Job {
         workspace_id: made.workspace.workspace_id.clone(),
         repo_root: made.created.repo_root.clone(),
         worktree_path: made.created.worktree_path.clone(),
         branch_name: made.created.branch_name.clone(),
         workspace_cwd: made.workspace.cwd.clone(),
         should_bootstrap: true,
-    }
+    };
+    super::setup_status::begin(&job);
+    job
 }
 
 /// Creates the worktree workspace, has Node publish it, and starts setup.
@@ -987,6 +991,7 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
         };
         let empty = setup::setup_detail(&job.worktree_path, &job.branch_name, &[]);
         if !hub.append_timeline_item(&agent_id, setup_item("running", empty.clone(), Value::Null)) {
+            super::setup_status::finish(&job.worktree_path, "failed");
             return;
         }
         let env = setup::runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root).ok();

@@ -43,6 +43,7 @@ pub mod recovery;
 pub mod registry;
 pub mod runtime_env;
 pub mod setup;
+pub mod setup_status;
 pub mod stash;
 pub mod storage;
 pub mod streams;

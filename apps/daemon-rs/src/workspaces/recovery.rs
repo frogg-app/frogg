@@ -97,6 +97,7 @@ pub async fn restore(
             workspace_cwd: workspace.cwd.clone(),
             should_bootstrap: true,
         };
+        super::setup_status::begin(&job);
         spawn_setup(registry.clone(), job, conn.push.clone(), conn.id.clone());
     }
     restore_agents(registry, conn, workspace_id, archived_at.as_deref()).await;

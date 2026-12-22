@@ -875,7 +875,7 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
-    /// `applyDaemonAppendSystemPrompt`: the daemon's `appendSystemPrompt` setting, the
+    /// `applyDaemonAppendSystemPrompt`: a worktree setup that still runs, the daemon's `appendSystemPrompt` setting, the
     /// agent's provider-account system prompt and (when the agent gets the Frogg tools) the
     /// running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
     /// is dropped.
@@ -886,6 +886,7 @@ impl Hub {
         connectors: bool,
     ) {
         let account_id = input.provider_account_id.clone();
+        let setup = crate::workspaces::setup_status::prompt_for(&input.cwd).unwrap_or_default();
         let Some(obj) = input.config.as_object_mut() else {
             return;
         };
@@ -902,6 +903,7 @@ impl Hub {
             _ => String::new(),
         };
         let joined = join_system_prompt_parts(&[
+            &setup,
             daemon["appendSystemPrompt"].as_str().unwrap_or(""),
             &account,
             &summary,

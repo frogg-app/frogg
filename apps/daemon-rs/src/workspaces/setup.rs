@@ -461,6 +461,12 @@ pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (St
     }
     .await;
     runs().lock().unwrap().cancels.remove(&job.workspace_id);
+    let status = if outcome.is_ok() {
+        "completed"
+    } else {
+        "failed"
+    };
+    super::setup_status::finish(&job.worktree_path, status);
     match &outcome {
         Ok(results) => emit("completed", results, None),
         Err((message, _)) => {
@@ -539,10 +545,24 @@ mod tests {
             workspace_cwd: created.worktree_path.clone(),
             should_bootstrap: true,
         };
+        // Agents that start meanwhile are told, wherever in the worktree they start.
+        super::super::setup_status::begin(&job);
+        let status_file = git::worktree_metadata_path(Path::new(&created.worktree_path))
+            .with_file_name("setup-status.json");
+        let status = || std::fs::read_to_string(&status_file).unwrap();
+        assert_eq!(status(), "{\"status\":\"running\"}\n");
+        let inside = Path::new(&created.worktree_path).join("sub");
+        std::fs::create_dir(&inside).unwrap();
+        let prompt = super::super::setup_status::prompt_for(inside.to_str().unwrap()).unwrap();
+        assert!(prompt.contains("- `exit 3`"), "{prompt}");
+        assert!(prompt.contains(status_file.to_str().unwrap()), "{prompt}");
+        assert!(super::super::setup_status::prompt_for(&cwd).is_none());
         let (tx, mut rx) = mpsc::channel(256);
         let err = run_setup(&job, &Some(tx)).await.unwrap_err();
         assert!(err.0.starts_with("Worktree setup command failed: exit 3"));
         assert!(err.1);
+        assert_eq!(status(), "{\"status\":\"failed\"}\n");
+        assert!(super::super::setup_status::prompt_for(inside.to_str().unwrap()).is_none());
         let out =
             std::fs::read_to_string(Path::new(&created.worktree_path).join("out.txt")).unwrap();
         assert_eq!(out.trim(), "hi setup-test");
