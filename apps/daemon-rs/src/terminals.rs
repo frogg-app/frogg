@@ -2314,6 +2314,19 @@ mod tests {
         assert!(output >= 24_000_000, "only {output} bytes streamed");
     }
 
+    /// The visible rows of a snapshot frame, without reading its scrollback: parsing all 9 MB
+    /// of one takes over a second unoptimized, during which this client reads nothing.
+    fn visible_text(snapshot: &[u8]) -> String {
+        const SCROLLBACK: &[u8] = b",\"scrollback\":";
+        let end = snapshot
+            .windows(SCROLLBACK.len())
+            .position(|w| w == SCROLLBACK)
+            .expect("the scrollback follows the grid");
+        let head = [&snapshot[..end], b"}"].concat();
+        let state: Value = serde_json::from_slice(&head).unwrap();
+        crate::term_state::plain_lines(&state).join("\n")
+    }
+
     /// R-05 fan-out: many fast terminals on one connection, and the client
     /// stalls once. The stall overflows every stream at the same moment;
     /// their full-scrollback resnapshots (MBs each) used to be built and
@@ -2385,10 +2398,7 @@ mod tests {
             let Some(&i) = slots.get(&slot) else { continue };
             let tail = tails.entry(slot).or_default();
             if frame[0] == TerminalOpcode::Snapshot as u8 {
-                let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
-                *tail = crate::term_state::plain_lines(&state)
-                    .join("\n")
-                    .into_bytes();
+                *tail = visible_text(&frame[2..]).into_bytes();
             } else if frame[0] == TerminalOpcode::Output as u8 {
                 tail.extend_from_slice(&frame[2..]);
             }
