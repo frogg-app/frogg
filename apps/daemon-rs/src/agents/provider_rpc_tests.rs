@@ -492,6 +492,35 @@ async fn update_check_probes_installed_versions() {
 }
 
 #[tokio::test]
+async fn a_damaged_config_refuses_account_and_preference_changes() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    let path = d.home.join("config.json");
+    let broken = r#"{ "providerAccounts": {}, "daemon": { "listen": "0.0.0.0:1" }, }"#;
+    std::fs::write(&path, broken).unwrap();
+    for message in [
+        json!({ "type": "provider.account.create.request", "provider": "claude", "name": "home" }),
+        json!({ "type": "provider.account.rename.request", "accountId": id, "name": "x" }),
+        json!({ "type": "provider.account.delete.request", "accountId": id }),
+        json!({ "type": "provider.account.set_active.request", "provider": "claude",
+            "accountId": null }),
+        json!({ "type": "provider.update.set_preferences.request", "autoUpdate": true }),
+    ] {
+        let mut message = message;
+        message["requestId"] = json!("r");
+        let (reply, changed) = d.rpc(message.clone()).await;
+        let error = reply["payload"]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("Invalid JSON"), "{message} {reply}");
+        assert!(!changed, "{message}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    assert!(!d.user.join(".claude-home").exists());
+    // The accounts known before the damage are still listed.
+    let list = json!({ "type": "provider.account.list.request", "requestId": "l" });
+    account(&d.ok(list).await, "work");
+}
+
+#[tokio::test]
 async fn update_set_preferences_persists_patch() {
     let d = Dirs::new();
     updates::write_preferences(
