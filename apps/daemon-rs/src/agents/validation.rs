@@ -415,7 +415,62 @@ fn config_issues(input: &Value, entry: &Value, allowed: Option<&[String]>) -> Ve
     issues
 }
 
+/// `formatProviderOptionPath`.
+fn option_path(path: &[Value]) -> String {
+    let mut out = "providerOptions".to_string();
+    for part in path {
+        let plain = part.as_str().filter(|name| {
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+            name.chars().all(word) && !name.starts_with(|c: char| c.is_ascii_digit())
+        });
+        match plain.filter(|name| !name.is_empty()) {
+            Some(name) => out.push_str(&format!(".{name}")),
+            None => out.push_str(&format!("[{part}]")),
+        }
+    }
+    out
+}
+
+/// `ProviderOptionsValidationError` and `ToolPolicyUnsupportedError`: what stops an agent with
+/// these provider options and tool policy, as the Hub's create error.
+fn create_refusal(provider: &str, extends: &str, config: &Value) -> Option<Value> {
+    let mut issues = option_issues(extends, config.get("providerOptions"));
+    if !issues.is_empty() {
+        let mut details = Vec::new();
+        for issue in &mut issues {
+            // Relative to the options here.
+            if let Some(path) = issue["path"].as_array_mut().filter(|p| !p.is_empty()) {
+                path.remove(0);
+                let message = issue["message"].as_str().unwrap_or("");
+                let path = issue["path"].as_array().map_or(&[][..], Vec::as_slice);
+                details.push(format!("{}: {message}", option_path(path)));
+            }
+        }
+        let details = details.join("; ");
+        return Some(
+            json!({ "code": "provider_options_invalid", "provider": provider,
+            "issues": issues,
+            "message": format!("Invalid providerOptions for '{provider}': {details}") }),
+        );
+    }
+    let policy = config.get("toolPolicy").is_some_and(|p| !p.is_null());
+    let supported = ["claude", "codex", "opencode"].contains(&extends);
+    (policy && !supported).then(|| {
+        json!({ "code": "tool_policy_unsupported", "provider": provider,
+            "message": format!("Provider '{provider}' cannot preapprove exact MCP tools for unattended execution; select Claude, Codex, or OpenCode") })
+    })
+}
+
 impl Hub {
+    /// Why an agent with `config` cannot be made for the Hub, as `toHubCreateError` words it.
+    pub fn refuse_owned(&self, config: &Value) -> Option<Value> {
+        let provider = config["provider"].as_str().unwrap_or("");
+        let listed = providers::listing(&self.home);
+        // One that is not configured is refused by the create itself.
+        let listed = listed.iter().find(|l| l.id == provider)?;
+        create_refusal(provider, &listed.extends, config)
+    }
+
     /// `ProviderSnapshotManager.validateAgentConfiguration`: what would stop an agent with this
     /// configuration, empty when nothing would.
     pub async fn validate_configuration(&self, input: &Value) -> Vec<Value> {
@@ -460,6 +515,27 @@ mod tests {
     fn messages(issues: &[Value]) -> Vec<String> {
         let line = |i: &Value| format!("{} {}", i["path"], i["message"].as_str().unwrap());
         issues.iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_refused_create_names_its_code_provider_and_issues() {
+        let config = json!({ "providerOptions": { "allowedTools": [1] }, "toolPolicy": {} });
+        let refused = create_refusal("mine", "claude", &config).unwrap();
+        assert_eq!(refused["code"], "provider_options_invalid");
+        assert_eq!(refused["provider"], "mine");
+        assert_eq!(refused["issues"][0]["path"], json!(["allowedTools", 0]));
+        assert_eq!(
+            refused["message"],
+            "Invalid providerOptions for 'mine': providerOptions.allowedTools[0]: \
+             Invalid input: expected string, received number"
+        );
+        assert_eq!(option_path(&[json!("a-b")]), "providerOptions[\"a-b\"]");
+        let policy = json!({ "toolPolicy": { "preapproved": [] } });
+        let refused = create_refusal("pi", "pi", &policy).unwrap();
+        assert_eq!(refused["code"], "tool_policy_unsupported");
+        for (extends, config) in [("codex", policy), ("pi", json!({ "toolPolicy": null }))] {
+            assert_eq!(create_refusal("x", extends, &config), None);
+        }
     }
 
     #[test]
