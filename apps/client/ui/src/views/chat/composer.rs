@@ -838,11 +838,10 @@ pub fn Composer(
         }
         let agent = id.get_value();
         let named = picked.get_untracked();
-        picked.set(Vec::new());
-        super::people::notify(agent.clone(), t.clone(), named);
         // A move or clean cut is rewriting the conversation: hold the message until it lands.
         if cut || session_state::busy(&agent) {
-            session_state::queue_message(&agent, &t, list);
+            session_state::queue_message(&agent, &t, list, named);
+            picked.set(Vec::new());
             restore();
             if cut && !session_state::busy(&agent) {
                 let a = agent.clone();
@@ -856,7 +855,15 @@ pub fn Composer(
         }
         sending.set(true);
         spawn_local(async move {
-            match send(&agent, &t, &list).await {
+            // The people named in it hear about it only once the message was accepted, from the
+            // host it went to. A failed send keeps them for the next try.
+            let client = crate::state::config::need();
+            let sent = send(&agent, &t, &list).await;
+            if let (Ok(()), Ok(c)) = (&sent, client) {
+                super::people::notify(c, agent.clone(), t, named);
+                picked.try_set(Vec::new());
+            }
+            match sent {
                 // The composer can be gone by now (session switched mid-send): its signals
                 // are disposed, so settle the saved draft instead of touching them.
                 Ok(()) if sending.is_disposed() => DRAFTS.with(|m| {

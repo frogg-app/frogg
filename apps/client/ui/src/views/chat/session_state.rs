@@ -18,6 +18,7 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 
 use super::composer::Att;
+use super::people::{Person, Pick};
 use super::subwork::SubWork;
 use crate::components::{Button, ButtonKind, StatusGlyph};
 use crate::shell::toast::{Toast, ToastKind};
@@ -59,6 +60,8 @@ pub fn cut_text() -> OpText {
 pub struct Queued {
     pub text: String,
     pub atts: Vec<Att>,
+    /// The people named in it, told once it is sent.
+    pub people: Vec<(Person, Pick)>,
     /// The operation it waited on failed, so it was not sent.
     pub failed: bool,
 }
@@ -105,7 +108,12 @@ pub fn queued_of(agent_id: &str) -> Option<Queued> {
 }
 
 /// Joins `text` onto what already waits, so nothing typed is lost.
-pub fn join_queued(cur: Option<&Queued>, text: &str, atts: Vec<Att>) -> Queued {
+pub fn join_queued(
+    cur: Option<&Queued>,
+    text: &str,
+    atts: Vec<Att>,
+    people: Vec<(Person, Pick)>,
+) -> Queued {
     let text = match cur.map(|q| q.text.as_str()) {
         Some(c) if !c.is_empty() && !text.is_empty() => format!("{c}\n\n{text}"),
         Some(c) if !c.is_empty() => c.to_owned(),
@@ -113,17 +121,20 @@ pub fn join_queued(cur: Option<&Queued>, text: &str, atts: Vec<Att>) -> Queued {
     };
     let mut all = cur.map(|q| q.atts.clone()).unwrap_or_default();
     all.extend(atts);
+    let mut named = cur.map(|q| q.people.clone()).unwrap_or_default();
+    named.extend(people);
     Queued {
         text,
         atts: all,
+        people: named,
         failed: false,
     }
 }
 
 /// Holds a message until the session's running operation finishes.
-pub fn queue_message(agent_id: &str, text: &str, atts: Vec<Att>) {
+pub fn queue_message(agent_id: &str, text: &str, atts: Vec<Att>, people: Vec<(Person, Pick)>) {
     store().queue.update(|m| {
-        let q = join_queued(m.get(agent_id), text, atts);
+        let q = join_queued(m.get(agent_id), text, atts, people);
         m.insert(agent_id.to_owned(), q);
     });
 }
@@ -140,11 +151,14 @@ pub async fn send_queued(agent_id: String) -> Result<(), String> {
         return Ok(());
     };
     drop_queued(&agent_id);
+    let client = crate::state::config::need();
     let res = super::composer::send(&agent_id, &q.text, &q.atts).await;
-    if res.is_err() {
-        store().queue.update(|m| {
+    match (&res, client) {
+        (Err(_), _) => store().queue.update(|m| {
             m.insert(agent_id.clone(), Queued { failed: true, ..q });
-        });
+        }),
+        (Ok(()), Ok(c)) => super::people::notify(c, agent_id, q.text, q.people),
+        (Ok(()), Err(_)) => {}
     }
     res
 }
@@ -592,9 +606,19 @@ mod tests {
 
     #[test]
     fn queue_joins_text() {
-        let q = join_queued(None, "one", vec![]);
-        let q = join_queued(Some(&q), "two", vec![]);
-        assert_eq!(q.text, "one\n\ntwo");
+        let named = |id: &str| {
+            let p = Person::of(&json!({ "userId": id, "displayName": id })).unwrap();
+            vec![(p, Pick::Mention)]
+        };
+        let q = join_queued(None, "one @ada", vec![], named("ada"));
+        let q = join_queued(Some(&q), "two @bo", vec![], named("bo"));
+        assert_eq!(q.text, "one @ada\n\ntwo @bo");
+        // Everyone named in either part is told when the joined message goes.
+        let told = super::super::people::still_named(&q.text, &q.people);
+        assert_eq!(
+            told,
+            vec![(Pick::Mention, vec!["ada".to_owned(), "bo".to_owned()])]
+        );
         assert!(!q.failed);
     }
 

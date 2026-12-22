@@ -188,15 +188,13 @@ fn fetch(c: DaemonClient) {
     });
 }
 
-/// Sends `mention.create` for each group; failures only log (the message itself went).
-pub fn notify(agent_id: String, text: String, picked: Vec<(Person, Pick)>) {
+/// Sends `mention.create` for each group, on the host the message went to. Call it once the
+/// message was accepted: a failure here only shows a toast.
+pub fn notify(c: DaemonClient, agent_id: String, text: String, picked: Vec<(Person, Pick)>) {
     let groups = still_named(&text, &picked);
     if groups.is_empty() {
         return;
     }
-    let Ok(c) = crate::state::config::need() else {
-        return;
-    };
     let excerpt: String = text.chars().take(280).collect();
     spawn_local(async move {
         for (kind, ids) in groups {
