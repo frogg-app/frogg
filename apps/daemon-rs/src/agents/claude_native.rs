@@ -378,14 +378,11 @@ impl ClaudeNativeProvider {
     }
 
     fn binary(&self) -> Vec<String> {
-        if let Some(argv) = self.spec.command.as_ref().filter(|a| !a.is_empty()) {
-            return argv.clone();
-        }
         let bin = std::env::var("FROGG_RS_CLAUDE_BIN")
             .ok()
             .filter(|bin| !bin.trim().is_empty())
             .unwrap_or_else(|| "claude".into());
-        vec![bin]
+        super::sidecar::claude_command(&self.spec, &bin)
     }
 }
 

@@ -157,6 +157,8 @@ pub struct SidecarProvider {
     claude_based: bool,
     /// The config dir the provider's own env names (`spec_config_dir`).
     config_dir: Option<PathBuf>,
+    /// What the sidecar starts Claude with (`claude_command`).
+    command: Vec<String>,
 }
 
 impl SidecarProvider {
@@ -166,6 +168,7 @@ impl SidecarProvider {
         let mut provider = Self::claude(launch);
         provider.id = spec.id.clone();
         provider.config_dir = spec_config_dir(spec);
+        provider.command = claude_command(spec, "claude");
         provider
     }
 
@@ -173,6 +176,7 @@ impl SidecarProvider {
         Self {
             claude_based: true,
             config_dir: None,
+            command: vec!["claude".into()],
             id: "claude".into(),
             launch,
             process: Arc::default(),
@@ -186,6 +190,12 @@ impl SidecarProvider {
             modes: claude_modes(),
         }
     }
+}
+
+/// The launch argv a config.json provider sets, else `default`.
+pub(super) fn claude_command(spec: &super::provider::ProviderSpec, default: &str) -> Vec<String> {
+    let configured = spec.command.clone().filter(|argv| !argv.is_empty());
+    configured.unwrap_or_else(|| vec![default.into()])
 }
 
 /// The `CLAUDE_CONFIG_DIR` a config.json provider sets for itself.
@@ -419,6 +429,9 @@ impl Provider for SidecarProvider {
     }
     fn unavailable_reason(&self) -> Option<String> {
         self.launch.is_none().then(|| NO_SIDECAR.to_string())
+    }
+    fn available(&self) -> bool {
+        self.unavailable_reason().is_none() && super::provider::on_path(&self.command[0])
     }
     fn capabilities(&self) -> Value {
         self.capabilities.clone()
@@ -1101,7 +1114,11 @@ mod tests {
             node: "/nonexistent".into(),
             script: "none.js".into(),
         };
+        spec.command = Some(vec!["/nonexistent/claude".into(), "--x".into()]);
+        assert!(!SidecarProvider::from_spec(Some(launch.clone()), &spec).available());
+        spec.command = Some(vec!["/bin/sh".into()]);
         let provider = SidecarProvider::from_spec(Some(launch), &spec);
+        assert!(provider.available());
         let found = provider.importable_sessions(Some("/tmp/x".into()), 20);
         let found = found.await.unwrap();
         std::fs::remove_dir_all(&root).ok();
