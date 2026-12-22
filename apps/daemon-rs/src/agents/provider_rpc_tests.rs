@@ -585,6 +585,67 @@ async fn update_install_self_updates_and_reports_errors() {
     assert_eq!(r["error"], "Unknown provider: nope");
 }
 
+/// An npm registry whose packages are all at 0.2.0.
+#[cfg(unix)]
+async fn registry() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let body = r#"{"dist-tags":{"latest":"0.2.0"}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(format!("{head}{body}").as_bytes()).await;
+        }
+    });
+    url
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_update_installs_newer_releases_of_what_is_there() {
+    let d = Dirs::new();
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, old) in [
+        ("codex", "0.1.0"),
+        ("claude", "0.1.0"),
+        ("copilot", "0.2.0"),
+    ] {
+        let marker = d.root.join(name);
+        let script = format!(
+            "if [ \"$1\" = update ]; then touch '{m}'; exit 0; fi\nif [ -e '{m}' ]; then echo 0.2.0; else echo {old}; fi",
+            m = marker.display()
+        );
+        fake_cli(&bin, name, &script);
+    }
+    let mut env = test_env(&d, &bin);
+    env.registry = registry().await;
+    let ignoring = json!({ "ignoredProviders": ["claude"] });
+    let done = updates::auto_update(&env, &ignoring).await;
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["provider"], "codex");
+    assert_eq!(done[0]["installedVersion"], "0.2.0");
+    assert!(updates::auto_update(&env, &ignoring).await.is_empty());
+}
+
+#[test]
+fn auto_update_runs_only_when_asked_to() {
+    let due = |check: bool, auto: bool, minutes: Option<u64>| {
+        let wanted =
+            json!({ "checkEnabled": check, "autoUpdate": auto, "checkIntervalMinutes": 720 });
+        let since = minutes.map(|m| std::time::Duration::from_secs(m * 60));
+        updates::auto_update_due(&wanted, since)
+    };
+    assert!(due(true, true, None) && due(true, true, Some(720)));
+    assert!(!due(true, true, Some(719)) && !due(true, false, None) && !due(false, true, None));
+}
+
 #[test]
 fn account_launch_matches_resolve_provider_account_env_by_id() {
     let home = std::env::temp_dir().join(format!("frogg-launch-{}", uuid::Uuid::new_v4()));

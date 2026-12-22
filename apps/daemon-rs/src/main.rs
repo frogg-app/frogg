@@ -653,6 +653,10 @@ async fn run() -> anyhow::Result<()> {
             voice::models::spawn_watch(&voice::service::shared());
         }
 
+        // Provider CLIs the owner wants kept current (`providerUpdates.autoUpdate`).
+        let user_home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        agents::provider_rpc::spawn_auto_update(home.to_path_buf(), user_home);
+
         // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.
         let agents = state.agents.clone();
         daemon_auto_update::AutoUpdater::new(
