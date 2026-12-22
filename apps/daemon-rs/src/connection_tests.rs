@@ -38,6 +38,10 @@ async fn serve_devices(creds: &[(&str, &str)]) -> Served {
 }
 
 async fn serve_home(home: std::path::PathBuf) -> Served {
+    serve_home_with(home, |_| {}).await
+}
+
+async fn serve_home_with(home: std::path::PathBuf, set: impl FnOnce(&mut AppState)) -> Served {
     let devices = Arc::new(device_store::Devices::new(
         &home,
         "test",
@@ -52,6 +56,7 @@ async fn serve_home(home: std::path::PathBuf) -> Served {
     );
     app.home = Some(home.clone());
     app.devices = Some(devices.clone());
+    set(app);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
@@ -355,4 +360,27 @@ async fn a_damaged_device_list_stays_claimed_and_only_lets_the_host_in() {
     assert_eq!(reply["payload"]["error"], device_store::DAMAGED_MESSAGE);
     let path = served.home.join("principals.json");
     assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_missed_agent_events_is_closed_to_resync() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let hub = agents::Hub::load(&served.home);
+    let served = serve_home_with(served.home.clone(), |app| app.agents = Some(hub.clone())).await;
+    let (mut ws, _) = join(&served, "crd_o", "a").await;
+    let event = |n: usize| json!({ "type": "test_event", "n": n, "pad": "x".repeat(4000) });
+    // A backlog within bounds arrives whole.
+    for n in 0..100 {
+        hub.broadcast(event(n));
+    }
+    for n in 0..100 {
+        let next = until(&mut ws, |v| v["message"]["type"] == "test_event").await;
+        assert_eq!(next.unwrap()["message"]["n"], n);
+    }
+    // More than the feed holds, faster than anyone can read.
+    for n in 0..20_000 {
+        hub.broadcast(event(n));
+    }
+    let closed = until(&mut ws, |_| false).await.unwrap_err();
+    assert_eq!(closed, (1013, "Client fell behind".to_string()));
 }

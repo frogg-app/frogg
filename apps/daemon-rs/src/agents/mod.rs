@@ -206,6 +206,9 @@ pub enum EventKind {
     /// The replaced timeline's rows as `agent_stream`, for clients without
     /// `timeline_replacement_invalidation` (COMPAT, until 2027-02-21).
     ReplacementRows,
+    /// In place of [`Self::ReplacementRows`] too many to replay: those clients are
+    /// disconnected to refetch. Carries no frame.
+    Resync,
 }
 
 /// Per-connection agent subscription state.
@@ -240,7 +243,7 @@ impl Conn {
                     && self.viewed.contains(&event.agent_id)
                     && event.exclude.as_deref() != Some(self.front.as_str())
             }
-            EventKind::ReplacementRows => {
+            EventKind::ReplacementRows | EventKind::Resync => {
                 !self.timeline_replacement
                     && (!self.selective || self.viewed.contains(&event.agent_id))
             }
@@ -421,6 +424,9 @@ pub async fn next_user_attention(rx: &mut broadcast::Receiver<Attention>) -> Opt
     }
 }
 
+/// Events a connection may fall behind by before it is closed to refetch.
+const EVENT_BACKLOG: usize = 4096;
+
 pub struct Hub {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
@@ -576,7 +582,7 @@ impl Hub {
             }
         }
         tracing::info!(agents = agents.len(), "native agent manager loaded");
-        let (events, _) = broadcast::channel(4096);
+        let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (background, background_rx) = mpsc::unbounded_channel();
         for provider in providers.values() {
             provider.watch_background(background.clone());
@@ -901,6 +907,12 @@ impl Hub {
         });
     }
 
+    /// A message every connection receives.
+    #[cfg(test)]
+    pub fn broadcast(&self, message: Value) {
+        self.emit("", EventKind::All, message);
+    }
+
     fn emit(&self, agent_id: &str, kind: EventKind, message: Value) {
         let _ = self.events.send(Arc::new(Event {
             agent_id: agent_id.to_string(),
@@ -922,6 +934,17 @@ impl Hub {
             frame: session_frame(replacement).to_string(),
             exclude: initiator,
         }));
+        // Sent at once, a long timeline would push every connection off the feed, also those
+        // the rows are not for.
+        if agent.timeline.rows.len() > EVENT_BACKLOG / 4 {
+            let _ = self.events.send(Arc::new(Event {
+                agent_id: id.to_string(),
+                kind: EventKind::Resync,
+                frame: String::new(),
+                exclude: None,
+            }));
+            return;
+        }
         for row in &agent.timeline.rows {
             let mut event =
                 json!({ "type": "timeline", "provider": agent.str("provider"), "item": row.item });

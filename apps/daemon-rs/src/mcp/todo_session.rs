@@ -67,7 +67,9 @@ fn subscribe<T: Send + 'static>(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = forward.send(wrap(crate::fanout::LAGGED.into())).await;
+                }
                 Err(_) => break,
             }
         }

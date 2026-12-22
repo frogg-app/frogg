@@ -334,6 +334,8 @@ fn rewind_replacement_skips_initiator_and_unviewed() {
     assert!(!conn.accepts(&event(EventKind::Replacement, Some("me"))));
     assert!(!conn.accepts(&event(EventKind::ReplacementRows, None)));
     assert!(Conn::default().accepts(&event(EventKind::ReplacementRows, None)));
+    assert!(!conn.accepts(&event(EventKind::Resync, None)));
+    assert!(Conn::default().accepts(&event(EventKind::Resync, None)));
     assert!(!Conn::default().accepts(&event(EventKind::Replacement, None)));
 }
 

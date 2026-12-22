@@ -2211,6 +2211,9 @@ const HELLO_TIMEOUT: std::time::Duration =
 /// `WS_CLOSE_HELLO_TIMEOUT`.
 const WS_CLOSE_HELLO_TIMEOUT: u16 = 4001;
 
+/// RFC 6455's registered "try again later".
+const WS_CLOSE_TRY_AGAIN: u16 = 1013;
+
 async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let _ = socket
         .send(Message::Close(Some(axum::extract::ws::CloseFrame {
@@ -2218,6 +2221,14 @@ async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
             reason: reason.into(),
         })))
         .await;
+}
+
+/// Closes a connection that missed broadcasts, for its client to reconnect and refetch. It may
+/// have stopped reading, so the close frame is not waited for long.
+async fn close_lagged(socket: &mut WebSocket, client: &Client, feed: &str) {
+    tracing::warn!(client = %client.addr.ip, feed, "closing a connection that fell behind");
+    let close = close_socket(socket, WS_CLOSE_TRY_AGAIN, "Client fell behind");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
 }
 
 /// What a text frame on a connection that has not said `hello` yet leads to
@@ -2350,6 +2361,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
+                    // Each one is the whole config, and the newest is kept.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
@@ -2369,7 +2381,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx.send(NativeOut::Client(fanout::LAGGED.into())).await;
+                    }
                     Err(_) => break,
                 }
             }
@@ -2387,7 +2401,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx.send(NativeOut::Client(fanout::LAGGED.into())).await;
+                    }
                     Err(_) => break,
                 }
             }
@@ -2524,17 +2540,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             }
             event = device_events.recv(), if bound.is_some() => {
                 let bound = bound.clone().unwrap_or_default();
-                // Events were dropped: a revocation may be among them, so ask the store.
-                let event = event.unwrap_or_else(|_| {
-                    let device = state.devices.as_ref().and_then(|d| d.credential(&bound));
-                    match device {
-                        Some(d) => device_rpc::DeviceEvent::Role(
-                            bound.clone(),
-                            d["role"].as_str().and_then(device_rpc::parse_role).unwrap_or(auth::Role::Viewer),
-                        ),
-                        None => device_rpc::DeviceEvent::Revoked(bound.clone()),
+                let event = match event {
+                    Ok(event) => event,
+                    // Events were dropped: a revocation may be among them, so ask the store.
+                    Err(_) if state.devices.as_ref().is_some_and(|d| d.credential(&bound).is_none()) => {
+                        device_rpc::DeviceEvent::Revoked(bound.clone())
                     }
-                });
+                    // Else a role, a mention or a handoff: signing in again picks those up.
+                    Err(_) => {
+                        close_lagged(&mut socket, &client, "device events").await;
+                        break;
+                    }
+                };
                 match event {
                     device_rpc::DeviceEvent::Revoked(id) if id == bound => {
                         tracing::info!(credential_id = %id, "closing a revoked device's connection");
@@ -2623,6 +2640,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     continue;
                 }
                 let ok = match out {
+                    NativeOut::Client(text) if text == fanout::LAGGED => {
+                        close_lagged(&mut socket, &client, "broadcasts").await;
+                        false
+                    }
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
                     NativeOut::Developer(text) => {
                         session.role() < Some(auth::Role::Developer)
@@ -2654,7 +2675,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
-            Some(key) = async { presence_rx.as_mut()?.recv().await.ok() }, if presence_rx.is_some() => {
+            key = async { presence_rx.as_mut().unwrap().recv().await }, if presence_rx.is_some() => {
+                let Ok(key) = key else {
+                    close_lagged(&mut socket, &client, "presence").await;
+                    break;
+                };
                 if let Some(frame) = presence_conn.as_ref().and_then(|p| p.update(&key)) {
                     if socket.send(Message::Text(frame.to_string())).await.is_err() {
                         break;
@@ -2662,11 +2687,27 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             // Native agent updates and stream events this connection subscribed to.
-            event = recv_agent_event(&mut agent_events), if agent_events.is_some() => {
-                let Some(event) = event else {
-                    agent_events = None;
-                    continue;
+            event = recv_feed(&mut agent_events), if agent_events.is_some() => {
+                let event = match event {
+                    Feed::Event(event) => event,
+                    // Nothing was sent to it yet: the client fetches everything after hello.
+                    Feed::Lagged if !greeted => continue,
+                    Feed::Lagged => {
+                        close_lagged(&mut socket, &client, "agent events").await;
+                        break;
+                    }
+                    Feed::Closed => {
+                        agent_events = None;
+                        continue;
+                    }
                 };
+                if event.kind == agents::EventKind::Resync {
+                    if greeted && agent_conn.lock().unwrap().accepts(&event) {
+                        close_lagged(&mut socket, &client, "a rebuilt timeline").await;
+                        break;
+                    }
+                    continue;
+                }
                 if greeted
                     && agent_conn.lock().unwrap().accepts(&event)
                     && socket.send(Message::Text(event.frame.clone())).await.is_err()
@@ -2675,10 +2716,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             // Daemon-wide terminal changes: exits and list changes for this client.
-            change = recv_terminal_change(&mut terminal_changes), if terminal_changes.is_some() => {
-                let Some(change) = change else {
-                    terminal_changes = None;
-                    continue;
+            change = recv_feed(&mut terminal_changes), if terminal_changes.is_some() => {
+                let change = match change {
+                    Feed::Event(change) => change,
+                    Feed::Lagged if !terminals.as_ref().is_some_and(|t| t.follows_changes()) => continue,
+                    Feed::Lagged => {
+                        close_lagged(&mut socket, &client, "terminal changes").await;
+                        break;
+                    }
+                    Feed::Closed => {
+                        terminal_changes = None;
+                        continue;
+                    }
                 };
                 let texts = terminals.as_mut().map(|t| t.on_change(&change)).unwrap_or_default();
                 let mut ok = true;
@@ -3841,33 +3890,22 @@ async fn handle_text(
     }
 }
 
-async fn recv_agent_event(
-    rx: &mut Option<tokio::sync::broadcast::Receiver<Arc<agents::Event>>>,
-) -> Option<Arc<agents::Event>> {
-    let rx = rx.as_mut()?;
-    loop {
-        match rx.recv().await {
-            Ok(event) => return Some(event),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!(dropped = n, "agent events lagged");
-            }
-            Err(_) => return None,
-        }
-    }
+/// The next item of a broadcast this connection follows.
+enum Feed<T> {
+    Event(T),
+    /// Items were dropped before this connection read them.
+    Lagged,
+    Closed,
 }
 
-async fn recv_terminal_change(
-    rx: &mut Option<tokio::sync::broadcast::Receiver<terminals::Change>>,
-) -> Option<terminals::Change> {
-    let rx = rx.as_mut()?;
-    loop {
-        match rx.recv().await {
-            Ok(change) => return Some(change),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!(dropped = n, "terminal change notifications lagged");
-            }
-            Err(_) => return None,
-        }
+async fn recv_feed<T: Clone>(rx: &mut Option<tokio::sync::broadcast::Receiver<T>>) -> Feed<T> {
+    let Some(rx) = rx.as_mut() else {
+        return Feed::Closed;
+    };
+    match rx.recv().await {
+        Ok(item) => Feed::Event(item),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Feed::Lagged,
+        Err(_) => Feed::Closed,
     }
 }
 

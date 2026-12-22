@@ -1708,6 +1708,11 @@ impl Attachments {
     }
 
     /// A registry change: what to tell this client.
+    /// Whether a missed [`Change`] could have mattered to this connection.
+    pub fn follows_changes(&self) -> bool {
+        !self.watched.is_empty() || !self.streams.is_empty()
+    }
+
     pub fn on_change(&mut self, change: &Change) -> Vec<String> {
         match change {
             Change::Exited { id } => {
