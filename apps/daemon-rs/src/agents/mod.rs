@@ -1583,7 +1583,61 @@ impl Hub {
                 vec![session_frame(reply)]
             }));
         }
+        if matches!(
+            kind,
+            "set_agent_mode_request"
+                | "set_agent_model_request"
+                | "set_agent_thinking_request"
+                | "set_agent_feature_request"
+                | "agent.config.apply.request"
+        ) {
+            return self.change_config(message, conn);
+        }
         frames(self.handle_now(message, conn))
+    }
+
+    /// Stores changed settings, in order with the connection's other requests, then applies
+    /// them to the agent's live session. The reply waits for the session: one that refuses a
+    /// setting rejects the request and the stored settings go back.
+    fn change_config(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let live = {
+            let state = self.state.lock().unwrap();
+            Self::resolve(&state, key).ok().and_then(|id| {
+                let agent = &state.agents[&id];
+                let provider = self.provider(agent.str("provider")?)?;
+                let before = agent.record.get("config").cloned().unwrap_or(json!({}));
+                agent.process_live.then_some((id, provider, before))
+            })
+        };
+        let mut reply = self.handle_now(message, conn);
+        let mut changes = config_changes(message);
+        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
+            // Only a feature is refused here; what else a bundle holds is already stored.
+            changes.remove("featureValues");
+        }
+        let Some((id, provider, before)) = live.filter(|_| !changes.is_empty()) else {
+            return Dispatch::Now(reply);
+        };
+        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        let hub = self.clone();
+        Dispatch::Later(Box::pin(async move {
+            let payload = &mut reply[0]["message"]["payload"];
+            match applied.await {
+                Ok(notice) if !notice.is_null() => payload["notice"] = notice,
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = hub.mutate(&id, |agent| {
+                        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                        restore_config(config, &before, &changes);
+                        Ok(())
+                    });
+                    payload["accepted"] = json!(false);
+                    payload["error"] = json!(err_text(error));
+                }
+            }
+            reply
+        }))
     }
 
     /// An agent whose provider loads history asynchronously and has not yet.
@@ -5791,6 +5845,60 @@ fn rpc_error(request_id: &str, request_type: &str, error: &str) -> Value {
     json!({ "type": "rpc_error", "payload": {
         "requestId": request_id, "requestType": request_type, "error": error, "code": "agent_error",
     }})
+}
+
+/// The settings a config request changes, under their stored config keys.
+fn config_changes(message: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    let mut take = |from: &Value, key: &str, to: &str| {
+        if let Some(value) = from.get(key) {
+            out.insert(to.into(), value.clone());
+        }
+    };
+    match message.get("type").and_then(Value::as_str) {
+        Some("set_agent_feature_request") => {
+            if let Some(feature) = message.get("featureId").and_then(Value::as_str) {
+                let value = message.get("value").cloned().unwrap_or(Value::Null);
+                out.insert("featureValues".into(), json!({ feature: value }));
+            }
+        }
+        Some("agent.config.apply.request") => {
+            let config = message.get("config").unwrap_or(&Value::Null);
+            take(config, "modelId", "model");
+            take(config, "modeId", "modeId");
+            take(config, "thinkingOptionId", "thinkingOptionId");
+            if let Some(features) = config.get("featureValues").and_then(Value::as_object) {
+                if !features.is_empty() {
+                    out.insert("featureValues".into(), json!(features));
+                }
+            }
+        }
+        Some("set_agent_mode_request") => take(message, "modeId", "modeId"),
+        Some("set_agent_model_request") => take(message, "modelId", "model"),
+        _ => take(message, "thinkingOptionId", "thinkingOptionId"),
+    }
+    out
+}
+
+/// Puts refused `changes` back to their value in `before`, except any changed again since.
+fn restore_config(config: &mut Value, before: &Value, changes: &Map<String, Value>) {
+    let Some(config) = config.as_object_mut() else {
+        return;
+    };
+    for (key, value) in changes {
+        let old = before.get(key);
+        if let (Some(current), Value::Object(features)) = (config.get_mut(key), value) {
+            restore_config(current, old.unwrap_or(&Value::Null), features);
+            continue;
+        }
+        if config.get(key).unwrap_or(&Value::Null) != value {
+            continue;
+        }
+        match old {
+            Some(old) => config.insert(key.clone(), old.clone()),
+            None => config.remove(key),
+        };
+    }
 }
 
 fn action_response(

@@ -9,6 +9,7 @@
  *
  * Requests (all keyed by `agentId`):
  *   session.open    { agentId, config, handle?, accountId?, skills? } -> { persistence }
+ *   session.configure { agentId, changes }                    -> { notice }
  *   session.turn    { agentId, prompt }                       -> { turnId }
  *   session.permission { agentId, requestId, response }      -> {}
  *   session.interrupt  { agentId }                            -> {}
@@ -29,6 +30,7 @@ import type {
   AgentClient,
   AgentPermissionResponse,
   AgentPersistenceHandle,
+  AgentProviderNotice,
   AgentSession,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
@@ -49,6 +51,81 @@ interface OpenSession {
   unsubscribe: () => void;
   /** The running turn, for steering into it. */
   turnId?: string;
+  /** The settings the daemon last asked for, to tell what changed since. */
+  requested: ConfigChanges;
+  /** Settles when the latest settings change has been applied; changes run one at a time. */
+  configuring: Promise<unknown>;
+}
+
+/** Settings a live session can change; an absent field is left alone, null is the default. */
+interface ConfigChanges {
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  featureValues?: Record<string, unknown>;
+}
+
+function requestedConfig(config: AgentSessionConfig): ConfigChanges {
+  return {
+    model: config.model ?? null,
+    modeId: config.modeId ?? null,
+    thinkingOptionId: config.thinkingOptionId ?? null,
+    featureValues: { ...config.featureValues },
+  };
+}
+
+/** What of `wanted` the daemon has not asked this session for yet. */
+function changedConfig(requested: ConfigChanges, wanted: ConfigChanges): ConfigChanges {
+  const changes: ConfigChanges = {};
+  for (const key of ["model", "modeId", "thinkingOptionId"] as const) {
+    if (wanted[key] !== requested[key]) changes[key] = wanted[key];
+  }
+  const features = Object.entries(wanted.featureValues ?? {}).filter(
+    ([id, value]) => JSON.stringify(value) !== JSON.stringify(requested.featureValues?.[id]),
+  );
+  if (features.length > 0) changes.featureValues = Object.fromEntries(features);
+  return changes;
+}
+
+/**
+ * Applies settings to a live session: the model first, since a thinking option only means
+ * anything against the model that offers it, and features last (`applyBundle` in
+ * agent-config-session.ts). Each one that succeeds is recorded in `requested`.
+ */
+async function applyConfig(
+  { session, requested }: OpenSession,
+  changes: ConfigChanges,
+): Promise<AgentProviderNotice | null> {
+  let notice: AgentProviderNotice | null = null;
+  if (changes.model !== undefined) {
+    await session.setModel?.(changes.model);
+    requested.model = changes.model;
+  }
+  if (changes.modeId !== undefined) {
+    const mode = changes.modeId ?? "default";
+    // The session may have got there itself (approving a plan leaves plan mode).
+    if ((await session.getCurrentMode()) !== mode) {
+      notice = (await session.setMode(mode)) ?? null;
+    }
+    requested.modeId = changes.modeId;
+  }
+  if (changes.thinkingOptionId !== undefined) {
+    const thinkingNotice = await session.setThinkingOption?.(changes.thinkingOptionId);
+    notice ??= thinkingNotice ?? null;
+    requested.thinkingOptionId = changes.thinkingOptionId;
+  }
+  for (const [featureId, value] of Object.entries(changes.featureValues ?? {})) {
+    await session.setFeature?.(featureId, value);
+    requested.featureValues = { ...requested.featureValues, [featureId]: value };
+  }
+  return notice;
+}
+
+/** Runs `change` once the session's earlier settings changes have settled. */
+function configure<T>(open: OpenSession, change: () => Promise<T>): Promise<T> {
+  const result = open.configuring.then(change);
+  open.configuring = result.catch(() => undefined);
+  return result;
 }
 
 /**
@@ -120,6 +197,8 @@ export async function runProviderSidecar(
   const client = options.client ?? createClient(provider, logger);
   const accounts = new ProviderAccountStore({ froggHome: resolveFroggHome() });
   const sessions = new Map<string, OpenSession>();
+  /** Opens in progress; a settings change that arrives meanwhile waits for its session. */
+  const opening = new Map<string, Promise<unknown>>();
 
   const write = (frame: Params) => {
     const line = `${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`;
@@ -142,32 +221,62 @@ export async function runProviderSidecar(
     return open.session;
   };
 
+  const openSession = async (params: Params) => {
+    const agentId = String(params.agentId);
+    const existing = sessions.get(agentId);
+    const config = params.config as AgentSessionConfig;
+    if (existing) {
+      // Never start a turn on settings the agent no longer has.
+      await configure(existing, () =>
+        applyConfig(existing, changedConfig(existing.requested, requestedConfig(config))),
+      );
+      return { persistence: existing.session.describePersistence() };
+    }
+    const requested = requestedConfig(config);
+    // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
+    const launch = {
+      agentId,
+      env: accountEnv(params.accountId),
+      ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
+    };
+    const handle = params.handle as AgentPersistenceHandle | null | undefined;
+    const session = handle
+      ? await client.resumeSession(handle, config, launch)
+      : await client.createSession(config, launch);
+    const open: OpenSession = {
+      session,
+      unsubscribe: () => undefined,
+      requested,
+      configuring: Promise.resolve(),
+    };
+    open.unsubscribe = session.subscribe((event) => {
+      // Background sub-agents make the session open turns of its own; steer into those too.
+      if (event.type === "turn_started" && event.turnId) open.turnId = event.turnId;
+      notify("session.event", { agentId, event });
+    });
+    sessions.set(agentId, open);
+    return { persistence: session.describePersistence() };
+  };
+
   const handlers: Record<string, (params: Params) => Promise<unknown>> = {
     "session.open": async (params) => {
       const agentId = String(params.agentId);
-      const existing = sessions.get(agentId);
-      if (existing) {
-        return { persistence: existing.session.describePersistence() };
+      const opened = openSession(params);
+      opening.set(agentId, opened);
+      try {
+        return await opened;
+      } finally {
+        if (opening.get(agentId) === opened) opening.delete(agentId);
       }
-      const config = params.config as AgentSessionConfig;
-      // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
-      const launch = {
-        agentId,
-        env: accountEnv(params.accountId),
-        ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
-      };
-      const handle = params.handle as AgentPersistenceHandle | null | undefined;
-      const session = handle
-        ? await client.resumeSession(handle, config, launch)
-        : await client.createSession(config, launch);
-      const open: OpenSession = { session, unsubscribe: () => undefined };
-      open.unsubscribe = session.subscribe((event) => {
-        // Background sub-agents make the session open turns of its own; steer into those too.
-        if (event.type === "turn_started" && event.turnId) open.turnId = event.turnId;
-        notify("session.event", { agentId, event });
-      });
-      sessions.set(agentId, open);
-      return { persistence: session.describePersistence() };
+    },
+    "session.configure": async (params) => {
+      const agentId = String(params.agentId);
+      await opening.get(agentId)?.catch(() => undefined);
+      const open = sessions.get(agentId);
+      // Not open: `session.open` brings the stored settings.
+      if (!open) return { notice: null };
+      const changes = params.changes as ConfigChanges;
+      return { notice: await configure(open, () => applyConfig(open, changes)) };
     },
     "session.turn": async (params) => {
       const session = requireSession(params);

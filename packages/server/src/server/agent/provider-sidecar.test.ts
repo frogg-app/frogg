@@ -168,6 +168,67 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("applies changed settings to an open session", async () => {
+    const client = createTestAgentClient("claude");
+    const create = client.createSession.bind(client);
+    const calls: unknown[][] = [];
+    vi.spyOn(client, "createSession").mockImplementation(async (...args) => {
+      const session = await create(...args);
+      const setMode = session.setMode.bind(session);
+      session.setMode = async (mode) => {
+        calls.push(["mode", mode]);
+        if (mode === "nope") throw new Error("Invalid mode");
+        return await setMode(mode);
+      };
+      session.setModel = async (model) => void calls.push(["model", model]);
+      session.setThinkingOption = async (option) => {
+        calls.push(["thinking", option]);
+        return { type: "info", message: "next turn" };
+      };
+      session.setFeature = async (id, value) => void calls.push(["feature", id, value]);
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "bypassPermissions", model: "m1" };
+    // The change arrives while the session is still opening.
+    const opened = sidecar.request("session.open", { agentId: "a1", config });
+    const reply = await sidecar.request("session.configure", {
+      agentId: "a1",
+      changes: {
+        featureValues: { fast_mode: true },
+        thinkingOptionId: "high",
+        modeId: "default",
+        model: "m2",
+      },
+    });
+    await opened;
+    expect(reply).toEqual({ notice: { type: "info", message: "next turn" } });
+    expect(calls.splice(0)).toEqual([
+      ["model", "m2"],
+      ["mode", "default"],
+      ["thinking", "high"],
+      ["feature", "fast_mode", true],
+    ]);
+    // Reopening for the next turn applies only what the session was not asked for yet.
+    const next = {
+      ...config,
+      model: "m2",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      featureValues: { fast_mode: true },
+    };
+    await sidecar.request("session.open", { agentId: "a1", config: next });
+    await sidecar.request("session.open", { agentId: "a1", config: next });
+    expect(calls.splice(0)).toEqual([["mode", "plan"]]);
+    await expect(
+      sidecar.request("session.configure", { agentId: "a1", changes: { modeId: "nope" } }),
+    ).rejects.toThrow("Invalid mode");
+    // A refused change does not block the ones after it.
+    await sidecar.request("session.configure", { agentId: "a1", changes: { model: null } });
+    expect(calls.at(-1)).toEqual(["model", null]);
+    sidecar.input.end();
+  });
+
   test("answers unknown methods with an error", async () => {
     const sidecar = startSidecar();
     await expect(sidecar.request("nope", {})).rejects.toThrow("Unknown nope");

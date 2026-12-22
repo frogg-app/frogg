@@ -235,6 +235,13 @@ pub trait Provider: Send + Sync {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Applies changed settings to the agent's live session (`setModel`, `setMode`,
+    /// `setThinkingOption` and `setFeature` in Node). `changes` holds only what changed, under
+    /// its config keys, null for the default. Ok is an `AgentProviderNotice` or null. Providers
+    /// that read their settings at each turn need nothing.
+    fn configure(&self, _agent_id: &str, _changes: Value) -> BoxValue {
+        Box::pin(async { Ok(Value::Null) })
+    }
     /// An error when a turn for the agent with this stored record cannot start
     /// (`startTurn` throwing in Node); the prompt is then rejected, not queued.
     fn start_error(&self, _record: &serde_json::Map<String, Value>) -> Option<String> {
