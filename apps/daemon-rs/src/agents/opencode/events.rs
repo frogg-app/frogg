@@ -121,11 +121,13 @@ impl Followed {
         input: &TurnInput,
         children: Children,
     ) -> Arc<Self> {
+        let mut translator = Translator::new(&session);
+        translator.windows = server.windows.clone();
         Arc::new(Self {
             feed: Arc::new(tokio::sync::Mutex::new(Feed {
                 events: None,
                 queue: VecDeque::new(),
-                translator: Translator::new(&session),
+                translator,
             })),
             server,
             session,

@@ -61,7 +61,7 @@ use super::provider::{
     ProviderEvent, TurnInput,
 };
 use events::{Followed, FollowedAgents, TurnGuard};
-use mapper::{Action, Presentation, Translator};
+use mapper::{Action, ContextWindows, Presentation, Translator};
 
 pub const PROVIDER: &str = "opencode";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -294,11 +294,46 @@ struct Server {
     child: tokio::sync::Mutex<Child>,
     /// Agents whose MCP servers this server has registered.
     mcp_agents: Mutex<HashSet<String>>,
+    windows: ContextWindows,
+    /// Folders whose providers were read for `windows`.
+    windows_read: Mutex<HashSet<String>>,
 }
 
 impl Server {
     async fn alive(&self) -> bool {
         matches!(self.child.lock().await.try_wait(), Ok(None))
+    }
+
+    /// The providers and their models as a folder's configuration has them.
+    async fn providers(&self, directory: &str) -> Result<Value, String> {
+        let providers = self
+            .http
+            .ok("GET", "/provider", Some(directory), None)
+            .await
+            .map_err(|e| format!("Failed to fetch OpenCode providers: {e}"))?;
+        let mut windows = self.windows.lock().unwrap();
+        for provider in providers["all"].as_array().into_iter().flatten() {
+            let id = provider["id"].as_str().unwrap_or("");
+            for (model_id, model) in provider["models"].as_object().into_iter().flatten() {
+                if let Some(max) = context_window(model) {
+                    windows.insert(format!("{id}/{model_id}"), max);
+                }
+            }
+        }
+        Ok(providers)
+    }
+
+    /// `populateModelContextWindowCache`, once per folder and beside the turn.
+    fn learn_windows(self: &Arc<Self>, directory: &str) {
+        if !self.windows_read.lock().unwrap().insert(directory.into()) {
+            return;
+        }
+        let (server, directory) = (self.clone(), directory.to_string());
+        tokio::spawn(async move {
+            if server.providers(&directory).await.is_err() {
+                server.windows_read.lock().unwrap().remove(&directory);
+            }
+        });
     }
 }
 
@@ -405,6 +440,8 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
         http: Http::new(format!("http://127.0.0.1:{port}")),
         child: tokio::sync::Mutex::new(child),
         mcp_agents: Mutex::default(),
+        windows: ContextWindows::default(),
+        windows_read: Mutex::default(),
     })
 }
 
@@ -731,6 +768,11 @@ pub fn server_modes(agents: &Value) -> Value {
     Value::Array(modes)
 }
 
+fn context_window(model: &Value) -> Option<f64> {
+    let context = model.pointer("/limit/context")?.as_f64()?;
+    (context > 0.0).then_some(context)
+}
+
 /// `fetchModelsFromClient`: the models of every connected (or API) provider.
 pub fn server_models(provider_id: &str, providers: &Value) -> Result<Value, String> {
     let connected: HashSet<&str> = providers
@@ -787,11 +829,7 @@ pub fn server_models(provider_id: &str, providers: &Value) -> Result<Value, Stri
                 "supportsToolCall": model.get("tool_call"),
                 "cost": model.get("cost"),
             });
-            if let Some(context) = model
-                .pointer("/limit/context")
-                .and_then(Value::as_f64)
-                .filter(|n| *n > 0.0)
-            {
+            if let Some(context) = context_window(model) {
                 metadata["contextWindowMaxTokens"] = json!(context);
             }
             if let Some(limit) = model.get("limit").filter(|l| l.is_object()) {
@@ -1283,6 +1321,7 @@ async fn run_inner(
 ) -> Result<(), String> {
     let server = server_with_modes(&ctx.slot, &ctx.launch, &ctx.modes).await?;
     let http = server.http.clone();
+    server.learn_windows(&input.cwd);
     let session = ensure_session(&http, &ctx.sessions, &input).await?;
     if let Err(error) = agent_env::bind(&ctx.launch.home, &session, input.agent_env()) {
         tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
@@ -1350,6 +1389,9 @@ async fn run_inner(
         }
     }
     feed.translator.next_turn();
+    if let Some(model) = &input.model {
+        feed.translator.model = Some(model.clone());
+    }
     if matches!(dispatch, Dispatch::Prompt) {
         feed.translator.pending_user_text = Some(input.prompt.clone());
     }
@@ -1518,11 +1560,7 @@ impl Provider for OpenCodeProvider {
         };
         Box::pin(async move {
             let server = server_with_modes(&slot, &launch, &modes).await?;
-            let providers = server
-                .http
-                .ok("GET", "/provider", Some(&directory), None)
-                .await
-                .map_err(|e| format!("Failed to fetch OpenCode providers: {e}"))?;
+            let providers = server.providers(&directory).await?;
             server_models(&id, &providers)
         })
     }

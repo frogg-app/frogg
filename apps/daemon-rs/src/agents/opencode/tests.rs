@@ -112,6 +112,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     own.home = std::env::temp_dir().join(format!("fake-opencode-{}", uuid::Uuid::new_v4()));
     let home = own.home.clone();
     let provider = OpenCodeProvider::new(own);
+    // Reads the context windows, which a turn does beside its work.
+    provider.models("").await.unwrap();
     let events = turn(&provider, input("a1", "made-up-uuid", "hello"), None, None).await;
 
     let started = events
@@ -140,6 +142,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     let done = last(&events);
     assert_eq!(done["type"], "turn_completed");
     assert_eq!(done["usage"]["inputTokens"], 10.0);
+    assert_eq!(done["usage"]["contextWindowUsedTokens"], 17.0);
+    assert_eq!(done["usage"]["contextWindowMaxTokens"], 200000.0);
 
     // The prompt carried model, agent and variant.
     let entries: Vec<Value> = std::fs::read_to_string(&log)

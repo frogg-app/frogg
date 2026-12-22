@@ -12,6 +12,7 @@
 //! turn events, and a remove when it is deleted.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
@@ -528,9 +529,15 @@ pub enum Action {
     Permission(Value),
 }
 
+/// The context window of each model the server lists, by `provider/model`.
+pub(super) type ContextWindows = Arc<Mutex<HashMap<String, f64>>>;
+
 /// `OpenCodeEventTranslationState`, for one session.
 pub struct Translator {
     pub session_id: String,
+    /// The model that answers, as a key of `windows`.
+    pub model: Option<String>,
+    pub windows: ContextWindows,
     message_roles: HashMap<String, String>,
     part_types: HashMap<String, String>,
     materialized: HashMap<String, Materialized>,
@@ -763,6 +770,8 @@ impl Translator {
     pub fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.into(),
+            model: None,
+            windows: ContextWindows::default(),
             message_roles: HashMap::new(),
             part_types: HashMap::new(),
             materialized: HashMap::new(),
@@ -1027,6 +1036,9 @@ impl Translator {
             self.compaction_messages.insert(id);
             return;
         }
+        if let (Some(provider), Some(model)) = (s(info, "providerID"), s(info, "modelID")) {
+            self.model = Some(format!("{provider}/{model}"));
+        }
         if self.structured_messages.contains(&id) || info.pointer("/time/completed").is_none() {
             return;
         }
@@ -1153,6 +1165,17 @@ impl Translator {
             self.usage
                 .insert("contextWindowUsedTokens".into(), json!(total));
         }
+        let windows = self.windows.lock().unwrap();
+        match self.model.as_ref().and_then(|m| windows.get(m)) {
+            Some(max) => {
+                self.usage
+                    .insert("contextWindowMaxTokens".into(), json!(max));
+            }
+            None => {
+                self.usage.remove("contextWindowMaxTokens");
+            }
+        }
+        drop(windows);
         if let Some(cost) = positive(part.get("cost")) {
             let previous = self
                 .usage
