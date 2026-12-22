@@ -265,6 +265,21 @@ async fn account_sign_out_removes_credentials() {
 }
 
 #[tokio::test]
+async fn account_names_may_have_spaces() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    let rename = |name: &str| {
+        json!({ "type": "provider.account.rename.request", "requestId": "r",
+            "accountId": id, "name": name })
+    };
+    let p = d.ok(rename("Peter's Work Laptop")).await;
+    assert_eq!(account(&p, "Peter's Work Laptop")["id"], id.as_str());
+    for bad in ["a\nb", "a\0b"] {
+        assert!(d.rpc(rename(bad)).await.0["payload"]["error"].is_string());
+    }
+}
+
+#[tokio::test]
 async fn account_set_allowed_models_dedupes_and_clears() {
     let d = Dirs::new();
     let id = create(&d, "work").await;

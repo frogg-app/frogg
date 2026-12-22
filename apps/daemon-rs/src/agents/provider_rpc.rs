@@ -250,7 +250,7 @@ fn slug(name: &str) -> Option<String> {
 fn display_name(name: &str) -> Option<String> {
     let t = name.trim();
     let len = t.encode_utf16().count();
-    if len == 0 || len > 64 || t.contains(['\r', '\n', '\t', ' ']) {
+    if len == 0 || len > 64 || t.contains(['\r', '\n', '\t', '\0']) {
         return None;
     }
     Some(t.to_string())
