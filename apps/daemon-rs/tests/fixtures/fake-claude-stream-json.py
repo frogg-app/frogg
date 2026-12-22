@@ -4,6 +4,7 @@
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
+"then wake", "then ask", "echo answer", "after notice",
 "echo state", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
@@ -49,7 +50,7 @@ def status():
           "permissionMode": state["mode"] or "default"})
 
 
-def text_turn(text, msg="msg-1"):
+def text_turn(text, msg="msg-1", origin=None):
     send({"type": "stream_event", "session_id": session, "parent_tool_use_id": None,
           "event": {"type": "message_start", "message": {"id": msg, "usage": {
               "input_tokens": 2, "cache_creation_input_tokens": 100,
@@ -72,7 +73,8 @@ def text_turn(text, msg="msg-1"):
                     "iterations": [{"input_tokens": 3, "output_tokens": 5,
                                     "cache_read_input_tokens": 0}]},
           "modelUsage": {"claude-haiku": {"inputTokens": 3, "outputTokens": 5,
-                                          "contextWindow": 200000}}})
+                                          "contextWindow": 200000}},
+          **({"origin": {"kind": origin}} if origin else {})})
 
 
 def ask(tool, tool_input, tool_use_id, done):
@@ -94,7 +96,12 @@ def handle_user(msg):
     content = msg["message"]["content"]
     prompt = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
     send({"type": "system", "subtype": "init", "session_id": session,
-          "permissionMode": state["mode"] or "default", "model": state["model"]})
+          "permissionMode": state["mode"] or "default", "model": state["model"],
+          "capabilities": ["msg_lifecycle_v1"]})
+    if "after notice" in prompt:
+        # Claude reports on a background task before it reads the prompt.
+        text_turn("Noted.", "msg-n", "task-notification")
+    send({"type": "command_lifecycle", "command_uuid": msg.get("uuid"), "state": "started"})
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
               "message": {"id": "msg-t", "role": "assistant", "content": [
@@ -148,6 +155,18 @@ def handle_user(msg):
                   {"type": "tool_result", "tool_use_id": "tu-a",
                    "content": [{"type": "text", "text": "42"}]}]}})
         text_turn("42", "msg-2")
+    elif "then wake" in prompt:
+        text_turn("Started it")
+        send({"type": "system", "subtype": "task_notification", "task_id": "b1",
+              "tool_use_id": "tu-b", "status": "completed", "summary": "Build finished",
+              "session_id": session})
+        text_turn("The build passed", "msg-2", "task-notification")
+    elif "then ask" in prompt:
+        text_turn("Working in the background")
+        ask("Bash", {"command": "ls"}, "tu-1",
+            lambda result: state.__setitem__("answer", result.get("behavior")))
+    elif "echo answer" in prompt:
+        text_turn(str(state.get("answer")))
     elif "hang" in prompt:
         state["hanging"] = True
     elif "crash" in prompt:
