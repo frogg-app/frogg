@@ -3851,6 +3851,56 @@ async fn session_lists_page_with_a_cursor() {
 
     let synced = ask(kind, json!({ "sync": {}, "page": { "limit": 2 } })).await;
     assert_eq!(ids(&synced).len(), 5);
+
+    // One in a project of its own, another that thinks harder.
+    {
+        let mut state = hub.state.lock().unwrap();
+        let other = state.agents.get_mut(&all[1]).unwrap();
+        other.record.remove("workspaceId");
+        other.record.insert("cwd".into(), json!("/elsewhere/tool"));
+        other.record.insert("title".into(), json!("Alpha beta 3"));
+        let config = &mut state.agents.get_mut(&all[2]).unwrap().record["config"];
+        config["thinkingOptionId"] = json!("high");
+    }
+    let filtered = |filter: Value| json!({ "filter": filter });
+    for kind in ["fetch_agents_request", "fetch_agent_history_request"] {
+        let only = filtered(json!({ "projectKeys": ["/elsewhere/tool"] }));
+        assert_eq!(ids(&ask(kind, only).await), [all[1].clone()]);
+        let only = filtered(json!({ "thinkingOptionId": "high" }));
+        assert_eq!(ids(&ask(kind, only).await), [all[2].clone()]);
+        let rest = filtered(json!({ "thinkingOptionId": null, "statuses": [] }));
+        assert_eq!(ids(&ask(kind, rest).await).len(), 4);
+    }
+    for query in ["3 alpha", "beta tool", "aplha"] {
+        let found = ask("fetch_agent_history_request", json!({ "search": query })).await;
+        assert_eq!(ids(&found), [all[1].clone()], "{query}");
+        assert!(found["payload"]["entries"][0]["searchScore"].is_number());
+    }
+
+    // `scope: "active"` leaves out what sits in an archived workspace.
+    let layout = store::Layout::new(&home);
+    std::fs::create_dir_all(layout.workspaces_file().parent().unwrap()).unwrap();
+    let project = json!([{ "projectId": "p", "rootPath": "/r", "kind": "non_git",
+        "displayName": "r", "createdAt": "c", "updatedAt": "u", "archivedAt": null }]);
+    std::fs::write(layout.projects_file(), project.to_string()).unwrap();
+    let workspace = |id: &str, archived: Value| {
+        json!({ "workspaceId": id, "projectId": "p", "cwd": "/r", "kind": "directory",
+            "displayName": "r", "createdAt": "c", "updatedAt": "u", "archivedAt": archived })
+    };
+    let workspaces = json!([
+        workspace("open", Value::Null),
+        workspace("gone", json!("u"))
+    ]);
+    std::fs::write(layout.workspaces_file(), workspaces.to_string()).unwrap();
+    for (n, id) in [(3, "open"), (4, "gone")] {
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&all[n]).unwrap().record;
+        record.insert("workspaceId".into(), json!(id));
+    }
+    assert!(ids(&ask(kind, json!({})).await).contains(&all[4]));
+    let active = ids(&ask(kind, json!({ "scope": "active" })).await);
+    assert!(active.contains(&all[3]) && !active.contains(&all[4]));
+
     let found = json!({ "search": "chat", "page": { "limit": 2 } });
     let found = ask("fetch_agent_history_request", found).await;
     assert_eq!(found["payload"]["searchTruncated"], true);

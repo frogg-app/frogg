@@ -114,7 +114,7 @@ fn excerpt(message: &Message, terms: &[String]) -> Option<Value> {
 }
 
 /// Where the words occur in `text`: UTF-16 offsets, sorted, overlaps merged.
-pub fn ranges(text: &str, terms: &[String]) -> Vec<Value> {
+fn ranges(text: &str, terms: &[String]) -> Vec<Value> {
     let folded = fold(text);
     let mut found: Vec<(usize, usize)> = terms
         .iter()

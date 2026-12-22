@@ -33,6 +33,7 @@ pub mod lifecycle;
 pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
+mod name_search;
 pub mod opencode;
 mod owned;
 pub mod pi;
@@ -2994,27 +2995,47 @@ impl Hub {
         let search = message
             .get("search")
             .and_then(Value::as_str)
-            .map(|q| q.trim().to_lowercase())
-            .filter(|q| !q.is_empty());
-        let statuses: Option<Vec<&str>> = filter
-            .and_then(|f| f.get("statuses"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect());
+            .and_then(name_search::Query::new);
+        // An empty list does not filter.
+        let one_of = |field: &str| -> Option<Vec<&str>> {
+            let wanted = filter?.get(field)?.as_array()?.iter();
+            let wanted: Vec<&str> = wanted
+                .filter_map(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .collect();
+            (!wanted.is_empty()).then_some(wanted)
+        };
+        let statuses = one_of("statuses");
+        let project_keys = one_of("projectKeys");
+        let option = |v: Option<&Value>| {
+            let v = v.and_then(Value::as_str).map(str::trim);
+            v.filter(|v| !v.is_empty()).map(str::to_owned)
+        };
+        // Null asks for the agents without one.
+        let thinking = filter
+            .and_then(|f| f.get("thinkingOptionId"))
+            .map(|v| option(Some(v)));
+        let active = !history && message.get("scope").and_then(Value::as_str) == Some("active");
+        // Not in an archived workspace or project.
+        let is_active = |a: &Agent| {
+            a.record.get("archivedAt").is_none_or(Value::is_null)
+                && a.str("workspaceId").is_none_or(|id| {
+                    let workspace = registry.workspaces.iter().find(|w| w.workspace_id == id);
+                    workspace.is_some_and(|w| {
+                        let project = registry
+                            .projects
+                            .iter()
+                            .find(|p| p.project_id == w.project_id);
+                        w.archived_at.is_none() && project.is_some_and(|p| p.archived_at.is_none())
+                    })
+                })
+        };
         let labels = filter
             .and_then(|f| f.get("labels"))
             .and_then(Value::as_object);
         let attention = filter
             .and_then(|f| f.get("requiresAttention"))
             .and_then(Value::as_bool);
-        let in_names = |a: &Agent, q: &str| {
-            let has = |v: Option<&str>| v.is_some_and(|v| v.to_lowercase().contains(q));
-            has(a.str("title"))
-                || Self::placement(a, &registry).is_some_and(|p| {
-                    has(p["workspaceName"].as_str())
-                        || has(p["projectName"].as_str())
-                        || has(p["checkout"]["currentBranch"].as_str())
-                })
-        };
         let in_text = |a: &Agent| a.str("id").and_then(|id| text.get(id));
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         let invalid_cursor = |error: &str| {
@@ -3027,7 +3048,7 @@ impl Hub {
             .and_then(Value::as_str)
             .filter(|c| !c.is_empty());
         if search.is_some() && cursor.is_some() {
-            return invalid_cursor("A history search returns one page; it has no cursor.");
+            return invalid_cursor("A history search returns one ranked page; it has no cursor.");
         }
         let after = match cursor.map(|c| AGENTS_PAGER.decode(c, &sort)).transpose() {
             Ok(after) => after,
@@ -3054,10 +3075,12 @@ impl Hub {
                         == want
                 })
             })
+            .filter(|a| !active || is_active(a))
             .filter(|a| {
-                search
-                    .as_ref()
-                    .map_or(true, |q| in_text(a).is_some() || in_names(a, q))
+                thinking.as_ref().is_none_or(|wanted| {
+                    let config = a.record.get("config");
+                    option(config.and_then(|c| c.get("thinkingOptionId"))) == *wanted
+                })
             })
             .map(|a| {
                 let id = a.str("id").unwrap_or("");
@@ -3073,25 +3096,55 @@ impl Hub {
             .and_then(Value::as_u64)
             .filter(|_| message.get("sync").is_none())
             .map_or(usize::MAX, |l| l as usize);
+        // An agent whose workspace is gone is not listed, so it takes no place on the page.
+        let placed = list.iter().filter_map(|(at, a)| {
+            let project = Self::placement(a, &registry)?;
+            let key = project["projectKey"].as_str().unwrap_or("");
+            let wanted = project_keys.as_ref().is_none_or(|keys| keys.contains(&key));
+            wanted.then_some((at, *a, project))
+        });
+        type Listed<'a> = (
+            &'a pager::Position,
+            &'a Agent,
+            Value,
+            Option<name_search::Found>,
+        );
+        let rows: Box<dyn Iterator<Item = Listed>> = match &search {
+            None => Box::new(placed.map(|(at, a, project)| (at, a, project, None))),
+            Some(query) => {
+                let mut found: Vec<Listed> = placed
+                    .filter_map(|(at, a, project)| {
+                        let name = |v: &Value| v.as_str().unwrap_or("").to_owned();
+                        // In the order they win a tie: a project's name is that of many.
+                        let names = query.find(&[
+                            ("workspace", &name(&project["workspaceName"])),
+                            ("title", a.str("title").unwrap_or("")),
+                            ("branch", &name(&project["checkout"]["currentBranch"])),
+                            ("project", &name(&project["projectName"])),
+                        ]);
+                        let matches = names.is_some() || in_text(a).is_some();
+                        matches.then_some((at, a, project, names))
+                    })
+                    .collect();
+                // Best first; those with a match only in their messages after them.
+                found.sort_by_key(|(.., names)| names.as_ref().map_or(usize::MAX, |n| n.score));
+                Box::new(found.into_iter())
+            }
+        };
         let mut has_more = false;
         let mut last = None;
         let mut entries: Vec<Value> = Vec::new();
-        for (at, a) in &list {
-            // An agent whose workspace is gone is not listed, so it takes no place on the page.
-            let Some(project) = Self::placement(a, &registry) else {
-                continue;
-            };
+        for (at, a, project, names) in rows {
             if entries.len() == limit {
                 has_more = true;
                 break;
             }
             let mut entry = json!({ "agent": self.snapshot(a), "project": project });
-            if let Some(q) = &search {
-                let title = a.str("title").unwrap_or("");
-                let ranges = text_index::ranges(title, std::slice::from_ref(q));
-                if !ranges.is_empty() {
-                    entry["searchMatches"] = json!([{ "field": "title", "ranges": ranges }]);
-                }
+            if let Some(names) = names {
+                entry["searchScore"] = json!(names.score);
+                entry["searchMatches"] = json!(names.matches);
+            }
+            if search.is_some() {
                 if let Some(matches) = in_text(a) {
                     entry["textMatches"] = json!(matches);
                 }
