@@ -505,7 +505,7 @@ mod fake_agent {
     #[tokio::test]
     async fn full_turn_then_reuses_session() {
         let provider = provider();
-        let events = turn(&provider, input("a1", "frogg-uuid", "hi"), None, false).await;
+        let events = turn(&provider, input("a1", "", "hi"), None, false).await;
         let kinds = types(&events);
         assert_eq!(kinds[0], "thread_started");
         assert_eq!(events[0]["sessionId"], "acp-1");
@@ -546,11 +546,107 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn a_session_that_cannot_be_reopened_fails_the_turn() {
+        let failure = |events: Vec<Value>| {
+            assert_eq!(types(&events), ["turn_failed"], "{events:?}");
+            events[0]["error"].as_str().unwrap().to_owned()
+        };
+        // A new process does not know the session of the one before.
+        let known = provider();
+        let events = turn(&known, input("a", "acp-9", "hi"), None, false).await;
+        assert_eq!(
+            failure(events),
+            "Failed to resume fake-acp session: Resource not found"
+        );
+        assert!(known.inner.sessions.lock().unwrap().is_empty());
+        // Reported ids can look like the ones the manager makes up.
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut reported = input("a", &id, "hi");
+        reported.persistence = Some(json!({ "sessionId": id, "nativeHandle": id }));
+        failure(turn(&known, reported, None, false).await);
+        let events = turn(&known, input("a", &id, "hi"), None, false).await;
+        assert_eq!(events[0]["sessionId"], "acp-1");
+        assert!(known.can_reopen("a"));
+
+        let mut config = fake_config();
+        config.env.push(("FAKE_ACP_NO_LOAD".into(), "1".into()));
+        let forgetful = AcpProvider::new(config);
+        let events = turn(&forgetful, input("a", "acp-1", "hi"), None, false).await;
+        assert_eq!(
+            failure(events),
+            "fake-acp does not support ACP session resume"
+        );
+        // A new one works, and is not closed for being idle.
+        turn(&forgetful, input("a", "", "hi"), None, false).await;
+        assert!(!forgetful.can_reopen("a"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_mode_fails_the_turn_before_the_prompt() {
+        let mut config = fake_config();
+        config
+            .env
+            .push(("FAKE_ACP_REFUSE_MODE".into(), "plan".into()));
+        let provider = AcpProvider::new(config);
+        for mode in ["plan", "no-such-mode"] {
+            let mut next = input("m1", "", "hi");
+            next.mode_id = Some(mode.into());
+            let events = turn(&provider, next, None, false).await;
+            let last = events.last().unwrap();
+            assert_eq!(last["type"], "turn_failed", "{events:?}");
+            assert!(last["error"].as_str().unwrap().contains(mode), "{last}");
+            assert!(items(&events).is_empty(), "{events:?}");
+        }
+        // The session is still there for a mode it accepts.
+        let mut next = input("m1", "acp-1", "hi");
+        next.mode_id = Some("default".into());
+        let events = turn(&provider, next, None, false).await;
+        assert_eq!(types(&events).last().unwrap(), "turn_completed");
+    }
+
+    #[tokio::test]
+    async fn applies_the_thinking_level_and_features() {
+        let mut config = fake_config();
+        config.id = "cursor".into();
+        config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
+        let provider = AcpProvider::new(config);
+        for (level, fast, reported) in [
+            (Some("high"), json!("on"), "effort=high/1 fast=on/1"),
+            // Already set: not sent again.
+            (Some("high"), json!("on"), "effort=high/1 fast=on/1"),
+            (Some("low"), json!(true), "effort=low/2 fast=on/1"),
+            (None, Value::Null, "effort=low/2 fast=on/1"),
+            // One the agent refuses leaves the turn running on the old one.
+            (Some("huge"), json!("off"), "effort=low/2 fast=off/2"),
+        ] {
+            let mut next = input("t1", "", "options");
+            next.thinking_option_id = level.map(str::to_owned);
+            next.config = json!({ "featureValues": { "fast": fast } });
+            let events = turn(&provider, next, None, false).await;
+            assert_eq!(texts(&events), [json!(reported)]);
+        }
+        // An agent without the option.
+        let mut config = fake_config();
+        config.id = "cursor".into();
+        let mut next = input("t2", "", "options");
+        next.config = json!({ "featureValues": { "fast": "on" } });
+        let events = turn(&AcpProvider::new(config), next, None, false).await;
+        assert_eq!(texts(&events), [json!("effort=low/0")]);
+    }
+
+    #[tokio::test]
+    async fn the_agent_knows_which_one_it_is() {
+        let provider = provider();
+        let events = turn(&provider, input("who-1", "", "whoami"), None, false).await;
+        assert_eq!(texts(&events), [json!(format!("who-1 in {}", cwd()))]);
+    }
+
+    #[tokio::test]
     async fn permission_round_trip() {
         let provider = provider();
         let events = turn(
             &provider,
-            input("a2", "x", "please ask permission"),
+            input("a2", "", "please ask permission"),
             Some(json!({ "behavior": "allow" })),
             false,
         )
@@ -581,7 +677,7 @@ mod fake_agent {
     #[tokio::test]
     async fn cancel_ends_turn_canceled() {
         let provider = provider();
-        let events = turn(&provider, input("a3", "x", "wait please"), None, true).await;
+        let events = turn(&provider, input("a3", "", "wait please"), None, true).await;
         let last = events.last().unwrap();
         assert_eq!(last["type"], "turn_canceled");
         // The running tool call is closed out as canceled.
@@ -598,7 +694,7 @@ mod fake_agent {
     #[tokio::test]
     async fn serves_terminals() {
         let provider = provider();
-        let events = turn(&provider, input("a4", "x", "use a terminal"), None, false).await;
+        let events = turn(&provider, input("a4", "", "use a terminal"), None, false).await;
         assert!(
             items(&events).iter().any(|i| i["text"] == "term-ok"),
             "{events:#?}"
@@ -611,7 +707,7 @@ mod fake_agent {
             "nope",
             vec!["/nonexistent/acp-agent".into()],
         ));
-        let events = turn(&provider, input("a5", "x", "hi"), None, false).await;
+        let events = turn(&provider, input("a5", "", "hi"), None, false).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "turn_failed");
     }
@@ -619,7 +715,7 @@ mod fake_agent {
     #[tokio::test]
     async fn sends_images_and_mcp_servers() {
         let provider = provider();
-        let mut turn_input = input("m1", "x", "echo");
+        let mut turn_input = input("m1", "", "echo");
         turn_input.images = vec![super::super::super::provider::ImageInput {
             data: "AAAA".into(),
             mime_type: "image/png".into(),
@@ -656,7 +752,7 @@ mod fake_agent {
             .unwrap();
         assert_eq!(draft, compact);
         // A live agent session.
-        turn(&provider, input("c1", "x", "hi"), None, false).await;
+        turn(&provider, input("c1", "", "hi"), None, false).await;
         let live = provider
             .list_commands(Some("c1"), &cwd(), json!({}))
             .await
@@ -707,9 +803,41 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn offers_the_modes_the_agent_reports() {
+        let ids = |modes: Value| -> Vec<String> {
+            let modes = modes.as_array().unwrap().iter();
+            modes
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let provider = provider();
+        assert!(ids(provider.modes()).is_empty(), "nothing asked yet");
+        provider.models(&cwd()).await.unwrap();
+        let reported = ids(provider.modes());
+        assert!(reported.contains(&"default".to_string()), "{reported:?}");
+
+        assert_eq!(provider.session_modes("m1"), None);
+        turn(&provider, input("m1", "", "hi"), None, false).await;
+        assert_eq!(ids(provider.session_modes("m1").unwrap()), reported);
+        provider.close("m1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_folder_is_not_a_missing_command() {
+        let error = provider().models("/no/such/folder").await.unwrap_err();
+        assert!(
+            error.contains("'/no/such/folder' does not exist"),
+            "{error}"
+        );
+        let config = AcpConfig::generic("nope", vec!["/nonexistent/acp-agent".into()]);
+        let error = AcpProvider::new(config).models(&cwd()).await.unwrap_err();
+        assert!(error.contains("not found"), "{error}");
+    }
+
+    #[tokio::test]
     async fn close_kills_the_agent_process() {
         let provider = provider();
-        turn(&provider, input("k1", "x", "hi"), None, false).await;
+        turn(&provider, input("k1", "", "hi"), None, false).await;
         let session = provider
             .inner
             .sessions
@@ -737,7 +865,7 @@ mod fake_agent {
     #[tokio::test]
     async fn auto_accept_answers_permissions() {
         let provider = provider();
-        let mut turn_input = input("p1", "x", "permission please");
+        let mut turn_input = input("p1", "", "permission please");
         turn_input.config = json!({ "featureValues": { "auto_accept": true } });
         let events = turn(&provider, turn_input, None, false).await;
         assert!(!events.iter().any(|e| e["type"] == "permission"));

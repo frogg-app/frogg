@@ -469,9 +469,11 @@ impl PluginService {
                 if targets.is_empty() {
                     continue;
                 }
-                if let Ok(frame) = serde_json::from_str::<Value>(&event.frame) {
-                    for e in targets {
-                        e.push("agents.frame", json!({ "frame": frame }));
+                for frame in event.frames() {
+                    if let Ok(frame) = serde_json::from_str::<Value>(frame) {
+                        for e in &targets {
+                            e.push("agents.frame", json!({ "frame": frame }));
+                        }
                     }
                 }
             }
@@ -1027,7 +1029,7 @@ impl PluginService {
         }
     }
 
-    /// Long-polls Node's to-do changes for the engines once one subscribes.
+    /// Long-polls to-do changes for the engines once one subscribes.
     fn watch_todos(self: &Arc<Self>) {
         if self.watch_todos.swap(true, Ordering::Relaxed) {
             return;

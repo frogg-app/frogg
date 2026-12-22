@@ -97,6 +97,17 @@ fn iso(ms: i64) -> String {
     )
 }
 
+impl Hub {
+    /// Whether any agent is in a turn (a scheduled daemon update waits for it).
+    pub fn any_running(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .values()
+            .any(|a| a.status == "running" || a.active_turn.is_some())
+    }
+}
+
 /// Why an agent cannot be unloaded now, if it cannot.
 fn busy_reason(agent: &Agent) -> Option<&'static str> {
     if !agent.process_live {
@@ -122,6 +133,7 @@ impl Hub {
     pub(super) fn note_process_live(&self, agent: &mut Agent) {
         agent.idle_since_ms = None;
         if !agent.process_live {
+            agent.held_provider = None;
             agent.process_live = true;
             agent.process_since_ms = Some(now_ms());
         }
@@ -188,7 +200,12 @@ impl Hub {
                     continue;
                 };
                 let agent = state.agents.get_mut(&id).unwrap();
-                if let Some(reason) = busy_reason(agent) {
+                let lost = || {
+                    self.provider_of(agent)
+                        .is_some_and(|p| !p.can_reopen(&id))
+                        .then_some("not_resumable")
+                };
+                if let Some(reason) = busy_reason(agent).or_else(lost) {
                     if only.is_some() {
                         skipped.push((id, reason));
                     }
@@ -204,9 +221,7 @@ impl Hub {
                     }
                 }
                 self.release(agent);
-                agent.process_live = false;
-                agent.process_since_ms = None;
-                agent.idle_since_ms = None;
+                agent.process_closed();
                 self.publish(&mut state, &id);
                 unloaded.push(id);
             }
@@ -227,7 +242,7 @@ impl Hub {
             .filter(|(_, a)| a.process_live)
             .map(|(id, a)| {
                 let provider = a.str("provider").unwrap_or("");
-                let pid = self.provider(provider).and_then(|p| p.process_id(id));
+                let pid = self.provider_of(a).and_then(|p| p.process_id(id));
                 json!({
                     "agentId": id,
                     "provider": provider,
@@ -322,17 +337,17 @@ impl Hub {
     }
 
     /// `resumeInterruptedAgents`: clears each `interruptedTurn` flag and, when it is at most
-    /// a day old and the agent is neither archived nor internal, prompts it to continue.
-    /// The flag is cleared before prompting, so a crash loop cannot re-prompt forever.
-    pub fn resume_interrupted(self: &Arc<Self>, now: i64) -> Vec<String> {
+    /// a day old and the agent is neither archived nor internal, prompts it to continue once
+    /// its history is loaded. The flag is cleared before prompting, so a crash loop cannot
+    /// re-prompt forever.
+    pub async fn resume_interrupted(self: &Arc<Self>, now: i64) -> Vec<String> {
         let mut due = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
             for (id, agent) in state.agents.iter_mut() {
-                let Some(flag) = agent.record.remove("interruptedTurn") else {
+                let Some(flag) = agent.record.get("interruptedTurn") else {
                     continue;
                 };
-                self.persist(agent);
                 let at = flag
                     .get("at")
                     .and_then(Value::as_str)
@@ -344,20 +359,40 @@ impl Hub {
                 });
                 if fresh && !archived && !internal {
                     due.push(id.clone());
+                } else {
+                    agent.record.remove("interruptedTurn");
+                    self.persist(agent);
                 }
             }
         }
-        let mut resumed = Vec::new();
-        for id in due {
-            match self.send_system(&id, &continuation_prompt(), true) {
-                Ok(_) => {
-                    tracing::info!(agent = %id, "resumed agent interrupted by daemon restart");
-                    resumed.push(id);
-                }
-                Err(error) => tracing::warn!(agent = %id, %error, "interrupted-turn resume failed"),
+        // Together, so one provider that does not answer holds up only its own agents.
+        let resumed = due.into_iter().map(|id| self.resume_turn(id));
+        futures_util::future::join_all(resumed)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    async fn resume_turn(self: &Arc<Self>, id: String) -> Option<String> {
+        self.ensure_history(&id).await;
+        {
+            let mut state = self.state.lock().unwrap();
+            let agent = state.agents.get_mut(&id)?;
+            // Gone when a prompt sent meanwhile already started a turn.
+            agent.record.remove("interruptedTurn")?;
+            self.persist(agent);
+        }
+        match self.send_system(&id, &continuation_prompt(), true) {
+            Ok(_) => {
+                tracing::info!(agent = %id, "resumed agent interrupted by daemon restart");
+                Some(id)
+            }
+            Err(error) => {
+                tracing::warn!(agent = %id, %error, "interrupted-turn resume failed");
+                None
             }
         }
-        resumed
     }
 }
 
@@ -778,7 +813,7 @@ mod tests {
         assert!(hub2.state.lock().unwrap().agents[&busy]
             .record
             .contains_key("interruptedTurn"));
-        assert_eq!(hub2.resume_interrupted(now_ms()), vec![busy.clone()]);
+        assert_eq!(hub2.resume_interrupted(now_ms()).await, vec![busy.clone()]);
         settle(&hub2, &busy).await;
         let prompts = lc2.prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 1);
@@ -786,7 +821,7 @@ mod tests {
         assert_eq!(prompts[0].1, format!("s-{busy}"));
         // The flag is cleared on disk, so a third start does not resume again.
         let hub3 = Hub::load_with(&home, vec![Arc::new(Lc::default())]);
-        assert!(hub3.resume_interrupted(now_ms()).is_empty());
+        assert!(hub3.resume_interrupted(now_ms()).await.is_empty());
         std::fs::remove_dir_all(home).ok();
     }
 
@@ -851,7 +886,7 @@ mod tests {
         drop(hub);
         let hub2 = Hub::load_with(&home, vec![Arc::new(Lc::default())]);
         let later = now_ms() + INTERRUPTED_TURN_MAX_AGE_MS + 60_000;
-        assert!(hub2.resume_interrupted(later).is_empty());
+        assert!(hub2.resume_interrupted(later).await.is_empty());
         assert!(!hub2.state.lock().unwrap().agents[&id]
             .record
             .contains_key("interruptedTurn"));

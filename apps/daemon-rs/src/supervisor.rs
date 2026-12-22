@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
 
 const HEARTBEAT: Duration = Duration::from_secs(1);
@@ -362,7 +362,7 @@ impl Supervisor {
         let listen = format!("127.0.0.1:{port}");
         let channel = channel::Pending::new()?;
 
-        let mut command = Command::new(&self.spec.node);
+        let mut command = crate::command::hidden(&self.spec.node);
         command
             .args(&self.spec.node_args)
             .arg(&self.spec.entry)
@@ -392,9 +392,6 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        // CREATE_NO_WINDOW: a background daemon must not open a console for its worker.
-        command.creation_flags(0x0800_0000);
         channel.configure(&mut command)?;
         self.log.lifecycle(
             "Spawning worker",

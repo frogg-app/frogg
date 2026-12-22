@@ -165,6 +165,10 @@ fn hello_then_connected_on_server_info_with_bearer_protocol() {
     assert_eq!(hello["clientId"], "cid_test");
     assert_eq!(hello["capabilities"]["compact_provider_snapshots"], true);
     assert_eq!(hello["capabilities"]["provider_subagents"], true);
+    assert_eq!(
+        hello["capabilities"]["timeline_replacement_invalidation"],
+        true
+    );
     assert!(hello["capabilities"].get("providerSubagents").is_none());
     assert_eq!(hello["platform"], "desktop");
     assert!(
@@ -227,6 +231,24 @@ fn correlates_on_request_id_and_emits_every_frame() {
         *seen.borrow(),
         vec!["project.add.response", "agent_update", "rpc_error"]
     );
+}
+
+#[test]
+fn a_replaced_timeline_reaches_the_listeners() {
+    let mut h = harness();
+    h.open_and_greet();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    h.client.subscribe(move |e| {
+        if let Event::Session(f) = e {
+            s.borrow_mut().push((f.kind.clone(), f.payload::<Value>()));
+        }
+    });
+    h.reply(json!({"type":"agent.timeline.replacement","payload":{"agentId":"a","epoch":"e2"}}));
+    let (kind, payload) = seen.borrow_mut().pop().unwrap();
+    assert_eq!(kind, "agent.timeline.replacement");
+    assert_eq!(payload.unwrap(), json!({"agentId":"a","epoch":"e2"}));
+    assert_eq!(h.client.state(), ConnectionState::Connected);
 }
 
 #[test]

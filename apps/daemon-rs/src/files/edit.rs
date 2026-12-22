@@ -5,7 +5,6 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -339,13 +338,8 @@ pub(crate) fn rename_entry(root: &str, relative_path: &str, name: &str) -> Mutat
     if source_rel == renamed {
         return Ok(renamed);
     }
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .args(args)
-            .current_dir(&real)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-    };
+    let git =
+        |args: &[&str]| crate::workspaces::git_guard::read_command(Path::new(&real), args).output();
     let tracked = git(&["rev-parse", "--is-inside-work-tree"])
         .ok()
         .filter(|o| o.status.success())
@@ -549,6 +543,7 @@ fn mode_of(_meta: &std::fs::Metadata) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn tree() -> PathBuf {
         let t = std::env::temp_dir().join(format!("frogg-edit-{}", uuid::Uuid::new_v4()));

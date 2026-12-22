@@ -18,6 +18,9 @@ use that brand's prefix for every environment override; inherited `FROGG_*` valu
   `daemon.listen`. A key added in a newer release fails startup on an older daemon, so
   write it only after the new version is installed, and remove it before rolling back.
   See [provisioning](/docs/self-hosting/provisioning/).
+- A file that is not valid JSON, or has a wrong type in it, stops the daemon from starting. If the
+  file is damaged while the daemon runs, the daemon keeps the settings it last read and refuses to
+  save changes until the file is repaired, so nothing in it is lost.
 - Environment variables and CLI flags override the file. See
   [environment variables](/docs/reference/environment-variables/).
 - Apply changes with `frogg reload`. It reports which paths applied live, which need

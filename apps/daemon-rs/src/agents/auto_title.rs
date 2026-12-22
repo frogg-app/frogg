@@ -143,6 +143,7 @@ impl Hub {
         let value = structured_response(
             |prompt| {
                 one_shot(
+                    &self.home,
                     provider.clone(),
                     cwd,
                     model.clone(),

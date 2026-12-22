@@ -365,7 +365,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         return None;
     }
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
-    if let Err(error) = store.sync(&super::store::read_principals(ctx.home)) {
+    if let Err(error) = store.sync_file(ctx.home) {
         tracing::warn!(%error, "identity sync failed");
     }
     let (device_id, level, user_id) = caller_of(ctx, store);
@@ -579,6 +579,7 @@ mod tests {
             home,
             auth: &auth,
             caller: Some(caller),
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, store, &message).unwrap()["payload"].clone()
     }

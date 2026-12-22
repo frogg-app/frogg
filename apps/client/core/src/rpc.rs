@@ -507,12 +507,23 @@ impl DaemonClient {
     }
 
     /// Archived chats whose minimal transcript matches every term of `query` (all chats when
-    /// empty), newest first. `server_info.features.archivedChats`.
-    pub async fn archive_chats_search(&self, query: &str, limit: u32) -> Result<Vec<Value>> {
+    /// empty), newest first; `limit` may be 500 at most. With `workspace_id` a 1.8 daemon
+    /// returns that workspace's chats alone; older ones ignore it.
+    /// `server_info.features.archivedChats`.
+    pub async fn archive_chats_search(
+        &self,
+        query: &str,
+        limit: u32,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        let mut params = json!({ "query": query, "limit": limit.min(500) });
+        if let Some(id) = workspace_id {
+            params["workspaceId"] = json!(id);
+        }
         let f = self
             .rpc_frame(
                 "archive.chats.search.request",
-                json!({ "query": query, "limit": limit }),
+                params,
                 "archive.chats.search.response",
                 Some(30_000),
             )

@@ -11,6 +11,7 @@
 
 pub mod agents;
 pub mod atomic;
+pub mod guarded;
 pub mod migrations;
 pub mod registry;
 pub mod timeline;

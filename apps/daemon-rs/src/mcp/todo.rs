@@ -28,7 +28,7 @@ const CATEGORY_MAX: usize = 64;
 const NOTE_MAX: usize = 4_000;
 const PLAN_MAX: usize = 200_000;
 const GITIGNORE_CONTENT: &str = "# Managed by the Frogg daemon. Project to-dos stay local.\n*\n";
-const STATUSES: [&str; 7] = [
+pub(super) const STATUSES: [&str; 7] = [
     "backlog",
     "ready",
     "claimed",
@@ -38,7 +38,7 @@ const STATUSES: [&str; 7] = [
     "blocked",
 ];
 const CREATE_STATUSES: [&str; 5] = ["backlog", "ready", "review", "done", "blocked"];
-const PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
+pub(super) const PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
 
 /// The MCP caller, resolved as `resolveCaller` in todo-tools.ts does.
 #[derive(Debug, Clone)]
@@ -1653,8 +1653,12 @@ pub fn session(store: &TodoStore, message: &Value) -> (String, Value) {
             "project.todo.set_status.request" => Op::SetStatus(
                 todo_id,
                 enumerated("status", &STATUSES)?.ok_or_else(|| invalid("status is required"))?,
-                None,
+                str_opt("_note"),
             ),
+            // From plugins only (`todo_plugins`): clients have no such request.
+            "project.todo.add_note.request" => {
+                Op::Progress(todo_id, str_opt("_note").unwrap_or_default())
+            }
             _ => Op::ReleaseAny(todo_id, str_opt("agentId")),
         })
     })();
@@ -1683,6 +1687,70 @@ pub fn session(store: &TodoStore, message: &Value) -> (String, Value) {
         }
     }
     (response, payload)
+}
+
+/// `ProjectTodoService.releaseAgent`: an archived agent gives up every claim it holds, in
+/// every project. A project that cannot be read is logged and passed over.
+pub fn release_agent(store: &TodoStore, agent_id: &str) {
+    let mut seen = std::collections::HashSet::new();
+    for project in load_projects(&store.home.join("projects").join("projects.json")) {
+        let id = project.project_id.as_str();
+        let Ok(root) = resolve_root(&store.home, id) else {
+            continue;
+        };
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        if let Err(Fail::Thrown(error) | Fail::Todo { message: error, .. }) =
+            release_agent_in(store, id, &root, agent_id)
+        {
+            tracing::warn!(agent = %agent_id, project = %id, %error, "archived agent's to-do claims not released");
+        }
+    }
+}
+
+fn release_agent_in(
+    store: &TodoStore,
+    project_id: &str,
+    root: &Path,
+    agent_id: &str,
+) -> Result<(), Fail> {
+    let files = Files {
+        dir: root.join(".frogg").join("todos"),
+    };
+    let _guard = store.lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut index = files.read_index()?;
+    let now = crate::now_iso8601();
+    let mut changed = Vec::new();
+    for (at, item) in index.items.iter_mut().enumerate() {
+        if release_item(item, agent_id, &now) {
+            item.progress.push(Progress {
+                at: now.clone(),
+                agent_id: Some(agent_id.to_string()),
+                note: "Claim released: agent archived".into(),
+            });
+            changed.push(at);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    files.write_index(&index)?;
+    if let Some(notify) = &store.on_change {
+        let never: &(dyn Fn(&str) -> bool + Send + Sync) = &|_| false;
+        let ctx = Ctx {
+            is_running: store.is_running.as_deref().unwrap_or(never),
+            now,
+        };
+        for at in changed {
+            notify(TodoChange {
+                project_id: project_id.to_string(),
+                item: Value::Object(to_summary(&index.items[at], &ctx)),
+                removed_id: None,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// `ProjectTodoService.delete`: drops the item and its plan; false when it was not there.

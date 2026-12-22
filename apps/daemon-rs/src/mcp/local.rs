@@ -3,20 +3,29 @@
 //! way bootstrap.ts does, instead of asking `/internal/front/mcp`.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 
+/// `config.json` is read on each use, so a changed setting applies to the next request and
+/// the next agent, as bootstrap.ts's `onFieldChange` does.
 pub struct LocalMcp {
     /// The run's capability token (bootstrap.ts `agentMcpAuthToken`): a fresh UUID per run,
     /// and the secret every agent's `fam1.` token is derived from.
     pub token: String,
-    pub enabled: bool,
-    inject: bool,
-    browser: bool,
+    home: Option<PathBuf>,
+    /// `--no-mcp` and `--no-inject-mcp`: off for this run, whatever the settings say.
+    no_mcp: bool,
+    no_inject: bool,
     /// `createAgentMcpBaseUrl`, once the listener is bound.
     url: OnceLock<String>,
+}
+
+struct Settings {
+    enabled: bool,
+    inject: bool,
+    browser: bool,
 }
 
 impl LocalMcp {
@@ -26,44 +35,58 @@ impl LocalMcp {
         Self::load_with(home, &args)
     }
 
-    /// `daemon.mcp.enabled` (default on), `daemon.mcp.injectIntoAgents` (default off) and
-    /// `daemon.browserTools.enabled` (default off), as config.ts resolves them, with the
-    /// `--no-mcp` / `--no-inject-mcp` launch flags winning (daemon-cli-overrides.ts).
     pub fn load_with(home: Option<&Path>, args: &[String]) -> Self {
         let has = |f: &str| args.iter().any(|a| a == f);
-        let config: Value = home
-            .map(|h| h.join("config.json"))
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or(Value::Null);
+        LocalMcp {
+            token: uuid::Uuid::new_v4().to_string(),
+            home: home.map(Path::to_path_buf),
+            no_mcp: has("--no-mcp"),
+            no_inject: has("--no-inject-mcp"),
+            url: OnceLock::new(),
+        }
+    }
+
+    /// `daemon.mcp.enabled` (default on), `daemon.mcp.injectIntoAgents` (default off) and
+    /// `daemon.browserTools.enabled` (default off), as config.ts resolves them, with the
+    /// launch flags winning (daemon-cli-overrides.ts).
+    fn settings(&self) -> Settings {
+        let config = self
+            .home
+            .as_deref()
+            .map_or(Value::Null, crate::daemon_config::config_value);
         let flag = |pointer: &str, default: bool| {
             config
                 .pointer(pointer)
                 .and_then(Value::as_bool)
                 .unwrap_or(default)
         };
-        LocalMcp {
-            token: uuid::Uuid::new_v4().to_string(),
-            enabled: !has("--no-mcp") && flag("/daemon/mcp/enabled", true),
-            inject: !has("--no-inject-mcp") && flag("/daemon/mcp/injectIntoAgents", false),
+        let enabled = !self.no_mcp && flag("/daemon/mcp/enabled", true);
+        Settings {
+            enabled,
+            inject: enabled && !self.no_inject && flag("/daemon/mcp/injectIntoAgents", false),
             browser: flag("/daemon/browserTools/enabled", false),
-            url: OnceLock::new(),
         }
     }
 
-    /// Records the bound address; returns what agents get injected (URL, token) when on.
-    pub fn bind(&self, addr: SocketAddr) -> Option<(String, String)> {
-        let url = self.url.get_or_init(|| base_url(addr)).clone();
-        (self.enabled && self.inject).then(|| (url, self.token.clone()))
+    /// Records the bound address.
+    pub fn bind(&self, addr: SocketAddr) {
+        self.url.get_or_init(|| base_url(addr));
+    }
+
+    /// What agents get injected now (URL, token); None when off or not yet bound.
+    pub fn injection(&self) -> Option<(String, String)> {
+        let url = self.url.get().filter(|_| self.settings().inject)?;
+        Some((url.clone(), self.token.clone()))
     }
 
     /// The same shape as Node's `/internal/front/mcp`.
     pub fn info(&self) -> Value {
+        let settings = self.settings();
         json!({
-            "enabled": self.enabled,
+            "enabled": settings.enabled,
             "capabilityToken": self.token,
-            "injectUrl": (self.enabled && self.inject).then(|| self.url.get().cloned()).flatten(),
-            "toolGroups": { "browser": self.browser, "todos": true, "connectors": true },
+            "injectUrl": self.url.get().filter(|_| settings.inject),
+            "toolGroups": { "browser": settings.browser, "todos": true, "connectors": true },
             "voiceCallers": crate::voice::callers::ids(),
         })
     }
@@ -95,23 +118,44 @@ mod tests {
         )
         .unwrap();
         let local = LocalMcp::load(Some(&dir));
-        assert!(local.enabled);
-        let (url, token) = local.bind("0.0.0.0:4321".parse().unwrap()).unwrap();
+        assert_eq!(local.injection(), None, "not bound yet");
+        local.bind("0.0.0.0:4321".parse().unwrap());
+        let (url, token) = local.injection().unwrap();
         assert_eq!(url, "http://127.0.0.1:4321/mcp/agents");
         assert_eq!(token, local.token);
         let info = local.info();
+        assert_eq!(info["enabled"], true);
         assert_eq!(info["injectUrl"], url);
         assert_eq!(info["toolGroups"]["browser"], true);
-        let bare = LocalMcp::load(None);
-        assert!(bare.bind("[::]:1".parse().unwrap()).is_none());
+        let bound = |local: LocalMcp| {
+            local.bind("[::]:1".parse().unwrap());
+            local
+        };
+        let bare = bound(LocalMcp::load(None));
+        assert_eq!(bare.injection(), None);
         assert_eq!(bare.info()["injectUrl"], Value::Null);
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let no_inject = LocalMcp::load_with(Some(&dir), &args(&["--no-inject-mcp"]));
-        assert!(no_inject.enabled);
-        assert!(no_inject.bind("127.0.0.1:1".parse().unwrap()).is_none());
-        let no_mcp = LocalMcp::load_with(Some(&dir), &args(&["--no-mcp"]));
-        assert!(!no_mcp.enabled);
-        assert!(no_mcp.bind("127.0.0.1:1".parse().unwrap()).is_none());
+        let no_inject = bound(LocalMcp::load_with(Some(&dir), &args(&["--no-inject-mcp"])));
+        assert_eq!(no_inject.info()["enabled"], true);
+        assert_eq!(no_inject.injection(), None);
+        let no_mcp = bound(LocalMcp::load_with(Some(&dir), &args(&["--no-mcp"])));
+        assert_eq!(no_mcp.injection(), None);
+        assert_eq!(no_mcp.info()["enabled"], false);
+
+        // Changed settings apply without a restart, but never over a launch flag.
+        let set = |mcp: Value, browser: bool| {
+            let config =
+                json!({ "daemon": { "mcp": mcp, "browserTools": { "enabled": browser } } });
+            crate::daemon_config::save_config(&dir, &config).unwrap();
+        };
+        set(json!({ "injectIntoAgents": false }), false);
+        assert_eq!(local.injection(), None);
+        assert_eq!(local.info()["toolGroups"]["browser"], false);
+        set(json!({ "enabled": false, "injectIntoAgents": true }), true);
+        assert_eq!(local.injection(), None);
+        assert_eq!(local.info()["enabled"], false);
+        set(json!({ "enabled": true, "injectIntoAgents": true }), true);
+        assert!(local.injection().is_some());
         assert_eq!(no_mcp.info()["enabled"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }

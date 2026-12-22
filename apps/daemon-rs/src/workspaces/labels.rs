@@ -467,7 +467,10 @@ pub async fn handle<T: Send + 'static>(message: Value, tx: Sender<T>, wrap: fn(S
                                     break;
                                 }
                             }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                let lagged = crate::fanout::LAGGED.to_string();
+                                let _ = forward.send(wrap(lagged)).await;
+                            }
                             Err(_) => break,
                         }
                     }

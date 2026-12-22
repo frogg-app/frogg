@@ -476,7 +476,7 @@ impl DevDaemon {
             Ok(f) => f,
             Err(e) => return Some(e.to_string()),
         };
-        let mut command = std::process::Command::new(&self.launcher[0]);
+        let mut command = crate::command::hidden_std(&self.launcher[0]);
         command
             .args(&self.launcher[1..])
             .current_dir(cwd)

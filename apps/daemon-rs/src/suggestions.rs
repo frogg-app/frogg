@@ -976,18 +976,15 @@ fn read_children(directory: &str) -> Vec<Child> {
 }
 
 fn load_git_ignored(root: &str) -> HashSet<String> {
-    let child = std::process::Command::new("git")
-        .args([
-            "ls-files",
-            "-o",
-            "-i",
-            "--directory",
-            "--exclude-standard",
-            "-z",
-        ])
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
+    let args = [
+        "ls-files",
+        "-o",
+        "-i",
+        "--directory",
+        "--exclude-standard",
+        "-z",
+    ];
+    let child = crate::workspaces::git_guard::read_command(Path::new(root), &args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn();

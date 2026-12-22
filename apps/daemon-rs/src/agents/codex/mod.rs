@@ -3,8 +3,8 @@
 //!
 //! One `codex app-server` process per agent, spawned on the first turn and kept
 //! for the agent's later turns (killed when the provider is dropped). A turn
-//! resumes the agent's thread (`session_id`), or starts one when the app-server
-//! does not know it, reports the real thread id through `thread_started`, then
+//! resumes the agent's thread (`TurnInput::resume_id`), or starts one when it
+//! has none, reports the real thread id through `thread_started`, then
 //! sends `turn/start` and maps the app-server's notifications to timeline items
 //! until `turn/completed`. Approval requests become permission prompts.
 //!
@@ -32,6 +32,7 @@ pub mod subagents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,7 +43,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::provider::{
-    BoxFut, BoxResult, BoxSteer, BoxValue, FollowUp, ImageInput, Provider, ProviderEvent, TurnInput,
+    Background, BoxFut, BoxResult, BoxSteer, BoxValue, FollowUp, ImageInput, Provider,
+    ProviderEvent, TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -52,9 +54,12 @@ const PLAN_PREFIX: &str =
     "The user approved the plan. Implement it now. Do not restate or revise the plan unless blocked.";
 const TURN_START_TIMEOUT: Duration = Duration::from_secs(90);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(15);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for Codex to confirm the interrupt.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+/// How long a turn waits to begin after another one ended.
+const JOINED_TURN_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 const ASSISTANT_BOUNDARY: &str = "\n\n---\n\n";
 /// `CODEX_GOALS_MIN_VERSION`: older binaries reject `--enable goals`.
 const GOALS_MIN_VERSION: (u64, u64, u64) = (0, 128, 0);
@@ -494,6 +499,11 @@ fn plan_steps_markdown(plan: &[Value]) -> String {
 pub struct TurnMapper {
     pub thread_id: String,
     pub turn_id: Option<String>,
+    /// The turn this one follows, from `turn/start`. Codex also opens turns by itself (a goal,
+    /// a sub-agent reporting back), and the end of one of those is not the end of this.
+    pub expected: Option<String>,
+    /// `turn/started` arrived for the expected turn.
+    began: bool,
     /// The provider id stamped on events.
     pub provider: String,
     /// Plan mode: plans wait for approval instead of rendering.
@@ -517,6 +527,8 @@ pub enum Outcome {
     Continue,
     /// `turn/completed` arrived; the last event is the terminal one.
     Done,
+    /// The same for a turn other than the expected one.
+    OtherDone,
 }
 
 impl TurnMapper {
@@ -524,6 +536,8 @@ impl TurnMapper {
         Self {
             thread_id: thread_id.into(),
             turn_id: None,
+            expected: None,
+            began: false,
             provider: PROVIDER.into(),
             plan_mode: false,
             cwd: cwd.map(str::to_owned),
@@ -544,6 +558,17 @@ impl TurnMapper {
         self.boundary = false;
         self.started.clear();
         self.plan = None;
+    }
+
+    /// Whether a turn notification is about a turn other than the expected one.
+    fn is_other_turn(&self, params: &Value) -> bool {
+        match (
+            &self.expected,
+            params.pointer("/turn/id").and_then(Value::as_str),
+        ) {
+            (Some(expected), Some(id)) => expected != id,
+            _ => false,
+        }
     }
 
     fn event(&self, kind: &str) -> Value {
@@ -580,13 +605,18 @@ impl TurnMapper {
                 out.push(e);
             }
             "turn/started" => {
+                self.reset();
+                if self.is_other_turn(params) {
+                    return Outcome::Continue;
+                }
+                self.began = true;
                 if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_id = Some(id.into());
                 }
-                self.reset();
                 out.push(self.event("turn_started"));
             }
             "turn/completed" => {
+                let other = self.is_other_turn(params);
                 let status = params
                     .pointer("/turn/status")
                     .and_then(Value::as_str)
@@ -603,7 +633,7 @@ impl TurnMapper {
                         json!({ "type": "turn_canceled", "provider": self.provider, "reason": "interrupted" })
                     }
                     _ => {
-                        if self.plan_mode {
+                        if self.plan_mode && !other {
                             self.plan_ready = self.plan.take();
                         }
                         let mut e = self.event("turn_completed");
@@ -616,7 +646,11 @@ impl TurnMapper {
                 self.reset();
                 self.subs.clear_pending();
                 out.push(e);
-                return Outcome::Done;
+                return if other {
+                    Outcome::OtherDone
+                } else {
+                    Outcome::Done
+                };
             }
             "turn/plan/updated" => {
                 let plan = params
@@ -786,7 +820,14 @@ impl TurnMapper {
 /// One agent's app-server.
 struct Session {
     rpc: Arc<RpcProcess>,
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    /// Read by the turn that runs, else by [`between_turns`].
+    incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+    /// The manager's turns that run or wait for `incoming`.
+    turns: watch::Sender<usize>,
+    /// What `between_turns` had mapped of a turn that a manager's turn took over.
+    handover: Mutex<Option<TurnMapper>>,
+    /// The last turn ran in plan mode.
+    plan_mode: AtomicBool,
     /// The thread loaded in this process, once resumed or started.
     thread_id: Mutex<Option<String>>,
     /// The env overlay this process was launched with.
@@ -799,6 +840,22 @@ struct Session {
     active_turn: Mutex<Option<String>>,
     /// Launched with `--enable goals`.
     goals: bool,
+}
+
+/// Counts one of the manager's turns in [`Session::turns`].
+struct TurnGuard(Arc<Session>);
+
+impl TurnGuard {
+    fn new(session: &Arc<Session>) -> Self {
+        session.turns.send_modify(|n| *n += 1);
+        Self(session.clone())
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.0.turns.send_modify(|n| *n -= 1);
+    }
 }
 
 /// The agent's app-server, unless its process has died.
@@ -946,6 +1003,8 @@ impl CodexLaunch {
     }
 }
 
+type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<Background>>>>;
+
 pub struct CodexProvider {
     launch: CodexLaunch,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
@@ -953,6 +1012,8 @@ pub struct CodexProvider {
     goals: Arc<tokio::sync::OnceCell<bool>>,
     /// Client message id -> the Codex turn it started (rewind targets).
     turns: Arc<Mutex<HashMap<String, String>>>,
+    /// Where turns Codex starts by itself are reported (`watch_background`).
+    background: Sink,
     /// Rewound conversation -> the thread it forked to.
     rewound: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -984,6 +1045,7 @@ impl CodexProvider {
             sessions: Arc::default(),
             goals: Arc::default(),
             turns: Arc::default(),
+            background: Arc::default(),
             rewound: Arc::default(),
         }
     }
@@ -995,9 +1057,9 @@ async fn probe_version(launch: &CodexLaunch, env: &[(String, String)]) -> Option
     if args.last().map(String::as_str) == Some("app-server") {
         args.pop();
     }
-    let mut command = tokio::process::Command::new(&launch.command);
+    let mut command = crate::command::tool_for(&launch.command, env);
+    crate::command::args(&mut command, &args);
     command
-        .args(&args)
         .arg("--version")
         .envs(env.iter().cloned())
         .stdin(std::process::Stdio::null())
@@ -1109,7 +1171,10 @@ async fn connect(
     };
     Ok(Session {
         rpc,
-        incoming: tokio::sync::Mutex::new(incoming),
+        incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+        turns: watch::channel(0).0,
+        handover: Mutex::default(),
+        plan_mode: AtomicBool::new(false),
         thread_id: Mutex::new(None),
         env,
         modes,
@@ -1126,7 +1191,13 @@ fn is_archived_error(message: &str, thread: &str) -> bool {
         )
 }
 
-/// Resumes `session_id`, or starts a thread when the app-server does not know it.
+/// `isCodexAlreadyUnarchivedError`.
+fn is_unarchived_error(message: &str, thread: &str) -> bool {
+    message.contains(&format!("no archived rollout found for thread id {thread}"))
+}
+
+/// Resumes the agent's thread, or starts one when it has none. A thread that cannot be resumed
+/// is an error: a new one in its place would silently lose the conversation.
 async fn ensure_thread(
     session: &Session,
     input: &TurnInput,
@@ -1136,50 +1207,50 @@ async fn ensure_thread(
         return Ok(id);
     }
     let rpc = &session.rpc;
-    let mut resume = json!({ "threadId": input.session_id });
+    let thread = input.resume_id();
+    let mut resume = json!({ "threadId": thread });
     if let Some(c) = &policy.config {
         resume["config"] = c.clone();
     }
-    let resumed = if input.session_id.is_empty() {
-        Err(String::new())
-    } else {
-        match rpc
-            .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
-            .await
-        {
-            Err(e) if is_archived_error(&e, &input.session_id) => {
-                rpc.request(
-                    "thread/unarchive",
-                    json!({ "threadId": input.session_id }),
-                    Some(REQUEST_TIMEOUT),
-                )
-                .await?;
-                rpc.request("thread/resume", resume, Some(REQUEST_TIMEOUT))
-                    .await
-            }
-            other => other,
-        }
-    };
-    let id = match resumed {
-        Ok(response) => response
+    let id = if thread.is_empty() {
+        let response = rpc
+            .request(
+                "thread/start",
+                thread_start_params(input, policy),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await?;
+        response
             .pointer("/thread/id")
             .and_then(Value::as_str)
-            .unwrap_or(&input.session_id)
-            .to_string(),
-        Err(_) => {
-            let response = rpc
+            .ok_or("Codex app-server did not return thread id")?
+            .to_string()
+    } else {
+        let mut resumed = rpc
+            .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
+            .await;
+        if matches!(&resumed, Err(e) if is_archived_error(e, thread)) {
+            let unarchived = rpc
                 .request(
-                    "thread/start",
-                    thread_start_params(input, policy),
+                    "thread/unarchive",
+                    json!({ "threadId": thread }),
                     Some(REQUEST_TIMEOUT),
                 )
-                .await?;
-            response
-                .pointer("/thread/id")
-                .and_then(Value::as_str)
-                .ok_or("Codex app-server did not return thread id")?
-                .to_string()
+                .await;
+            resumed = match unarchived {
+                Err(e) if !is_unarchived_error(&e, thread) => Err(e),
+                _ => {
+                    rpc.request("thread/resume", resume, Some(REQUEST_TIMEOUT))
+                        .await
+                }
+            };
         }
+        resumed
+            .map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .unwrap_or(thread)
+            .to_string()
     };
     *session.thread_id.lock().unwrap() = Some(id.clone());
     Ok(id)
@@ -1297,7 +1368,7 @@ fn auto_response(method: &str, params: &Value) -> Option<Value> {
 }
 
 /// Asks the client, then answers Codex (and records denials and answers).
-fn spawn_permission(
+async fn ask_permission(
     provider: String,
     rpc: Arc<RpcProcess>,
     out: mpsc::Sender<ProviderEvent>,
@@ -1305,7 +1376,7 @@ fn spawn_permission(
     request: Value,
     kind: PermissionKind,
 ) {
-    tokio::spawn(async move {
+    {
         let (tx, rx) = oneshot::channel();
         let request_id = request["id"].as_str().unwrap_or("").to_string();
         let item_id = request
@@ -1412,7 +1483,7 @@ fn spawn_permission(
             }
         };
         let _ = rpc.respond(id, result).await;
-    });
+    }
 }
 
 /// Resolves once the turn is canceled (the watch guard never crosses an await).
@@ -1427,6 +1498,7 @@ struct Ctx {
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     goals: Arc<tokio::sync::OnceCell<bool>>,
     turns: Arc<Mutex<HashMap<String, String>>>,
+    background: Sink,
 }
 
 /// How one `turn/start` ended.
@@ -1437,6 +1509,8 @@ enum Driven {
     Plan { text: String, terminal: Value },
     /// Already reported (process exit, closed stream).
     Stopped,
+    /// A turn of the manager's took over reading (only between turns).
+    Yielded,
 }
 
 /// `buildPlanPermissionActions`.
@@ -1523,7 +1597,18 @@ fn steer_rejected(message: &str) -> bool {
         || message.contains("Method not found")
 }
 
-/// Reads one turn's notifications until it ends, answering server requests.
+/// Resolves once a turn of the manager's wants to read; never without `turns`.
+async fn until_wanted(turns: &mut Option<watch::Receiver<usize>>) {
+    match turns {
+        Some(turns) => {
+            let _ = turns.wait_for(|n| *n > 0).await.map(|_| ());
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Reads one turn's notifications until it ends, answering server requests. With `turns`, stops
+/// as soon as one of the manager's turns wants to read instead.
 #[allow(clippy::too_many_arguments)]
 async fn drive(
     session: &Session,
@@ -1534,6 +1619,7 @@ async fn drive(
     cwd: &str,
     thread_id: &str,
     drop_session: &(dyn Fn() + Sync),
+    mut turns: Option<watch::Receiver<usize>>,
 ) -> Driven {
     let provider = mapper.provider.clone();
     let canceled =
@@ -1543,9 +1629,17 @@ async fn drive(
     let mut interrupted = false;
     let grace = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
     tokio::pin!(grace);
+    // How another turn ended before this one began. Codex may have added the prompt to that
+    // turn instead of starting one, so when nothing follows it was this one's end too.
+    let mut joined: Option<(Value, tokio::time::Instant)> = None;
     loop {
+        let joined_until = joined.as_ref().map(|(_, until)| *until);
         let message = tokio::select! {
+            _ = until_wanted(&mut turns) => return Driven::Yielded,
             m = incoming.recv() => m,
+            _ = async { tokio::time::sleep_until(joined_until.unwrap()).await }, if joined_until.is_some() => {
+                return Driven::Terminal(joined.take().unwrap().0);
+            }
             _ = until_canceled(cancel), if !interrupted => {
                 interrupted = true;
                 grace.as_mut().reset(tokio::time::Instant::now() + INTERRUPT_GRACE);
@@ -1564,13 +1658,26 @@ async fn drive(
             Some(Incoming::Notification { method, params }) => {
                 let mut events = Vec::new();
                 let outcome = mapper.on_notification(&method, &params, &mut events);
-                let terminal = if outcome == Outcome::Done {
-                    events.pop()
-                } else {
-                    None
+                let terminal = match outcome {
+                    Outcome::Done => events.pop(),
+                    Outcome::OtherDone => {
+                        let end = events.pop().filter(|_| !mapper.began);
+                        joined = end.map(|e| (e, tokio::time::Instant::now() + JOINED_TURN_GRACE));
+                        None
+                    }
+                    Outcome::Continue => {
+                        if mapper.began {
+                            joined = None;
+                        }
+                        None
+                    }
                 };
                 for e in events {
-                    if out.send(ProviderEvent::Stream(e)).await.is_err() {
+                    let sent = tokio::select! {
+                        sent = out.send(ProviderEvent::Stream(e)) => sent,
+                        _ = until_wanted(&mut turns) => return Driven::Yielded,
+                    };
+                    if sent.is_err() {
                         return Driven::Stopped;
                     }
                 }
@@ -1592,14 +1699,14 @@ async fn drive(
                 } else if let Some((request, kind)) =
                     permission_request(&provider, &method, &params, cwd)
                 {
-                    spawn_permission(
+                    tokio::spawn(ask_permission(
                         provider.clone(),
                         session.rpc.clone(),
                         out.clone(),
                         id,
                         request,
                         kind,
-                    );
+                    ));
                 } else {
                     let _ = session
                         .rpc
@@ -1720,7 +1827,8 @@ async fn run(
                 .await;
         }
     };
-    let env = launch_env(&ctx.launch, &input.provider_account_id);
+    let mut env = launch_env(&ctx.launch, &input.provider_account_id);
+    env.extend(input.agent_env());
     // A switched account needs a process launched on its CODEX_HOME, and one that died
     // between turns is replaced: `ensure_thread` resumes the conversation in the new one.
     let existing = live_session(&ctx.sessions, &input.agent_id).filter(|s| s.env == env);
@@ -1740,11 +1848,24 @@ async fn run(
                     .lock()
                     .unwrap()
                     .insert(input.agent_id.clone(), s.clone());
+                let sink = ctx.background.lock().unwrap().clone();
+                if let Some(sink) = sink.filter(|_| !input.agent_id.starts_with("internal-")) {
+                    let idle = BetweenTurns {
+                        sink,
+                        session: Arc::downgrade(&s),
+                        sessions: ctx.sessions.clone(),
+                        agent_id: input.agent_id.clone(),
+                        provider: provider.clone(),
+                        cwd: input.cwd.clone(),
+                    };
+                    tokio::spawn(idle.run(s.incoming.clone(), s.turns.subscribe()));
+                }
                 s
             }
             Err(e) => return fail(e).await,
         },
     };
+    let _reading = TurnGuard::new(&session);
     let sessions = ctx.sessions.clone();
     let agent_id = input.agent_id.clone();
     let drop_session = move || {
@@ -1774,7 +1895,11 @@ async fn run(
     }
     let cwd = input.cwd.clone();
     let new_mapper = |plan_mode: bool, subs: subagents::SubAgents| {
-        let mut m = TurnMapper::new(&thread_id, Some(&cwd));
+        let taken_over = session.handover.lock().unwrap().take();
+        let mut m = taken_over
+            .filter(|m| m.thread_id == thread_id)
+            .unwrap_or_else(|| TurnMapper::new(&thread_id, Some(&cwd)));
+        (m.turn_id, m.expected, m.began) = (None, None, false);
         m.provider = provider.clone();
         m.plan_mode = plan_mode;
         m.subs = subs;
@@ -1827,6 +1952,7 @@ async fn run(
     }
 
     let plan_mode = plan_mode_feature(&input);
+    session.plan_mode.store(plan_mode, Ordering::Relaxed);
     let mut incoming = session.incoming.lock().await;
     policy.collab = collab_mode(&session.modes, plan_mode, &input);
     let mut mapper = new_mapper(
@@ -1845,6 +1971,7 @@ async fn run(
         Ok(r) => {
             if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
                 mapper.turn_id = Some(id.into());
+                mapper.expected = Some(id.into());
                 *session.active_turn.lock().unwrap() = Some(id.into());
                 if let Some(message) = &input.message_id {
                     ctx.turns
@@ -1874,19 +2001,25 @@ async fn run(
         &input.cwd,
         &thread_id,
         &drop_session,
+        None,
     )
     .await;
     *session.active_turn.lock().unwrap() = None;
     *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
+    report_end(driven, &provider, &out).await;
+}
+
+/// Sends how a turn ended.
+async fn report_end(driven: Driven, provider: &str, out: &mpsc::Sender<ProviderEvent>) {
     match driven {
-        Driven::Stopped => {}
+        Driven::Stopped | Driven::Yielded => {}
         Driven::Terminal(t) => {
             let _ = out.send(ProviderEvent::Stream(t)).await;
         }
         Driven::Plan { text, terminal } => {
             // The approval card outlives the turn (`emitSyntheticPlanApprovalRequest`);
             // approving runs `preparePlanImplementation`'s prompt with plan mode off.
-            let request = plan_request(&provider, &text);
+            let request = plan_request(provider, &text);
             let request_id = request["id"].clone();
             let mut feature_values = Map::new();
             feature_values.insert("plan_mode".into(), json!(false));
@@ -1909,6 +2042,173 @@ async fn run(
                 .await;
             let _ = out.send(ProviderEvent::Stream(terminal)).await;
         }
+    }
+}
+
+/// Reads one app-server while none of the manager's turns do: turns Codex starts by itself (a
+/// goal, a sub-agent reporting back) reach the chat, and what it asks gets an answer.
+struct BetweenTurns {
+    sink: mpsc::UnboundedSender<Background>,
+    /// Weak, so an app-server nobody keeps still goes away.
+    session: std::sync::Weak<Session>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    agent_id: String,
+    provider: String,
+    cwd: String,
+}
+
+impl BetweenTurns {
+    async fn run(
+        self,
+        incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+        mut turns: watch::Receiver<usize>,
+    ) {
+        let mut mapper = TurnMapper::new("", Some(&self.cwd));
+        loop {
+            if turns.wait_for(|n| *n == 0).await.map(|_| ()).is_err() {
+                return;
+            }
+            let mut incoming = incoming.lock().await;
+            let message = tokio::select! {
+                biased;
+                wanted = async { turns.wait_for(|n| *n > 0).await.map(|_| ()) } => match wanted {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                },
+                message = incoming.recv() => message,
+            };
+            let Some(session) = self.session.upgrade() else {
+                return;
+            };
+            let thread = session.thread_id.lock().unwrap().clone();
+            match message {
+                None | Some(Incoming::Exit { .. }) => return self.forget(&session),
+                Some(Incoming::Request { id, method, params }) => {
+                    self.request(&session, id, &method, &params).await;
+                }
+                Some(Incoming::Notification { method, params }) => {
+                    let Some(thread) = thread else { continue };
+                    if mapper.thread_id != thread {
+                        mapper = self.mapper(&session, &thread);
+                    }
+                    let own = params.get("threadId").and_then(Value::as_str) == Some(&thread);
+                    if method == "turn/started" && own {
+                        mapper = self.mapper(&session, &thread);
+                        self.turn(&session, &mut incoming, mapper, &params, &turns)
+                            .await;
+                        mapper = self.mapper(&session, &thread);
+                        continue;
+                    }
+                    let mut events = Vec::new();
+                    mapper.subs = std::mem::take(&mut *session.subs.lock().unwrap());
+                    mapper.on_notification(&method, &params, &mut events);
+                    *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
+                    for event in events {
+                        let kind = event["type"].as_str().unwrap_or("");
+                        if matches!(kind, "timeline" | "provider_subagent" | "usage_updated") {
+                            let agent_id = self.agent_id.clone();
+                            let _ = self.sink.send(Background::Event { agent_id, event });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn mapper(&self, session: &Session, thread: &str) -> TurnMapper {
+        let mut mapper = TurnMapper::new(thread, Some(&self.cwd));
+        mapper.provider = self.provider.clone();
+        mapper.plan_mode = session.plan_mode.load(Ordering::Relaxed);
+        mapper
+    }
+
+    fn forget(&self, session: &Arc<Session>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions
+            .get(&self.agent_id)
+            .is_some_and(|s| Arc::ptr_eq(s, session))
+        {
+            sessions.remove(&self.agent_id);
+        }
+    }
+
+    /// Opens a turn the manager runs like its own.
+    fn open(&self) -> (mpsc::Sender<ProviderEvent>, watch::Receiver<bool>) {
+        // Roomy: the manager may have to settle its own turn before it reads this one.
+        let (out, events) = mpsc::channel(4096);
+        let (cancel, canceled) = watch::channel(false);
+        let _ = self.sink.send(Background::Turn {
+            agent_id: self.agent_id.clone(),
+            events,
+            cancel,
+        });
+        (out, canceled)
+    }
+
+    async fn turn(
+        &self,
+        session: &Arc<Session>,
+        incoming: &mut mpsc::UnboundedReceiver<Incoming>,
+        mut mapper: TurnMapper,
+        started: &Value,
+        turns: &watch::Receiver<usize>,
+    ) {
+        let (out, mut cancel) = self.open();
+        let mut events = Vec::new();
+        mapper.on_notification("turn/started", started, &mut events);
+        for event in events {
+            let _ = out.send(ProviderEvent::Stream(event)).await;
+        }
+        mapper.expected = mapper.turn_id.clone();
+        mapper.subs = std::mem::take(&mut *session.subs.lock().unwrap());
+        *session.active_turn.lock().unwrap() = mapper.turn_id.clone();
+        let thread = mapper.thread_id.clone();
+        let driven = drive(
+            session,
+            incoming,
+            &mut mapper,
+            &out,
+            &mut cancel,
+            &self.cwd,
+            &thread,
+            &|| self.forget(session),
+            Some(turns.clone()),
+        )
+        .await;
+        *session.active_turn.lock().unwrap() = None;
+        *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
+        if matches!(driven, Driven::Yielded) {
+            *session.handover.lock().unwrap() = Some(mapper);
+        }
+        report_end(driven, &self.provider, &out).await;
+    }
+
+    /// Something asked outside any turn, as a sub-agent that outlived its turn does. Asking the
+    /// user is a turn of its own, so the chat shows it is waiting.
+    async fn request(&self, session: &Session, id: Value, method: &str, params: &Value) {
+        if let Some(result) = auto_response(method, params) {
+            let _ = session.rpc.respond(id, result).await;
+            return;
+        }
+        let asked = permission_request(&self.provider, method, params, &self.cwd);
+        let Some((request, kind)) = asked else {
+            let _ = session
+                .rpc
+                .respond_error(id, -32601, &format!("Unsupported request: {method}"))
+                .await;
+            return;
+        };
+        let (out, canceled) = self.open();
+        let (provider, rpc) = (self.provider.clone(), session.rpc.clone());
+        tokio::spawn(async move {
+            ask_permission(provider.clone(), rpc, out.clone(), id, request, kind).await;
+            let end = if *canceled.borrow() {
+                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
+            } else {
+                event(&provider, "turn_completed")
+            };
+            let _ = out.send(ProviderEvent::Stream(end)).await;
+        });
     }
 }
 
@@ -2022,33 +2322,29 @@ async fn rewind_thread(
         .to_string())
 }
 
-/// `thread/read` through a short-lived app-server, on its own thread so the
-/// synchronous `history` never blocks the caller's runtime.
-fn read_history(launch: CodexLaunch, thread_id: String) -> Vec<Value> {
-    let worker = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()?;
-        runtime.block_on(async move {
-            let session = connect(&launch, "", launch_env(&launch, &None), false)
-                .await
-                .ok()?;
-            let response = session
-                .rpc
-                .request(
-                    "thread/read",
-                    json!({ "threadId": thread_id, "includeTurns": true }),
-                    Some(Duration::from_secs(15)),
-                )
-                .await;
-            session.rpc.kill().await;
-            Some(history_items(&response.ok()?))
-        })
-    });
-    worker.join().ok().flatten().unwrap_or_default()
+/// `thread/read` through a short-lived app-server, given up on when Codex does not answer.
+async fn read_history(launch: CodexLaunch, thread_id: String) -> Result<Vec<Value>, String> {
+    // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
+    // thread ids are v7, so only those are worth an app-server round trip.
+    let fresh = uuid::Uuid::parse_str(&thread_id).is_ok_and(|u| u.get_version_num() == 4);
+    if thread_id.is_empty() || fresh {
+        return Ok(Vec::new());
+    }
+    let env = launch_env(&launch, &None);
+    let session = tokio::time::timeout(HISTORY_TIMEOUT, connect(&launch, "", env, false))
+        .await
+        .map_err(|_| "Codex app-server did not start in time")??;
+    let response = session
+        .rpc
+        .request(
+            "thread/read",
+            json!({ "threadId": thread_id, "includeTurns": true }),
+            Some(HISTORY_TIMEOUT),
+        )
+        .await;
+    session.rpc.kill().await;
+    Ok(history_items(&response?))
 }
-
 /// `loadCodexThreadHistoryTimeline` without sub-agent folding.
 pub fn history_items(response: &Value) -> Vec<Value> {
     let turns = response
@@ -2331,26 +2627,21 @@ impl Provider for CodexProvider {
         let launch = self.launch.clone();
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
         Box::pin(async move {
-            // v4 ids are the manager's own, for agents that never ran (see `history`).
+            // v4 ids are the manager's own, for agents that never ran (see `read_history`).
             if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
-                return Vec::new();
+                return Ok(Vec::new());
             }
-            tokio::task::spawn_blocking(move || read_history(launch, thread))
-                .await
-                .unwrap_or_default()
+            read_history(launch, thread).await
         })
     }
 
-    fn history(&self, session_id: &str) -> Vec<Value> {
-        // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
-        // thread ids are v7, so only those are worth an app-server round trip.
-        let fresh = uuid::Uuid::parse_str(session_id)
-            .map(|u| u.get_version_num() == 4)
-            .unwrap_or(false);
-        if session_id.is_empty() || fresh {
-            return Vec::new();
-        }
-        read_history(self.launch.clone(), session_id.to_string())
+    fn async_history(&self) -> bool {
+        true
+    }
+
+    fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {
+        let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        Box::pin(read_history(self.launch.clone(), thread))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {
@@ -2444,6 +2735,10 @@ impl Provider for CodexProvider {
         })
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.background.lock().unwrap() = Some(sink);
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -2455,6 +2750,7 @@ impl Provider for CodexProvider {
             sessions: self.sessions.clone(),
             goals: self.goals.clone(),
             turns: self.turns.clone(),
+            background: self.background.clone(),
         };
         Box::pin(async move {
             let agent = input.agent_id.clone();
@@ -2472,7 +2768,7 @@ impl Provider for CodexProvider {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// `buildCodexDisabledSkillsConfig`: `skills.config=[{name="x",enabled=false}]`, or None.
 pub fn disabled_skills_config(policy: &Value) -> Option<String> {

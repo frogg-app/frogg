@@ -1,12 +1,15 @@
 //! `projects/projects.json` and `projects/workspaces.json`, read as
 //! `workspace-registry.ts` reads them: the whole file is one JSON array, and a
-//! single invalid record makes Node ignore the file, so it does here too.
+//! single invalid record makes the file unreadable. An unreadable file is never written over.
 //! Field order and defaults follow the zod schemas so a re-serialised record is
 //! byte-identical to what Node writes.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,22 +82,56 @@ fn required_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<St
     Option::<String>::deserialize(d)
 }
 
-fn load_array<T: serde::de::DeserializeOwned>(path: &Path) -> Vec<T> {
+/// The text of each registry file as it last parsed, so a file that turns unreadable while the
+/// daemon runs does not look like an empty registry.
+static LAST_GOOD: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+
+/// Only a missing file is an empty registry. Any other failure is an error: whoever writes the
+/// file back after it would erase what is in there.
+fn try_load_array<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec<T>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            tracing::error!(path = %path.display(), %e, "failed to read registry file");
-            return Vec::new();
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let mut good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+            good.as_mut().map(|g| g.remove(path));
+            return Ok(Vec::new());
         }
+        Err(e) => return Err(unreadable(path, &e)),
     };
-    match serde_json::from_str::<Vec<T>>(&text) {
-        Ok(records) => records,
-        Err(e) => {
-            tracing::error!(path = %path.display(), %e, "failed to load registry file");
-            Vec::new()
-        }
+    let records = serde_json::from_str(&text).map_err(|e| unreadable(path, &e))?;
+    let mut good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+    let good = good.get_or_insert_with(HashMap::new);
+    if good.get(path) != Some(&text) {
+        good.insert(path.to_path_buf(), text);
     }
+    Ok(records)
+}
+
+fn unreadable(path: &Path, error: &dyn std::fmt::Display) -> std::io::Error {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    std::io::Error::other(format!(
+        "{name} in the daemon's projects folder cannot be read, so nothing was changed. Repair it or restore a copy: {error}"
+    ))
+}
+
+/// For reads: an unreadable file gives what it held when it last could be read.
+fn load_array<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+    try_load_array(path).unwrap_or_else(|error| {
+        tracing::error!(path = %path.display(), %error, "failed to load registry file");
+        let good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+        good.as_ref()
+            .and_then(|g| serde_json::from_str(g.get(path)?).ok())
+            .unwrap_or_default()
+    })
+}
+
+/// Whether both registry files can be read. Asked before deleting anything because no
+/// workspace uses it.
+pub fn ensure_readable(home: &Path) -> std::io::Result<()> {
+    let layout = super::Layout::new(home);
+    try_load_projects(&layout.projects_file())?;
+    try_load_workspaces(&layout.workspaces_file())?;
+    Ok(())
 }
 
 /// Later duplicates win, as with Node's `Map#set` cache.
@@ -110,14 +147,30 @@ fn dedupe<T, K: PartialEq>(records: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
     out
 }
 
+fn project_id(r: &ProjectRecord) -> String {
+    r.project_id.clone()
+}
+
+fn workspace_id(r: &WorkspaceRecord) -> String {
+    r.workspace_id.clone()
+}
+
 pub fn load_projects(path: &Path) -> Vec<ProjectRecord> {
-    dedupe(load_array(path), |r: &ProjectRecord| r.project_id.clone())
+    dedupe(load_array(path), project_id)
 }
 
 pub fn load_workspaces(path: &Path) -> Vec<WorkspaceRecord> {
-    dedupe(load_array(path), |r: &WorkspaceRecord| {
-        r.workspace_id.clone()
-    })
+    dedupe(load_array(path), workspace_id)
+}
+
+/// For writers: an error when the file is there but cannot be read.
+pub fn try_load_projects(path: &Path) -> std::io::Result<Vec<ProjectRecord>> {
+    Ok(dedupe(try_load_array(path)?, project_id))
+}
+
+/// [`try_load_projects`], for workspaces.
+pub fn try_load_workspaces(path: &Path) -> std::io::Result<Vec<WorkspaceRecord>> {
+    Ok(dedupe(try_load_array(path)?, workspace_id))
 }
 
 #[cfg(test)]

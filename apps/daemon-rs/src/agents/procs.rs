@@ -132,6 +132,21 @@ fn harden(command: &mut tokio::process::Command) {
     let _ = command;
 }
 
+/// Force-kills a provider process. On Windows also what it started: killing the cmd.exe that
+/// runs an npm-installed command would leave the program itself running.
+pub async fn kill(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let mut taskkill = crate::command::hidden("taskkill");
+        taskkill
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), taskkill.output()).await;
+    }
+    let _ = child.start_kill();
+}
+
 /// Records a spawned child (and on Windows, ties it to the daemon's job).
 pub fn track(pid: Option<u32>, label: &str) {
     let Some(pid) = pid else { return };
@@ -234,7 +249,7 @@ pub fn start_time(pid: u32) -> Option<String> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 pub fn start_time(pid: u32) -> Option<String> {
-    let out = std::process::Command::new("ps")
+    let out = crate::command::hidden_std("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;

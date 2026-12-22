@@ -28,6 +28,8 @@ const HELLO_CAPABILITIES: &[&str] = &[
     "provider_subagents",
     "project_updates",
     "compact_provider_snapshots",
+    // `agent.timeline.replacement` in place of the rebuilt rows as `agent_stream`.
+    "timeline_replacement_invalidation",
 ];
 
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;

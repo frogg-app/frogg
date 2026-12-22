@@ -103,7 +103,7 @@ async fn du_bytes(target: &Path) -> Option<u64> {
     }
     let out = tokio::time::timeout(
         Duration::from_secs(300),
-        tokio::process::Command::new("du")
+        crate::command::hidden("du")
             .arg("-sk")
             .arg(target)
             .kill_on_drop(true)
@@ -183,6 +183,7 @@ async fn git_facts(w: &WorkspaceRecord) -> (u64, bool, bool) {
     let probe = |accept: &'static [i32]| Opts {
         timeout: Duration::from_secs(15),
         read_only: true,
+        by_user: false,
         accept,
     };
     let snapshot_ref = archive_disk::snapshot_ref(&w.workspace_id);
@@ -302,6 +303,12 @@ pub(super) async fn act(
     confirmed: bool,
 ) -> anyhow::Result<()> {
     let root = root_of(w);
+    // Another workspace may have been opened on the same checkout; the folder is then its own.
+    let in_use =
+        super::archive::used_by_active(deps, &root, std::slice::from_ref(&w.workspace_id)).await;
+    if in_use && action != "delete" {
+        anyhow::bail!("An open workspace still uses this folder");
+    }
     match action {
         "prune" => {
             if !owned_worktree(w) {
@@ -326,24 +333,31 @@ pub(super) async fn act(
             if guarded(&describe(w, false).await) && !confirmed {
                 anyhow::bail!("Pinned or holds unpushed work; confirm it to delete");
             }
-            if owned_worktree(w) && exists(&root) {
+            if owned_worktree(w) && exists(&root) && !in_use {
+                if !confirmed && has_unsaved_work(&root).await {
+                    // The snapshot makes the entry a guarded one, which the client confirms.
+                    archive_disk::snapshot_worktree(&root, &w.workspace_id).await?;
+                    anyhow::bail!("Holds uncommitted changes; confirm it to delete");
+                }
                 delete_checkout(deps, w).await?;
             }
             if let Some(repo) = w.main_repo_root.as_deref().filter(|r| exists(r)) {
                 let accept = Opts {
                     timeout: Duration::from_secs(30),
                     read_only: false,
+                    by_user: false,
                     accept: &[0, 1],
                 };
                 let r = archive_disk::snapshot_ref(&w.workspace_id);
                 let _ = git::run(repo, &["update-ref", "-d", &r], accept).await;
-                if let (Some(branch), WorkspaceKind::Worktree) = (&w.branch, &w.kind) {
+                if let (Some(branch), WorkspaceKind::Worktree, false) = (&w.branch, &w.kind, in_use)
+                {
                     // -d, not -D: git keeps unmerged branches.
                     let _ = git::run(repo, &["branch", "-d", branch], accept).await;
                 }
             }
-            remove_archived_agents(deps, &root).await;
             let id = w.workspace_id.clone();
+            remove_archived_agents(deps, &root, in_use.then_some(id.as_str())).await;
             deps.registry
                 .mutate_workspaces(|records| records.retain(|r| r.workspace_id != id))
                 .await?;
@@ -353,10 +367,33 @@ pub(super) async fn act(
     Ok(())
 }
 
-/// `removeAgentsForWorkspace`: archived agent records whose cwd is in the checkout.
-async fn remove_archived_agents(deps: &Deps, root: &str) {
+/// Uncommitted work in a readable checkout; a broken one has nothing left to protect.
+async fn has_unsaved_work(root: &str) -> bool {
+    let opts = Opts {
+        timeout: Duration::from_secs(60),
+        read_only: true,
+        by_user: false,
+        accept: &[0],
+    };
+    match git::run(
+        root,
+        &["status", "--porcelain", "--untracked-files=normal"],
+        opts,
+    )
+    .await
+    {
+        Ok(status) => archive_disk::has_real_changes(&status.stdout),
+        Err(_) => false,
+    }
+}
+
+/// `removeAgentsForWorkspace`: archived agent records whose cwd is in the checkout, or only
+/// those of `workspace` when another workspace shares it.
+async fn remove_archived_agents(deps: &Deps, root: &str, workspace: Option<&str>) {
     match &deps.hub {
-        Some(hub) => hub.remove_archived_under(root),
+        Some(hub) => hub.remove_archived_under(root, workspace),
+        // Node cannot tell the workspaces apart, so the shared folder's chats stay.
+        None if workspace.is_some() => {}
         None => {
             let mut body = json!({ "op": "remove-archived-agents", "root": root });
             if let Some(conn) = &deps.conn {
@@ -533,6 +570,91 @@ mod tests {
         assert_eq!(payload(&out)["results"][0]["ok"], true);
         assert!(out.publish);
         assert!(deps.registry.workspaces().is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    /// Two workspaces on one worktree, the first archived, with an unsaved file in it.
+    async fn shared_worktree() -> (std::path::PathBuf, std::path::PathBuf, String, Deps) {
+        let home = temp_dir();
+        let repo = temp_repo();
+        let wt = home.join("worktrees/abcd1234/feat");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        let wt_s = wt.display().to_string();
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat", &wt_s]);
+        std::fs::write(wt.join("new.txt"), "unsaved").unwrap();
+        let layout = crate::store::Layout::new(&home);
+        std::fs::create_dir_all(layout.workspaces_file().parent().unwrap()).unwrap();
+        let record = |id: &str, kind: &str, archived: Value| {
+            json!({"workspaceId":id,"projectId":"p","cwd":wt_s,"kind":kind,
+                "displayName":id,"branch":"feat","worktreeRoot":wt_s,
+                "isFroggOwnedWorktree":kind == "worktree",
+                "mainRepoRoot":repo.display().to_string(),
+                "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z",
+                "archivedAt":archived})
+        };
+        let old = json!("2026-01-01T00:00:00.000Z");
+        let records = json!([
+            record("w", "worktree", old),
+            record("open", "directory", Value::Null)
+        ]);
+        std::fs::write(layout.workspaces_file(), records.to_string()).unwrap();
+        let deps = Deps {
+            registry: Arc::new(Registry::new(&home, None)),
+            ctx: Ctx::for_home(home.clone()),
+            hub: None,
+            conn: None,
+        };
+        (home, repo, wt_s, deps)
+    }
+
+    #[tokio::test]
+    async fn a_checkout_an_open_workspace_uses_survives_shelve_and_delete() {
+        let (home, repo, wt, deps) = shared_worktree().await;
+        let file = Path::new(&wt).join("new.txt");
+        for action in ["prune", "shelve"] {
+            let result = &apply(&deps, &["w".into()], action, &["w".into()]).await[0];
+            assert_eq!(result["error"], "An open workspace still uses this folder");
+        }
+        assert!(crate::workspaces::archive_policy::auto_shelve(&deps)
+            .await
+            .is_empty());
+        assert!(file.exists());
+
+        let result = &apply(&deps, &["w".into()], "delete", &["w".into()]).await[0];
+        assert_eq!(result["ok"], true);
+        assert!(file.exists());
+        sh(&repo, &["rev-parse", "--verify", "refs/heads/feat"]);
+        let left: Vec<String> = deps
+            .registry
+            .workspaces()
+            .into_iter()
+            .map(|w| w.workspace_id)
+            .collect();
+        assert_eq!(left, ["open"]);
+        std::fs::remove_dir_all(home).unwrap();
+        std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_checkout_with_unsaved_work_asks_first() {
+        let (home, repo, wt, deps) = shared_worktree().await;
+        deps.registry
+            .mutate_workspaces(|records| records.retain(|r| r.workspace_id == "w"))
+            .await
+            .unwrap();
+        let ids = ["w".to_string()];
+        let result = &apply(&deps, &ids, "delete", &[]).await[0];
+        assert_eq!(
+            result["error"],
+            "Holds uncommitted changes; confirm it to delete"
+        );
+        assert!(Path::new(&wt).join("new.txt").exists());
+        // Now shown as guarded, so the client offers the confirmation.
+        assert_eq!(list(&deps, false).await[0]["hasSnapshot"], true);
+        let result = &apply(&deps, &ids, "delete", &ids).await[0];
+        assert_eq!(result["ok"], true);
+        assert!(!Path::new(&wt).exists());
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
     }

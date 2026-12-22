@@ -1,7 +1,7 @@
 //! The daemon with no Node worker: `frogg-daemond --supervise --no-worker` (or
 //! `<PREFIX>_RS_NO_WORKER=1`). It is the same daemon a supervised run is (PID lock, local
 //! token, `daemon.log`, sidecars found next to the bundled worker) except that it never
-//! spawns the worker: every `FROGG_RS_NATIVE_*` area defaults on, requests no native handler
+//! spawns the worker: every `FROGG_RS_NATIVE_*` area but Claude defaults on, requests no native handler
 //! answers get an `rpc_error`, and `restart_server`/`shutdown_server` act on this process.
 //!
 //! Rollback to the worker is the supervised run (`--supervise` without `--no-worker`).
@@ -17,7 +17,7 @@ use crate::{pidlock, supervisor};
 /// `<PREFIX>_RS_LEGACY_WORKER=1` (or `<PREFIX>_RS_NO_WORKER=0`) starts the worker again.
 pub const NO_WORKER_DEFAULT: bool = true;
 
-/// Every native area. A standalone daemon has nothing to forward to, so each defaults on;
+/// The native areas that default on. A standalone daemon has nothing to forward to;
 /// an explicit `FROGG_RS_NATIVE_<AREA>=0` still turns one off (that area then answers nothing).
 pub const NATIVE_AREAS: &[&str] = &[
     "STORE",
@@ -31,18 +31,39 @@ pub const NATIVE_AREAS: &[&str] = &[
     "RELAY",
     "VOICE",
     "PLUGINS",
-    // Claude over stream-json, without the Node provider sidecar (claude_native.rs).
-    "CLAUDE",
 ];
+
+/// Not a default: Claude runs through the Node provider sidecar on every brand until the
+/// native provider (claude_native.rs) does all it does, and `1` opts in.
+const NATIVE_CLAUDE: &str = "FROGG_RS_NATIVE_CLAUDE";
+
+/// Set with the defaults, for the image a restart runs in this process.
+const DEFAULTS_APPLIED: &str = "FROGG_RS_NATIVE_DEFAULTS";
 
 /// Sets each unset `FROGG_RS_NATIVE_<AREA>` to `1`. Call before anything reads them.
 pub fn apply_native_defaults() {
+    let set = |key: &str| std::env::var_os(key).is_some();
+    let areas_set = || {
+        NATIVE_AREAS
+            .iter()
+            .all(|area| set(&format!("FROGG_RS_NATIVE_{area}")))
+    };
+    if inherited_claude_default(set(NATIVE_CLAUDE), areas_set(), set(DEFAULTS_APPLIED)) {
+        std::env::remove_var(NATIVE_CLAUDE);
+    }
+    std::env::set_var(DEFAULTS_APPLIED, "1");
     for area in NATIVE_AREAS {
         let key = format!("FROGG_RS_NATIVE_{area}");
         if std::env::var_os(&key).is_none() {
             std::env::set_var(key, "1");
         }
     }
+}
+
+/// Daemons up to 1.8.0-next.19 set native Claude with the other areas, and an update restarts
+/// into the new image with that environment. Nobody chose it then.
+fn inherited_claude_default(claude: bool, every_area: bool, by_this_version: bool) -> bool {
+    claude && every_area && !by_this_version
 }
 
 fn truthy(value: Option<String>) -> Option<bool> {
@@ -211,7 +232,7 @@ pub(crate) fn reexec_command(
     exe: &std::path::Path,
     args: &[std::ffi::OsString],
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(exe);
+    let mut command = crate::command::hidden_std(exe);
     command.args(args);
     crate::sdnotify::restore_to(&mut command);
     command
@@ -230,7 +251,7 @@ fn reexec() {
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(&exe).args(&args).spawn() {
+        match crate::command::successor(&exe).args(&args).spawn() {
             Ok(_) => std::process::exit(0),
             Err(err) => eprintln!("restart: spawn {} failed: {err}", exe.display()),
         }
@@ -258,6 +279,17 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn claude_is_native_only_when_someone_chose_it() {
+        assert!(!NATIVE_AREAS.contains(&"CLAUDE"));
+        // Left by the version before, across the restart of an update.
+        assert!(inherited_claude_default(true, true, false));
+        // From the service's own environment, and across this version's restarts.
+        assert!(!inherited_claude_default(true, false, false));
+        assert!(!inherited_claude_default(true, true, true));
+        assert!(!inherited_claude_default(false, true, false));
     }
 
     #[test]

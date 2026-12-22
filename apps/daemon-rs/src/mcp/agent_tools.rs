@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::{normalize, Args, Outcome, Services};
+use super::{expand_user_path, resolve_from, Args, Outcome, Services};
 use crate::agents::mcp_support::PARENT_AGENT_ID_LABEL;
 use crate::agents::Hub;
 
@@ -54,7 +54,7 @@ pub(super) async fn call(
             let id = held(hub, &a)?;
             let limit = match args.get("limit") {
                 None => None,
-                Some(v) => Some(v.as_u64()?),
+                Some(v) => Some(v.as_f64()?.max(0.0) as u64),
             };
             let items = hub.timeline_items(&id).await?;
             let snapshot = hub.agent_snapshot(&id)?;
@@ -118,18 +118,6 @@ fn provider_model(value: &str) -> Option<(String, String)> {
     let slash = value.find('/')?;
     let (provider, model) = (value[..slash].trim(), value[slash + 1..].trim());
     (!provider.is_empty() && !model.is_empty()).then(|| (provider.to_string(), model.to_string()))
-}
-
-/// `path.resolve(base, requested)` for the POSIX paths this module handles.
-fn resolve_from(base: &str, requested: &str) -> Option<String> {
-    if requested.starts_with('~') {
-        return None;
-    }
-    Some(if requested.starts_with('/') {
-        normalize(requested)
-    } else {
-        normalize(&format!("{base}/{requested}"))
-    })
 }
 
 /// Settings after `CreateAgentSettingsInputSchema` (strict).
@@ -553,9 +541,9 @@ fn legacy_workspace(
             .filter(|_| !(caller_place.is_some() && crate::voice::callers::locks_cwd(caller)));
         match (&caller_place, requested) {
             (Some((parent, _)), None) => Some(Ok(parent.clone())),
-            (Some((parent, _)), Some(path)) => resolve_from(parent, path).map(Ok),
+            (Some((parent, _)), Some(path)) => Some(Ok(resolve_from(parent, path))),
             (None, None) => Some(Err("cwd is required".into())),
-            (None, Some(path)) => path.starts_with('/').then(|| Ok(normalize(path))),
+            (None, Some(path)) => Some(Ok(expand_user_path(path))),
         }
     };
     let empty = |workspace_id: Option<String>| Placement {
@@ -585,7 +573,7 @@ fn legacy_workspace(
                 .filter(|_| !crate::voice::callers::locks_cwd(Some(caller)))
             {
                 None => parent_cwd,
-                Some(path) => resolve_from(&parent_cwd, path)?,
+                Some(path) => resolve_from(&parent_cwd, path),
             };
             let mut placement = empty(Some(workspace_id));
             placement.cwd = Some(cwd);
@@ -712,7 +700,7 @@ async fn send_agent_prompt(
             return Some(Outcome::Err(e.to_string()));
         }
     }
-    if let Err(e) = hub.prompt_for_mcp(&id, prompt, true) {
+    if let Err(e) = hub.prompt_for_mcp(&id, prompt, caller).await {
         return Some(Outcome::Err(e));
     }
     let notify = caller.filter(|_| notify && background);
@@ -807,8 +795,17 @@ fn activity_time(item: &Value) -> i64 {
 
 /// `isSameOrDescendantPath`.
 fn same_or_descendant(root: &str, path: &str) -> bool {
-    let (root, path) = (normalize(root), normalize(path));
-    path == root || root == "/" || path.starts_with(&format!("{root}/"))
+    let plain = |p: &str| {
+        let p = p.replace('\\', "/");
+        p.strip_suffix('/').map(str::to_owned).unwrap_or(p)
+    };
+    let (mut root, mut path) = (plain(root), plain(path));
+    let drive = |p: &str| p.as_bytes().get(1) == Some(&b':');
+    if drive(&root) || drive(&path) {
+        root = root.to_lowercase();
+        path = path.to_lowercase();
+    }
+    path == root || path.starts_with(&format!("{root}/"))
 }
 
 fn list_agents(hub: &Arc<Hub>, caller: Option<&str>, args: &Map<String, Value>) -> Option<Outcome> {
@@ -837,8 +834,7 @@ fn list_agents(hub: &Arc<Hub>, caller: Option<&str>, args: &Map<String, Value>) 
         Some(_) => return None,
     };
     let requested = match a.string("cwd")?.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(cwd) if cwd.starts_with('/') => Some(normalize(cwd)),
-        Some(_) => return None,
+        Some(cwd) => Some(expand_user_path(cwd)),
         None => caller.and_then(|c| hub.agent_place(c)).map(|(cwd, _)| cwd),
     };
     let now = std::time::SystemTime::now()
@@ -1014,7 +1010,9 @@ mod tests {
         );
         assert_eq!(provider_model("claude"), None);
         assert_eq!(provider_model("claude/"), None);
-        assert_eq!(resolve_from("/a/b", "../c").as_deref(), Some("/a/c"));
+        assert_eq!(resolve_from("/a/b", "../c"), "/a/c");
+        assert!(same_or_descendant("/", "/a"));
+        assert!(same_or_descendant("C:\\Repo", "c:/repo/x"));
         assert!(same_or_descendant("/a", "/a/b"));
         assert!(!same_or_descendant("/a", "/ab"));
     }

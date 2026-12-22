@@ -220,13 +220,15 @@ fn parse_cli_event(line: &str) -> Option<Value> {
     }
 }
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn now_iso() -> String {
-    crate::workspaces::worktrees::iso_millis(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0),
-    )
+    crate::workspaces::worktrees::iso_millis(now_ms())
 }
 
 /// `daemon.update.run.progress` frames for every connection.
@@ -543,7 +545,7 @@ impl Service {
             .cli_launcher
             .clone()
             .ok_or_else(|| UNAVAILABLE.to_string())?;
-        let mut command = tokio::process::Command::new(&launcher);
+        let mut command = crate::command::hidden(&launcher);
         command
             .args(["daemon", "self-update", "--json", "--home"])
             .arg(&self.home)
@@ -725,7 +727,7 @@ pub async fn handle_with(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp() -> PathBuf {
@@ -736,7 +738,7 @@ mod tests {
 
     /// A versioned install whose launcher is `script`.
     #[cfg(unix)]
-    fn install(script: &str) -> (PathBuf, InstallInfo) {
+    pub(crate) fn install(script: &str) -> (PathBuf, InstallInfo) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp();
         let root = dir.join("versions/1.0.0");

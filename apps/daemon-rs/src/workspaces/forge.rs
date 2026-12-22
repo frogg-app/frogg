@@ -7,16 +7,13 @@
 //! The forge is decided synchronously in `claims` (`resolve.rs`): github.com, ssh
 //! aliases of it and probed GitHub Enterprise hosts are served here, every `gh`
 //! call carrying `GH_HOST` for Enterprise; GitLab and the Gitea family go to
-//! their adapters; a host whose probe has not landed yet stays with Node.
+//! their adapters. Without a forge (no `origin`, a plain folder, a host no CLI knows)
+//! the answer is `no_remote`.
 //!
 //! PR status / merge / auto-merge live in `forge/pr.rs`, CI run listing in `forge/ci.rs`.
 //!
-//! Still served by Node, on purpose:
-//! - `checkout_pr_create_request` without both a title and a body, unless native agents
-//!   are on (`git_metadata.rs` then writes the text first).
-//! - `github_search_request` on a non-GitHub or unresolved checkout (Node runs its
-//!   GitHub service there whatever the cwd's forge).
-//! - Non-GitHub RPCs outside the `supports` lists in `gitlab.rs` / `gitea.rs`.
+//! `checkout_pr_create_request` without a title or a body stays with Node when there is a
+//! worker, unless native agents are on (`git_metadata.rs` then writes the text first).
 
 mod ci;
 pub mod ci_watch;
@@ -33,7 +30,6 @@ use resolve::{ForgeId, Resolution};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::process::Command;
 
 const GH_TIMEOUT: Duration = Duration::from_millis(30_000);
 const GITHUB_HOSTS: [&str; 2] = ["github.com", "ssh.github.com"];
@@ -70,14 +66,15 @@ pub fn claims(message: &Value) -> bool {
     }
     let shape_ok = match message.get("type").and_then(Value::as_str) {
         Some("checkout_pr_create_request") => {
-            // Missing title or body: an LLM writes it (`git_metadata.rs`, native agents only).
+            // Missing title or body: an LLM writes it (`git_metadata.rs`, native agents), or Node.
             let non_empty = |k: &str| {
                 message
                     .get(k)
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
             };
-            non_empty("title") && non_empty("body") && opt_is(message, "baseRef", Value::is_string)
+            (crate::standalone::active() || (non_empty("title") && non_empty("body")))
+                && opt_is(message, "baseRef", Value::is_string)
         }
         Some("pull_request_timeline_request") => {
             message.get("prNumber").is_some_and(Value::is_number)
@@ -113,9 +110,7 @@ pub fn claims(message: &Value) -> bool {
                     matches!(v.as_str(), Some("merge" | "squash" | "rebase"))
                 })
         }
-        Some("checkout.ci.list_runs.request") => ci::claimable(&git::expand_tilde(
-            message["cwd"].as_str().unwrap_or_default(),
-        )),
+        Some("checkout.ci.list_runs.request") => true,
         Some("forge.search.request") | Some("github_search_request") => {
             has_str(message, "query")
                 && opt_is(message, "limit", |v| {
@@ -150,19 +145,14 @@ pub fn claims(message: &Value) -> bool {
         Resolution::Known(r) if r.forge == ForgeId::GitHub => true,
         Resolution::Known(r) => {
             forge_neutral(kind)
+                || kind == "github_search_request"
                 || match r.forge {
                     ForgeId::GitLab => gitlab::supports(message),
                     _ => gitea::supports(message),
                 }
         }
-        Resolution::NoRemote => {
-            forge_neutral(kind)
-                || matches!(
-                    kind,
-                    "forge.search.request" | "pull_request_timeline_request"
-                )
-        }
-        Resolution::Unknown => false,
+        // `handle` waits for a host's probe, then answers for its forge or as `no_remote`.
+        Resolution::NoRemote | Resolution::Unknown => true,
     }
 }
 
@@ -345,7 +335,7 @@ pub async fn gh_run(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<String, GhError> {
-    let mut cmd = Command::new(gh);
+    let mut cmd = crate::command::tool(gh);
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -417,8 +407,24 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
     let request_id = message.get("requestId")?.as_str()?.to_string();
     let reply_cwd = message.get("cwd")?.as_str()?.to_string();
     let cwd = git::expand_tilde(&reply_cwd);
-    let host = match resolve::resolve_sync(Path::new(&cwd)) {
-        Resolution::Known(r) if r.forge != ForgeId::GitHub => {
+    // The legacy search is GitHub's by definition, whatever the checkout's forge.
+    let legacy_search = kind == "github_search_request";
+    let resolution = resolve::resolve(Path::new(&cwd)).await;
+    let empty = |k: &str| message[k].as_str().is_none_or(|t| t.trim().is_empty());
+    if kind == "checkout_pr_create_request"
+        && matches!(resolution, Resolution::Known(_))
+        && (empty("title") || empty("body"))
+    {
+        // Native agents are off, so nothing could write it.
+        return Some(Outcome::reply(
+            "checkout_pr_create_response",
+            json!({ "cwd": reply_cwd, "url": null, "number": null,
+                "error": { "code": "UNKNOWN", "message": "Enter a title and a description" },
+                "requestId": request_id }),
+        ));
+    }
+    let host = match resolution {
+        Resolution::Known(r) if r.forge != ForgeId::GitHub && !legacy_search => {
             if forge_neutral(kind) {
                 return Some(non_github(kind, message, &cwd, &reply_cwd, &request_id).await);
             }
@@ -427,10 +433,14 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
                 _ => gitea::handle(message, ctx, &r).await,
             };
         }
-        Resolution::NoRemote => {
+        Resolution::NoRemote | Resolution::Unknown if !legacy_search => {
             return Some(no_remote(kind, message, &cwd, &reply_cwd, &request_id).await)
         }
-        Resolution::Known(r) if !GITHUB_HOSTS.contains(&r.host.as_str()) => Some(r.host),
+        Resolution::Known(r)
+            if r.forge == ForgeId::GitHub && !GITHUB_HOSTS.contains(&r.host.as_str()) =>
+        {
+            Some(r.host)
+        }
         _ => None,
     };
     GH_HOST
@@ -439,6 +449,14 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
             handle_github(kind, message, ctx, gh, cwd, reply_cwd, request_id),
         )
         .await
+}
+
+/// Whether the checkout has no forge to serve it.
+pub async fn lacks_forge(cwd: &str) -> bool {
+    matches!(
+        resolve::resolve(Path::new(&git::expand_tilde(cwd))).await,
+        Resolution::NoRemote | Resolution::Unknown
+    )
 }
 
 async fn handle_github(
@@ -620,7 +638,7 @@ async fn non_github(
     }
 }
 
-/// A checkout with no `origin`: `resolveForgeService` is null.
+/// A checkout without a forge: `resolveForgeService` is null.
 async fn no_remote(
     kind: &str,
     message: &Value,
@@ -648,8 +666,54 @@ async fn no_remote(
             };
             Outcome::reply("pull_request_timeline_response", payload)
         }
+        "checkout_pr_status_request" => Outcome::reply(
+            "checkout_pr_status_response",
+            json!({ "cwd": reply_cwd, "status": null, "githubFeaturesEnabled": false,
+                "authState": "no_remote", "error": null, "requestId": request_id }),
+        ),
+        "checkout_pr_create_request" => Outcome::reply(
+            "checkout_pr_create_response",
+            json!({ "cwd": reply_cwd, "url": null, "number": null,
+                "error": { "code": "UNKNOWN", "message": no_forge(reply_cwd) },
+                "requestId": request_id }),
+        ),
+        "checkout_pr_merge_request" => Outcome::reply(
+            "checkout_pr_merge_response",
+            json!({ "cwd": reply_cwd, "success": false,
+                "error": { "code": "UNKNOWN", "message": no_forge(reply_cwd) },
+                "requestId": request_id }),
+        ),
+        "checkout.forge.set_auto_merge.request" | "checkout.github.set_auto_merge.request" => {
+            Outcome::reply(
+                &kind.replace(".request", ".response"),
+                json!({ "cwd": reply_cwd, "enabled": message["enabled"], "success": false,
+                    "error": { "code": "UNKNOWN", "message": no_forge(reply_cwd) },
+                    "requestId": request_id }),
+            )
+        }
+        "checkout.forge.get_check_details.request"
+        | "checkout.github.get_check_details.request" => {
+            let addressed = ["checkRunId", "workflowRunId"]
+                .iter()
+                .any(|k| message.get(*k).is_some());
+            let error = if addressed {
+                no_forge(reply_cwd)
+            } else {
+                "Check details request must address a check by checkRunId or workflowRunId".into()
+            };
+            Outcome::reply(
+                &kind.replace(".request", ".response"),
+                json!({ "cwd": reply_cwd, "success": false, "details": null,
+                    "error": { "code": "UNKNOWN", "message": error }, "requestId": request_id }),
+            )
+        }
         _ => non_github(kind, message, cwd, reply_cwd, request_id).await,
     }
+}
+
+/// `NoResolvedForgeServiceError`.
+fn no_forge(cwd: &str) -> String {
+    format!("No supported forge remote is configured for {cwd}")
 }
 
 /// `isValidPullRequestTimelineIdentity` failure reply.
@@ -2107,19 +2171,18 @@ mod tests {
             &gitlab,
             json!({})
         )));
-        // A remote-less repo answers no_remote natively; github_search_request
-        // there still asks Node's GitHub service.
+        // So are a remote-less repo and the GitHub search there.
         assert!(claims(&msg(
             "forge.search.request",
             &temp_repo(),
             json!({ "query": "x" })
         )));
-        assert!(!claims(&msg(
+        assert!(claims(&msg(
             "github_search_request",
             &temp_repo(),
             json!({ "query": "x" })
         )));
-        // An unprobed self-hosted host stays with Node.
+        // An unprobed self-hosted host: `handle` waits for the probe.
         let ghes = temp_repo();
         sh(
             &ghes,
@@ -2130,7 +2193,7 @@ mod tests {
                 "https://git.unprobed.invalid/o/r.git",
             ],
         );
-        assert!(!claims(&msg(
+        assert!(claims(&msg(
             "checkout.ci.list_runs.request",
             &ghes,
             json!({})
@@ -3040,6 +3103,8 @@ mod tests {
         assert_eq!(jobs[1]["progress"], 0.5);
         assert_eq!(jobs[1]["needs"], json!(["githubActions:job:1"]));
 
+        // Another repository: this one's runs were only just read.
+        let repo = feature_repo();
         let gh = FakeGh::new(&[("actions/runs", 1, "", "HTTP 403: rate limit exceeded")]);
         let out = handle(
             &msg("checkout.ci.list_runs.request", &repo, json!({})),

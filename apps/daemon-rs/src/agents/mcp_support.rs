@@ -115,10 +115,28 @@ impl Hub {
         &self.home
     }
 
-    /// `isAgentRunning` (bootstrap.ts): the hub holds the agent and it is not closed.
+    /// `isAgentRunning` (bootstrap.ts): the hub holds the agent and it is neither closed
+    /// nor archived.
     pub fn agent_running(&self, id: &str) -> bool {
-        self.agent_snapshot(id)
-            .is_some_and(|s| s.get("status").and_then(Value::as_str) != Some("closed"))
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .get(id)
+            .is_some_and(|a| a.status != "closed" && a.str("archivedAt").is_none())
+    }
+
+    /// An archived agent gives up its to-do claims. In the background: this reads the to-do
+    /// list of every project.
+    pub(super) fn release_todo_claims(&self, id: &str) {
+        let Some(hub) = self.me.upgrade() else { return };
+        let id = id.to_string();
+        let release = move || {
+            crate::mcp::todo::release_agent(&crate::mcp::tools::todo_store(&hub), &id);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(release)),
+            Err(_) => release(),
+        }
     }
 
     /// `resolveInheritedProviderConfig`: the caller's `providerOptions` when it runs
@@ -238,15 +256,21 @@ impl Hub {
         true
     }
 
-    /// `sendPromptToAgent` for a tool: sends `text` (stamped as the calling agent's
-    /// when `sender` is set) and returns the agent's id.
-    pub fn prompt_for_mcp(
+    /// `sendPromptToAgent` for a tool: reopens an archived agent, sends `text` (framed as
+    /// the calling agent's message when `sender` is set) and returns the agent's id.
+    pub async fn prompt_for_mcp(
         self: &Arc<Self>,
         id: &str,
         text: &str,
-        interrupt: bool,
+        sender: Option<&str>,
     ) -> Result<String, String> {
-        self.send_system(id, text, interrupt)
+        self.unarchive_for_prompt(id)?;
+        self.ensure_history(id).await;
+        let mut message = json!({ "text": text });
+        if let Some(sender) = sender {
+            message["senderAgentId"] = json!(sender);
+        }
+        self.send_with(id, &message, true, false)
     }
 
     /// `waitForAgentWithTimeout`: waits for the turn to end, a permission or `timeout`.
@@ -443,9 +467,23 @@ impl Hub {
             )
         };
         let prompt = system_notification_prompt(&body);
-        if let Err(error) = self.send_system(caller, &prompt, false) {
-            tracing::warn!(%child, %caller, %error, "failed to notify caller agent");
+        let caller_id = caller.to_owned();
+        let (hub, child, caller) = (self.clone(), child.to_owned(), caller.to_owned());
+        let send = move |hub: &Arc<Hub>| {
+            if let Err(error) = hub.send_system(&caller, &prompt, false) {
+                tracing::warn!(%child, %caller, %error, "failed to notify caller agent");
+            }
+        };
+        if self
+            .pending_async_history(&json!({ "agentId": caller_id }))
+            .is_none()
+        {
+            return send(&hub);
         }
+        tokio::spawn(async move {
+            hub.ensure_history(&caller_id).await;
+            send(&hub);
+        });
     }
 }
 

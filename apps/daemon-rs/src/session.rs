@@ -31,6 +31,8 @@ pub struct SessionState {
     /// everything and the front enforces nothing.
     authorization: Option<SessionAuthorization>,
     client: Option<ClientInfo>,
+    /// No Node behind this front: a type nobody knows is refused here, not passed on.
+    pub workerless: bool,
     /// The paired-device credential this connection is bound to (no-worker mode).
     pub device_id: Option<String>,
 }
@@ -56,6 +58,7 @@ impl SessionState {
         Self {
             authorization: role.map(SessionAuthorization::owner_permissions),
             client: None,
+            workerless: false,
             device_id: None,
         }
     }
@@ -129,8 +132,14 @@ impl SessionState {
             // Not even a typed object: Node's schema check rejects it.
             return Admission::Allowed;
         };
-        // Unknown types go to Node, which answers with its own schema error.
-        if authz::requirement(&head.kind).is_none() || authorization.allows_inbound(&head.kind) {
+        if authz::requirement(&head.kind).is_none() {
+            if self.workerless {
+                return Admission::Denied(crate::standalone::unsupported(raw_message));
+            }
+            // Unknown types go to Node, which answers with its own schema error.
+            return Admission::Allowed;
+        }
+        if authorization.allows_inbound(&head.kind) {
             return Admission::Allowed;
         }
         Admission::Denied(
@@ -223,6 +232,26 @@ mod tests {
         let viewer = SessionState::new(Some(Role::Viewer));
         assert_eq!(
             viewer.admit(r#"{"type":"brand_new_request"}"#),
+            Admission::Allowed
+        );
+    }
+
+    #[test]
+    fn without_a_worker_unknown_types_are_refused() {
+        let mut owner = SessionState::new(Some(Role::Owner));
+        owner.workerless = true;
+        match owner.admit(r#"{"type":"brand_new_request","requestId":"r"}"#) {
+            Admission::Denied(Some(err)) => {
+                assert_eq!(err["message"]["payload"]["code"], "unsupported")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(
+            owner.admit(r#"{"type":"brand_new_event"}"#),
+            Admission::Denied(None)
+        );
+        assert_eq!(
+            owner.admit(r#"{"type":"device.set_level.request","requestId":"r"}"#),
             Admission::Allowed
         );
     }

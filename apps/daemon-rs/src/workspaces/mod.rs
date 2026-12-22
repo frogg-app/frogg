@@ -13,6 +13,7 @@ pub mod archive_policy;
 pub mod archive_view;
 pub mod archived_chats;
 pub mod auto_name;
+pub mod background_fetch;
 pub mod branch_hygiene;
 pub mod branches;
 pub mod checkout;
@@ -22,6 +23,7 @@ pub mod diff;
 pub mod directory;
 pub mod forge;
 pub mod git;
+pub mod git_guard;
 pub mod git_metadata;
 pub mod git_runtime;
 pub mod https;
@@ -280,10 +282,11 @@ pub async fn handle(
     if archive_view::claims(message) {
         return archive_view::handle(message, archive_deps(generator, conn)?).await;
     }
-    if let Some(hub) = generator
-        .clone()
-        .filter(|_| git_metadata::needs_text(message))
-    {
+    let writes_text = git_metadata::needs_text(message)
+        // No forge to open the PR on: say so rather than write its text first.
+        && !(message["type"] == "checkout_pr_create_request"
+            && forge::lacks_forge(message["cwd"].as_str().unwrap_or_default()).await);
+    if let Some(hub) = generator.clone().filter(|_| writes_text) {
         let ctx = git::Ctx::load();
         let filled = match git_metadata::fill(message, &ctx, &hub, focus.as_deref()).await {
             Ok(filled) => filled,

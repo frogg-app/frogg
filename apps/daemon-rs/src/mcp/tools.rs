@@ -3,7 +3,8 @@
 //! A call returns None when this front cannot answer it exactly as Node would: the tool
 //! is not ported, its service is still Node's (flag off), or the arguments are not ones
 //! this module parses with certainty. Node then runs it, so its input validation and
-//! errors stay the reference.
+//! errors stay the reference. With no Node worker, [`call`] checks the arguments itself
+//! (`super::schema`) and words the misses as `frogg-tools.ts` does.
 
 use std::sync::Arc;
 
@@ -97,11 +98,15 @@ impl<'a> Args<'a> {
             Some(_) => None,
         }
     }
-    /// A `z.number()` this module handles: integers only.
+    /// A `z.number()` used as an index.
     fn int(&self, key: &str) -> Option<Option<i64>> {
         match self.0.get(key) {
             None => Some(None),
-            Some(v) => v.as_i64().map(Some),
+            // `lines.slice(start)` cuts a fraction off.
+            Some(v) => v
+                .as_i64()
+                .or_else(|| v.as_f64().map(|n| n as i64))
+                .map(Some),
         }
     }
 }
@@ -114,6 +119,11 @@ pub struct NodeHost<'a> {
 }
 
 impl NodeHost<'_> {
+    /// No Node worker: this module's answer is the only one.
+    fn absent(&self) -> bool {
+        self.upstream.is_empty()
+    }
+
     /// `/internal/front/mcp-host`: one op against Node's services.
     async fn op(&self, body: Value) -> Option<Value> {
         let header = (crate::http_proxy::FRONT_SECRET_HEADER, self.secret);
@@ -144,6 +154,9 @@ async fn caller_place(
     {
         return Some(Some(place));
     }
+    if node.absent() {
+        return Some(None);
+    }
     let reply = node
         .op(json!({ "op": "caller", "callerAgentId": caller }))
         .await?;
@@ -158,8 +171,64 @@ async fn caller_place(
     }))
 }
 
-/// Answers `tools/call` params for `caller`, or None to leave it to Node.
+/// Answers `tools/call` params for `caller`, or None to leave it to Node. Without a Node
+/// worker, None means only that this daemon does not run the tool: bad arguments and
+/// unknown ids are the tool's own errors.
 pub async fn call(
+    services: &Services,
+    node: &NodeHost<'_>,
+    caller: Option<&str>,
+    params: &Value,
+) -> Option<Value> {
+    if !node.absent() {
+        return dispatch(services, node, caller, params).await;
+    }
+    let name = params.get("name")?.as_str()?;
+    let schema = super::catalog::schema(name, caller.is_some())?;
+    let mut params = params.clone();
+    if params.get("arguments").is_none() {
+        params["arguments"] = json!({});
+    }
+    let checked = super::schema::check(name, &schema, caller.is_some(), &mut params["arguments"]);
+    if let Err(message) = checked {
+        return Some(to_result(Outcome::Err(message)));
+    }
+    if let Some(result) = dispatch(services, node, caller, &params).await {
+        return Some(result);
+    }
+    let message = unknown_id(services, caller, name, &params["arguments"])?;
+    Some(to_result(Outcome::Err(message)))
+}
+
+/// What Node says about the id in valid arguments no handler could answer for. None when
+/// the id is known or the tool's service is not running here.
+fn unknown_id(
+    services: &Services,
+    caller: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Option<String> {
+    if let Some(id) = args["terminalId"].as_str() {
+        let registry = services.terminals.as_ref()?;
+        return (!registry.contains(id)).then(|| format!("Terminal {id} not found"));
+    }
+    let hub = services.agents.as_ref()?;
+    if let Some(id) = args["agentId"].as_str() {
+        if hub.agent_place(id).is_none() {
+            return Some(match name {
+                "get_agent_status" | "cancel_agent" => format!("Agent {id} not found"),
+                "archive_agent" | "send_agent_prompt" | "get_agent_activity" => {
+                    format!("Agent not found: {id}")
+                }
+                _ => format!("Unknown agent '{id}'"),
+            });
+        }
+    }
+    let caller = caller.filter(|id| hub.agent_place(id).is_none())?;
+    Some(format!("Parent agent {caller} not found"))
+}
+
+async fn dispatch(
     services: &Services,
     node: &NodeHost<'_>,
     caller: Option<&str>,
@@ -281,12 +350,18 @@ async fn connector_tool(caller: Option<&str>, name: &str, args: &Args<'_>) -> Op
 static TODO_CHANGES: std::sync::Mutex<Vec<super::todo::TodoChange>> =
     std::sync::Mutex::new(Vec::new());
 
-/// The store for `hub`'s home, built once: its lock serialises every native write.
+/// The store for `hub`'s home, built once per home: its lock serialises every native write.
 pub(crate) fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
-    static STORE: std::sync::OnceLock<Arc<super::todo::TodoStore>> = std::sync::OnceLock::new();
+    type Stores = std::collections::HashMap<std::path::PathBuf, Arc<super::todo::TodoStore>>;
+    static STORES: std::sync::OnceLock<std::sync::Mutex<Stores>> = std::sync::OnceLock::new();
     let weak = Arc::downgrade(hub);
-    STORE
-        .get_or_init(|| {
+    let mut stores = STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    stores
+        .entry(hub.home().to_path_buf())
+        .or_insert_with(|| {
             Arc::new(
                 super::todo::TodoStore::new(hub.home())
                     .with_agent_running(move |id| {
@@ -314,11 +389,17 @@ async fn todo_tool(
     args: &Map<String, Value>,
 ) -> Option<Value> {
     let hub = services.agents.as_ref()?;
-    let caller = caller?;
-    let snapshot = hub.agent_snapshot(caller)?;
-    let resolved = match snapshot.get("workspaceId").and_then(Value::as_str) {
-        None => Err(format!("Caller agent {caller} has no current workspace")),
-        Some(workspace_id) => {
+    let snapshot = caller.and_then(|id| hub.agent_snapshot(id));
+    if snapshot.is_none() && !node.absent() {
+        return None;
+    }
+    let snapshot = snapshot.unwrap_or(Value::Null);
+    let resolved = match (caller, snapshot.get("workspaceId").and_then(Value::as_str)) {
+        (None, _) => Err(
+            "Project to-do tools are only available to agents running in a Frogg workspace".into(),
+        ),
+        (Some(caller), None) => Err(format!("Caller agent {caller} has no current workspace")),
+        (Some(caller), Some(workspace_id)) => {
             let record = crate::store::registry::load_workspaces(
                 &hub.home().join("projects").join("workspaces.json"),
             )
@@ -392,7 +473,7 @@ async fn browser_tool(
     name: &str,
     args: &Map<String, Value>,
 ) -> Option<Value> {
-    let standalone = node.upstream.is_empty();
+    let standalone = node.absent();
     if crate::browser::global().host_count() == 0 && !standalone {
         return None;
     }
@@ -433,7 +514,7 @@ async fn script_tool(name: &str, args: &Args<'_>) -> Option<Outcome> {
     })
 }
 
-/// `resolveScopedCwd`. None: a path form this module does not resolve.
+/// `resolveScopedCwd`. None: the caller is not known here and Node did not say.
 async fn scoped_cwd(
     services: &Services,
     node: &NodeHost<'_>,
@@ -445,7 +526,6 @@ async fn scoped_cwd(
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .filter(|_| !crate::voice::callers::locks_cwd(caller));
-    let absolute = |path: &str| path.starts_with('/').then(|| normalize(path));
     match caller {
         Some(caller) => {
             let Some((parent_cwd, workspace)) = caller_place(services, node, caller).await? else {
@@ -453,18 +533,71 @@ async fn scoped_cwd(
             };
             let cwd = match requested {
                 None => parent_cwd,
-                Some(path) if path.starts_with('~') => return None,
-                Some(path) => {
-                    absolute(path).unwrap_or_else(|| normalize(&format!("{parent_cwd}/{path}")))
-                }
+                Some(path) => resolve_from(&parent_cwd, path),
             };
             Some(Ok((cwd, workspace)))
         }
         None => match requested {
             None => Some(Err("cwd is required".into())),
-            Some(path) => Some(Ok((absolute(path)?, None))),
+            Some(path) => Some(Ok((expand_user_path(path), None))),
         },
     }
+}
+
+/// `expandUserPath`: a path from the home folder or the daemon's own.
+fn expand_user_path(path: &str) -> String {
+    let base = std::env::current_dir().unwrap_or_default();
+    resolve_from(&base.to_string_lossy(), path)
+}
+
+/// `resolvePathFromBase`.
+fn resolve_from(base: &str, requested: &str) -> String {
+    resolve_path(base, requested, &crate::agents::user_home(), cfg!(windows))
+}
+
+/// `path.resolve(base, requested)` with `~` as `home`, lexical, for either platform.
+fn resolve_path(base: &str, requested: &str, home: &str, windows: bool) -> String {
+    let requested = requested.trim();
+    let separator = |c: char| c == '/' || windows && c == '\\';
+    if let Some(rest) = requested.strip_prefix('~') {
+        if rest.is_empty() || rest.starts_with(separator) {
+            return resolve_path(home, rest.trim_start_matches(separator), home, windows);
+        }
+    }
+    if !windows {
+        return if requested.starts_with('/') {
+            normalize(requested)
+        } else {
+            normalize(&format!("{base}/{requested}"))
+        };
+    }
+    // `C:` or `\\\\server\\share`, and what follows it.
+    let split = |path: &str| -> (String, String) {
+        let path = path.replace('/', "\\");
+        if path.as_bytes().get(1) == Some(&b':') {
+            return (path[..2].to_string(), path[2..].to_string());
+        }
+        if let Some(share) = path.strip_prefix("\\\\") {
+            let mut parts = share.splitn(3, '\\');
+            let (server, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let rest = parts.next().unwrap_or("");
+            return (format!("\\\\{server}\\{name}"), format!("\\{rest}"));
+        }
+        (String::new(), path)
+    };
+    let (base_root, base_rest) = split(base);
+    let (root, rest) = split(requested);
+    let same_root = root.is_empty() || root.eq_ignore_ascii_case(&base_root);
+    let rest = if rest.starts_with('\\') || !same_root {
+        rest
+    } else {
+        format!("{base_rest}\\{rest}")
+    };
+    let root = if root.is_empty() { base_root } else { root };
+    format!(
+        "{root}{}",
+        normalize(&rest.replace('\\', "/")).replace('/', "\\")
+    )
 }
 
 /// `path.resolve` for an absolute POSIX path: lexical `.`/`..`, no trailing slash.
@@ -484,6 +617,24 @@ fn normalize(path: &str) -> String {
 
 fn terminal_summary(info: &crate::terminals::Info) -> Value {
     json!({ "id": info.id, "name": info.name, "cwd": info.cwd })
+}
+
+/// `ensureWorkspaceForCreate`: a workspace for `cwd` from this daemon's own registry.
+async fn own_workspace(cwd: &str) -> Option<Result<String, String>> {
+    let registry = crate::workspaces::registry::global()?;
+    let ctx = crate::workspaces::git::Ctx::load();
+    let made =
+        crate::workspaces::provision::create_for_directory(&registry, &ctx, cwd, None, None, false)
+            .await;
+    Some(match made {
+        Ok((workspace, reused)) => {
+            if !reused {
+                registry.notify_node_created(&[]).await;
+            }
+            Ok(workspace.workspace_id)
+        }
+        Err(e) => Err(e.message),
+    })
 }
 
 async fn terminal_tool(
@@ -521,6 +672,10 @@ async fn terminal_tool(
             // `resolveTerminalWorkspaceId`: the caller's workspace, else one minted for cwd.
             let workspace_id = match caller_workspace {
                 Some(id) => id,
+                None if node.absent() => match own_workspace(&cwd).await? {
+                    Ok(id) => id,
+                    Err(e) => return Some(Outcome::Err(e)),
+                },
                 None => {
                     let reply = node
                         .op(json!({ "op": "ensure-workspace", "cwd": cwd }))
@@ -714,6 +869,114 @@ mod tests {
     fn normalizes_like_path_resolve() {
         assert_eq!(normalize("/a/b/../c/./"), "/a/c");
         assert_eq!(normalize("/"), "/");
+    }
+
+    #[test]
+    fn resolves_requested_paths_on_either_platform() {
+        let unix = |base: &str, path: &str| resolve_path(base, path, "/home/u", false);
+        assert_eq!(unix("/a/b", " ../c/ "), "/a/c");
+        assert_eq!(unix("/a", "/x/./y"), "/x/y");
+        assert_eq!(unix("/a", "~/x"), "/home/u/x");
+        assert_eq!(unix("/a", "~"), "/home/u");
+        assert_eq!(unix("/a", "~x"), "/a/~x");
+        let windows = |base: &str, path: &str| resolve_path(base, path, r"C:\Users\u", true);
+        assert_eq!(windows(r"C:\repo", r"D:\x\..\y"), r"D:\y");
+        assert_eq!(windows(r"C:\repo", "C:/x/y"), r"C:\x\y");
+        assert_eq!(windows(r"C:\repo", r"sub\dir"), r"C:\repo\sub\dir");
+        assert_eq!(windows(r"C:\repo", r"\top"), r"C:\top");
+        assert_eq!(windows(r"C:\repo", r"~\x"), r"C:\Users\u\x");
+        assert_eq!(windows(r"C:\repo", r"\\srv\share\x"), r"\\srv\share\x");
+    }
+
+    /// With no worker, a listed tool says what was wrong with the call.
+    #[tokio::test]
+    async fn alone_it_words_every_miss() {
+        let home = std::env::temp_dir().join(format!("frogg-mcp-miss-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let proxy = crate::http_proxy::HttpProxy::new();
+        let node = NodeHost {
+            proxy: &proxy,
+            upstream: "",
+            secret: "",
+        };
+        let services = Services {
+            agents: Some(Hub::load(&home)),
+            terminals: Some(Registry::new(None)),
+        };
+        let long = "x".repeat(61);
+        let invalid = |tool: &str, issue: &str| {
+            format!(
+                "MCP error -32602: Input validation error: Invalid arguments for tool {tool}: {issue}"
+            )
+        };
+        let to_do_only = json!({ "error": { "code": "invalid_request", "message":
+            "Project to-do tools are only available to agents running in a Frogg workspace" } });
+        let cases = [
+            (
+                "create_agent",
+                json!({ "title": long, "provider": "mock/m1", "initialPrompt": "x" }),
+                invalid(
+                    "create_agent",
+                    "Title must be 60 characters or fewer at title",
+                ),
+            ),
+            (
+                "get_agent_status",
+                json!({ "agentId": "nope" }),
+                "Agent nope not found".into(),
+            ),
+            (
+                "send_agent_prompt",
+                json!({ "agentId": "nope", "prompt": "x" }),
+                "Agent not found: nope".into(),
+            ),
+            (
+                "kill_agent",
+                json!({ "agentId": "nope" }),
+                "Unknown agent 'nope'".into(),
+            ),
+            (
+                "get_agent_activity",
+                json!({ "agentId": "nope", "limit": 1.5 }),
+                "Agent not found: nope".into(),
+            ),
+            (
+                "kill_terminal",
+                json!({ "terminalId": "t" }),
+                "Terminal t not found".into(),
+            ),
+            (
+                "send_terminal_keys",
+                json!({ "terminalId": "t", "keys": "x" }),
+                "Terminal t not found".into(),
+            ),
+            (
+                "kill_terminal",
+                json!({ "terminalId": 3 }),
+                invalid(
+                    "kill_terminal",
+                    "Invalid input: expected string, received number at terminalId",
+                ),
+            ),
+            ("todo_list", json!({}), to_do_only.to_string()),
+        ];
+        for (name, arguments, text) in cases {
+            let params = json!({ "name": name, "arguments": arguments });
+            let reply = call(&services, &node, None, &params).await.expect(name);
+            assert_eq!(reply["isError"], true, "{name}");
+            assert_eq!(reply["content"][0]["text"], json!(text), "{name}");
+        }
+        let home_list = json!({ "name": "list_terminals", "arguments": { "cwd": "~/x" } });
+        let reply = call(&services, &node, None, &home_list).await.unwrap();
+        assert_eq!(reply["structuredContent"], json!({ "terminals": [] }));
+        // A caller this daemon does not know.
+        let list = json!({ "name": "list_agents" });
+        let reply = call(&services, &node, Some("gone"), &list).await.unwrap();
+        assert_eq!(reply["content"][0]["text"], "Parent agent gone not found");
+        // Only a tool nobody lists is unavailable.
+        let unlisted = json!({ "name": "nope" });
+        assert!(call(&services, &node, None, &unlisted).await.is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]

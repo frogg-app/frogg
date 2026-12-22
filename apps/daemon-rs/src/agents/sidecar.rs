@@ -33,6 +33,8 @@ pub struct SidecarLaunch {
     pub script: PathBuf,
 }
 
+const NO_SIDECAR: &str = "Claude cannot start: the daemon's Node provider sidecar was not found next to it. Reinstall or update the daemon, or set FROGG_RS_PROVIDER_SIDECAR to provider-sidecar.js";
+
 static LAUNCH: OnceLock<SidecarLaunch> = OnceLock::new();
 
 /// Called by `main` when it supervises the worker, before the agent hub loads.
@@ -134,11 +136,14 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<RpcProcess>>>>;
 
 pub struct SidecarProvider {
     id: String,
-    launch: SidecarLaunch,
+    /// None: no sidecar was found, so only what is read from disk works.
+    launch: Option<SidecarLaunch>,
     process: Slot,
     routes: Routes,
     /// Persistence handles reported by the sidecar, by agent id.
     handles: Arc<Mutex<HashMap<String, Value>>>,
+    /// Rewound session id -> the one that replaces it, empty for none (`session_after_rewind`).
+    rewound: Arc<Mutex<HashMap<String, String>>>,
     /// Agents with a session open in the sidecar; the sidecar stops when the last closes.
     open: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Settings changed while an agent's session was still opening, applied as it opens.
@@ -150,25 +155,34 @@ pub struct SidecarProvider {
     /// Claude itself or a config.json provider with `extends: "claude"`: its
     /// transcripts are Claude Code's, read natively.
     claude_based: bool,
+    /// The config dir the provider's own env names (`spec_config_dir`).
+    config_dir: Option<PathBuf>,
+    /// What the sidecar starts Claude with (`claude_command`).
+    command: Vec<String>,
 }
 
 impl SidecarProvider {
     /// A configured Claude (built-in or `extends: "claude"`): the sidecar builds
     /// it from config.json through the TS provider registry.
-    pub fn from_spec(launch: SidecarLaunch, spec: &super::provider::ProviderSpec) -> Self {
+    pub fn from_spec(launch: Option<SidecarLaunch>, spec: &super::provider::ProviderSpec) -> Self {
         let mut provider = Self::claude(launch);
         provider.id = spec.id.clone();
+        provider.config_dir = spec_config_dir(spec);
+        provider.command = claude_command(spec, "claude");
         provider
     }
 
-    pub fn claude(launch: SidecarLaunch) -> Self {
+    pub fn claude(launch: Option<SidecarLaunch>) -> Self {
         Self {
             claude_based: true,
+            config_dir: None,
+            command: vec!["claude".into()],
             id: "claude".into(),
             launch,
             process: Arc::default(),
             routes: Arc::default(),
             handles: Arc::default(),
+            rewound: Arc::default(),
             open: Arc::default(),
             early: Arc::default(),
             commands: Arc::default(),
@@ -176,6 +190,38 @@ impl SidecarProvider {
             modes: claude_modes(),
         }
     }
+}
+
+/// The launch argv a config.json provider sets, else `default`.
+pub(super) fn claude_command(spec: &super::provider::ProviderSpec, default: &str) -> Vec<String> {
+    let configured = spec.command.clone().filter(|argv| !argv.is_empty());
+    configured.unwrap_or_else(|| vec![default.into()])
+}
+
+/// The `CLAUDE_CONFIG_DIR` a config.json provider sets for itself.
+pub(super) fn spec_config_dir(spec: &super::provider::ProviderSpec) -> Option<PathBuf> {
+    let dir = spec
+        .env
+        .get("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())?;
+    Some(PathBuf::from(dir))
+}
+
+/// `listImportableSessions` from the transcripts on disk, shared with the native provider.
+pub(super) fn claude_importable_sessions(
+    config_dir: Option<PathBuf>,
+    cwd: Option<String>,
+    limit: usize,
+) -> BoxValue {
+    let config_dir = config_dir.unwrap_or_else(super::claude_history::config_dir);
+    Box::pin(async move {
+        let found = tokio::task::spawn_blocking(move || {
+            super::claude_history::importable_sessions(&config_dir, cwd.as_deref(), limit)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(Value::Array(found))
+    })
 }
 
 /// Claude's `AgentCapabilityFlags`, shared with the native provider.
@@ -207,15 +253,17 @@ pub(super) fn claude_modes() -> Value {
 }
 
 /// The Claude provider for a spec: native over stream-json (`claude_native.rs`) when
-/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar when one can be found.
-pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Option<Arc<dyn Provider>> {
-    if super::claude_native::enabled() == Some(true) {
-        return Some(Arc::new(
-            super::claude_native::ClaudeNativeProvider::from_spec(spec),
-        ));
+/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar. With no sidecar to be found
+/// Claude is listed as unavailable, saying so: it never switches to the native one by itself.
+pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Arc<dyn Provider> {
+    if super::claude_native::enabled() {
+        return Arc::new(super::claude_native::ClaudeNativeProvider::from_spec(spec));
     }
-    let launch = launch()?;
-    Some(Arc::new(SidecarProvider::from_spec(launch, spec)))
+    let launch = launch();
+    if launch.is_none() {
+        tracing::error!(provider = %spec.id, "{NO_SIDECAR}");
+    }
+    Arc::new(SidecarProvider::from_spec(launch, spec))
 }
 
 /// Overlays changed settings on a config: null removes one, features merge by id.
@@ -233,13 +281,50 @@ fn merge_config(config: &mut Map<String, Value>, changes: &Map<String, Value>) {
     }
 }
 
+/// The `AgentSessionConfig` an agent's session opens with.
+fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
+    let mut config = input.config.as_object().cloned().unwrap_or_default();
+    config.insert("provider".into(), json!(provider));
+    config.insert("cwd".into(), json!(input.cwd));
+    config.remove("providerAccountId");
+    match &input.mcp_servers {
+        Some(servers) => config.insert("mcpServers".into(), servers.clone()),
+        None => config.remove("mcpServers"),
+    };
+    config
+}
+
+/// `session.open`'s params, which `session.rewind` takes too.
+fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
+    let account = input.provider_account_id.clone().map(|a| json!(a));
+    // Chats load no skills.
+    let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
+            "accountId": account, "skills": skills })
+}
+
+/// Stops the sidecar (and so every `claude` it held) when no agent has a session open. The
+/// next request that needs it starts a new one.
+async fn stop_if_unused(
+    slot: &Slot,
+    open: &Mutex<std::collections::HashSet<String>>,
+    process: &Arc<RpcProcess>,
+) {
+    let mut slot = slot.lock().await;
+    let unused = open.lock().unwrap().is_empty();
+    if unused && slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, process)) {
+        *slot = None;
+    }
+}
+
 /// The running sidecar, started (or restarted after an exit) on demand.
 async fn ensure_process(
     slot: &Slot,
-    launch: &SidecarLaunch,
+    launch: &Option<SidecarLaunch>,
     provider: &str,
     routes: &Routes,
 ) -> Result<Arc<RpcProcess>, String> {
+    let launch = launch.as_ref().ok_or(NO_SIDECAR)?;
     let shared = slot.clone();
     let mut slot = slot.lock().await;
     if let Some(process) = slot.as_ref() {
@@ -342,6 +427,12 @@ impl Provider for SidecarProvider {
     fn id(&self) -> &str {
         &self.id
     }
+    fn unavailable_reason(&self) -> Option<String> {
+        self.launch.is_none().then(|| NO_SIDECAR.to_string())
+    }
+    fn available(&self) -> bool {
+        self.unavailable_reason().is_none() && super::provider::on_path(&self.command[0])
+    }
     fn capabilities(&self) -> Value {
         self.capabilities.clone()
     }
@@ -354,20 +445,25 @@ impl Provider for SidecarProvider {
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
     }
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        if !self.claude_based {
+            return Box::pin(async { Ok(json!([])) });
+        }
+        claude_importable_sessions(self.config_dir.clone(), cwd, limit)
+    }
     fn async_history(&self) -> bool {
         true
     }
 
     fn stored_history(&self, persistence: Value) -> BoxHistory {
         if !self.claude_based {
-            return Box::pin(async { Vec::new() });
+            return Box::pin(async { Ok(Vec::new()) });
         }
         Box::pin(async move {
             tokio::task::spawn_blocking(move || claude_native_history(&persistence))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -400,22 +496,22 @@ impl Provider for SidecarProvider {
                     .ok()
                     .flatten();
                 if let Some(items) = native {
-                    return items;
+                    return Ok(items);
                 }
             }
-            let Ok(process) = ensure_process(&slot, &launch, &id, &routes).await else {
-                return Vec::new();
-            };
-            process
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
                 .request(
                     "history.load",
                     json!({ "handle": persistence }),
                     Some(RPC_TIMEOUT),
                 )
-                .await
-                .ok()
-                .and_then(|r| r.get("items").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
+                .await?;
+            Ok(reply
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default())
         })
     }
 
@@ -493,19 +589,8 @@ impl Provider for SidecarProvider {
                         Some(RPC_TIMEOUT),
                     )
                     .await;
-                let last = {
-                    let mut open = open.lock().unwrap();
-                    open.remove(&agent);
-                    open.is_empty()
-                };
-                // No session left: stop the sidecar (and so every `claude` it held). The
-                // next turn starts a new one.
-                if last {
-                    let mut slot = slot.lock().await;
-                    if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
-                        *slot = None;
-                    }
-                }
+                open.lock().unwrap().remove(&agent);
+                stop_if_unused(&slot, &open, &process).await;
                 closed?;
             }
             Ok(())
@@ -569,34 +654,48 @@ impl Provider for SidecarProvider {
         session_id: &str,
         message_id: &str,
         mode: &str,
-        _agent: &TurnInput,
+        agent: &TurnInput,
     ) -> BoxResult {
-        let agent = self
-            .handles
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, h)| h.get("sessionId").and_then(Value::as_str) == Some(session_id))
-            .map(|(agent, _)| agent.clone());
-        let (slot, launch, id, routes) = (
+        let (slot, launch, id, routes, open) = (
             self.process_handle(),
             self.launch.clone(),
             self.id.clone(),
             self.routes.clone(),
+            self.open.clone(),
         );
-        let (message_id, mode) = (message_id.to_string(), mode.to_string());
+        // The sidecar opens the session for the rewind when the agent has none (after a
+        // restart or an idle unload), and closes it again.
+        let mut params = open_params(agent, session_config(&id, agent));
+        params["messageId"] = json!(message_id);
+        params["mode"] = json!(mode);
+        let (handles, rewound) = (self.handles.clone(), self.rewound.clone());
+        let (agent, session_id) = (agent.agent_id.clone(), session_id.to_string());
         Box::pin(async move {
-            let agent = agent.ok_or("Send a message first; the session is not open.")?;
             let process = ensure_process(&slot, &launch, &id, &routes).await?;
-            process
-                .request(
-                    "session.rewind",
-                    json!({ "agentId": agent, "messageId": message_id, "mode": mode }),
-                    Some(RPC_TIMEOUT),
-                )
-                .await
-                .map(|_| ())
+            let result = process
+                .request("session.rewind", params, Some(RPC_TIMEOUT))
+                .await;
+            stop_if_unused(&slot, &open, &process).await;
+            // Rewinding the conversation moves it to a fork, or to nothing at its first message.
+            let reply = result?;
+            let handle = reply.get("persistence").filter(|p| p.is_object());
+            let next = handle
+                .and_then(|h| h.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if next != session_id {
+                rewound.lock().unwrap().insert(session_id, next.into());
+            }
+            let mut handles = handles.lock().unwrap();
+            match handle {
+                Some(handle) => handles.insert(agent, handle.clone()),
+                None => handles.remove(&agent),
+            };
+            Ok(())
         })
+    }
+    fn session_after_rewind(&self, session_id: &str) -> Option<String> {
+        self.rewound.lock().unwrap().remove(session_id)
     }
 
     fn run_turn(
@@ -628,16 +727,7 @@ impl Provider for SidecarProvider {
                 let mut map = routes.map.lock().unwrap();
                 routes.open(&mut map, &agent)
             };
-            let mut config = input.config.as_object().cloned().unwrap_or_default();
-            config.insert("provider".into(), json!(id));
-            config.insert("cwd".into(), json!(input.cwd));
-            config.remove("providerAccountId");
-            match &input.mcp_servers {
-                Some(servers) => config.insert("mcpServers".into(), servers.clone()),
-                None => config.remove("mcpServers"),
-            };
-            let account = input.provider_account_id.clone().map(|a| json!(a));
-            let skills = crate::skills::launch_policy();
+            let mut config = session_config(&id, &input);
             {
                 let mut open = open.lock().unwrap();
                 open.insert(agent.clone());
@@ -648,8 +738,7 @@ impl Provider for SidecarProvider {
             let opened = process
                 .request(
                     "session.open",
-                    json!({ "agentId": agent, "config": config, "handle": input.persistence,
-                            "accountId": account, "skills": skills }),
+                    open_params(&input, config),
                     Some(RPC_TIMEOUT),
                 )
                 .await;
@@ -853,10 +942,10 @@ mod tests {
         let python = which("python3")?;
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/fake-provider-sidecar.py");
-        Some(SidecarProvider::claude(SidecarLaunch {
+        Some(SidecarProvider::claude(Some(SidecarLaunch {
             node: python,
             script,
-        }))
+        })))
     }
 
     fn which(bin: &str) -> Option<PathBuf> {
@@ -957,6 +1046,95 @@ mod tests {
         assert!(provider.routes.map.lock().unwrap().is_empty());
     }
 
+    /// After a restart or an idle unload the agent has no session: the rewind carries what
+    /// opening one takes, and leaves no sidecar running for it.
+    #[tokio::test]
+    async fn a_rewind_without_an_open_session_opens_it() {
+        let Some(provider) = fake() else { return };
+        let mut agent = input("a1", "");
+        agent.persistence = Some(json!({ "provider": "claude", "sessionId": "real-1" }));
+        agent.mcp_servers = Some(json!({ "frogg": {} }));
+        provider
+            .rewind("real-1", "m2", "files", &agent)
+            .await
+            .unwrap();
+        assert!(provider.process.lock().await.is_none());
+        // An open session keeps its sidecar.
+        collect(&provider, input("a1", "hi"), None).await;
+        provider
+            .rewind("real-1", "m2", "files", &agent)
+            .await
+            .unwrap();
+        assert!(provider.process.lock().await.is_some());
+        agent.persistence = None;
+        let refused = provider.rewind("real-1", "m2", "files", &agent).await;
+        assert!(refused.is_err());
+    }
+
+    /// The manager must reload, and later resume, the shorter conversation.
+    #[tokio::test]
+    async fn a_conversation_rewind_reports_the_session_it_moved_to() {
+        let Some(provider) = fake() else { return };
+        let mut agent = input("a1", "");
+        agent.persistence = Some(json!({ "provider": "claude", "sessionId": "real-1" }));
+        agent.mcp_servers = Some(json!({ "frogg": {} }));
+        let rewind = |target, mode| provider.rewind("real-1", target, mode, &agent);
+        rewind("m2", "files").await.unwrap();
+        assert_eq!(provider.session_after_rewind("real-1"), None);
+        rewind("m2", "both").await.unwrap();
+        assert_eq!(
+            provider.session_after_rewind("real-1").as_deref(),
+            Some("fork-1")
+        );
+        assert_eq!(
+            provider.persistence_handle("a1").unwrap()["sessionId"],
+            "fork-1"
+        );
+        rewind("first", "conversation").await.unwrap();
+        assert_eq!(provider.session_after_rewind("real-1").as_deref(), Some(""));
+        assert_eq!(provider.persistence_handle("a1"), None);
+    }
+
+    /// Conversations started in a terminal show up without starting the sidecar.
+    #[tokio::test]
+    async fn sessions_on_disk_can_be_imported() {
+        let root = std::env::temp_dir().join(format!("sidecar-import-{}", uuid::Uuid::new_v4()));
+        let project = super::super::claude_history::project_dir(&root, "/tmp/x");
+        std::fs::create_dir_all(&project).unwrap();
+        let line = json!({ "type": "user", "sessionId": "s1", "cwd": "/tmp/x",
+                           "message": { "content": "Fix the bug" } });
+        std::fs::write(project.join("s1.jsonl"), line.to_string()).unwrap();
+        let mut spec = super::super::provider::ProviderSpec {
+            id: "claude-work".into(),
+            ..Default::default()
+        };
+        let dir = root.to_string_lossy().into_owned();
+        spec.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+        let launch = SidecarLaunch {
+            node: "/nonexistent".into(),
+            script: "none.js".into(),
+        };
+        spec.command = Some(vec!["/nonexistent/claude".into(), "--x".into()]);
+        assert!(!SidecarProvider::from_spec(Some(launch.clone()), &spec).available());
+        spec.command = Some(vec!["/bin/sh".into()]);
+        let provider = SidecarProvider::from_spec(Some(launch), &spec);
+        assert!(provider.available());
+        let found = provider.importable_sessions(Some("/tmp/x".into()), 20);
+        let found = found.await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(found[0]["providerHandleId"], "s1");
+        assert_eq!(found[0]["title"], "Fix the bug");
+    }
+
+    #[tokio::test]
+    async fn without_a_sidecar_claude_says_so() {
+        let provider = SidecarProvider::claude(None);
+        assert!(!provider.available());
+        assert_eq!(provider.unavailable_reason().as_deref(), Some(NO_SIDECAR));
+        let error = provider.models("/tmp").await.unwrap_err();
+        assert!(error.contains("FROGG_RS_PROVIDER_SIDECAR"), "{error}");
+    }
+
     #[tokio::test]
     async fn changed_settings_reach_the_live_session() {
         let Some(provider) = fake() else { return };
@@ -1008,7 +1186,8 @@ mod tests {
 
         let history = provider
             .load_history(json!({ "provider": "claude", "sessionId": "real-1" }))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(history[0]["text"], "earlier");
     }
 }

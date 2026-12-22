@@ -30,11 +30,13 @@ const GIB: u64 = 1024 * 1024 * 1024;
 const GIT: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 const GIT_PROBE: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0, 1],
 };
 const SIZE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -506,7 +508,7 @@ pub(super) async fn du_bytes(target: &Path) -> Option<u64> {
     if cfg!(windows) {
         return None;
     }
-    let mut cmd = tokio::process::Command::new("du");
+    let mut cmd = crate::command::hidden("du");
     cmd.arg("-sk")
         .arg(target)
         .stdin(std::process::Stdio::null())
@@ -794,18 +796,19 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
     let work = async {
         let mut full = vec!["--no-pager"];
         full.extend_from_slice(args);
-        let produced = tokio::process::Command::new("git")
-            .args(&full)
-            .current_dir(cwd)
+        let produced = super::git_guard::command_async(Path::new(cwd), &full, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output()
             .await
             .ok()?;
-        let mut child = tokio::process::Command::new("git")
-            .args(["patch-id", "--stable"])
-            .current_dir(cwd)
+        let args = ["patch-id", "--stable"];
+        let mut child = super::git_guard::command_async(Path::new(cwd), &args, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1247,7 +1250,7 @@ async fn read_docker(deps: &Deps) -> Option<Value> {
     if !deps.docker {
         return None;
     }
-    let mut cmd = tokio::process::Command::new("docker");
+    let mut cmd = crate::command::hidden("docker");
     cmd.args(["system", "df", "--format", "{{json .}}"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1263,7 +1266,7 @@ async fn read_docker(deps: &Deps) -> Option<Value> {
 
 /// `docker builder prune -f`; images, containers and volumes are never touched.
 async fn prune_docker_build_cache() -> anyhow::Result<u64> {
-    let mut cmd = tokio::process::Command::new("docker");
+    let mut cmd = crate::command::hidden("docker");
     cmd.args(["builder", "prune", "-f"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -1736,7 +1739,7 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
 
 /// `du -a -d1 --time` over one directory: size and newest mtime of each direct child.
 async fn du_children(dir: &Path) -> anyhow::Result<Vec<(PathBuf, u64, i64, bool)>> {
-    let mut cmd = tokio::process::Command::new("du");
+    let mut cmd = crate::command::hidden("du");
     cmd.args(["-a", "-d", "1", "-B1", "--time", "--time-style=+%s", "-x"])
         .arg(dir)
         .stdin(std::process::Stdio::null())
@@ -1783,10 +1786,10 @@ async fn git_ignored(tree: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
         input.push(0);
     }
     let work = async {
-        let mut child = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(tree)
-            .args(["check-ignore", "--stdin", "-z"])
+        let args = ["check-ignore", "--stdin", "-z"];
+        let mut child = super::git_guard::command_async(tree, &args, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -2078,6 +2081,8 @@ pub async fn preview_cleanup(
 }
 
 async fn remove(deps: &Deps, removal: Removal, bytes: u64) -> anyhow::Result<u64> {
+    // Whether anything still uses it was read from the registry.
+    crate::store::registry::ensure_readable(&deps.home)?;
     match removal {
         Removal::Docker => prune_docker_build_cache().await,
         Removal::Worktree(w) => {

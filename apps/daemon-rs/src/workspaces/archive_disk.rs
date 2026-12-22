@@ -26,6 +26,8 @@ fn opts(secs: u64) -> Opts<'static> {
     Opts {
         timeout: Duration::from_secs(secs),
         read_only: false,
+        // A snapshot must hold what the repository's own filters make of the files.
+        by_user: true,
         accept: &[0],
     }
 }
@@ -202,6 +204,7 @@ pub async fn prune_build_output(worktree: &str) -> Vec<PathBuf> {
         Opts {
             timeout: Duration::from_secs(30),
             read_only: true,
+            by_user: false,
             accept: &[0, 1],
         },
     )
@@ -367,13 +370,13 @@ pub async fn run_teardown(
 #[cfg(unix)]
 fn shell(command: &str) -> tokio::process::Command {
     let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = tokio::process::Command::new(sh);
+    let mut cmd = crate::command::hidden(sh);
     cmd.args(["-c", command]);
     cmd
 }
 #[cfg(not(unix))]
 fn shell(command: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("cmd.exe");
+    let mut cmd = crate::command::hidden("cmd.exe");
     cmd.args(["/d", "/s", "/c", command]);
     cmd
 }

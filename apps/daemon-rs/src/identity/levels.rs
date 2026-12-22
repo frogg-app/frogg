@@ -162,12 +162,14 @@ fn raise(
     let msg = grant_message(target_id, level.as_wire(), epoch, expires_at, signer_id);
     vk.verify(msg.as_bytes(), &sig)
         .map_err(|_| "The grant signature does not verify")?;
-    if !store.spend_grant(sig_b64.trim()) {
-        return Err("This grant was already used".into());
-    }
     let devices = ctx
         .devices
         .ok_or("Device access is not available on this daemon")?;
+    // Before the grant is used up.
+    devices.writable()?;
+    if !store.spend_grant(sig_b64.trim()) {
+        return Err("This grant was already used".into());
+    }
     if !devices.set_role(target_id, level.as_legacy()) {
         return Err("Unknown device".into());
     }
@@ -192,7 +194,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         return None;
     }
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
-    if let Err(error) = store.sync(&super::store::read_principals(ctx.home)) {
+    if let Err(error) = store.sync_file(ctx.home) {
         tracing::warn!(%error, "identity sync failed");
     }
     let level = Role::parse(&ctx.caller_role()).unwrap_or(Role::Viewer);
@@ -285,6 +287,7 @@ mod tests {
             home,
             auth: &auth,
             caller: Some(caller),
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, store, &message).unwrap()["payload"].clone()
     }

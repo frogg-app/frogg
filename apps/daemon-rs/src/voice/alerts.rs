@@ -193,7 +193,12 @@ impl Alerts {
 
     /// `prepare`: starts synthesis in the background; true when audio will exist for `id`.
     pub fn prepare(self: &Arc<Self>, id: &str, text: &str) -> bool {
-        if !self.available() {
+        if !self.available()
+            || self
+                .speech
+                .models_blocked(&[super::models::Use::Tts])
+                .is_some()
+        {
             return false;
         }
         if !self.in_flight.lock().unwrap().contains_key(id) {

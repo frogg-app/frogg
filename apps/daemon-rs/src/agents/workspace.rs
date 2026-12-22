@@ -2,12 +2,25 @@
 //! native agent manager: Node's `archiveWorkspaceContents`, the archive bundle's
 //! records and timelines, the purge after archiving, and archive delete's record removal.
 
+use std::collections::HashMap;
+
 use serde_json::{json, Map, Value};
 
 use super::{Agent, Hub};
 
 /// Sessions archived within this window of their workspace count as archived with it.
 const ARCHIVED_WITH_WORKSPACE_MS: i64 = 60_000;
+
+/// How much of a chat an archive could read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum History {
+    Complete,
+    /// Nothing came back although the chat had a session or a prompt: its provider may have
+    /// lost the file, or may not see it now.
+    Missing,
+    /// The provider could not read it this time.
+    Failed,
+}
 
 impl Hub {
     /// What workspace descriptors aggregate (`listAgentPayloads`,
@@ -35,7 +48,7 @@ impl Hub {
         (agents, subagents)
     }
 
-    fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
+    pub(crate) fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
         let state = self.state.lock().unwrap();
         state
             .agents
@@ -68,15 +81,46 @@ impl Hub {
 
     /// Each agent of the workspace as the archive bundle stores it: the record
     /// (`StoredAgentRecord`) and the committed timeline rows.
-    pub fn workspace_archive_agents(&self, workspace_id: &str) -> Vec<Value> {
+    pub async fn workspace_archive_agents(&self, workspace_id: &str) -> Vec<Value> {
+        let agents = self.workspace_archive_histories(workspace_id).await;
+        agents.into_iter().map(|(agent, _)| agent).collect()
+    }
+
+    /// [`Hub::workspace_archive_agents`], and whether each timeline is all there is. A record
+    /// may only be deleted for its copy in the bundle when it is.
+    pub async fn workspace_archive_histories(&self, workspace_id: &str) -> Vec<(Value, History)> {
         let ids = self.workspace_agent_ids(workspace_id);
+        let mut earlier: HashMap<String, Vec<Value>> = HashMap::new();
+        let mut cuts = Vec::new();
+        for id in &ids {
+            self.ensure_history(id).await;
+            cuts.push(self.load_cut_sessions(id, &mut earlier).await);
+        }
         let mut state = self.state.lock().unwrap();
         let mut out = Vec::new();
-        for id in ids {
+        for (id, cuts) in ids.into_iter().zip(cuts) {
             let Some(agent) = state.agents.get_mut(&id) else {
                 continue;
             };
-            self.hydrate(agent);
+            let set = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+            let used = set(agent.record.get("lastUserMessageAt"))
+                || set(agent
+                    .record
+                    .get("persistence")
+                    .and_then(|p| p.get("sessionId")));
+            // A cut put back in front of an unreadable session is not its content; one that
+            // no prompt followed has none to miss.
+            let mut rows = agent.timeline.rows.iter();
+            let bare = rows.all(|r| crate::workspaces::archive_bundle::is_cut(&r.item));
+            let unsent = super::pending_clean_cut_summary(&agent.timeline.rows).is_some()
+                && super::cut_is_unsent(&agent.record);
+            let history = if !agent.hydrated {
+                History::Failed
+            } else if used && bare && !unsent {
+                History::Missing
+            } else {
+                cuts
+            };
             let rows: Vec<Value> = agent
                 .timeline
                 .rows
@@ -90,17 +134,66 @@ impl Hub {
                 .cloned()
                 .unwrap_or_default();
             let rows =
-                crate::workspaces::archive_bundle::chain_rows(&chain, rows, &|link, session| {
-                    let name = link["previousProvider"].as_str().unwrap_or("");
-                    self.provider(name)
-                        .map(|p| p.history(session))
-                        .unwrap_or_default()
+                crate::workspaces::archive_bundle::chain_rows(&chain, rows, &|_, session| {
+                    earlier.get(session).cloned().unwrap_or_default()
                 });
             let mut record = agent.record.clone();
             record.insert("lastStatus".into(), json!(agent.last_status()));
-            out.push(json!({ "record": Value::Object(record), "timeline": rows }));
+            let agent = json!({ "record": Value::Object(record), "timeline": rows });
+            out.push((agent, history));
         }
         out
+    }
+
+    /// Reads the sessions an agent's clean cuts ended into `earlier`, by session id. Those the
+    /// timeline still holds are skipped (`links_before`).
+    async fn load_cut_sessions(
+        &self,
+        id: &str,
+        earlier: &mut HashMap<String, Vec<Value>>,
+    ) -> History {
+        let links: Vec<(String, String, Value)> = {
+            let state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get(id) else {
+                return History::Complete;
+            };
+            let rows = agent.timeline.rows.iter();
+            let chain = agent.record.get("cleanCutChain").and_then(Value::as_array);
+            let chain = chain.map(Vec::as_slice).unwrap_or_default();
+            let cuts = rows.map(|r| crate::workspaces::archive_bundle::is_cut(&r.item));
+            let missing = crate::workspaces::archive_bundle::links_before(chain.len(), cuts);
+            chain[..missing]
+                .iter()
+                .filter_map(|link| {
+                    let provider = link["previousProvider"].as_str()?;
+                    let session = link["previousSessionId"].as_str()?;
+                    let handle = json!({ "provider": provider, "sessionId": session,
+                        "metadata": { "cwd": agent.str("cwd") } });
+                    Some((provider.to_owned(), session.to_owned(), handle))
+                })
+                .collect()
+        };
+        let mut history = History::Complete;
+        for (provider, session, handle) in links {
+            let Some(provider) = self.provider(&provider) else {
+                history = History::Failed;
+                continue;
+            };
+            let items = if provider.async_history() {
+                provider.load_history(handle).await.unwrap_or_else(|error| {
+                    tracing::warn!(agent = %id, %error, "failed to load a session before a clean cut");
+                    history = History::Failed;
+                    Vec::new()
+                })
+            } else {
+                provider.history(&session)
+            };
+            if items.is_empty() && history == History::Complete {
+                history = History::Missing;
+            }
+            earlier.insert(session, items);
+        }
+        history
     }
 
     /// Workspace restore's agent side: `restoreSessionsFromArchive` (puts back the
@@ -188,8 +281,8 @@ impl Hub {
     }
 
     /// `removeAgentsForWorkspace` (archive delete): archived agents whose cwd is
-    /// `root` or inside it.
-    pub fn remove_archived_under(&self, root: &str) {
+    /// `root` or inside it; only `workspace`'s own when given.
+    pub fn remove_archived_under(&self, root: &str, workspace: Option<&str>) {
         let inside = |cwd: &str| crate::workspaces::placement::relative_inside(root, cwd).is_some();
         let ids: Vec<String> = {
             let state = self.state.lock().unwrap();
@@ -197,6 +290,7 @@ impl Hub {
                 .agents
                 .iter()
                 .filter(|(_, a)| a.str("archivedAt").is_some() && a.str("cwd").is_some_and(inside))
+                .filter(|(_, a)| workspace.is_none() || a.str("workspaceId") == workspace)
                 .map(|(id, _)| id.clone())
                 .collect()
         };

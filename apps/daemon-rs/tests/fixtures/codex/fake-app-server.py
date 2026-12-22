@@ -4,6 +4,7 @@
 Prompts pick the script: "approve" asks a command approval, "hang" waits for
 turn/interrupt, "steer" waits for turn/steer, "spawn" runs a sub-agent on a
 child thread, a plan-mode turn proposes a plan, "exit-idle" exits after its turn,
+"then-*" works on after its turn, "joins" ends another turn than the one it answers with,
 "exit-start" exits without answering turn/start, "refuse" answers it with an error,
 anything else runs a full turn.
 `--version` prints $FAKE_CODEX_VERSION (default 0.130.0). Threads named
@@ -13,8 +14,10 @@ appended to $FAKE_CODEX_LOG as one JSON line (initialize also logs the env).
 import json
 import os
 import sys
+import time
 
 LOG = os.environ.get("FAKE_CODEX_LOG")
+ARCHIVED = {"thread-archived", "thread-archived-raced"}
 
 if "--version" in sys.argv[1:]:
     print("codex-cli " + os.environ.get("FAKE_CODEX_VERSION", "0.130.0"))
@@ -130,6 +133,21 @@ def hang_turn(thread, turn):
             return
 
 
+def text_turn(thread, turn, text):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-" + turn, "delta": text})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
+def ask(rid, thread, turn):
+    send({"id": rid, "method": "item/commandExecution/requestApproval",
+          "params": {"itemId": "cmd-%d" % rid, "threadId": thread, "turnId": turn, "command": "ls", "cwd": "/work"}})
+    while True:
+        frame = read()
+        if frame.get("id") == rid and "method" not in frame:
+            return frame["result"]["decision"]
+
+
 turns = 0
 while True:
     frame = read()
@@ -141,7 +159,7 @@ while True:
     if method == "initialize":
         if LOG:
             with open(LOG, "a") as f:
-                f.write(json.dumps({"env": {k: os.environ.get(k) for k in ("OPENAI_BASE_URL", "CODEX_HOME")}}) + "\n")
+                f.write(json.dumps({"env": {k: os.environ.get(k) for k in ("OPENAI_BASE_URL", "CODEX_HOME", "FROGG_AGENT_ID", "FROGG_AGENT_CWD")}}) + "\n")
         send({"id": fid, "result": {"userAgent": "fake"}})
     elif method == "collaborationMode/list":
         send({"id": fid, "result": {"data": [
@@ -169,8 +187,20 @@ while True:
     elif method == "thread/resume":
         if params.get("threadId") == "thread-known" or str(params.get("threadId")).startswith(("rw-", "fork-of-")):
             send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
+        elif params.get("threadId") in ARCHIVED:
+            tid = params["threadId"]
+            send({"id": fid, "error": {"code": -32600, "message": "session %s is archived. Run `codex unarchive %s` to unarchive it first." % (tid, tid)}})
+        elif str(params.get("threadId")).startswith("thread-archived"):
+            send({"id": fid, "result": {"thread": {"id": params["threadId"]}}})
         else:
             send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
+    elif method == "thread/unarchive":
+        tid = params.get("threadId")
+        ARCHIVED.discard(tid)
+        if tid == "thread-archived-raced":
+            send({"id": fid, "error": {"code": -32600, "message": "no archived rollout found for thread id " + tid}})
+        else:
+            send({"id": fid, "result": {}})
     elif method == "thread/start":
         send({"id": fid, "result": {"thread": {"id": THREAD}}})
         note("thread/started", {"thread": {"id": THREAD}})
@@ -215,7 +245,24 @@ while True:
         elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:
+            if text.startswith("joins"):
+                # Added to a turn that already runs: only that one ends.
+                text_turn(thread, "auto-0", "joined")
+                continue
             full_turn(thread, turn)
+            # What Codex does by itself once the turn is over.
+            if text.startswith("then-"):
+                time.sleep(0.2)
+            if text.startswith("then-auto"):
+                text_turn(thread, "auto-1", "by itself")
+            if text.startswith("then-ask"):
+                note("turn/started", {"threadId": thread, "turn": {"id": "auto-2"}})
+                note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-9", "delta": ask(901, thread, "auto-2")})
+                note("turn/completed", {"threadId": thread, "turn": {"id": "auto-2", "status": "completed"}})
+            if text.startswith("then-child-ask"):
+                ask(902, "child-thread", "ct-9")
+            if text.startswith("then-hang"):
+                hang_turn(thread, "auto-3")
             if text.startswith("exit-idle"):
                 sys.exit(1)
     else:

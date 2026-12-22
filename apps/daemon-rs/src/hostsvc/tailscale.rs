@@ -44,7 +44,7 @@ fn candidates() -> &'static [&'static str] {
 
 pub async fn run_tailscale() -> Option<String> {
     for bin in candidates() {
-        let mut cmd = tokio::process::Command::new(bin);
+        let mut cmd = crate::command::hidden(bin);
         cmd.args(["status", "--json"]).kill_on_drop(true);
         if let Ok(Ok(out)) = tokio::time::timeout(TIMEOUT, cmd.output()).await {
             // Like execFile: a non-zero exit still counts when it printed status.

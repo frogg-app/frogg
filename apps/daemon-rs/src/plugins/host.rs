@@ -114,11 +114,13 @@ impl PluginHost {
                 {
                     continue;
                 }
-                if let (Some(p), Ok(frame)) = (
-                    me.current().await,
-                    serde_json::from_str::<Value>(&event.frame),
-                ) {
-                    let _ = p.notify("agents.frame", json!({ "frame": frame })).await;
+                let Some(p) = me.current().await else {
+                    continue;
+                };
+                for frame in event.frames() {
+                    if let Ok(frame) = serde_json::from_str::<Value>(frame) {
+                        let _ = p.notify("agents.frame", json!({ "frame": frame })).await;
+                    }
                 }
             }
         });
@@ -148,7 +150,7 @@ impl PluginHost {
         self.slot.lock().await.clone()
     }
 
-    /// Long-polls Node's to-do changes for the host once it subscribes.
+    /// Long-polls to-do changes for the host once it subscribes.
     fn watch_todos(self: &Arc<Self>) {
         if self
             .watch_todos

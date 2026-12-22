@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-/// `STORED_AGENT_SCHEMA` keys, in schema order (zod emits parsed keys in this order).
+/// `STORED_AGENT_SCHEMA` keys, in schema order (zod emits parsed keys in this order), then
+/// this daemon's own.
 pub const RECORD_KEYS: &[&str] = &[
     "id",
     "provider",
@@ -38,6 +39,10 @@ pub const RECORD_KEYS: &[&str] = &[
     "archivedAt",
     "owner",
     "interruptedTurn",
+    // Written by this daemon only; Node drops them. Last, so the rest keeps Node's order.
+    "cleanCutChain",
+    "usageOwner",
+    "usagePeople",
 ];
 
 const STATUSES: &[&str] = &["initializing", "idle", "running", "error", "closed"];
@@ -321,7 +326,10 @@ fn win32_root(path: &str) -> &str {
 #[derive(Debug, Clone, Default)]
 pub struct AgentIndex {
     pub records: BTreeMap<String, AgentRecord>,
+    /// The file each record in `records` came from.
     pub paths: BTreeMap<String, PathBuf>,
+    /// Every file that holds a record of the id, that one included.
+    pub copies: BTreeMap<String, Vec<PathBuf>>,
     pub skipped: Vec<PathBuf>,
 }
 
@@ -335,6 +343,20 @@ impl AgentIndex {
                 .and_then(|value| parse_record(&value).ok());
             match parsed {
                 Some(record) => {
+                    let copies = index.copies.entry(record.id().to_string()).or_default();
+                    copies.push(path.clone());
+                    // Of two copies the one written last counts.
+                    let updated = |r: &AgentRecord| {
+                        let at = r.str_field("updatedAt");
+                        at.and_then(crate::workspaces::archive_bundle::parse_iso_ms)
+                    };
+                    if index
+                        .records
+                        .get(record.id())
+                        .is_some_and(|have| updated(have) > updated(&record))
+                    {
+                        continue;
+                    }
                     index.paths.insert(record.id().to_string(), path);
                     index.records.insert(record.id().to_string(), record);
                 }
@@ -445,6 +467,20 @@ mod tests {
             ]
         );
         assert_eq!(record.fields["lastStatus"], "closed");
+    }
+
+    #[test]
+    fn parse_keeps_what_only_this_daemon_writes() {
+        let record = parse_record(&json!({
+            "cleanCutChain": [{ "summary": "s" }], "usageOwner": "u1", "usagePeople": ["u1"],
+            "id": "a", "provider": "p", "cwd": "/", "createdAt": "c", "updatedAt": "u",
+        }))
+        .unwrap();
+        assert_eq!(record.fields["cleanCutChain"][0]["summary"], "s");
+        assert_eq!(record.fields["usageOwner"], "u1");
+        assert_eq!(record.fields["usagePeople"], json!(["u1"]));
+        let last = record.fields.keys().next_back();
+        assert_eq!(last.map(String::as_str), Some("usagePeople"));
     }
 
     #[test]

@@ -22,7 +22,6 @@ use crate::workspaces::git::{self, checkout_error, Ctx};
 use crate::workspaces::Outcome;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
-use tokio::process::Command;
 
 const GLAB_TIMEOUT: Duration = Duration::from_millis(30_000);
 const TIMELINE_PAGE_SIZE: usize = 100;
@@ -124,7 +123,7 @@ fn command_error(args: &[String], stderr: String) -> GlabError {
 
 /// Runs `glab args` in `cwd`; stdout trimmed. Errors classified like TS.
 async fn run(glab: &str, cwd: &str, args: &[String]) -> Result<String, GlabError> {
-    let mut cmd = Command::new(glab);
+    let mut cmd = crate::command::tool(glab);
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")

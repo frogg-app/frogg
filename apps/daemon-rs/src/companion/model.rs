@@ -202,7 +202,7 @@ pub fn apply_plugin_gate(capability: Value, unlocked: bool, source: Option<Value
 }
 
 async fn run_probe(command: &str, args: &[&str]) -> Option<(String, String)> {
-    let mut cmd = tokio::process::Command::new(command);
+    let mut cmd = crate::command::tool(command);
     cmd.args(args)
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")

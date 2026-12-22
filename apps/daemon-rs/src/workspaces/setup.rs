@@ -328,7 +328,7 @@ async fn run_command(
         cwd: cwd.into(),
         ..Default::default()
     };
-    let mut cmd = tokio::process::Command::new("bash");
+    let mut cmd = crate::command::hidden("bash");
     cmd.args(["-c", command])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())

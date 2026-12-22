@@ -321,9 +321,7 @@ async fn read_keychain(env: &Env) -> Option<Oauth> {
         vec!["find-generic-password", "-w", "-s", KEYCHAIN_SERVICE],
     ];
     for args in lookups {
-        let run = tokio::process::Command::new("security")
-            .args(&args)
-            .output();
+        let run = crate::command::hidden("security").args(&args).output();
         let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(2), run).await else {
             continue;
         };

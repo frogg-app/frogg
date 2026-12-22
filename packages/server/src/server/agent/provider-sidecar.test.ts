@@ -135,8 +135,8 @@ describe("provider sidecar", () => {
     await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
     await sidecar.request("session.open", { agentId: "a2", config });
     expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
-      { CLAUDE_CONFIG_DIR: "/acct/picked" },
-      { CLAUDE_CONFIG_DIR: "/acct/active" },
+      { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
+      { CLAUDE_CONFIG_DIR: "/acct/active", FROGG_AGENT_ID: "a2", FROGG_AGENT_CWD: home },
     ]);
     sidecar.input.end();
   });
@@ -226,6 +226,137 @@ describe("provider sidecar", () => {
     // A refused change does not block the ones after it.
     await sidecar.request("session.configure", { agentId: "a1", changes: { model: null } });
     expect(calls.at(-1)).toEqual(["model", null]);
+    sidecar.input.end();
+  });
+
+  test("resumes an open session to change what only a launch can", async () => {
+    const client = createTestAgentClient("claude");
+    const create = vi.spyOn(client, "createSession");
+    const resume = vi.spyOn(client, "resumeSession");
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    const spoken = { ...config, systemPrompt: "Speak" };
+    const open = async (params: Record<string, unknown>) =>
+      await sidecar.request("session.open", { agentId: "a1", ...params });
+    const { persistence } = await open({ config });
+    const live = persistence as { sessionId: string };
+    const handle = { provider: "claude", sessionId: "older", metadata: { cwd: home } };
+    await open({ config, handle });
+    expect(resume).not.toHaveBeenCalled();
+
+    await open({ config: spoken, handle });
+    await open({ config: spoken, handle });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls[0]?.[0].sessionId).toBe(live.sessionId);
+    expect(resume.mock.calls[0]?.[1]).toMatchObject({ systemPrompt: "Speak" });
+
+    // Turned off again, also when the handle still remembers the prompt.
+    await sidecar.request("session.close", { agentId: "a1" });
+    const remembers = { ...handle, metadata: { cwd: home, systemPrompt: "Speak" } };
+    await open({ config, handle: remembers });
+    expect(resume.mock.calls[1]?.[0].metadata).toEqual({ cwd: home });
+
+    // Nothing stored to resume: it starts over.
+    await open({ config: { ...config, mcpServers: { x: { type: "http", url: "u" } } } });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(resume).toHaveBeenCalledTimes(2);
+    sidecar.input.end();
+  });
+
+  test("opens a session just for a rewind, unless a turn takes it over", async () => {
+    const client = createTestAgentClient("claude");
+    const resume = client.resumeSession.bind(client);
+    const rewound: string[] = [];
+    const closed = vi.fn();
+    let hold: Promise<void> | undefined;
+    const resumed = vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await resume(...args);
+      const close = session.close.bind(session);
+      Object.assign(session, {
+        capabilities: { ...session.capabilities, supportsRewindFiles: true },
+        revertFiles: async ({ messageId }: { messageId: string }) => {
+          await hold;
+          if (messageId === "nope") throw new Error("No checkpoint");
+          rewound.push(messageId);
+        },
+        close: async () => {
+          closed();
+          await close();
+        },
+      });
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    const open = { agentId: "a1", config, handle: { provider: "claude", sessionId: "s1" } };
+    const rewind = { ...open, messageId: "m1", mode: "files" };
+
+    await sidecar.request("session.rewind", rewind);
+    expect(rewound).toEqual(["m1"]);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await expect(
+      sidecar.request("session.rewind", { ...rewind, messageId: "nope" }),
+    ).rejects.toThrow("No checkpoint");
+    expect(closed).toHaveBeenCalledTimes(2);
+
+    // A turn opens the session while the rewind still holds it: one session, left open.
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    const rewinding = sidecar.request("session.rewind", rewind);
+    await sidecar.request("session.open", open);
+    release();
+    await rewinding;
+    expect(resumed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledTimes(2);
+    await sidecar.request("session.rewind", rewind);
+    expect(resumed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledTimes(2);
+    sidecar.input.end();
+  });
+
+  test("a conversation rewind reports the session it moved to", async () => {
+    const client = createTestAgentClient("claude");
+    const resume = client.resumeSession.bind(client);
+    vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await resume(...args);
+      let current = "s1";
+      return Object.assign(session, {
+        capabilities: {
+          ...session.capabilities,
+          supportsRewindConversation: true,
+          supportsRewindFiles: true,
+        },
+        revertFiles: async () => undefined,
+        revertConversation: async ({ messageId }: { messageId: string }) => {
+          current = messageId === "first" ? "fresh" : "fork";
+        },
+        describePersistence: () => ({ provider: "claude", sessionId: current }),
+        streamHistory: async function* (): AsyncGenerator<AgentStreamEvent> {
+          if (current !== "fork") return;
+          yield {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", text: "kept" },
+          };
+        },
+      });
+    });
+    const sidecar = startSidecar(client);
+    const rewind = async (messageId: string, mode: string) =>
+      await sidecar.request("session.rewind", {
+        agentId: "a1",
+        config: { provider: "claude", cwd: home },
+        handle: { provider: "claude", sessionId: "s1" },
+        messageId,
+        mode,
+      });
+    expect(await rewind("second", "conversation")).toEqual({
+      persistence: { provider: "claude", sessionId: "fork" },
+    });
+    expect(await rewind("first", "conversation")).toEqual({ persistence: null });
+    expect(await rewind("first", "files")).toEqual({
+      persistence: { provider: "claude", sessionId: "s1" },
+    });
     sidecar.input.end();
   });
 

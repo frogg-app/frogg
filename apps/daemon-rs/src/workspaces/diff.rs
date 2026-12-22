@@ -1161,6 +1161,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn files_with_non_english_names_keep_their_names_and_contents() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        std::fs::write(repo.join("é.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("old 測試.txt"), "same\nfile\nhere\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "names"]);
+        std::fs::write(repo.join("é.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("новый.txt"), "new\n").unwrap();
+        sh(&repo, &["mv", "old 測試.txt", "🐸 測試.txt"]);
+        let compare = Compare::parse(&json!({"mode":"uncommitted"})).unwrap();
+        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        assert_eq!(snap["error"], Value::Null, "{snap}");
+        let file = |path: &str| {
+            let files = snap["files"].as_array().unwrap();
+            let found = files.iter().find(|f| f["path"] == path);
+            found.unwrap_or_else(|| panic!("no {path}: {snap}")).clone()
+        };
+        for path in ["é.txt", "новый.txt"] {
+            let file = file(path);
+            assert_eq!(file["additions"], 1, "{file}");
+            assert_eq!(file["hunks"].as_array().unwrap().len(), 1, "{file}");
+        }
+        assert_eq!(file("🐸 測試.txt")["status"], "ok");
+    }
+
+    #[tokio::test]
     async fn base_diff_shows_branch_work_only() {
         let repo = temp_repo();
         let cwd = repo.to_str().unwrap();

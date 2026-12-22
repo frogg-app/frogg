@@ -19,6 +19,7 @@ const POLL: Duration = Duration::from_millis(500);
 
 struct Entry {
     id: String,
+    cwd: String,
     channel: Box<dyn Any + Send>,
     task: tokio::task::AbortHandle,
 }
@@ -102,6 +103,22 @@ fn remove<T: Send + 'static>(tx: &Sender<T>, id: &str) {
     });
 }
 
+/// The connection was lowered to viewer: ends its subscriptions a viewer could not open.
+pub fn restrict_to_workspaces<T: Send + 'static>(tx: &Sender<T>, ctx: &FilesCtx) {
+    let mut subs = SUBSCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    subs.retain(|e| {
+        let ends = e
+            .channel
+            .downcast_ref::<Sender<T>>()
+            .is_some_and(|c| c.same_channel(tx))
+            && ctx.assert_inside_workspace(&e.cwd).is_err();
+        if ends {
+            e.task.abort();
+        }
+        !ends
+    });
+}
+
 /// Answers a claimed request on the connection's channel; `wrap` makes a text frame.
 pub async fn handle<T: Send + 'static>(
     message: Value,
@@ -162,6 +179,7 @@ pub async fn handle<T: Send + 'static>(
         return;
     }
     let (task_tx, task_id) = (tx.clone(), id.clone());
+    let watched = cwd.clone();
     let task = tokio::spawn(async move {
         loop {
             tokio::time::sleep(POLL).await;
@@ -195,6 +213,7 @@ pub async fn handle<T: Send + 'static>(
         .unwrap_or_else(|e| e.into_inner())
         .push(Entry {
             id,
+            cwd: watched,
             channel: Box::new(tx),
             task: task.abort_handle(),
         });
@@ -255,6 +274,31 @@ mod tests {
             .await
             .is_err());
         assert!(!SUBSCRIPTIONS.lock().unwrap().iter().any(|e| e.id == "s1"));
+    }
+
+    #[tokio::test]
+    async fn a_lowered_connection_keeps_only_its_workspace_files() {
+        let root = std::env::temp_dir().join(format!("frogg-watch-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(root.join("a.txt"), "1").unwrap();
+        let ctx = std::sync::Arc::new(FilesCtx::for_test(&home));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(8);
+        let (other, mut other_rx) = tokio::sync::mpsc::channel::<String>(8);
+        for tx in [&tx, &other] {
+            let sub = json!({ "type": "fs.file.subscribe.request", "subscriptionId": "low",
+                "cwd": root.to_string_lossy(), "path": "a.txt", "requestId": "r1" });
+            handle(sub, Role::Owner, ctx.clone(), tx.clone(), |s| s).await;
+        }
+        rx.recv().await.unwrap();
+        other_rx.recv().await.unwrap();
+        restrict_to_workspaces(&tx, &ctx);
+        std::fs::write(root.join("a.txt"), "22").unwrap();
+        assert!(other_rx.recv().await.unwrap().contains("fs.file.update"));
+        assert!(tokio::time::timeout(Duration::from_millis(1200), rx.recv())
+            .await
+            .is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

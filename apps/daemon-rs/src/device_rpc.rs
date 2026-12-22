@@ -58,12 +58,6 @@ pub fn connect(credential_id: &str) -> Connected {
     Connected(credential_id.to_string())
 }
 
-impl Connected {
-    pub fn id(&self) -> &str {
-        &self.0
-    }
-}
-
 impl Drop for Connected {
     fn drop(&mut self) {
         let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -113,6 +107,8 @@ pub struct Ctx<'a> {
     pub auth: &'a AuthConfig,
     /// The credential this connection is bound to, if any.
     pub caller: Option<&'a str>,
+    /// The role the session itself holds; what a connection bound to no device acts with.
+    pub role: Role,
 }
 
 struct Denied(String);
@@ -126,12 +122,24 @@ impl Ctx<'_> {
         self.devices.ok_or_else(|| Denied(UNAVAILABLE.into()))
     }
 
-    /// `callerRole`: a connection with no bound device counts as an owner.
+    /// The device store, for a request that changes it.
+    fn require_writable(&self) -> Result<&Devices, Denied> {
+        let devices = self.require()?;
+        devices.writable().map_err(Denied)?;
+        Ok(devices)
+    }
+
+    /// `callerRole`: the bound device's role as stored now, or the session's own role when no
+    /// device is bound. A bound device the store no longer has is never more than a viewer.
     pub(crate) fn caller_role(&self) -> String {
-        self.caller
-            .and_then(|id| self.devices?.credential(id))
-            .and_then(|d| d["role"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "owner".into())
+        let role = match (self.caller, self.devices) {
+            (Some(id), Some(devices)) => devices
+                .credential(id)
+                .and_then(|d| d["role"].as_str().and_then(Role::parse))
+                .unwrap_or(Role::Viewer),
+            _ => self.role,
+        };
+        role.as_legacy().into()
     }
 
     fn require_owner(&self) -> Result<(), Denied> {
@@ -199,10 +207,7 @@ impl Ctx<'_> {
 }
 
 fn read_config(home: &Path) -> Value {
-    std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({}))
+    crate::daemon_config::config_value(home)
 }
 
 /// Applies `f` to `daemon.auth` in config.json and writes it back.
@@ -210,10 +215,7 @@ fn patch_auth(
     home: &Path,
     f: impl FnOnce(&mut serde_json::Map<String, Value>),
 ) -> Result<(), Denied> {
-    let mut config = read_config(home);
-    if !config.is_object() {
-        config = json!({});
-    }
+    let mut config = crate::daemon_config::config_for_write(home).map_err(Denied)?;
     if !config["daemon"].is_object() {
         config["daemon"] = json!({});
     }
@@ -221,7 +223,7 @@ fn patch_auth(
         config["daemon"]["auth"] = json!({});
     }
     f(config["daemon"]["auth"].as_object_mut().expect("object"));
-    crate::store::atomic::write_json_atomic(&home.join("config.json"), &config).map_err(|e| {
+    crate::daemon_config::save_config(home, &config).map_err(|e| {
         tracing::warn!(error = %e, "could not save the access settings");
         Denied("The request failed".into())
     })
@@ -304,7 +306,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             })),
         },
         "auth.device.rename.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let id = str_field(message, "deviceId").unwrap_or("");
             if devices.credential(id).is_none() {
                 return deny("Unknown device");
@@ -320,7 +322,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         })()
         .map_err(|e| (e, json!({ "device": null }))),
         "auth.device.revoke.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let id = str_field(message, "deviceId").unwrap_or("");
             if devices.credential(id).is_none() {
                 return Ok(json!({ "revoked": false }));
@@ -345,6 +347,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
                 let Some(devices) = ctx.devices else {
                     return deny("Device roles cannot be managed on this daemon");
                 };
+                devices.writable().map_err(Denied)?;
                 let parsed = parse_role(role).ok_or_else(|| Denied("Invalid role".into()))?;
                 if role != "owner" && devices.is_last_owner(id) {
                     return deny(LAST_OWNER_ERROR);
@@ -358,7 +361,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             .map_err(|e| (e, json!({ "credentialId": id, "role": null })))
         }
         "auth.pairing_code.create.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let role = str_field(message, "role").unwrap_or("operator");
             if parse_role(role).is_none() {
                 return deny("Invalid role");
@@ -406,7 +409,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             .map(|d| json!({ "requests": d.pending_requests() }))
             .map_err(|e| (e, json!({ "requests": [] }))),
         "auth.pairing_request.decide.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let approve = str_field(message, "decision") == Some("approve");
             let role = str_field(message, "role");
             if approve {
@@ -527,6 +530,7 @@ mod tests {
             home,
             auth: &auth,
             caller,
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, &message).unwrap()["payload"].clone()
     }
@@ -536,6 +540,31 @@ mod tests {
         principals(&home, creds);
         let devices = Devices::new(&home, "srv_t", "host", "0.0.0.0:7777");
         (home, devices)
+    }
+
+    #[test]
+    fn a_damaged_config_refuses_access_changes() {
+        let (home, devices) = setup(&[("crd_a", "owner")]);
+        let path = home.join("config.json");
+        // A trailing comma, and valid JSON whose access settings are not usable.
+        for broken in [
+            r#"{ "daemon": { "cors": { "allowedOrigins": ["http://a"] } }, }"#,
+            r#"{ "daemon": "x", "features": { "keep": 1 } }"#,
+        ] {
+            std::fs::write(&path, broken).unwrap();
+            for message in [
+                json!({ "type": "auth.settings.update.request", "trustLan": true }),
+                json!({ "type": "auth.password.set.request", "password": "long-enough" }),
+                json!({ "type": "auth.password.set.request", "password": null }),
+            ] {
+                let p = run(&devices, &home, Some("crd_a"), message);
+                let error = p["error"].as_str().unwrap_or_default();
+                assert!(error.contains("config.json"), "{p}");
+                assert_eq!(p["settings"], Value::Null);
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -569,6 +598,7 @@ mod tests {
             home: &home,
             auth: &auth,
             caller: None,
+            role: crate::auth::Role::Owner,
         };
         let v = handle(
             &ctx,

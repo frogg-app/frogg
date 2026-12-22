@@ -14,9 +14,11 @@ mod authz;
 mod authz_table;
 mod browser;
 mod cli;
+mod command;
 mod companion;
 mod config;
 mod connector;
+mod daemon_auto_update;
 mod daemon_config;
 mod daemon_config_store;
 mod envelope;
@@ -46,6 +48,7 @@ mod live;
 mod local_token;
 mod mcp;
 mod netclass;
+mod pager;
 mod pair_page;
 mod pairing_qr;
 mod pidlock;
@@ -63,6 +66,7 @@ mod skills;
 mod store;
 mod suggestions;
 mod supervisor;
+mod term_reflow;
 mod term_state;
 mod terminals;
 mod voice;
@@ -122,7 +126,7 @@ struct AppState {
     /// The device-access stores, for a front with no worker (`device_store.rs`).
     devices: Option<Arc<device_store::Devices>>,
     /// The agent MCP endpoint's own token and settings when no worker runs (`mcp/local.rs`).
-    local_mcp: Option<mcp::LocalMcp>,
+    local_mcp: Option<Arc<mcp::LocalMcp>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
     /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
@@ -163,6 +167,7 @@ async fn main() -> anyhow::Result<()> {
         daemon_config::resolve_home()
     };
     if let Some(home) = home.as_deref() {
+        store::atomic::secure_home(home);
         // `startupPersisted`, for `daemon.config.reload`'s restart-required paths.
         daemon_config_store::snapshot_startup(home);
     }
@@ -215,7 +220,10 @@ async fn main() -> anyhow::Result<()> {
         // The stateless pairing-page service: no home, no config, no worker.
         return pair_page::run_standalone().await;
     }
-    let persisted = daemon_config::load(home.as_deref());
+    let persisted = daemon_config::load(home.as_deref())
+        // stderr alone is easy to miss when the log goes to daemon.log.
+        .inspect_err(|error| tracing::error!("{error}. The daemon does not start"))
+        .map_err(anyhow::Error::msg)?;
     let config = config::Config::from_env(persisted.listen.as_deref())?;
     if let Some(home) = home.as_deref() {
         store::startup_check(home);
@@ -259,7 +267,7 @@ async fn main() -> anyhow::Result<()> {
     std::env::remove_var("FROGG_RS_CHANNEL_SECRET");
 
     // Re-read so a token the supervisor just created is honoured.
-    let persisted = daemon_config::load(home.as_deref());
+    let persisted = daemon_config::load(home.as_deref()).map_err(anyhow::Error::msg)?;
     let auth_required = persisted.auth.password_hash.is_some() || persisted.auth.is_claimed();
     let state = Arc::new(AppState {
         server_id: persisted.server_id.clone(),
@@ -310,7 +318,7 @@ async fn main() -> anyhow::Result<()> {
             ))
         }),
         local_mcp: (channel.is_none() && !expects_upstream && mcp::enabled())
-            .then(|| mcp::LocalMcp::load(home.as_deref())),
+            .then(|| Arc::new(mcp::LocalMcp::load(home.as_deref()))),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
                 secret: secret.clone(),
@@ -559,7 +567,11 @@ async fn main() -> anyhow::Result<()> {
         hub.spawn_process_lifecycle();
         // Turns a planned stop cut off continue now (`interruptedTurn`).
         if agents::lifecycle::resume_enabled() {
-            hub.resume_interrupted(agents::lifecycle::now_ms());
+            // In the background: loading a chat's history can take as long as its provider.
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                hub.resume_interrupted(agents::lifecycle::now_ms()).await;
+            });
         }
     }
 
@@ -606,9 +618,10 @@ async fn main() -> anyhow::Result<()> {
         )));
     }
     // With no worker the front owns the MCP token, so native agents get it from here.
-    if let Some(inject) = state.local_mcp.as_ref().and_then(|m| m.bind(bound)) {
+    if let Some(local) = state.local_mcp.as_ref() {
+        local.bind(bound);
         if let Some(hub) = state.agents.as_ref() {
-            hub.set_mcp(&inject.0, &inject.1);
+            hub.set_local_mcp(local.clone());
         }
     }
     // The web client's own server (`web_ui_server.rs`) when no worker would run Node's.
@@ -623,6 +636,20 @@ async fn main() -> anyhow::Result<()> {
         ));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
+
+        // Local speech models the voice settings need, downloaded in the background.
+        if voice::conn::enabled() {
+            voice::models::spawn_watch(&voice::service::shared());
+        }
+
+        // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.
+        let agents = state.agents.clone();
+        daemon_auto_update::AutoUpdater::new(
+            daemon_update::Service::global(home, &state.listen),
+            home,
+            Box::new(move || agents.as_ref().is_some_and(|hub| hub.any_running())),
+        )
+        .spawn();
     }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
@@ -1431,9 +1458,9 @@ async fn auth_login(
     }
 }
 
-/// `POST /api/setup/offer`. Once claimed, minting an offer needs an owner
-/// credential (`hasRealCredential(..., "owner")`); before that it is how the
-/// first device pairs.
+/// `POST /api/setup/offer`. Once claimed (a device or a password), minting an offer
+/// needs an owner credential (`hasRealCredential(..., "owner")`); before that it is
+/// how the first device pairs.
 async fn setup_offer(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -1448,7 +1475,9 @@ async fn setup_offer(
     };
     let client = state.client(peer.0, &parts.headers);
     let auth_config = state.auth.current();
-    if auth_config.is_claimed() {
+    // A password claims the daemon too: an offer mints an owner device, so on a daemon whose
+    // only protection is the password it would hand that out to anyone.
+    if http_native::daemon_claimed(&auth_config) {
         let token = auth::extract_http_bearer_token(header(&parts.headers, "authorization"));
         let owner = token.as_deref().is_some_and(|token| {
             auth_config.authorize_throttled(
@@ -1754,7 +1783,7 @@ async fn agent_mcp(
                 agents: state.agents.clone(),
                 terminals: state.terminal_registry.clone(),
             },
-            local: state.local_mcp.as_ref(),
+            local: state.local_mcp.as_deref(),
         },
         &parts.method,
         &parts.headers,
@@ -2030,6 +2059,7 @@ async fn serve_service_host(
 ) -> Response {
     let client = state.client(peer, request.headers());
     let locality = client.locality();
+    let mut device = None;
     if locality != netclass::Locality::Loopback {
         let token = auth::extract_http_bearer_token(header(request.headers(), "authorization"));
         let decision = state.auth.current().authorize_throttled(
@@ -2042,10 +2072,16 @@ async fn serve_service_host(
             tracing::warn!(%peer, "Rejected service proxy request without valid daemon credentials");
             return scripts::proxy::unauthorized();
         }
+        device = state
+            .devices
+            .as_ref()
+            .zip(token.as_deref())
+            .and_then(|(devices, token)| devices.find_by_token(token))
+            .map(|d| d.id);
     }
     match class {
         scripts::routes::HostClass::Registered { port, .. } => {
-            scripts::proxy::forward(request, port, &client.ip, "http").await
+            scripts::proxy::forward(request, port, &client.ip, "http", device).await
         }
         _ => scripts::proxy::not_found(),
     }
@@ -2137,6 +2173,8 @@ async fn ws_upgrade(
 
 /// `WS_CLOSE_DAEMON_AUTH_FAILED` in websocket-server.ts.
 const WS_CLOSE_DAEMON_AUTH_FAILED: u16 = 4401;
+/// `dropDeviceSessions`' close reason.
+const DEVICE_REVOKED: &str = "Device access revoked";
 
 /// `describeAuthCloseReason`: stable strings the CLI and apps classify.
 fn auth_close_reason(decision: &auth::Decision) -> &'static str {
@@ -2193,6 +2231,50 @@ enum Link {
     Absent,
 }
 
+/// `HELLO_TIMEOUT_MS`: how long a socket may stay open without a `hello`.
+const HELLO_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+/// `WS_CLOSE_HELLO_TIMEOUT`.
+const WS_CLOSE_HELLO_TIMEOUT: u16 = 4001;
+
+/// RFC 6455's registered "try again later".
+const WS_CLOSE_TRY_AGAIN: u16 = 1013;
+
+async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    let _ = socket
+        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
+}
+
+/// Closes a connection that missed broadcasts, for its client to reconnect and refetch. It may
+/// have stopped reading, so the close frame is not waited for long.
+async fn close_lagged(socket: &mut WebSocket, client: &Client, feed: &str) {
+    tracing::warn!(client = %client.addr.ip, feed, "closing a connection that fell behind");
+    let close = close_socket(socket, WS_CLOSE_TRY_AGAIN, "Client fell behind");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
+}
+
+/// What a text frame on a connection that has not said `hello` yet leads to
+/// (`handlePendingConnectionMessage`): only `hello` and the transport `ping` are served.
+#[derive(Debug, PartialEq)]
+enum BeforeHello {
+    Serve,
+    Ignore,
+    Refuse(&'static str),
+}
+
+fn before_hello(text: &str) -> BeforeHello {
+    match envelope::peek(text).as_ref().map(|p| p.kind.as_ref()) {
+        Some("hello" | "ping") => BeforeHello::Serve,
+        Some("recording_state") => BeforeHello::Ignore,
+        Some("session") => BeforeHello::Refuse("Session message before hello"),
+        _ => BeforeHello::Refuse("Invalid hello"),
+    }
+}
+
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
     // Frames produced locally (native terminal output) rather than by upstream.
     let (local_tx, mut local_rx) = mpsc::channel::<terminals::Out>(256);
@@ -2203,14 +2285,36 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminal_changes = registry.as_ref().map(|r| r.changes());
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
+    session.workerless = !state.expects_upstream;
     let mut presence = http_native::Presence::default();
     // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
     let mut presence_conn: Option<session_presence::Conn> = None;
     let mut presence_rx: Option<tokio::sync::broadcast::Receiver<String>> = None;
     // The paired device this connection is bound to: marked connected while it lives,
     // closed on revocation and re-roled live (`device_rpc.rs`).
-    let mut device_guard: Option<device_rpc::Connected> = None;
+    let mut _device_guard: Option<device_rpc::Connected> = None;
     let mut device_events = device_rpc::events().subscribe();
+    // The credential this connection answers to, from the upgrade on: a paired device's own,
+    // else the one its `hello` registers. Looked up after subscribing, so a revocation or a
+    // role change since the upgrade is either read here or arrives as an event.
+    let mut bound: Option<String> = None;
+    if let (Some(auth::Via::Device), Some(devices)) = (client.via, state.devices.as_ref()) {
+        let device = client
+            .bearer
+            .as_deref()
+            .and_then(|t| devices.find_by_token(t));
+        let Some(device) = device else {
+            close_socket(&mut socket, WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED).await;
+            return;
+        };
+        session.set_role(device_rpc::parse_role(&device.role).unwrap_or(auth::Role::Viewer));
+        bound = Some(device.id);
+    }
+    // Nothing but a ping is served, and nothing is broadcast to it, until the client said
+    // `hello`. A connection only Node could admit (no role) is Node's to police.
+    let mut greeted = client.role.is_none();
+    let hello_timeout = tokio::time::sleep(HELLO_TIMEOUT);
+    tokio::pin!(hello_timeout);
     // Self-update progress for every connection, when this process owns the updater.
     let mut update_events = (!state.expects_upstream).then(|| daemon_update::events().subscribe());
     // Text replies from native handlers that run off the connection loop (git).
@@ -2269,11 +2373,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         _ => None,
     };
     // Native daemon-config saves (no worker) reach every operator connection, like
-    // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts).
-    let config_watcher = native_tx
-        .as_ref()
-        .filter(|_| client.role.is_some_and(|r| r >= auth::Role::Developer));
-    if let Some(tx) = config_watcher {
+    // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts). The role is
+    // checked as each one is sent: it can change at hello and while connected.
+    if let Some(tx) = native_tx.as_ref() {
         let mut changes = daemon_config_store::changes().subscribe();
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -2281,10 +2383,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match changes.recv().await {
                     Ok(config) => {
                         let frame = daemon_config_store::changed_frame(&config).to_string();
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Developer(frame)).await.is_err() {
                             break;
                         }
                     }
+                    // Each one is the whole config, and the newest is kept.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
@@ -2304,7 +2407,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx.send(NativeOut::Client(fanout::LAGGED.into())).await;
+                    }
                     Err(_) => break,
                 }
             }
@@ -2322,7 +2427,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx.send(NativeOut::Client(fanout::LAGGED.into())).await;
+                    }
                     Err(_) => break,
                 }
             }
@@ -2348,14 +2455,16 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     // Native server_info host facts (FROGG_RS_NATIVE_SERVER_INFO).
     let host_facts = hostsvc::server_info::facts();
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
+    // Speech models that finish downloading (or fail) change what voice can do.
+    let speech = (!state.expects_upstream && voice::conn::enabled()).then(voice::service::shared);
+    let mut speech_rx = speech.as_ref().map(|s| s.models_changed());
     let mut last_server_info: Option<String> = None;
     // The server_info this connection last received, so an unchanged one is not re-sent.
     let mut sent_server_info: Option<String> = None;
     // The handshake this front answers itself when it has no worker (`hostsvc::hello`).
     let role_known = client.role.is_some() && !state.expects_upstream;
-    let native_features = hostsvc::hello::daemon()
-        .map(|d| d.native)
-        .unwrap_or_default();
+    // Who said `hello`, for the fresh server_info a role change sends.
+    let mut caller: Option<(String, Option<device_store::DeviceRecord>)> = None;
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     // Uploads land natively when nothing upstream would receive them (`files::upload`).
     let mut uploads = state
@@ -2373,7 +2482,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     {
         let mut conn = agent_conn.lock().unwrap();
         conn.front = conn_id.clone();
-        conn.identity.owner = client.role == Some(auth::Role::Owner);
+        conn.identity.owner = session.role() == Some(auth::Role::Owner);
         conn.identity.home = state.home.clone();
         // `isTrustedBridge`: may relay prompts for someone outside Frogg.
         conn.identity.bridge = client.via == Some(auth::Via::LocalToken)
@@ -2441,25 +2550,77 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         Link::Absent
     };
 
+    // A client frame read while a device event was waiting; handled right after the event.
+    let mut held: Option<Result<Message, axum::Error>> = None;
     loop {
         tokio::select! {
+            _ = &mut hello_timeout, if !greeted => {
+                tracing::warn!(client = %client.addr.ip, "closing a connection that sent no hello");
+                close_socket(&mut socket, WS_CLOSE_HELLO_TIMEOUT, "Hello timeout").await;
+                break;
+            }
             Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
+                if !greeted {
+                    continue;
+                }
                 let text = json!({ "type": "session", "message": frame }).to_string();
                 if socket.send(Message::Text(text)).await.is_err() {
                     break;
                 }
             }
-            Ok(event) = device_events.recv(), if device_guard.is_some() => {
-                let bound = device_guard.as_ref().map(|g| g.id().to_string()).unwrap_or_default();
+            event = device_events.recv(), if bound.is_some() => {
+                let bound = bound.clone().unwrap_or_default();
+                let event = match event {
+                    Ok(event) => event,
+                    // Events were dropped: a revocation may be among them, so ask the store.
+                    Err(_) if state.devices.as_ref().is_some_and(|d| d.credential(&bound).is_none()) => {
+                        device_rpc::DeviceEvent::Revoked(bound.clone())
+                    }
+                    // Else a role, a mention or a handoff: signing in again picks those up.
+                    Err(_) => {
+                        close_lagged(&mut socket, &client, "device events").await;
+                        break;
+                    }
+                };
                 match event {
                     device_rpc::DeviceEvent::Revoked(id) if id == bound => {
                         tracing::info!(credential_id = %id, "closing a revoked device's connection");
+                        close_socket(&mut socket, WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED).await;
                         break;
                     }
                     device_rpc::DeviceEvent::Role(id, role) if id == bound => {
                         session.set_role(role);
                         agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
+                        // What it already had open follows too (`applyCredentialRole`).
+                        if let Some(browser) = browser_conn.as_ref() {
+                            browser.sync(&session);
+                        }
+                        if role < auth::Role::Developer {
+                            // Dropping the store discards the files it was still receiving.
+                            if let Some(ctx) = state.files.as_ref().filter(|_| uploads.is_some()) {
+                                uploads = Some(files::upload::Uploads::new(ctx.home()));
+                            }
+                            if let Some((tx, ctx)) = files_native {
+                                files::watch::restrict_to_workspaces(tx, ctx);
+                            }
+                        }
+                        if let Some((client_id, device)) = caller.as_mut() {
+                            if let Some(d) = device.as_mut() {
+                                d.role = role.as_legacy().to_string();
+                            }
+                            let frame = caller_server_info(&state, role, client_id, device.as_ref());
+                            let frame = companion::runtime()
+                                .and_then(|rt| rt.patch_server_info(&frame))
+                                .unwrap_or(frame);
+                            last_server_info = Some(frame.clone());
+                            let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
+                            sent_server_info = Some(frame.clone());
+                            if socket.send(Message::Text(frame)).await.is_err() {
+                                break;
+                            }
+                        }
                     }
+                    _ if !greeted => {}
                     // Every bound client refetches; the payload names whose profile it was.
                     device_rpc::DeviceEvent::Profile(user_id) => {
                         let frame = json!({ "type": "session", "message": {
@@ -2532,8 +2693,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             Some(out) = native_rx.recv() => {
+                // Before hello only daemon-wide broadcasts can be queued here.
+                if !greeted {
+                    continue;
+                }
                 let ok = match out {
+                    NativeOut::Client(text) if text == fanout::LAGGED => {
+                        close_lagged(&mut socket, &client, "broadcasts").await;
+                        false
+                    }
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
+                    NativeOut::Developer(text) => {
+                        session.role() < Some(auth::Role::Developer)
+                            || socket.send(Message::Text(text)).await.is_ok()
+                    }
                     NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
                     // Internal nudge; dropped when there is no Node to tell.
                     NativeOut::Upstream(text) => forward(&text, &mut link).await,
@@ -2560,7 +2733,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
-            Some(key) = async { presence_rx.as_mut()?.recv().await.ok() }, if presence_rx.is_some() => {
+            key = async { presence_rx.as_mut().unwrap().recv().await }, if presence_rx.is_some() => {
+                let Ok(key) = key else {
+                    close_lagged(&mut socket, &client, "presence").await;
+                    break;
+                };
                 if let Some(frame) = presence_conn.as_ref().and_then(|p| p.update(&key)) {
                     if socket.send(Message::Text(frame.to_string())).await.is_err() {
                         break;
@@ -2568,22 +2745,47 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
             // Native agent updates and stream events this connection subscribed to.
-            event = recv_agent_event(&mut agent_events), if agent_events.is_some() => {
-                let Some(event) = event else {
-                    agent_events = None;
-                    continue;
+            event = recv_feed(&mut agent_events), if agent_events.is_some() => {
+                let event = match event {
+                    Feed::Event(event) => event,
+                    // Nothing was sent to it yet: the client fetches everything after hello.
+                    Feed::Lagged if !greeted => continue,
+                    Feed::Lagged => {
+                        close_lagged(&mut socket, &client, "agent events").await;
+                        break;
+                    }
+                    Feed::Closed => {
+                        agent_events = None;
+                        continue;
+                    }
                 };
-                if agent_conn.lock().unwrap().accepts(&event)
-                    && socket.send(Message::Text(event.frame.clone())).await.is_err()
-                {
+                if !greeted || !agent_conn.lock().unwrap().accepts(&event) {
+                    continue;
+                }
+                let mut ok = true;
+                for frame in event.frames() {
+                    if socket.send(Message::Text(frame.to_owned())).await.is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
                     break;
                 }
             }
             // Daemon-wide terminal changes: exits and list changes for this client.
-            change = recv_terminal_change(&mut terminal_changes), if terminal_changes.is_some() => {
-                let Some(change) = change else {
-                    terminal_changes = None;
-                    continue;
+            change = recv_feed(&mut terminal_changes), if terminal_changes.is_some() => {
+                let change = match change {
+                    Feed::Event(change) => change,
+                    Feed::Lagged if !terminals.as_ref().is_some_and(|t| t.follows_changes()) => continue,
+                    Feed::Lagged => {
+                        close_lagged(&mut socket, &client, "terminal changes").await;
+                        break;
+                    }
+                    Feed::Closed => {
+                        terminal_changes = None;
+                        continue;
+                    }
                 };
                 let texts = terminals.as_mut().map(|t| t.on_change(&change)).unwrap_or_default();
                 let mut ok = true;
@@ -2603,6 +2805,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
                 let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
                 // Only a change the client has not seen is re-sent.
+                if sent_server_info.as_deref() != Some(text.as_str()) {
+                    sent_server_info = Some(text.clone());
+                    if socket.send(Message::Text(text)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            // The speech models changed: likewise.
+            Ok(()) = async { speech_rx.as_mut().unwrap().changed().await }, if speech_rx.is_some() && last_server_info.is_some() => {
+                let text = last_server_info.take().unwrap_or_default();
+                let text = speech.as_ref().and_then(|s| voice::mode::patch_server_info(s, &text)).unwrap_or(text);
+                last_server_info = Some(text.clone());
+                let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
+                let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
                 if sent_server_info.as_deref() != Some(text.as_str()) {
                     sent_server_info = Some(text.clone());
                     if socket.send(Message::Text(text)).await.is_err() {
@@ -2682,12 +2898,51 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
-            incoming = socket.recv() => {
+            incoming = async {
+                match held.take() {
+                    Some(frame) => Some(frame),
+                    None => socket.recv().await,
+                }
+            }, if bound.is_none() || device_events.is_empty() => {
+                // A revocation or a new role applies before anything the client sent after it.
+                // The condition above is only checked on entry: when an event and a frame both
+                // wake this loop either may be picked, so the frame waits for the event.
+                if bound.is_some() && !device_events.is_empty() {
+                    held = incoming;
+                    if held.is_none() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(Ok(msg)) = incoming else { break };
                 let keep = match msg {
                     Message::Text(text) => {
                         if state.validate_protocol {
                             validate_against_schema(&text);
+                        }
+                        if !greeted {
+                            match before_hello(&text) {
+                                BeforeHello::Serve => {}
+                                BeforeHello::Ignore => continue,
+                                BeforeHello::Refuse(reason) => {
+                                    tracing::warn!(client = %client.addr.ip, "refused a message before hello");
+                                    close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, reason).await;
+                                    break;
+                                }
+                            }
+                            // Node answers the handshake on a connection it serves.
+                            greeted = !role_known && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
+                        }
+                        // One admission check ahead of every native handler below.
+                        if let Some(raw) = envelope::peek(&text).filter(|p| p.kind == "session").and_then(|p| p.message) {
+                            if let session::Admission::Denied(reply) = session.admit(raw.get()) {
+                                if let Some(reply) = reply {
+                                    if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
                         }
                         if browser_conn.as_ref().is_some_and(|b| b.claim(&text, &session)) {
                             continue;
@@ -2717,20 +2972,45 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         let native_hello = role_known
                             && matches!(link, Link::Absent)
                             && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
+                        if native_hello && greeted {
+                            close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, "Unexpected hello").await;
+                            break;
+                        }
                         if native_hello {
                             match hostsvc::hello::check(&text) {
                                 Ok(client_id) => {
-                                    let role = client.role.unwrap_or(auth::Role::Viewer);
                                     let device = bind_device(&state, &client, &client_id, &text);
+                                    // No device, no session: it could be neither revoked nor re-roled.
+                                    // But the host itself gets in while the device list is damaged and
+                                    // cannot take a new entry: that is where it is repaired.
+                                    let host_repair = client.via == Some(auth::Via::LocalToken)
+                                        && state.devices.as_ref().is_some_and(|d| d.writable().is_err());
+                                    if device.is_none() && state.devices.is_some() && !host_repair {
+                                        let (code, reason) = match client.via {
+                                            Some(auth::Via::Device) => (WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED),
+                                            _ => (1011, "This device could not be registered"),
+                                        };
+                                        close_socket(&mut socket, code, reason).await;
+                                        break;
+                                    }
                                     session.device_id = device.as_ref().map(|d| d.id.clone());
+                                    // The device's stored role, not the secret's: an owner may have
+                                    // lowered a device that signs in with the password or local token.
+                                    if let Some(d) = &device {
+                                        session.set_role(device_rpc::parse_role(&d.role).unwrap_or(auth::Role::Viewer));
+                                    }
+                                    let role = session.role().unwrap_or(auth::Role::Viewer);
                                     if let Some(d) = &device {
                                         let mut conn = agent_conn.lock().unwrap();
+                                        conn.identity.owner = role == auth::Role::Owner;
                                         conn.identity.device_name = Some(d.name.clone());
                                         conn.identity.principal =
                                             Some((d.principal_id.clone(), d.principal_label.clone()));
                                         conn.identity.device_id = Some(d.id.clone());
                                     }
-                                    device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    greeted = true;
+                                    bound = device.as_ref().map(|d| d.id.clone());
+                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
                                     let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                                     presence_conn = Some(session_presence::Conn::new(
                                         session_presence::Identity {
@@ -2750,28 +3030,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         },
                                     ));
                                     presence_rx = Some(session_presence::global().subscribe());
-                                    let security = (role == auth::Role::Owner).then(|| {
-                                        hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
-                                    });
-                                    let frame = hostsvc::hello::server_info(&hostsvc::hello::Facts {
-                                        server_id: &state.server_id,
-                                        hostname: &state.hostname,
-                                        version: DAEMON_VERSION,
-                                        role,
-                                        client_id: &client_id,
-                                        native: native_features,
-                                        device: device.as_ref().map(|d| hostsvc::hello::CallerDevice {
-                                            id: &d.id,
-                                            name: &d.name,
-                                            role: &d.role,
-                                            principal_id: &d.principal_id,
-                                        }),
-                                        security,
-                                        permissions: None,
-                                        voice: Some(crate::voice::mode::capability(&crate::voice::service::shared())),
-                                        spoken_notifications: hostsvc::hello::spoken_notifications(),
-                                    })
-                                    .to_string();
+                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref());
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                                     presence.observe(session.client().map(|c| c.client_id.as_str()));
                                     if let Some(browser) = browser_conn.as_ref() {
@@ -2783,6 +3042,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                     last_server_info = Some(frame.clone());
                                     let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
                                     sent_server_info = Some(frame.clone());
+                                    caller = Some((client_id, device));
                                     if socket.send(Message::Text(frame)).await.is_err() {
                                         break;
                                     }
@@ -2834,6 +3094,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         }
                         keep
                     }
+                    Message::Binary(_) if !greeted => {
+                        tracing::warn!(client = %client.addr.ip, "refused a binary frame before hello");
+                        close_socket(&mut socket, hostsvc::hello::CLOSE_INVALID_HELLO, "Session message before hello").await;
+                        break;
+                    }
                     Message::Binary(bytes) => {
                         if let Some((op, id, body)) = uploads
                             .as_ref()
@@ -2846,7 +3111,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 None => true,
                             }
                         } else {
-                            handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
+                            handle_binary(bytes, &mut link, terminals.as_mut(), session.role()).await
                         }
                     }
                     Message::Close(_) => false,
@@ -2922,6 +3187,41 @@ fn claim_push(
         push::native::Intercept::Forward => None,
         push::native::Intercept::Claimed(reply) => Some(reply),
     }
+}
+
+/// The `server_info` for a connection this front greets itself, as its role sees it.
+fn caller_server_info(
+    state: &AppState,
+    role: auth::Role,
+    client_id: &str,
+    device: Option<&device_store::DeviceRecord>,
+) -> String {
+    let security = (role == auth::Role::Owner).then(|| {
+        hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
+    });
+    hostsvc::hello::server_info(&hostsvc::hello::Facts {
+        server_id: &state.server_id,
+        hostname: &state.hostname,
+        version: DAEMON_VERSION,
+        role,
+        client_id,
+        native: hostsvc::hello::daemon()
+            .map(|d| d.native)
+            .unwrap_or_default(),
+        device: device.map(|d| hostsvc::hello::CallerDevice {
+            id: &d.id,
+            name: &d.name,
+            role: &d.role,
+            principal_id: &d.principal_id,
+        }),
+        security,
+        permissions: None,
+        voice: Some(crate::voice::mode::capability(
+            &crate::voice::service::shared(),
+        )),
+        spoken_notifications: hostsvc::hello::spoken_notifications(),
+    })
+    .to_string()
 }
 
 /// Returns false when the connection should close.
@@ -3133,6 +3433,10 @@ async fn handle_text(
                         let reply = daemon_config::resolve_home()
                             .and_then(|home| daemon_config_store::handle(&home, &message));
                         if let Some(reply) = reply {
+                            // Before the reply: the client may use the new provider at once.
+                            if let Some(hub) = app.agents.as_ref() {
+                                hub.apply_provider_config();
+                            }
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }
@@ -3200,6 +3504,7 @@ async fn handle_text(
                             home,
                             auth: &auth,
                             caller: session.device_id.as_deref(),
+                            role: role.unwrap_or(auth::Role::Viewer),
                         };
                         if let Some(reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
@@ -3222,6 +3527,7 @@ async fn handle_text(
                             home,
                             auth: &auth,
                             caller: session.device_id.as_deref(),
+                            role: role.unwrap_or(auth::Role::Viewer),
                         };
                         // A password hash costs a KDF run; keep it off the other tasks.
                         if let Some(reply) =
@@ -3468,7 +3774,7 @@ async fn handle_text(
                             workspaces::archived_chats::write_from_agents(
                                 hub.home(),
                                 id,
-                                hub.workspace_archive_agents(id),
+                                hub.workspace_archive_agents(id).await,
                             );
                         }
                     }
@@ -3481,11 +3787,14 @@ async fn handle_text(
                             let (tx, hub) = (tx.clone(), hub.clone());
                             tokio::spawn(async move {
                                 let home = hub.home().to_path_buf();
+                                let runtime = tokio::runtime::Handle::current();
                                 let reply = tokio::task::spawn_blocking(move || {
                                     workspaces::archived_chats::handle_with(
                                         &message,
                                         &home,
-                                        &|id: &str| hub.workspace_archive_agents(id),
+                                        &|id: &str| {
+                                            runtime.block_on(hub.workspace_archive_agents(id))
+                                        },
                                     )
                                 })
                                 .await;
@@ -3687,33 +3996,22 @@ async fn handle_text(
     }
 }
 
-async fn recv_agent_event(
-    rx: &mut Option<tokio::sync::broadcast::Receiver<Arc<agents::Event>>>,
-) -> Option<Arc<agents::Event>> {
-    let rx = rx.as_mut()?;
-    loop {
-        match rx.recv().await {
-            Ok(event) => return Some(event),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!(dropped = n, "agent events lagged");
-            }
-            Err(_) => return None,
-        }
-    }
+/// The next item of a broadcast this connection follows.
+enum Feed<T> {
+    Event(T),
+    /// Items were dropped before this connection read them.
+    Lagged,
+    Closed,
 }
 
-async fn recv_terminal_change(
-    rx: &mut Option<tokio::sync::broadcast::Receiver<terminals::Change>>,
-) -> Option<terminals::Change> {
-    let rx = rx.as_mut()?;
-    loop {
-        match rx.recv().await {
-            Ok(change) => return Some(change),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!(dropped = n, "terminal change notifications lagged");
-            }
-            Err(_) => return None,
-        }
+async fn recv_feed<T: Clone>(rx: &mut Option<tokio::sync::broadcast::Receiver<T>>) -> Feed<T> {
+    let Some(rx) = rx.as_mut() else {
+        return Feed::Closed;
+    };
+    match rx.recv().await {
+        Ok(item) => Feed::Event(item),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Feed::Lagged,
+        Err(_) => Feed::Closed,
     }
 }
 
@@ -3770,6 +4068,8 @@ fn close_items(
 enum NativeOut {
     /// A reply for the client.
     Client(String),
+    /// A broadcast for connections that act as developer or owner when it is sent.
+    Developer(String),
     /// A binary frame for the client (file transfers).
     Binary(Vec<u8>),
     /// An internal request for Node (its reply is dropped).
@@ -4084,6 +4384,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
+mod connection_tests;
+
+#[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn public_assets_are_served_from_the_static_dir() {
@@ -4127,7 +4430,7 @@ mod tests {
         );
     }
 
-    fn test_state(hostnames: hostnames::Hostnames) -> Arc<AppState> {
+    pub(super) fn test_state(hostnames: hostnames::Hostnames) -> Arc<AppState> {
         Arc::new(AppState {
             server_id: "test".into(),
             upstream: watch::channel(None).1,

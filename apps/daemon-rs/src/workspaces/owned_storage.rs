@@ -27,11 +27,13 @@ use std::time::{Duration, Instant};
 const GIT: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 const GIT_PROBE: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0, 1],
 };
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -553,6 +555,10 @@ async fn delete_merged_branch(e: &StaleEntry) {
 /// `removeStale(owner)`: (bytes freed, removed count).
 pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
     let (mut freed, mut count) = (0, 0);
+    if let Err(error) = crate::store::registry::ensure_readable(&deps.home) {
+        tracing::warn!(%error, "stale worktrees stay: what is in use is unknown");
+        return (freed, count);
+    }
     for e in inventory(deps, false).await {
         if !e.stale || e.owner != owner {
             continue;

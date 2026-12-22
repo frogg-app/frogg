@@ -3,13 +3,15 @@
 
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
-Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash",
-"echo state", "echo args", "echo content". Frames follow what the real CLI (2.1.x) sends:
+Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
+"then wake", "then ask", "echo answer", "after notice",
+"echo state", "echo agent", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
 frames around a sub-agent. Uses no credentials and makes no network calls.
 """
 import json
+import os
 import sys
 import threading
 
@@ -48,7 +50,7 @@ def status():
           "permissionMode": state["mode"] or "default"})
 
 
-def text_turn(text, msg="msg-1"):
+def text_turn(text, msg="msg-1", origin=None):
     send({"type": "stream_event", "session_id": session, "parent_tool_use_id": None,
           "event": {"type": "message_start", "message": {"id": msg, "usage": {
               "input_tokens": 2, "cache_creation_input_tokens": 100,
@@ -71,7 +73,8 @@ def text_turn(text, msg="msg-1"):
                     "iterations": [{"input_tokens": 3, "output_tokens": 5,
                                     "cache_read_input_tokens": 0}]},
           "modelUsage": {"claude-haiku": {"inputTokens": 3, "outputTokens": 5,
-                                          "contextWindow": 200000}}})
+                                          "contextWindow": 200000}},
+          **({"origin": {"kind": origin}} if origin else {})})
 
 
 def ask(tool, tool_input, tool_use_id, done):
@@ -93,7 +96,12 @@ def handle_user(msg):
     content = msg["message"]["content"]
     prompt = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
     send({"type": "system", "subtype": "init", "session_id": session,
-          "permissionMode": state["mode"] or "default", "model": state["model"]})
+          "permissionMode": state["mode"] or "default", "model": state["model"],
+          "capabilities": ["msg_lifecycle_v1"]})
+    if "after notice" in prompt:
+        # Claude reports on a background task before it reads the prompt.
+        text_turn("Noted.", "msg-n", "task-notification")
+    send({"type": "command_lifecycle", "command_uuid": msg.get("uuid"), "state": "started"})
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
               "message": {"id": "msg-t", "role": "assistant", "content": [
@@ -140,6 +148,18 @@ def handle_user(msg):
         send({"type": "user", "session_id": session, "parent_tool_use_id": "tu-a",
               "agent_id": "a1", "message": {"role": "user", "content": [
                   {"type": "text", "text": "6*7?"}]}})
+        for hook in hooks[:1]:
+            send({"type": "control_request", "request_id": "hook-a",
+                  "request": {"subtype": "hook_callback", "callback_id": hook, "input": {
+                      "hook_event_name": "PreToolUse", "agent_id": "a1",
+                      "effort": {"level": "high"}}}})
+        for block in ({"type": "tool_use", "id": "tu-c", "name": "Bash",
+                       "input": {"command": "echo 42"}},
+                      {"type": "text", "text": "Multiplying"}):
+            if block["type"] == "text" and not state.get("forward"):
+                continue
+            send({"type": "assistant", "session_id": session, "parent_tool_use_id": "tu-a",
+                  "message": {"id": "msg-c", "role": "assistant", "content": [block]}})
         send({"type": "system", "subtype": "task_notification", "task_id": "a1",
               "tool_use_id": "tu-a", "status": "completed", "session_id": session})
         send({"type": "user", "session_id": session, "parent_tool_use_id": None,
@@ -147,16 +167,41 @@ def handle_user(msg):
                   {"type": "tool_result", "tool_use_id": "tu-a",
                    "content": [{"type": "text", "text": "42"}]}]}})
         text_turn("42", "msg-2")
+    elif "then wake" in prompt:
+        text_turn("Started it")
+        send({"type": "system", "subtype": "task_notification", "task_id": "b1",
+              "tool_use_id": "tu-b", "status": "completed", "summary": "Build finished",
+              "session_id": session})
+        text_turn("The build passed", "msg-2", "task-notification")
+    elif "then ask" in prompt:
+        text_turn("Working in the background")
+        ask("Bash", {"command": "ls"}, "tu-1",
+            lambda result: state.__setitem__("answer", result.get("behavior")))
+    elif "echo answer" in prompt:
+        text_turn(str(state.get("answer")))
     elif "hang" in prompt:
         state["hanging"] = True
     elif "crash" in prompt:
         sys.stderr.write("boom\n")
         sys.stderr.flush()
         sys.exit(3)
+    elif "/compact" in prompt:
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session})
+        send({"type": "system", "subtype": "compact_boundary", "session_id": session,
+              "compact_metadata": {"trigger": "manual", "pre_tokens": 1107, "post_tokens": 300}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+              "message": {"role": "user", "content": "Summary of the conversation"}})
+        send({"type": "result", "subtype": "success", "is_error": False, "session_id": session,
+              "result": "", "total_cost_usd": 0.01,
+              "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}})
     elif "echo state" in prompt:
         text_turn("resume=%s mode=%s model=%s" % (state["resume"], state["mode"], state["model"]))
+    elif "echo agent" in prompt:
+        text_turn("%s in %s" % (os.environ.get("FROGG_AGENT_ID"), os.environ.get("FROGG_AGENT_CWD")))
     elif "echo args" in prompt:
         text_turn(" ".join(argv))
+    elif "echo uuid" in prompt:
+        text_turn(msg.get("uuid", "none"))
     elif "echo content" in prompt:
         text_turn(",".join(b["type"] + (":" + b["source"]["media_type"] if b["type"] == "image" else "")
                            for b in content))
@@ -172,12 +217,16 @@ for line in sys.stdin:
         sub = req["subtype"]
         if sub == "initialize":
             initialized[0] = True
+            state["forward"] = req.get("forwardSubagentText")
             for matchers in (req.get("hooks") or {}).values():
                 for m in matchers:
                     hooks.extend(m.get("hookCallbackIds", []))
             ok(rid, {"commands": [{"name": "review", "description": "Review", "argumentHint": ""}],
                      "models": [{"value": "default", "displayName": "Default"},
-                                {"value": "opus", "displayName": "Opus"}]})
+                                {"value": "opus", "displayName": "Opus",
+                                 "resolvedModel": "claude-opus-9", "supportsEffort": True,
+                                 "supportsAdaptiveThinking": True,
+                                 "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}]})
         elif sub == "set_permission_mode":
             state["mode"] = req["mode"]
             ok(rid, {"mode": req["mode"]})
@@ -191,7 +240,10 @@ for line in sys.stdin:
                 send({"type": "result", "subtype": "error_during_execution", "is_error": True,
                       "session_id": session})
         elif sub == "rewind_files":
-            ok(rid, {"canRewind": True})
+            if os.environ.get("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING") == "true":
+                ok(rid, {"canRewind": True})
+            else:
+                ok(rid, {"canRewind": False, "error": "File rewinding is not enabled."})
         else:
             send({"type": "control_response",
                   "response": {"subtype": "error", "request_id": rid, "error": "unknown " + sub}})

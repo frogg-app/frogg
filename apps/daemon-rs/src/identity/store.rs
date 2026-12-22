@@ -157,7 +157,7 @@ impl IdentityStore {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
-        store.sync(&read_principals(home))?;
+        store.sync_file(home)?;
         Ok(store)
     }
 
@@ -207,6 +207,14 @@ impl IdentityStore {
 
     pub(super) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`Self::sync`] with `home`'s `principals.json`, unless its content is unknown.
+    pub fn sync_file(&self, home: &Path) -> rusqlite::Result<()> {
+        match read_principals(home) {
+            Some(credentials) => self.sync(&credentials),
+            None => Ok(()),
+        }
     }
 
     /// Mirrors `principals.json`: new credentials come in unassigned, existing ones take
@@ -360,16 +368,19 @@ impl IdentityStore {
     }
 }
 
-/// Every credential in `principals.json` (local registrations included).
-pub fn read_principals(home: &Path) -> Vec<Credential> {
-    let Some(file) = std::fs::read_to_string(home.join("principals.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-    else {
-        return Vec::new();
+/// Every credential in `principals.json` (local registrations included). None when the file
+/// is damaged and no good copy is known: that must not read as "every device was revoked".
+fn read_principals(home: &Path) -> Option<Vec<Credential>> {
+    let state = crate::daemon_config::principals_state(home);
+    if state.is_unknown() {
+        return None;
+    }
+    let Some(file) = state.usable() else {
+        return Some(Vec::new());
     };
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
-    file.get("principals")
+    let credentials = file
+        .get("principals")
         .and_then(|p| p.as_array())
         .into_iter()
         .flatten()
@@ -391,7 +402,8 @@ pub fn read_principals(home: &Path) -> Vec<Credential> {
                 paired_via: s(&c, "pairedVia"),
             })
         })
-        .collect()
+        .collect();
+    Some(credentials)
 }
 
 #[cfg(test)]
@@ -471,6 +483,13 @@ mod tests {
         assert!(devices.iter().all(|d| d.user_id.is_none()));
         drop(store);
         // Reopening is idempotent.
+        assert_eq!(IdentityStore::open(&home).unwrap().devices().len(), 2);
+        // A damaged file revokes nobody, with or without a good copy to go by.
+        std::fs::write(home.join("principals.json"), "{").unwrap();
+        assert_eq!(IdentityStore::open(&home).unwrap().devices().len(), 2);
+        std::fs::remove_file(home.join("principals.json")).unwrap();
+        crate::daemon_config::principals_state(&home);
+        std::fs::write(home.join("principals.json"), "{").unwrap();
         assert_eq!(IdentityStore::open(&home).unwrap().devices().len(), 2);
         std::fs::remove_dir_all(&home).ok();
     }

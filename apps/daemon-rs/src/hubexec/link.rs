@@ -143,18 +143,6 @@ async fn recv_node(node: &mut Option<proxy::Upstream>) -> proxy::Received {
     }
 }
 
-async fn recv_event(
-    events: &mut tokio::sync::broadcast::Receiver<Arc<agents::Event>>,
-) -> Option<Arc<agents::Event>> {
-    loop {
-        match events.recv().await {
-            Ok(event) => return Some(event),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(_) => return None,
-        }
-    }
-}
-
 fn is_internal_reply(text: &str) -> bool {
     text.contains(INTERNAL_PREFIX)
         && serde_json::from_str::<Value>(text).ok().is_some_and(|v| {
@@ -240,17 +228,31 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                     break 1006;
                 }
             }
-            event = recv_event(&mut events) => {
-                let Some(event) = event else { continue };
+            event = events.recv() => {
+                // Events the Hub never got: it reconnects and resyncs.
+                let Ok(event) = event else {
+                    tracing::warn!("ending a Hub session that fell behind on agent events");
+                    let _ = sink.send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Restart, reason: "".into() }))).await;
+                    break 1012;
+                };
                 if let Some(message) = project_event(&ctx.hub, &daemon_id, &event) {
                     if sink.send(Message::Text(session_frame(message))).await.is_err() {
                         break 1006;
                     }
                 } else if authz.allows_permission(authz::Permission::WorkspaceRead)
                     && agent_conn.lock().unwrap().accepts(&event)
-                    && sink.send(Message::Text(event.frame.clone())).await.is_err()
                 {
-                    break 1006;
+                    let mut ok = true;
+                    for frame in event.frames() {
+                        if sink.send(Message::Text(frame.to_owned())).await.is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        break 1006;
+                    }
                 }
             }
             received = recv_node(&mut node) => {

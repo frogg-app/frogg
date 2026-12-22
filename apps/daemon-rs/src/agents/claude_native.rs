@@ -1,7 +1,8 @@
 //! Claude without the Node provider sidecar: the daemon drives the installed `claude` CLI
 //! over its stream-json protocol, the way the Agent SDK does (`sdk.mjs` `ProcessTransport`
-//! and `Query`, `providers/claude/agent.ts`). Opt in with `FROGG_RS_NATIVE_CLAUDE=1`; a
-//! no-worker daemon turns it on by default (`standalone::NATIVE_AREAS`).
+//! and `Query`, `providers/claude/agent.ts`). Opt in with `FROGG_RS_NATIVE_CLAUDE=1`,
+//! the same name on every brand like the other native areas; Claude runs through the sidecar
+//! (`sidecar.rs`) otherwise, with the worker or without it, until this does all it does.
 //!
 //! One `claude` process per agent session, started on the agent's first turn with
 //! `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`:
@@ -30,13 +31,13 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::claude_history::LiveConverter;
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
-    ProviderSpec, TurnInput,
+    Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
+    ProviderEvent, ProviderSpec, TurnInput,
 };
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,22 +63,42 @@ const RESERVED_ARGS: &[&str] = &[
     "verbose",
 ];
 
-/// `FROGG_RS_NATIVE_CLAUDE`: Some(true) native, Some(false) the sidecar, None unset.
-pub fn enabled() -> Option<bool> {
-    let value = crate::branding::env_value("RS_NATIVE_CLAUDE")?;
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
+/// Whether `FROGG_RS_NATIVE_CLAUDE` picks this provider over the sidecar.
+pub fn enabled() -> bool {
+    opted_in(std::env::var("FROGG_RS_NATIVE_CLAUDE").ok().as_deref())
+}
+
+fn opted_in(value: Option<&str>) -> bool {
+    let value = value.unwrap_or_default().trim().to_ascii_lowercase();
+    matches!(value.as_str(), "1" | "true" | "yes" | "on")
 }
 
 /// A frame for the running turn, from the reader task.
 enum Frame {
     Message(Value),
-    CanUseTool { request_id: String, request: Value },
+    /// Sub-agent events that come with no message of their own.
+    Events(Vec<Value>),
+    CanUseTool {
+        request_id: String,
+        request: Value,
+    },
     Cancel(String),
     Exit(String),
+}
+
+/// The turn a session's frames go to.
+struct Route {
+    token: u64,
+    tx: mpsc::UnboundedSender<Frame>,
+}
+
+type SharedTasks = Arc<Mutex<super::claude_tasks::Tasks>>;
+
+/// What a turn the session starts by itself runs with: the agent's last launch input. Its
+/// `provider` holds no sessions, so a session does not keep itself alive.
+struct Owner {
+    provider: ClaudeNativeProvider,
+    input: TurnInput,
 }
 
 struct Session {
@@ -85,7 +106,12 @@ struct Session {
     child: tokio::sync::Mutex<Child>,
     pid: Option<u32>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
-    route: Mutex<Option<mpsc::UnboundedSender<Frame>>>,
+    route: Mutex<Option<Route>>,
+    owner: Mutex<Option<Arc<Owner>>>,
+    /// The session's sub-agents.
+    tasks: SharedTasks,
+    /// The CLI reports when it reads each prompt (`msg_lifecycle_v1`).
+    reports_prompts: AtomicBool,
     next: AtomicU64,
     alive: AtomicBool,
     /// The settings the process was launched with; a different key restarts it.
@@ -104,6 +130,89 @@ struct Session {
 }
 
 impl Session {
+    /// Sends the session's frames to a new turn, in place of any current one.
+    fn open_route(&self, route: &mut Option<Route>) -> (u64, mpsc::UnboundedReceiver<Frame>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let token = self.next.fetch_add(1, Ordering::Relaxed);
+        *route = Some(Route { token, tx });
+        self.busy.store(true, Ordering::SeqCst);
+        (token, rx)
+    }
+
+    /// Reports sub-agent events, in the running turn if there is one.
+    fn report(self: &Arc<Self>, events: Vec<Value>) {
+        if !events.is_empty() {
+            self.dispatch(&mut self.route.lock().unwrap(), Frame::Events(events));
+        }
+    }
+
+    /// Hands a frame to the running turn, or to one opened for it when Claude works between
+    /// prompts (`startAutonomousTurn`). False when nothing takes it.
+    fn dispatch(self: &Arc<Self>, route: &mut Option<Route>, frame: Frame) -> bool {
+        if let Some(route) = route {
+            return route.tx.send(frame).is_ok();
+        }
+        let Some(owner) = self.owner.lock().unwrap().clone() else {
+            return false;
+        };
+        let Some(sink) = owner.provider.background.lock().unwrap().clone() else {
+            return false;
+        };
+        match &frame {
+            Frame::Message(frame) if starts_turn(frame) => {}
+            Frame::CanUseTool { .. } => {}
+            Frame::Events(events) => {
+                for event in events {
+                    if str_of(event, "type") == Some("provider_subagent") {
+                        let _ = sink.send(Background::Event {
+                            agent_id: owner.input.agent_id.clone(),
+                            event: event.clone(),
+                        });
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        let (token, rx) = self.open_route(route);
+        let (out, events) = mpsc::channel(64);
+        let (cancel, cancel_rx) = watch::channel(false);
+        let turn = Background::Turn {
+            agent_id: owner.input.agent_id.clone(),
+            events,
+            cancel,
+        };
+        if sink.send(turn).is_err() {
+            *route = None;
+            self.busy.store(false, Ordering::SeqCst);
+            return false;
+        }
+        if let Some(route) = route {
+            let _ = route.tx.send(frame);
+        }
+        let turn = Turn {
+            session: self.clone(),
+            token,
+            rx,
+            announced: self.session_id.lock().unwrap().clone(),
+            prompt: None,
+        };
+        tokio::spawn(async move { turn.run(&owner, out, cancel_rx).await });
+        true
+    }
+
+    /// Ends a turn's route, unless another turn has it by now, and passes on what arrived since.
+    fn close_route(self: &Arc<Self>, token: u64, mut rx: mpsc::UnboundedReceiver<Frame>) {
+        let mut route = self.route.lock().unwrap();
+        if route.as_ref().is_some_and(|r| r.token == token) {
+            *route = None;
+            self.busy.store(false, Ordering::SeqCst);
+        }
+        while let Ok(frame) = rx.try_recv() {
+            self.dispatch(&mut route, frame);
+        }
+    }
+
     async fn write(&self, frame: &Value) -> Result<(), String> {
         let mut line = frame.to_string();
         line.push('\n');
@@ -158,8 +267,18 @@ impl Session {
             .await
             .is_err()
         {
-            let _ = child.kill().await;
+            super::procs::kill(&mut child).await;
+            let _ = child.wait().await;
         }
+    }
+}
+
+/// `isAssistantishMessage`: the frames that mean Claude is at work.
+fn starts_turn(frame: &Value) -> bool {
+    match str_of(frame, "type") {
+        Some("assistant" | "stream_event" | "tool_progress") => true,
+        Some("system") => str_of(frame, "subtype") == Some("task_notification"),
+        _ => false,
     }
 }
 
@@ -171,6 +290,7 @@ struct LaunchPlan {
     cwd: String,
     key: String,
     append_system_prompt: Option<String>,
+    chat: bool,
 }
 
 pub struct ClaudeNativeProvider {
@@ -178,7 +298,10 @@ pub struct ClaudeNativeProvider {
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     handles: Arc<Mutex<HashMap<String, Value>>>,
     commands: Arc<Mutex<HashMap<String, Value>>>,
+    /// The CLI's `ModelInfo[]`, once a process has reported it.
     models: Arc<Mutex<Option<Value>>>,
+    /// Context windows results have named, by model id (`recordClaudeContextWindow`).
+    windows: Arc<Mutex<HashMap<String, f64>>>,
     capabilities: Value,
     modes: Value,
     /// Rewound session id -> the session that replaces it (`session_after_rewind`).
@@ -186,6 +309,10 @@ pub struct ClaudeNativeProvider {
     /// Session ids minted by a rewind to the first turn: started with `--session-id`
     /// until the CLI has written their transcript.
     fresh: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Client message id -> the uuid its prompt carries in the transcript (rewind targets).
+    prompt_ids: Arc<Mutex<HashMap<String, String>>>,
+    /// Where turns the sessions start by themselves are reported (`watch_background`).
+    background: Arc<Mutex<Option<mpsc::UnboundedSender<Background>>>>,
 }
 
 impl ClaudeNativeProvider {
@@ -198,19 +325,64 @@ impl ClaudeNativeProvider {
             handles: Arc::default(),
             commands: Arc::default(),
             models: Arc::default(),
+            windows: Arc::default(),
             capabilities,
             modes,
             rewound: Arc::default(),
             fresh: Arc::default(),
+            prompt_ids: Arc::default(),
+            background: Arc::default(),
         }
     }
 
-    fn binary(&self) -> Vec<String> {
-        if let Some(argv) = self.spec.command.as_ref().filter(|a| !a.is_empty()) {
-            return argv.clone();
+    /// The same provider, for a task of its own.
+    fn share(&self) -> Self {
+        Self {
+            spec: self.spec.clone(),
+            sessions: self.sessions.clone(),
+            handles: self.handles.clone(),
+            commands: self.commands.clone(),
+            models: self.models.clone(),
+            windows: self.windows.clone(),
+            capabilities: Value::Null,
+            modes: Value::Null,
+            rewound: self.rewound.clone(),
+            fresh: self.fresh.clone(),
+            prompt_ids: self.prompt_ids.clone(),
+            background: self.background.clone(),
         }
-        let bin = crate::branding::env_value("RS_CLAUDE_BIN").unwrap_or_else(|| "claude".into());
-        vec![bin]
+    }
+
+    /// The user frame for a prompt, remembering the uuid it gets under the client's id for it.
+    fn prompt_frame(&self, prompt: &str, images: &[ImageInput], message_id: Option<&str>) -> Value {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut frame = user_frame(prompt, images);
+        frame["uuid"] = json!(uuid);
+        if let Some(id) = message_id {
+            self.prompt_ids.lock().unwrap().insert(id.into(), uuid);
+        }
+        frame
+    }
+
+    /// Remembers a model's context window under every id the CLI knows it by, so its next
+    /// session opens with a meter.
+    fn record_window(&self, model: &str, window: f64) {
+        let models = self.models.lock().unwrap();
+        let row = models
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|m| m.iter().find(|m| model_ids(m).contains(&model)));
+        let ids = row.map_or_else(|| vec![model], model_ids);
+        let mut windows = self.windows.lock().unwrap();
+        windows.extend(ids.into_iter().map(|id| (id.to_string(), window)));
+    }
+
+    fn binary(&self) -> Vec<String> {
+        let bin = std::env::var("FROGG_RS_CLAUDE_BIN")
+            .ok()
+            .filter(|bin| !bin.trim().is_empty())
+            .unwrap_or_else(|| "claude".into());
+        super::sidecar::claude_command(&self.spec, &bin)
     }
 }
 
@@ -308,11 +480,22 @@ impl ClaudeNativeProvider {
             "--include-partial-messages",
             "--permission-prompt-tool",
             "stdio",
-            "--setting-sources=user,project,local",
             "--allow-dangerously-skip-permissions",
         ]
         .map(str::to_owned)
         .to_vec();
+        // `buildClaudeChatOptions`: only these tools, and nothing loaded from disk.
+        let is_chat = super::chat::enforced(config);
+        if is_chat {
+            args.extend([
+                "--setting-sources=".into(),
+                "--strict-mcp-config".into(),
+                "--tools".into(),
+                super::chat::tools(config).join(","),
+            ]);
+        } else {
+            args.push("--setting-sources=user,project,local".into());
+        }
         if let Some(t) = thinking {
             args.extend(["--thinking".into(), t.into()]);
         }
@@ -338,7 +521,9 @@ impl ClaudeNativeProvider {
             args.extend(["--allowedTools".into(), allowed.join(",")]);
         }
         let mut disallowed = strings(options.get("disallowedTools"));
-        disallowed.extend(self.spec.disallowed_tools.iter().cloned());
+        if !is_chat {
+            disallowed.extend(self.spec.disallowed_tools.iter().cloned());
+        }
         if !disallowed.is_empty() {
             args.extend(["--disallowedTools".into(), disallowed.join(",")]);
         }
@@ -355,7 +540,7 @@ impl ClaudeNativeProvider {
         for dir in strings(options.get("additionalDirectories")) {
             args.extend(["--add-dir".into(), dir]);
         }
-        let skills = crate::skills::launch_policy();
+        let skills = crate::skills::launch_policy().filter(|_| !is_chat);
         if let Some(dir) = skills.as_ref().and_then(|s| str_of(s, "claudePluginDir")) {
             args.extend(["--plugin-dir".into(), dir.into()]);
         }
@@ -415,9 +600,15 @@ impl ClaudeNativeProvider {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         env.push(("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-ts".into()));
+        // `enableFileCheckpointing`: without it the CLI refuses `rewind_files`.
+        env.push((
+            "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".into(),
+            "true".into(),
+        ));
         if let Some(dir) = account_config_dir(&input.provider_account_id) {
             env.push(("CLAUDE_CONFIG_DIR".into(), dir));
         }
+        env.extend(input.agent_env());
         let append = [
             str_of(config, "systemPrompt"),
             str_of(config, "daemonAppendSystemPrompt"),
@@ -438,6 +629,7 @@ impl ClaudeNativeProvider {
             cwd: input.cwd.clone(),
             key,
             append_system_prompt: (!append.is_empty()).then_some(append),
+            chat: is_chat,
         }
     }
 }
@@ -449,8 +641,8 @@ fn spawn_session(
     mode: Option<&str>,
     model: Option<&str>,
 ) -> std::io::Result<Arc<Session>> {
-    let mut command = Command::new(&plan.command);
-    command.args(&plan.args);
+    let mut command = crate::command::tool_for(&plan.command, &plan.env);
+    crate::command::args(&mut command, &plan.args);
     if let Some(mode) = mode {
         command.args(["--permission-mode", mode]);
     }
@@ -493,6 +685,9 @@ fn spawn_session(
         pid,
         pending: Mutex::default(),
         route: Mutex::default(),
+        owner: Mutex::default(),
+        tasks: Arc::default(),
+        reports_prompts: AtomicBool::new(false),
         next: AtomicU64::new(1),
         alive: AtomicBool::new(true),
         key: plan.key.clone(),
@@ -558,10 +753,10 @@ fn spawn_session(
         } else {
             format!("Claude exited ({status}): {stderr}")
         };
-        let route = session.route.lock().unwrap().clone();
-        if let Some(route) = route {
-            let _ = route.send(Frame::Exit(message));
-        }
+        let lost = session.tasks.lock().unwrap().fail_running();
+        session.report(lost);
+        let mut route = session.route.lock().unwrap();
+        session.dispatch(&mut route, Frame::Exit(message));
     });
     Ok(session)
 }
@@ -590,14 +785,11 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
             let request = frame.get("request").cloned().unwrap_or(Value::Null);
             match str_of(&request, "subtype").unwrap_or("") {
                 "can_use_tool" => {
-                    let route = session.route.lock().unwrap().clone();
-                    let sent = route.is_some_and(|r| {
-                        r.send(Frame::CanUseTool {
-                            request_id: id.clone(),
-                            request: request.clone(),
-                        })
-                        .is_ok()
-                    });
+                    let ask = Frame::CanUseTool {
+                        request_id: id.clone(),
+                        request: request.clone(),
+                    };
+                    let sent = session.dispatch(&mut session.route.lock().unwrap(), ask);
                     if !sent {
                         let deny = json!({ "behavior": "deny",
                             "message": "No turn is running to approve this.",
@@ -606,7 +798,12 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     }
                 }
                 // Frogg's own observation hooks: let the tool run as configured.
-                "hook_callback" => session.respond(&id, Ok(json!({}))).await,
+                "hook_callback" => {
+                    let input = request.get("input").unwrap_or(&Value::Null);
+                    let events = session.tasks.lock().unwrap().observe_hook(input);
+                    session.report(events);
+                    session.respond(&id, Ok(json!({}))).await
+                }
                 other => {
                     session
                         .respond(&id, Err(format!("Frogg does not handle {other}")))
@@ -615,11 +812,9 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
             }
         }
         "control_cancel_request" => {
-            if let (Some(id), Some(route)) = (
-                str_of(&frame, "request_id"),
-                session.route.lock().unwrap().as_ref(),
-            ) {
-                let _ = route.send(Frame::Cancel(id.to_string()));
+            if let Some(id) = str_of(&frame, "request_id") {
+                let cancel = Frame::Cancel(id.to_string());
+                session.dispatch(&mut session.route.lock().unwrap(), cancel);
             }
         }
         kind => {
@@ -628,6 +823,10 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     if let Some(id) = str_of(&frame, "session_id") {
                         *session.session_id.lock().unwrap() = Some(id.to_string());
                     }
+                    let reports = strings(frame.get("capabilities"))
+                        .iter()
+                        .any(|c| c == "msg_lifecycle_v1");
+                    session.reports_prompts.store(reports, Ordering::SeqCst);
                 }
                 // `init` and `status` carry the CLI's mode, which it changes itself (approving
                 // ExitPlanMode leaves plan mode); the turn reports it as `mode_changed`.
@@ -635,15 +834,86 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     *session.mode.lock().unwrap() = Some(mode.to_string());
                 }
             }
-            if let Some(route) = session.route.lock().unwrap().as_ref() {
-                let _ = route.send(Frame::Message(frame));
+            let (events, workflows) = {
+                let mut tasks = session.tasks.lock().unwrap();
+                (tasks.observe(&frame), tasks.take_started_workflows())
+            };
+            // A message that opens a turn has its sub-agent events shown in it.
+            let first = starts_turn(&frame);
+            let mut route = session.route.lock().unwrap();
+            if first {
+                session.dispatch(&mut route, Frame::Message(frame.clone()));
+            }
+            if !events.is_empty() {
+                session.dispatch(&mut route, Frame::Events(events));
+            }
+            if !first {
+                session.dispatch(&mut route, Frame::Message(frame));
+            }
+            drop(route);
+            for id in workflows {
+                tokio::spawn(watch_workflow(Arc::downgrade(session), id));
             }
         }
     }
 }
 
+/// How often a running workflow's directory is read (`WORKFLOW_CHILDREN_POLL_INTERVAL_MS`).
+const WORKFLOW_POLL: Duration = Duration::from_secs(2);
+
+/// Reports the agents of the workflow `id` while it runs, from its run directory.
+async fn watch_workflow(session: std::sync::Weak<Session>, id: String) {
+    let directory = |session: &Session| {
+        let owner = session.owner.lock().unwrap().clone()?;
+        let session_id = session.session_id.lock().unwrap().clone()?;
+        let dirs = transcript_dirs(&owner.provider.spec, &owner.input.provider_account_id);
+        let transcript =
+            super::claude_history::find_transcript(&dirs, &owner.input.cwd, &session_id)?;
+        Some(transcript.with_extension(""))
+    };
+    let runs = |dir: Option<PathBuf>| {
+        dir.map(|d| super::claude_history::workflow_runs(&d))
+            .unwrap_or_default()
+    };
+    let before = match session.upgrade() {
+        Some(session) => runs(directory(&session)),
+        None => return,
+    };
+    let mut run = None;
+    let mut feed = super::claude_history::WorkflowFeed::default();
+    loop {
+        tokio::time::sleep(WORKFLOW_POLL).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let live = session.tasks.lock().unwrap().is_running(&id);
+        if let Some(dir) = directory(&session) {
+            if run.is_none() {
+                let now = runs(Some(dir.clone()));
+                run = session.tasks.lock().unwrap().claim_run(&now, &before);
+            }
+            if let Some(run) = run.clone() {
+                let id = id.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    let events = feed.read(&dir, &run, &id, live);
+                    (feed, events)
+                });
+                let Ok((back, events)) = read.await else {
+                    return;
+                };
+                feed = back;
+                let wrap = |event| json!({ "type": "provider_subagent", "provider": "claude", "event": event });
+                session.report(events.into_iter().map(wrap).collect());
+            }
+        }
+        if !live {
+            return;
+        }
+    }
+}
+
 /// `initialize`: Frogg's hooks and appended system prompt; returns commands and models.
-async fn initialize(session: &Session, append: Option<&str>) -> Result<Value, String> {
+async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Result<Value, String> {
     let mut hooks = Map::new();
     for (i, event) in HOOK_EVENTS.iter().enumerate() {
         hooks.insert(
@@ -651,9 +921,14 @@ async fn initialize(session: &Session, append: Option<&str>) -> Result<Value, St
             json!([{ "matcher": null, "hookCallbackIds": [format!("hook_{i}")] }]),
         );
     }
-    let mut request = json!({ "subtype": "initialize", "hooks": hooks });
+    // Sub-agents' panes show their messages.
+    let mut request =
+        json!({ "subtype": "initialize", "hooks": hooks, "forwardSubagentText": true });
     if let Some(append) = append {
         request["appendSystemPrompt"] = json!(append);
+    }
+    if chat {
+        request["skills"] = json!([]);
     }
     let reply = session.control(request).await?;
     *session.init.lock().unwrap() = reply.clone();
@@ -788,8 +1063,8 @@ fn context_window_of(model_usage: Option<&Value>) -> Option<f64> {
 }
 
 /// `buildResultUsage` for a `result` frame: token totals, cost and the context meter.
-/// `stream_used` is the last request's input plus output, from the partials.
-fn usage(result: &Value, session: &Session, stream_used: Option<f64>) -> Option<Value> {
+/// `mapper` knows the last request's input plus output, from the partials.
+fn usage(result: &Value, session: &Session, mapper: &TurnMapper) -> Option<Value> {
     let u = result.get("usage")?;
     let first = session.results.fetch_add(1, Ordering::SeqCst) == 0;
     let n = |k: &str| num(u.get(k)).unwrap_or(0.0);
@@ -817,9 +1092,11 @@ fn usage(result: &Value, session: &Session, stream_used: Option<f64>) -> Option<
         .and_then(Value::as_array)
         .and_then(|i| i.iter().rev().find(|v| v.is_object()))
         .and_then(usage_total);
-    let used = stream_used
+    let used = mapper
+        .stream_used()
         .or(last_iteration)
-        .or_else(|| first.then(|| usage_total(u)).flatten());
+        .or_else(|| first.then(|| usage_total(u)).flatten())
+        .or(mapper.compacted);
     if let Some(used) = used {
         out["contextWindowUsedTokens"] = json!(used);
     }
@@ -837,8 +1114,9 @@ struct TurnMapper {
     stream_in: Option<f64>,
     stream_out: Option<f64>,
     context_window: Option<f64>,
-    /// Task tool calls' (sub-agent type, description), for their `sub_agent` cards.
-    subagents: HashMap<String, (Option<String>, Option<String>)>,
+    /// What the context holds after a compaction, until the next request says.
+    compacted: Option<f64>,
+    tasks: SharedTasks,
 }
 
 impl TurnMapper {
@@ -863,6 +1141,43 @@ impl TurnMapper {
         vec![json!({ "type": "usage_updated", "provider": self.provider, "usage": usage })]
     }
 
+    /// The compaction markers (`appendSystemMessageEvents`) and the context left after one.
+    fn system(&mut self, frame: &Value) -> Vec<Value> {
+        match str_of(frame, "subtype") {
+            Some("status") if str_of(frame, "status") == Some("compacting") => {
+                vec![self.timeline(json!({ "type": "compaction", "status": "loading" }))]
+            }
+            Some("compact_boundary") => {
+                let after = ["compact_metadata", "compactMetadata", "compactionMetadata"]
+                    .iter()
+                    .find_map(|k| frame.get(*k).filter(|m| m.is_object()))
+                    .and_then(|m| num(m.get("postTokens").or_else(|| m.get("post_tokens"))));
+                (self.stream_in, self.stream_out) = (None, None);
+                self.compacted = after;
+                let mut usage = json!({});
+                if let Some(window) = self.context_window {
+                    usage["contextWindowMaxTokens"] = json!(window);
+                }
+                if let Some(after) = after {
+                    usage["contextWindowUsedTokens"] = json!(after);
+                }
+                vec![
+                    self.timeline(super::claude_history::compaction_item(frame)),
+                    json!({ "type": "usage_updated", "provider": self.provider, "usage": usage }),
+                ]
+            }
+            // A background command finished. A sub-agent's own card says so already.
+            Some("task_notification") => {
+                if self.tasks.lock().unwrap().owns_notification(frame) {
+                    return Vec::new();
+                }
+                let items = self.converter.convert(frame);
+                items.into_iter().map(|i| self.timeline(i)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// `buildSubagentToolCallCard`: a Task (or Agent) call shows as a `sub_agent` card, not an
     /// `unknown` one.
     fn subagent_card(&mut self, mut item: Value) -> Value {
@@ -875,33 +1190,7 @@ impl TurnMapper {
             .pointer("/detail/input")
             .cloned()
             .unwrap_or(Value::Null);
-        let text = |k: &str| {
-            input
-                .get(k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let fresh = (
-            text("name").or_else(|| text("subagent_type")),
-            text("description"),
-        );
-        let entry = self.subagents.entry(call).or_insert((None, None));
-        if fresh.0.is_some() {
-            entry.0 = fresh.0;
-        }
-        if fresh.1.is_some() {
-            entry.1 = fresh.1;
-        }
-        let mut detail = json!({ "type": "sub_agent", "log": "", "actions": [] });
-        if let Some(t) = &entry.0 {
-            detail["subAgentType"] = json!(t);
-        }
-        if let Some(d) = &entry.1 {
-            detail["description"] = json!(d);
-        }
-        item["detail"] = detail;
+        item["detail"] = self.tasks.lock().unwrap().card(&call, &input);
         item
     }
 
@@ -968,6 +1257,7 @@ impl TurnMapper {
                     _ => Vec::new(),
                 }
             }
+            "system" => self.system(frame),
             "assistant" | "user" => {
                 let streamed = frame
                     .pointer("/message/id")
@@ -1280,7 +1570,8 @@ impl ClaudeNativeProvider {
             model.as_deref(),
         )
         .map_err(|e| format!("could not start claude ({}): {e}", plan.command))?;
-        if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref()).await {
+        if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref(), plan.chat).await
+        {
             session.kill().await;
             return Err(format!("claude did not initialize: {e}"));
         }
@@ -1292,7 +1583,7 @@ impl ClaudeNativeProvider {
                 .insert(input.agent_id.clone(), commands_of(&commands));
         }
         if let Some(models) = session.init.lock().unwrap().get("models").cloned() {
-            *self.models.lock().unwrap() = Some(models_of(&models));
+            *self.models.lock().unwrap() = Some(models);
         }
         self.sessions
             .lock()
@@ -1327,27 +1618,120 @@ fn commands_of(commands: &Value) -> Value {
     )
 }
 
-/// `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
-fn models_of(models: &Value) -> Value {
-    Value::Array(
-        models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| {
-                let id = str_of(m, "value")?;
-                let mut out = json!({ "provider": "claude", "id": id,
-                    "label": str_of(m, "displayName").unwrap_or(id) });
-                if let Some(d) = str_of(m, "description") {
-                    out["description"] = json!(d);
-                }
-                if id == "default" {
-                    out["isDefault"] = json!(true);
-                }
-                Some(out)
-            })
-            .collect(),
-    )
+/// `CLAUDE_EFFORT_LABELS`, in the order the picker shows them.
+const EFFORT_LABELS: &[(&str, &str)] = &[
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "Extra High"),
+    ("max", "Max"),
+];
+const DEFAULT_THINKING: &str = "low";
+/// Models a Claude settings.json can name (`CLAUDE_SETTINGS_MODEL_ENV_KEYS`).
+const SETTINGS_MODELS: &[&str] = &[
+    "model",
+    "env.ANTHROPIC_MODEL",
+    "env.ANTHROPIC_SMALL_FAST_MODEL",
+    "env.ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "env.ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
+];
+
+/// `toEffortLevels` + `buildClaudeThinkingOptions` for a `ModelInfo`.
+fn thinking_options(model: &Value) -> Option<Value> {
+    let supports = model.get("supportsEffort").and_then(Value::as_bool);
+    let mut levels = strings(model.get("supportedEffortLevels"));
+    if supports == Some(false) || (levels.is_empty() && supports != Some(true)) {
+        return None;
+    }
+    if levels.is_empty() {
+        levels = ["low", "medium", "high", "max"].map(str::to_owned).to_vec();
+    }
+    let mut options = Vec::new();
+    if model.get("supportsAdaptiveThinking") == Some(&json!(true)) {
+        options.push(json!({ "id": "off", "label": "Off" }));
+    }
+    for level in &levels {
+        let label = EFFORT_LABELS.iter().find(|(id, _)| id == level);
+        let mut option = json!({ "id": level, "label": label.map_or(level.as_str(), |l| l.1) });
+        if level == DEFAULT_THINKING {
+            option["isDefault"] = json!(true);
+        }
+        options.push(option);
+    }
+    if levels.iter().any(|l| l == "xhigh") {
+        options.push(json!({ "id": "ultracode", "label": "Ultra Code" }));
+    }
+    Some(Value::Array(options))
+}
+
+/// The ids a `ModelInfo` answers to: its own, then the wire id it resolves to.
+fn model_ids(model: &Value) -> Vec<&str> {
+    let mut ids: Vec<&str> = ["value", "resolvedModel"]
+        .iter()
+        .filter_map(|k| str_of(model, k))
+        .collect();
+    ids.dedup();
+    ids
+}
+
+/// `buildClaudeModelDefinitions`: `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
+/// `windows` holds the context windows seen so far, by model id.
+fn models_of(models: &Value, windows: &HashMap<String, f64>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for model in models.as_array().into_iter().flatten() {
+        let Some(id) = str_of(model, "value") else {
+            continue;
+        };
+        let mut row = json!({ "provider": "claude", "id": id,
+            "label": str_of(model, "displayName").unwrap_or(id) });
+        if let Some(d) = str_of(model, "description") {
+            row["description"] = json!(d);
+        }
+        if let Some(window) = windows.get(id) {
+            row["contextWindowMaxTokens"] = json!(window);
+        }
+        let aliases: Vec<&str> = model_ids(model).into_iter().filter(|a| *a != id).collect();
+        if !aliases.is_empty() {
+            row["aliases"] = json!(aliases);
+        }
+        if let Some(options) = thinking_options(model) {
+            row["thinkingOptions"] = options;
+            row["defaultThinkingOptionId"] = json!(DEFAULT_THINKING);
+        }
+        // The CLI lists its preferred model first.
+        if out.is_empty() {
+            row["isDefault"] = json!(true);
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// `readClaudeSettingsModels`: the models the settings.json in `config_dir` names that the
+/// catalogue does not have, by id or alias.
+fn add_settings_models(models: &mut Vec<Value>, config_dir: &std::path::Path) {
+    let settings = std::fs::read_to_string(config_dir.join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    for key in SETTINGS_MODELS {
+        let value = settings.pointer(&format!("/{}", key.replace('.', "/")));
+        let Some(id) = value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+        else {
+            continue;
+        };
+        let known = models.iter().any(|m| {
+            str_of(m, "id") == Some(id) || strings(m.get("aliases")).iter().any(|a| a == id)
+        });
+        if !known {
+            models.push(json!({ "provider": "claude", "id": id, "label": id,
+                "description": format!("From Claude settings.json {key}") }));
+        }
+    }
 }
 
 impl Provider for ClaudeNativeProvider {
@@ -1363,22 +1747,12 @@ impl Provider for ClaudeNativeProvider {
     fn assigns_session_id(&self) -> bool {
         true
     }
-    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> super::provider::BoxValue {
-        let config_dir = self
-            .spec
-            .env
-            .get("CLAUDE_CONFIG_DIR")
-            .filter(|d| !d.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(super::claude_history::config_dir);
-        Box::pin(async move {
-            let found = tokio::task::spawn_blocking(move || {
-                super::claude_history::importable_sessions(&config_dir, cwd.as_deref(), limit)
-            })
-            .await
-            .unwrap_or_default();
-            Ok(Value::Array(found))
-        })
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        super::sidecar::claude_importable_sessions(
+            super::sidecar::spec_config_dir(&self.spec),
+            cwd,
+            limit,
+        )
     }
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
@@ -1396,9 +1770,8 @@ impl Provider for ClaudeNativeProvider {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || super::sidecar::claude_native_history(&persistence))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string())
         })
     }
     fn process_id(&self, agent_id: &str) -> Option<u32> {
@@ -1417,10 +1790,11 @@ impl Provider for ClaudeNativeProvider {
         agent_id: &str,
         prompt: String,
         images: Vec<ImageInput>,
-        _message_id: Option<String>,
+        message_id: Option<String>,
         _clear_permissions: bool,
     ) -> BoxSteer {
         let session = self.sessions.lock().unwrap().get(agent_id).cloned();
+        let frame = self.prompt_frame(&prompt, &images, message_id.as_deref());
         Box::pin(async move {
             let Some(session) =
                 session.filter(|s| s.alive.load(Ordering::SeqCst) && s.busy.load(Ordering::SeqCst))
@@ -1428,12 +1802,14 @@ impl Provider for ClaudeNativeProvider {
                 return Ok(false);
             };
             // The CLI queues a user frame sent mid-turn and reads it at the next step.
-            session.write(&user_frame(&prompt, &images)).await?;
+            session.write(&frame).await?;
             Ok(true)
         })
     }
     fn close(&self, agent_id: &str) -> BoxResult {
         let session = self.sessions.lock().unwrap().remove(agent_id);
+        // The manager keeps the handle; a closed session's must not outlive a clean cut.
+        self.handles.lock().unwrap().remove(agent_id);
         Box::pin(async move {
             if let Some(session) = session {
                 session.kill().await;
@@ -1446,25 +1822,34 @@ impl Provider for ClaudeNativeProvider {
         Box::pin(async move { Ok(cached.unwrap_or(json!([]))) })
     }
     fn models(&self, cwd: &str) -> BoxValue {
-        let cached = self.models.lock().unwrap().clone();
-        let models = self.models.clone();
+        let (cache, windows) = (self.models.clone(), self.windows.clone());
+        let cached = cache.lock().unwrap().clone();
+        let config_dir = super::sidecar::spec_config_dir(&self.spec)
+            .unwrap_or_else(super::claude_history::config_dir);
         let plan = self.plan(&TurnInput {
             cwd: cwd.to_string(),
             config: json!({}),
             ..Default::default()
         });
         Box::pin(async move {
-            if let Some(cached) = cached {
-                return Ok(cached);
-            }
-            // A short-lived process just for `initialize`, as the SDK's catalog fetch does.
-            let session = spawn_session(&plan, None, false, None, None)
-                .map_err(|e| format!("could not start claude: {e}"))?;
-            let reply = initialize(&session, None).await;
-            session.kill().await;
-            let list = models_of(&reply?["models"]);
+            let reported = match cached {
+                Some(cached) => cached,
+                None => {
+                    // A short-lived process just for `initialize`, as the SDK's catalog fetch
+                    // does.
+                    let session = spawn_session(&plan, None, false, None, None)
+                        .map_err(|e| format!("could not start claude: {e}"))?;
+                    let reply = initialize(&session, None, false).await;
+                    session.kill().await;
+                    let reported = reply?["models"].clone();
+                    *cache.lock().unwrap() = Some(reported.clone());
+                    reported
+                }
+            };
+            let mut list = models_of(&reported, &windows.lock().unwrap());
+            add_settings_models(&mut list, &config_dir);
+            let list = Value::Array(list);
             super::claude_history::record_model_labels(&list);
-            *models.lock().unwrap() = Some(list.clone());
             Ok(list)
         })
     }
@@ -1491,9 +1876,11 @@ impl Provider for ClaudeNativeProvider {
             self.rewound.clone(),
             self.fresh.clone(),
         );
+        // A message sent through this daemon goes by the client's id for it.
+        let known = self.prompt_ids.lock().unwrap().get(message_id).cloned();
         let (session_id, message_id, mode) = (
             session_id.to_string(),
-            message_id.to_string(),
+            known.unwrap_or_else(|| message_id.to_string()),
             mode.to_string(),
         );
         let spec = self.spec.clone();
@@ -1531,7 +1918,9 @@ impl Provider for ClaudeNativeProvider {
                         }
                         let s = spawn_session(&plan, Some(&session_id), false, None, None)
                             .map_err(|e| format!("could not start claude: {e}"))?;
-                        if let Err(e) = initialize(&s, plan.append_system_prompt.as_deref()).await {
+                        if let Err(e) =
+                            initialize(&s, plan.append_system_prompt.as_deref(), plan.chat).await
+                        {
                             s.kill().await;
                             return Err(format!("claude did not initialize: {e}"));
                         }
@@ -1580,6 +1969,10 @@ impl Provider for ClaudeNativeProvider {
         })
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.background.lock().unwrap() = Some(sink);
+    }
+
     fn session_after_rewind(&self, session_id: &str) -> Option<String> {
         self.rewound.lock().unwrap().remove(session_id)
     }
@@ -1588,20 +1981,10 @@ impl Provider for ClaudeNativeProvider {
         &self,
         input: TurnInput,
         out: mpsc::Sender<ProviderEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> BoxFut {
         let provider = self.spec.id.clone();
-        let this = ClaudeNativeProvider {
-            spec: self.spec.clone(),
-            sessions: self.sessions.clone(),
-            handles: self.handles.clone(),
-            commands: self.commands.clone(),
-            models: self.models.clone(),
-            capabilities: Value::Null,
-            modes: Value::Null,
-            rewound: self.rewound.clone(),
-            fresh: self.fresh.clone(),
-        };
+        let this = self.share();
         Box::pin(async move {
             let fail = |error: String| {
                 ProviderEvent::Stream(
@@ -1654,192 +2037,304 @@ impl Provider for ClaudeNativeProvider {
                 }
             }
 
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            *session.route.lock().unwrap() = Some(tx);
-            session.busy.store(true, Ordering::SeqCst);
+            // A window an earlier session on this model learned.
+            if let Some(model) = session.model.lock().unwrap().as_ref() {
+                let mut window = session.context_window.lock().unwrap();
+                if window.is_none() {
+                    *window = this.windows.lock().unwrap().get(model).copied();
+                }
+            }
+
             let known = session.session_id.lock().unwrap().clone();
-            if let Err(e) = session
-                .write(&user_frame(&input.prompt, &input.images))
-                .await
-            {
-                *session.route.lock().unwrap() = None;
-                session.busy.store(false, Ordering::SeqCst);
+            let (token, rx) = session.open_route(&mut session.route.lock().unwrap());
+            let mut owner = this.share();
+            owner.sessions = Arc::default();
+            let owner = Arc::new(Owner {
+                provider: owner,
+                input,
+            });
+            *session.owner.lock().unwrap() = Some(owner.clone());
+            let input = &owner.input;
+            let frame =
+                this.prompt_frame(&input.prompt, &input.images, input.message_id.as_deref());
+            if let Err(e) = session.write(&frame).await {
+                session.close_route(token, rx);
                 let _ = out.send(fail(format!("could not reach claude: {e}"))).await;
                 return;
             }
-            let _ = out
-                .send(ProviderEvent::Stream(
-                    json!({ "type": "turn_started", "provider": provider }),
-                ))
-                .await;
-            let mut mapper = TurnMapper {
-                provider: provider.clone(),
-                converter: LiveConverter::default(),
-                streamed: Default::default(),
-                current: None,
-                stream_in: None,
-                stream_out: None,
-                context_window: *session.context_window.lock().unwrap(),
-                subagents: HashMap::new(),
+            let turn = Turn {
+                session,
+                token,
+                rx,
+                announced: known,
+                prompt: str_of(&frame, "uuid").map(str::to_owned),
             };
-            let mut announced = known;
-            // The mode Frogg holds; the CLI's own changes are reported against it.
-            let mut announced_mode = session.mode.lock().unwrap().clone();
-            let mut interrupted = false;
-            let mut prompts: HashMap<String, oneshot::Sender<()>> = HashMap::new();
-            let terminal = loop {
-                let frame = tokio::select! {
-                    frame = rx.recv() => frame,
-                    _ = cancel.changed(), if !interrupted => {
-                        if *cancel.borrow() {
-                            interrupted = true;
-                            prompts.clear();
-                            let session = session.clone();
-                            tokio::spawn(async move {
-                                let _ = session.control(json!({ "subtype": "interrupt" })).await;
-                            });
-                        }
+            let started = json!({ "type": "turn_started", "provider": provider });
+            let _ = out.send(ProviderEvent::Stream(started)).await;
+            turn.run(&owner, out, cancel).await;
+        })
+    }
+}
+
+/// A turn being relayed from the CLI to the manager.
+struct Turn {
+    session: Arc<Session>,
+    token: u64,
+    rx: mpsc::UnboundedReceiver<Frame>,
+    /// The session id the manager knows.
+    announced: Option<String>,
+    /// The uuid of the prompt that started it, until the CLI has read it; None when Claude
+    /// started it by itself.
+    prompt: Option<String>,
+}
+
+impl Turn {
+    async fn run(
+        self,
+        owner: &Owner,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) {
+        let Turn {
+            session,
+            token,
+            mut rx,
+            mut announced,
+            prompt: mut unread,
+        } = self;
+        let (this, input) = (&owner.provider, &owner.input);
+        let provider = this.spec.id.clone();
+        let background = unread.is_none();
+        let mut mapper = TurnMapper {
+            provider: provider.clone(),
+            converter: LiveConverter::default(),
+            streamed: Default::default(),
+            current: None,
+            stream_in: None,
+            stream_out: None,
+            compacted: None,
+            context_window: *session.context_window.lock().unwrap(),
+            tasks: session.tasks.clone(),
+        };
+        // The mode Frogg holds; the CLI's own changes are reported against it.
+        let mut announced_mode = session.mode.lock().unwrap().clone();
+        let mut interrupted = false;
+        // The manager dropped its end: no interrupt can come.
+        let mut unwatched = false;
+        let mut prompts: HashMap<String, oneshot::Sender<()>> = HashMap::new();
+        let (answered, mut answers) = mpsc::unbounded_channel::<String>();
+        // Opened for a permission prompt alone (a background sub-agent's): over once answered,
+        // as no result will end it.
+        let mut only_asks = background;
+        let mut asked = false;
+        let terminal = loop {
+            if only_asks && asked && prompts.is_empty() {
+                break json!({ "type": "turn_completed", "provider": provider });
+            }
+            let frame = tokio::select! {
+                frame = rx.recv() => frame,
+                Some(id) = answers.recv() => {
+                    prompts.remove(&id);
+                    continue;
+                }
+                changed = cancel.changed(), if !interrupted && !unwatched => {
+                    unwatched = changed.is_err();
+                    if *cancel.borrow() {
+                        interrupted = true;
+                        prompts.clear();
+                        let session = session.clone();
+                        tokio::spawn(async move {
+                            let _ = session.control(json!({ "subtype": "interrupt" })).await;
+                        });
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep(INTERRUPT_GRACE), if interrupted => {
+                    // The CLI did not settle after the interrupt: stop it; the next
+                    // turn resumes the session.
+                    session.kill().await;
+                    Some(Frame::Exit(String::new()))
+                }
+            };
+            let Some(frame) = frame else {
+                if background {
+                    // A prompt took over; what is left belongs to its turn.
+                    return;
+                }
+                break json!({ "type": "turn_failed", "provider": provider,
+                              "error": "claude closed the session" });
+            };
+            match frame {
+                Frame::Exit(error) => {
+                    break if interrupted {
+                        json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
+                    } else {
+                        json!({ "type": "turn_failed", "provider": provider, "error": error })
+                    };
+                }
+                Frame::Cancel(id) => {
+                    prompts.remove(&id);
+                }
+                Frame::Events(events) => {
+                    for event in events {
+                        let _ = out.send(ProviderEvent::Stream(event)).await;
+                    }
+                }
+                Frame::CanUseTool {
+                    request_id,
+                    request,
+                } => {
+                    let prompt = permission_request(&provider, &request);
+                    let decided = super::chat::enforced(&input.config)
+                        .then(|| {
+                            super::chat::decide(
+                                str_of(&request, "tool_name").unwrap_or(""),
+                                request.get("input").unwrap_or(&Value::Null),
+                                &input.cwd,
+                                super::chat::web_access(&input.config),
+                            )
+                        })
+                        .flatten();
+                    if let Some(decided) = decided {
+                        let call = str_of(&request, "tool_use_id");
+                        let result = permission_result(&prompt, &decided, call);
+                        session.respond(&request_id, Ok(result)).await;
                         continue;
                     }
-                    _ = tokio::time::sleep(INTERRUPT_GRACE), if interrupted => {
-                        // The CLI did not settle after the interrupt: stop it; the next
-                        // turn resumes the session.
-                        session.kill().await;
-                        Some(Frame::Exit(String::new()))
+                    let (reply_tx, reply_rx) = oneshot::channel::<Value>();
+                    let (gone_tx, gone_rx) = oneshot::channel::<()>();
+                    prompts.insert(request_id.clone(), gone_tx);
+                    asked = true;
+                    let (session, answered) = (session.clone(), answered.clone());
+                    let plan_prompt = prompt.clone();
+                    tokio::spawn(async move {
+                        let response = tokio::select! {
+                            r = reply_rx => r.unwrap_or_else(|_| json!({
+                                "behavior": "deny", "message": "Canceled", "interrupt": true })),
+                            // The CLI withdrew it (interrupt): it expects no answer.
+                            _ = gone_rx => return,
+                        };
+                        let allowed = str_of(&response, "behavior") == Some("allow");
+                        if allowed && str_of(&plan_prompt, "kind") == Some("plan") {
+                            // Approving a plan leaves plan mode (`respondToPermission`).
+                            if session
+                                .control(json!({ "subtype": "set_permission_mode", "mode": "acceptEdits" }))
+                                .await
+                                .is_ok()
+                            {
+                                *session.mode.lock().unwrap() = Some("acceptEdits".into());
+                            }
+                        }
+                        let result = permission_result(
+                            &plan_prompt,
+                            &response,
+                            str_of(&request, "tool_use_id"),
+                        );
+                        session.respond(&request_id, Ok(result)).await;
+                        let _ = answered.send(request_id);
+                    });
+                    if out
+                        .send(ProviderEvent::Permission {
+                            request: prompt,
+                            reply: reply_tx,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break json!({ "type": "turn_canceled", "provider": provider, "reason": "closed" });
                     }
-                };
-                let Some(frame) = frame else {
-                    break json!({ "type": "turn_failed", "provider": provider,
-                                  "error": "claude closed the session" });
-                };
-                match frame {
-                    Frame::Exit(error) => {
+                }
+                Frame::Message(frame) => {
+                    only_asks &= !starts_turn(&frame);
+                    if str_of(&frame, "type") == Some("command_lifecycle")
+                        && str_of(&frame, "state") != Some("queued")
+                        && str_of(&frame, "command_uuid") == unread.as_deref()
+                    {
+                        unread = None;
+                    }
+                    let session_id = session.session_id.lock().unwrap().clone();
+                    if let Some(id) = session_id.filter(|id| announced.as_ref() != Some(id)) {
+                        announced = Some(id.clone());
+                        this.handles
+                            .lock()
+                            .unwrap()
+                            .insert(input.agent_id.clone(), this.handle_for(&id, &input));
+                        let _ = out
+                            .send(ProviderEvent::Stream(json!({ "type": "thread_started",
+                                "provider": provider, "sessionId": id })))
+                            .await;
+                    }
+                    let mode = session.mode.lock().unwrap().clone();
+                    if let Some(mode) = mode.filter(|m| announced_mode.as_ref() != Some(m)) {
+                        announced_mode = Some(mode.clone());
+                        let _ = out
+                            .send(ProviderEvent::Stream(json!({ "type": "mode_changed",
+                                "provider": provider, "currentModeId": mode })))
+                            .await;
+                    }
+                    // Claude answered a background task's notice before it read the prompt:
+                    // that result is not this turn's (`isResultBeforeForegroundPrompt`).
+                    if str_of(&frame, "type") == Some("result")
+                        && unread.is_some()
+                        && session.reports_prompts.load(Ordering::SeqCst)
+                        && frame.pointer("/origin/kind") == Some(&json!("task-notification"))
+                    {
+                        continue;
+                    }
+                    if str_of(&frame, "type") == Some("result") {
+                        let ok = str_of(&frame, "subtype") == Some("success")
+                            && frame.get("is_error") != Some(&json!(true));
                         break if interrupted {
                             json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
+                        } else if ok {
+                            let mut e = json!({ "type": "turn_completed", "provider": provider });
+                            if let Some(u) = usage(&frame, &session, &mapper) {
+                                e["usage"] = u;
+                            }
+                            let window = *session.context_window.lock().unwrap();
+                            let model = session.model.lock().unwrap().clone();
+                            if let (Some(model), Some(window)) = (model, window) {
+                                this.record_window(&model, window);
+                            }
+                            e
                         } else {
+                            let error = str_of(&frame, "result")
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    frame.get("errors").and_then(Value::as_array).map(|e| {
+                                        e.iter()
+                                            .filter_map(Value::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    })
+                                })
+                                .filter(|e| !e.is_empty())
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "Claude ended the turn ({})",
+                                        str_of(&frame, "subtype").unwrap_or("error")
+                                    )
+                                });
                             json!({ "type": "turn_failed", "provider": provider, "error": error })
                         };
                     }
-                    Frame::Cancel(id) => {
-                        prompts.remove(&id);
-                    }
-                    Frame::CanUseTool {
-                        request_id,
-                        request,
-                    } => {
-                        let prompt = permission_request(&provider, &request);
-                        let (reply_tx, reply_rx) = oneshot::channel::<Value>();
-                        let (gone_tx, gone_rx) = oneshot::channel::<()>();
-                        prompts.insert(request_id.clone(), gone_tx);
-                        let session = session.clone();
-                        let plan_prompt = prompt.clone();
-                        tokio::spawn(async move {
-                            let response = tokio::select! {
-                                r = reply_rx => r.unwrap_or_else(|_| json!({
-                                    "behavior": "deny", "message": "Canceled", "interrupt": true })),
-                                // The CLI withdrew it (interrupt): it expects no answer.
-                                _ = gone_rx => return,
-                            };
-                            let allowed = str_of(&response, "behavior") == Some("allow");
-                            if allowed && str_of(&plan_prompt, "kind") == Some("plan") {
-                                // Approving a plan leaves plan mode (`respondToPermission`).
-                                if session
-                                    .control(json!({ "subtype": "set_permission_mode", "mode": "acceptEdits" }))
-                                    .await
-                                    .is_ok()
-                                {
-                                    *session.mode.lock().unwrap() = Some("acceptEdits".into());
-                                }
-                            }
-                            let result = permission_result(
-                                &plan_prompt,
-                                &response,
-                                str_of(&request, "tool_use_id"),
-                            );
-                            session.respond(&request_id, Ok(result)).await;
-                        });
-                        if out
-                            .send(ProviderEvent::Permission {
-                                request: prompt,
-                                reply: reply_tx,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break json!({ "type": "turn_canceled", "provider": provider, "reason": "closed" });
+                    for event in mapper.map(&frame) {
+                        if out.send(ProviderEvent::Stream(event)).await.is_err() {
+                            break;
                         }
                     }
-                    Frame::Message(frame) => {
-                        let session_id = session.session_id.lock().unwrap().clone();
-                        if let Some(id) = session_id.filter(|id| announced.as_ref() != Some(id)) {
-                            announced = Some(id.clone());
-                            this.handles
-                                .lock()
-                                .unwrap()
-                                .insert(input.agent_id.clone(), this.handle_for(&id, &input));
-                            let _ = out
-                                .send(ProviderEvent::Stream(json!({ "type": "thread_started",
-                                    "provider": provider, "sessionId": id })))
-                                .await;
-                        }
-                        let mode = session.mode.lock().unwrap().clone();
-                        if let Some(mode) = mode.filter(|m| announced_mode.as_ref() != Some(m)) {
-                            announced_mode = Some(mode.clone());
-                            let _ = out
-                                .send(ProviderEvent::Stream(json!({ "type": "mode_changed",
-                                    "provider": provider, "currentModeId": mode })))
-                                .await;
-                        }
-                        if str_of(&frame, "type") == Some("result") {
-                            let ok = str_of(&frame, "subtype") == Some("success")
-                                && frame.get("is_error") != Some(&json!(true));
-                            break if interrupted {
-                                json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
-                            } else if ok {
-                                let mut e =
-                                    json!({ "type": "turn_completed", "provider": provider });
-                                if let Some(u) = usage(&frame, &session, mapper.stream_used()) {
-                                    e["usage"] = u;
-                                }
-                                e
-                            } else {
-                                let error = str_of(&frame, "result")
-                                    .map(str::to_owned)
-                                    .or_else(|| {
-                                        frame.get("errors").and_then(Value::as_array).map(|e| {
-                                            e.iter()
-                                                .filter_map(Value::as_str)
-                                                .collect::<Vec<_>>()
-                                                .join("\n")
-                                        })
-                                    })
-                                    .filter(|e| !e.is_empty())
-                                    .unwrap_or_else(|| {
-                                        format!(
-                                            "Claude ended the turn ({})",
-                                            str_of(&frame, "subtype").unwrap_or("error")
-                                        )
-                                    });
-                                json!({ "type": "turn_failed", "provider": provider, "error": error })
-                            };
-                        }
-                        for event in mapper.map(&frame) {
-                            if out.send(ProviderEvent::Stream(event)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            };
-            *session.route.lock().unwrap() = None;
-            session.busy.store(false, Ordering::SeqCst);
-            if str_of(&terminal, "type") != Some("turn_completed") {
-                for event in mapper.flush() {
-                    let _ = out.send(ProviderEvent::Stream(event)).await;
                 }
             }
-            let _ = out.send(ProviderEvent::Stream(terminal)).await;
-        })
+        };
+        if str_of(&terminal, "type") != Some("turn_completed") {
+            let stopped = session.tasks.lock().unwrap().cancel_foreground();
+            for event in mapper.flush().into_iter().chain(stopped) {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        }
+        let _ = out.send(ProviderEvent::Stream(terminal)).await;
+        // Claude may already be at work again: that opens the next turn.
+        session.close_route(token, rx);
     }
 }
 
@@ -1924,6 +2419,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_agent_knows_which_one_it_is() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a7", "echo agent"), None, Value::Null).await;
+        assert_eq!(texts(&events), "a7 in /tmp");
+    }
+
+    #[tokio::test]
     async fn streams_a_turn_and_reports_the_session() {
         let Some(p) = fake("") else { return };
         let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
@@ -1979,6 +2481,105 @@ mod tests {
         p.close("a1").await.unwrap();
     }
 
+    /// The turns a session opened by itself, as the manager would run them.
+    async fn next_background(rx: &mut mpsc::UnboundedReceiver<Background>) -> Vec<Value> {
+        let wait = Duration::from_secs(5);
+        let mut seen = Vec::new();
+        let Ok(Some(Background::Turn {
+            mut events,
+            cancel: _cancel,
+            ..
+        })) = tokio::time::timeout(wait, rx.recv()).await
+        else {
+            panic!("no background turn");
+        };
+        while let Ok(Some(event)) = tokio::time::timeout(wait, events.recv()).await {
+            match event {
+                ProviderEvent::Stream(event) => seen.push(event),
+                ProviderEvent::Permission { request, reply } => {
+                    seen.push(json!({ "type": "permission", "request": request }));
+                    let _ = reply.send(json!({ "behavior": "allow" }));
+                }
+                ProviderEvent::DeferredPermission { .. } => {}
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn work_after_a_turn_ends_opens_a_turn_of_its_own() {
+        let Some(p) = fake("") else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        p.watch_background(sink);
+        let events = run(&p, input("a1", "then wake"), None, Value::Null).await;
+        assert_eq!(texts(&events), "Started it");
+        let events = next_background(&mut background).await;
+        let notice = events
+            .iter()
+            .find(|e| e.pointer("/item/name") == Some(&json!("task_notification")))
+            .unwrap();
+        assert_eq!(notice["item"]["detail"]["label"], "Build finished");
+        assert_eq!(texts(&events), "The build passed");
+        assert_eq!(last_type(&events), "turn_completed");
+        // The session is free for the next prompt.
+        let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
+        assert_eq!(texts(&events), "Hello there");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_permission_asked_between_turns_reaches_the_user() {
+        let Some(p) = fake("") else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        p.watch_background(sink);
+        run(&p, input("a1", "then ask"), None, Value::Null).await;
+        let events = next_background(&mut background).await;
+        assert_eq!(events[0]["type"], "permission");
+        assert_eq!(last_type(&events), "turn_completed");
+        let events = run(&p, input("a1", "echo answer"), None, Value::Null).await;
+        assert_eq!(texts(&events), "allow");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_notice_answered_before_the_prompt_does_not_end_its_turn() {
+        let Some(p) = fake("") else { return };
+        let events = run(&p, input("a1", "after notice"), None, Value::Null).await;
+        assert_eq!(texts(&events), "Noted.Hello there");
+        assert_eq!(last_type(&events), "turn_completed");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_shows_and_lowers_the_context_meter() {
+        let Some(p) = fake("") else { return };
+        run(&p, input("a1", "say hi"), None, Value::Null).await;
+        let events = run(&p, input("a1", "/compact"), None, Value::Null).await;
+        let markers: Vec<_> = events
+            .iter()
+            .filter(|e| e.pointer("/item/type") == Some(&json!("compaction")))
+            .map(|e| e["item"].clone())
+            .collect();
+        assert_eq!(markers.len(), 2, "{events:?}");
+        assert_eq!(markers[0]["status"], "loading");
+        assert_eq!(markers[1]["status"], "completed");
+        assert_eq!(markers[1]["trigger"], "manual");
+        assert_eq!(markers[1]["preTokens"].as_f64(), Some(1107.0));
+        // The summary the CLI hands itself is not a message.
+        assert!(!events
+            .iter()
+            .any(|e| e.pointer("/item/type") == Some(&json!("user_message"))));
+        let after = json!({ "contextWindowMaxTokens": 200000.0, "contextWindowUsedTokens": 300.0 });
+        let live = events
+            .iter()
+            .find(|e| e["type"] == "usage_updated")
+            .unwrap();
+        assert_eq!(live["usage"], after);
+        let usage = &events.last().unwrap()["usage"];
+        assert_eq!(usage["contextWindowUsedTokens"], 300.0);
+        p.close("a1").await.unwrap();
+    }
+
     #[tokio::test]
     async fn approving_a_plan_reports_the_mode_it_leaves_for() {
         let Some(p) = fake("") else { return };
@@ -2020,18 +2621,57 @@ mod tests {
             .iter()
             .filter(|e| e.pointer("/item/callId") == Some(&json!("tu-a")))
             .collect();
-        assert_eq!(cards.len(), 2, "{cards:?}");
+        assert_eq!(cards.len(), 5, "{cards:?}");
         for card in &cards {
             assert_eq!(card["item"]["detail"]["type"], "sub_agent");
             assert_eq!(card["item"]["detail"]["subAgentType"], "general-purpose");
             assert_eq!(card["item"]["detail"]["description"], "Compute 6*7");
         }
-        assert_eq!(cards[1]["item"]["status"], "completed");
+        assert_eq!(cards[4]["item"]["status"], "completed");
+        assert_eq!(cards[4]["item"]["detail"]["log"], "[Bash] echo 42");
+        // Its pane opens and shows what it does.
+        let pane: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "provider_subagent")
+            .map(|e| &e["event"])
+            .collect();
+        assert_eq!(pane[0]["title"], "general-purpose");
+        assert!(pane.iter().any(|e| e["item"]["text"] == "Multiplying"));
+        assert!(pane
+            .iter()
+            .any(|e| e["subtitle"] == "general-purpose · High"));
+        assert_eq!(pane.last().unwrap()["status"], "completed");
         // The sub-agent's own frames stay out of the parent timeline.
         assert_eq!(texts(&events), "42");
         assert!(!events
             .iter()
             .any(|e| e.pointer("/item/type") == Some(&json!("user_message"))));
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_launches_isolated_and_never_asks_for_a_shell() {
+        let Some(p) = fake("") else { return };
+        let mut turn = input("a1", "echo args");
+        turn.config = json!({ "featureValues": { "web_access": false } });
+        super::super::chat::apply(&mut turn);
+        let args = texts(&run(&p, turn.clone(), None, Value::Null).await);
+        for wanted in [
+            "--setting-sources= ",
+            "--strict-mcp-config",
+            "--tools Read,Glob,Grep,Write,Edit,AskUserQuestion ",
+            "--permission-mode default",
+        ] {
+            assert!(args.contains(wanted), "{wanted}: {args}");
+        }
+        assert!(!args.contains("user,project"), "{args}");
+        turn.prompt = "run tool".into();
+        let events = run(&p, turn, None, json!({ "behavior": "allow" })).await;
+        assert!(!events.iter().any(|e| e["type"] == "permission"));
+        assert_eq!(
+            texts(&events),
+            "deny:The Bash tool is not available in chats."
+        );
         p.close("a1").await.unwrap();
     }
 
@@ -2151,6 +2791,48 @@ mod tests {
         let models = p.models("/tmp").await.unwrap();
         assert_eq!(models[0]["id"], "default");
         assert_eq!(models[1]["label"], "Opus");
+        assert!(models[0].get("thinkingOptions").is_none());
+        let opus = &models[1];
+        let levels: Vec<_> = opus["thinkingOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            levels,
+            ["off", "low", "medium", "high", "xhigh", "max", "ultracode"]
+        );
+        assert_eq!(opus["defaultThinkingOptionId"], "low");
+        assert_eq!(opus["aliases"], json!(["claude-opus-9"]));
+        // A turn on the model tells its context window.
+        assert!(opus.get("contextWindowMaxTokens").is_none());
+        let mut turn = input("a1", "say hi");
+        turn.model = Some("opus".into());
+        run(&p, turn, None, Value::Null).await;
+        let models = p.models("/tmp").await.unwrap();
+        assert_eq!(models[1]["contextWindowMaxTokens"], 200000.0);
+        p.close("a1").await.unwrap();
+    }
+
+    #[test]
+    fn models_named_in_claude_settings_are_offered() {
+        let root = std::env::temp_dir().join(format!("claude-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = json!({ "model": "opus", "env": { "ANTHROPIC_MODEL": "claude-opus-9",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": " glm-5 " } });
+        std::fs::write(root.join("settings.json"), settings.to_string()).unwrap();
+        let reported = json!([{ "value": "opus", "displayName": "Opus",
+                                "resolvedModel": "claude-opus-9" }]);
+        let mut models = models_of(&reported, &HashMap::new());
+        add_settings_models(&mut models, &root);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(models.len(), 2, "{models:?}");
+        assert_eq!(models[1]["id"], "glm-5");
+        assert_eq!(
+            models[1]["description"],
+            "From Claude settings.json env.ANTHROPIC_DEFAULT_HAIKU_MODEL"
+        );
     }
 
     /// Two turns: u1 -> a1 (tool use) -> tool result -> a1b, then u2 -> a2; a sidechain,
@@ -2287,6 +2969,29 @@ mod tests {
         turn.persistence = Some(json!({ "provider": "claude", "sessionId": next }));
         let events = run(&p, turn, None, Value::Null).await;
         assert!(texts(&events).starts_with(&format!("resume={next}")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_in_this_session_can_be_rewound_to() {
+        let root = std::env::temp_dir().join(format!("claude-rewind-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(p) = fake_with_config("", &root) else {
+            return;
+        };
+        let mut turn = input("a1", "echo uuid");
+        turn.cwd = cwd.to_string_lossy().into_owned();
+        turn.message_id = Some("client-2".into());
+        let uuid = texts(&run(&p, turn.clone(), None, Value::Null).await);
+        let project = super::super::claude_history::project_dir(&root, &turn.cwd);
+        std::fs::create_dir_all(&project).unwrap();
+        // The CLI writes the prompt under the uuid it came with.
+        let written = transcript("sess-1").replace("\"u2\"", &format!("\"{uuid}\""));
+        std::fs::write(project.join("sess-1.jsonl"), written).unwrap();
+        p.rewind("sess-1", "client-2", "both", &turn).await.unwrap();
+        let next = p.session_after_rewind("sess-1").expect("moved session");
+        assert!(project.join(format!("{next}.jsonl")).is_file());
         std::fs::remove_dir_all(&root).ok();
     }
 

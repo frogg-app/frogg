@@ -403,14 +403,27 @@ pub fn transfer_config_dirs(
     Ok((resolve(from), resolve(Some(to))))
 }
 
-/// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
-/// `account_id` None = the provider's active account, Some(None) = its implicit default.
-pub fn account_system_prompt(
+/// The account a session of `provider` without one runs on: the active one, Some(None) for the
+/// primary dir. None when the provider has no accounts, or config.json cannot be read.
+pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<Option<String>> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    store.read_for_change().ok()?;
+    if store.capability(provider)?["enabled"] != true {
+        return None;
+    }
+    let active = store.active_ids().remove(provider);
+    Some(active.and_then(|id| id.as_str().map(str::to_owned)))
+}
+
+fn account_of(
     home: &Path,
     user_home: &Path,
     provider: &str,
     account_id: Option<Option<String>>,
-) -> Option<String> {
+) -> Option<Value> {
     let store = Store {
         home: home.to_path_buf(),
         user: user_home.to_path_buf(),
@@ -426,6 +439,37 @@ pub fn account_system_prompt(
     if account["provider"] != provider {
         return None;
     }
+    Some(account)
+}
+
+/// `ProviderAccountStore.allowedModelsFor`: the only models a session on this account may run,
+/// None when it is not restricted (or the config cannot be read). `account_id` as in
+/// [`account_system_prompt`].
+pub fn account_allowed_models(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    account_id: Option<Option<String>>,
+) -> Option<Vec<String>> {
+    let account = account_of(home, user_home, provider, account_id)?;
+    let models = account.get("allowedModels")?.as_array()?;
+    Some(
+        models
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
+/// `account_id` None = the provider's active account, Some(None) = its implicit default.
+pub fn account_system_prompt(
+    home: &Path,
+    user_home: &Path,
+    provider: &str,
+    account_id: Option<Option<String>>,
+) -> Option<String> {
+    let account = account_of(home, user_home, provider, account_id)?;
     account["preferences"]["systemPrompt"]
         .as_str()
         .map(str::to_owned)
@@ -450,11 +494,18 @@ struct Store {
 
 impl Store {
     fn read_full(&self) -> Value {
-        std::fs::read_to_string(self.home.join("config.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}))
+        crate::daemon_config::config_value(&self.home)
+    }
+
+    /// [`Self::read`] for an account change: Err while config.json is damaged, before the
+    /// change touches an account directory.
+    fn read_for_change(&self) -> Res<Map<String, Value>> {
+        let config = crate::daemon_config::config_for_write(&self.home)?;
+        Ok(config
+            .get("providerAccounts")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default())
     }
 
     fn read(&self) -> Map<String, Value> {
@@ -466,11 +517,9 @@ impl Store {
     }
 
     fn write(&self, next: Map<String, Value>) -> Res<()> {
-        let mut full = self.read_full();
+        let mut full = crate::daemon_config::config_for_write(&self.home)?;
         full["providerAccounts"] = Value::Object(next);
-        std::fs::create_dir_all(&self.home).map_err(|e| e.to_string())?;
-        crate::store::atomic::write_json_atomic(&self.home.join("config.json"), &full)
-            .map_err(|e| e.to_string())
+        crate::daemon_config::save_config(&self.home, &full)
     }
 
     fn list_capabilities(&self) -> Vec<Value> {
@@ -668,7 +717,7 @@ impl Store {
         let slug = slug(name).ok_or_else(|| {
             format!("Account name \"{name}\" is not a valid slug. Use lowercase letters, digits and single hyphens.")
         })?;
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, provider);
         let mut accounts = accounts_of(&entry);
         if accounts.iter().any(|a| a["name"] == slug.as_str()) {
@@ -754,7 +803,7 @@ impl Store {
                 p
             }
         };
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, &provider);
         let accounts: Vec<Value> = accounts_of(&entry)
             .into_iter()
@@ -781,7 +830,7 @@ impl Store {
                 "Provider \"{provider}\" does not support accounts."
             ));
         }
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, provider);
         entry["enabled"] = json!(enabled);
         config.insert(provider.into(), entry);
@@ -791,7 +840,7 @@ impl Store {
 
     fn set_active(&self, provider: &str, id: Option<&str>) -> Res<Vec<String>> {
         self.require_enabled(provider)?;
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, provider);
         if let Some(id) = id {
             if !accounts_of(&entry).iter().any(|a| a["id"] == id) {
@@ -815,7 +864,7 @@ impl Store {
         check: impl FnOnce(&[Value], &str) -> Res<()>,
         f: impl Fn(&mut Value),
     ) -> Res<Vec<String>> {
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let existing = Self::locate(&config, id);
         let provider = existing
             .clone()
@@ -923,7 +972,7 @@ impl Store {
     }
 
     fn sign_out(&self, id: &str) -> Res<Vec<String>> {
-        let config = self.read();
+        let config = self.read_for_change()?;
         let (provider, account, cap) = match Self::locate(&config, id) {
             Some(p) => {
                 let cap = self.require_enabled(&p)?;
@@ -956,7 +1005,7 @@ impl Store {
                 }
             }
         }
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, &provider);
         let accounts: Vec<Value> = accounts_of(&entry)
             .into_iter()
@@ -1032,7 +1081,7 @@ impl Store {
         if entries.is_empty() {
             return Err("Provider account bundle contains no accounts.".into());
         }
-        let mut config = self.read();
+        let mut config = self.read_for_change()?;
         let mut entry = Self::entry(&config, provider);
         let mut accounts = accounts_of(&entry);
         let creds_allowed = strs(&cap["credentialFiles"]);
@@ -1632,17 +1681,11 @@ mod updates {
                 }
             }
         }
-        let names: Vec<String> = if cfg!(windows) {
-            vec![
-                format!("{}.cmd", d.binary),
-                format!("{}.exe", d.binary),
-                d.binary.into(),
-            ]
-        } else {
-            vec![d.binary.into()]
-        };
+        if cfg!(windows) {
+            return crate::command::find_in(d.binary, &dirs);
+        }
         dirs.iter()
-            .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+            .map(|dir| dir.join(d.binary))
             .find(|p| executable(p))
     }
 
@@ -1753,7 +1796,7 @@ mod updates {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(String, String), String> {
-        let mut cmd = tokio::process::Command::new(command);
+        let mut cmd = crate::command::tool(command);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -1894,11 +1937,7 @@ mod updates {
     }
 
     pub fn write_preferences(home: &Path, message: &Value) -> Result<(), String> {
-        let store = Store {
-            home: home.into(),
-            user: PathBuf::new(),
-        };
-        let mut config = store.read_full();
+        let mut config = crate::daemon_config::config_for_write(home)?;
         if !config["providerUpdates"].is_object() {
             config["providerUpdates"] = json!({});
         }
@@ -1912,9 +1951,7 @@ mod updates {
                 config["providerUpdates"][key] = v.clone();
             }
         }
-        std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
-        crate::store::atomic::write_json_atomic(&home.join("config.json"), &config)
-            .map_err(|e| e.to_string())
+        crate::daemon_config::save_config(home, &config)
     }
 
     pub async fn snapshot_response(

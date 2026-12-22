@@ -7,9 +7,9 @@
 //! modes and capabilities. The agent process and its ACP session stay alive
 //! between turns, keyed by Frogg agent id. A fresh agent gets `session/new`; an
 //! agent whose stored session id came from an earlier ACP session (after a daemon
-//! restart) gets `session/load` (or `session/resume`), falling back to
-//! `session/new` when the agent no longer knows it. A new ACP session id reaches
-//! the manager through `thread_started`.
+//! restart) gets `session/load` (or `session/resume`); when that fails the turn
+//! does, rather than losing the conversation to a new session. A new ACP session id
+//! reaches the manager through `thread_started`.
 //!
 //! Turn: `session/prompt`, `session/update` notifications mapped to timeline
 //! items as `translateSessionUpdate` does, `session/request_permission` to a
@@ -34,7 +34,8 @@ const PROTOCOL_VERSION: u64 = 1;
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-const COPILOT_AGENT_MODE_ID: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+pub const COPILOT_AGENT_MODE_ID: &str =
+    "https://agentclientprotocol.com/protocol/session-modes#agent";
 const COPILOT_PLAN_MODE_ID: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
 const COPILOT_AUTOPILOT_MODE_ID: &str =
     "https://agentclientprotocol.com/protocol/session-modes#autopilot";
@@ -385,6 +386,8 @@ struct Inner {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// ACP session id -> title from `session_info_update`.
     titles: Mutex<HashMap<String, String>>,
+    /// The modes the last catalog probe reported.
+    probed_modes: Mutex<Option<Value>>,
 }
 
 impl AcpProvider {
@@ -394,6 +397,7 @@ impl AcpProvider {
                 cfg,
                 sessions: Mutex::default(),
                 titles: Mutex::default(),
+                probed_modes: Mutex::default(),
             }),
         }
     }
@@ -413,6 +417,12 @@ struct Session {
 }
 
 impl Session {
+    /// The modes the agent reported, if any.
+    fn reported_modes(&self) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        (!state.available_modes.is_empty()).then(|| json!(state.available_modes))
+    }
+
     /// `close`: `session/close` when the agent supports it, then its terminals
     /// and process.
     async fn shutdown(&self) {
@@ -1292,7 +1302,7 @@ impl Terminals {
             .unwrap_or_default();
         // `resolveTerminalCommand`: one string with whitespace runs in a shell.
         let mut cmd = if args.is_empty() && command.trim().contains(char::is_whitespace) {
-            let mut c = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+            let mut c = crate::command::hidden(if cfg!(windows) { "cmd" } else { "sh" });
             c.args(if cfg!(windows) {
                 ["/C", command]
             } else {
@@ -1300,8 +1310,8 @@ impl Terminals {
             });
             c
         } else {
-            let mut c = tokio::process::Command::new(command);
-            c.args(&args);
+            let mut c = crate::command::tool(command);
+            crate::command::args(&mut c, &args);
             c
         };
         cmd.current_dir(str_at(params, "cwd").unwrap_or(default_cwd))
@@ -1502,6 +1512,16 @@ async fn serve_client_request(
 // ---------------------------------------------------------------------------
 // Process and session lifecycle.
 
+/// How the agent reopens an earlier session, when it can.
+fn reopen_method(caps: &Value) -> Option<&'static str> {
+    if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
+        return Some("session/load");
+    }
+    caps.pointer("/sessionCapabilities/resume")
+        .is_some_and(|r| !r.is_null() && r != &json!(false))
+        .then_some("session/resume")
+}
+
 impl Inner {
     fn client_capabilities(&self) -> Value {
         let mut caps = self.cfg.client_capabilities.clone();
@@ -1519,21 +1539,24 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let (session, fresh, _) = self.new_session(&input.cwd, mcp, &input.session_id).await?;
+        let (session, fresh, _) = self
+            .new_session(&input.cwd, mcp, input.resume_id(), input.agent_env())
+            .await?;
         session
             .auto_accept
             .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
         Ok((session, fresh))
     }
 
-    /// Spawns and initializes the agent, then reopens `resume_id` (when the
-    /// agent can) or opens a new session. Returns the session, whether its id
+    /// Spawns and initializes the agent, then reopens `resume_id`, or opens a new
+    /// session when it is empty. Returns the session, whether its id
     /// differs from `resume_id`, and the session response.
     async fn new_session(
         &self,
         cwd: &str,
         mcp: Vec<Value>,
         resume_id: &str,
+        agent_env: Vec<(String, String)>,
     ) -> Result<(Arc<Session>, bool, Value), String> {
         let (command, args) = self
             .cfg
@@ -1544,11 +1567,16 @@ impl Inner {
             command: command.clone(),
             args: args.to_vec(),
             cwd: cwd.into(),
-            env: self.cfg.env.clone(),
+            env: [self.cfg.env.clone(), agent_env].concat(),
             tagged: true,
         };
         let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            if !std::path::Path::new(cwd).is_dir() {
+                format!(
+                    "failed to start {}: folder '{cwd}' does not exist",
+                    self.cfg.id
+                )
+            } else if e.kind() == std::io::ErrorKind::NotFound {
                 format!("{} command '{command}' not found", self.cfg.id)
             } else {
                 format!("failed to start {}: {e}", self.cfg.id)
@@ -1583,25 +1611,28 @@ impl Inner {
 
         // A stored id from an earlier ACP session: reopen it.
         let mut reopened = None;
-        let can_load = caps.get("loadSession").and_then(Value::as_bool) == Some(true);
-        let can_resume = caps
-            .get("sessionCapabilities")
-            .and_then(|s| s.get("resume"))
-            .is_some_and(|r| !r.is_null() && r != &json!(false));
-        if (can_load || can_resume) && !resume_id.is_empty() {
+        if !resume_id.is_empty() {
             let mut params = base.clone();
             params["sessionId"] = json!(resume_id);
-            let method = if can_load {
-                "session/load"
-            } else {
-                "session/resume"
-            };
             // session/load replays history as session/update; the manager
             // already has the timeline, so the replay is dropped.
-            let result = rpc.request(method, params, Some(INIT_TIMEOUT)).await;
+            let result = match reopen_method(&caps) {
+                Some(method) => rpc
+                    .request(method, params, Some(INIT_TIMEOUT))
+                    .await
+                    .map_err(|e| format!("Failed to resume {} session: {e}", self.cfg.id)),
+                None => Err(format!(
+                    "{} does not support ACP session resume",
+                    self.cfg.id
+                )),
+            };
             while incoming.try_recv().is_ok() {}
-            if let Ok(response) = result {
-                reopened = Some(response);
+            match result {
+                Ok(response) => reopened = Some(response),
+                Err(error) => {
+                    rpc.kill().await;
+                    return Err(error);
+                }
             }
         }
         let (acp_id, response, fresh) = match reopened {
@@ -1686,7 +1717,7 @@ impl Inner {
 
     /// A throwaway session for catalog and draft queries (`PROBE_ENV` session).
     async fn probe(&self, cwd: &str) -> Result<(Arc<Session>, Value), String> {
-        let (session, _, response) = self.new_session(cwd, Vec::new(), "").await?;
+        let (session, _, response) = self.new_session(cwd, Vec::new(), "", Vec::new()).await?;
         Ok((session, response))
     }
 
@@ -1716,9 +1747,11 @@ impl Inner {
         Ok(commands)
     }
 
-    /// `fetchCatalog`: the models a fresh session offers.
+    /// `fetchCatalog`: the models a fresh session offers. Its modes are kept for
+    /// [`Provider::modes`].
     async fn models(self: Arc<Self>, cwd: String) -> Result<Value, String> {
         let (session, response) = self.probe(&cwd).await?;
+        *self.probed_modes.lock().unwrap() = session.reported_modes();
         let options = session.state.lock().unwrap().config_options.clone();
         let models = derive_models(&self.cfg.id, response.get("models"), &options);
         session.shutdown().await;
@@ -1732,9 +1765,58 @@ impl Inner {
         }
     }
 
-    /// Applies the configured mode and model before a prompt
-    /// (`applyConfiguredOverrides`, `setModeWithSelection`, `setModelWithSelection`).
-    async fn apply_overrides(&self, session: &Session, input: &TurnInput) -> Vec<Value> {
+    /// Sets the select config option `find` picks to `value` unless it has it already.
+    async fn write_option(
+        &self,
+        session: &Session,
+        name: &str,
+        find: impl Fn(&Value) -> bool,
+        value: &str,
+    ) {
+        let option = {
+            let state = session.state.lock().unwrap();
+            let mut options = state.config_options.iter();
+            options
+                .find(|o| str_at(o, "type") == Some("select") && find(o))
+                .cloned()
+        };
+        let result = match &option {
+            Some(option) if str_at(option, "currentValue") == Some(value) => return,
+            Some(option) => {
+                session
+                    .rpc
+                    .request(
+                        "session/set_config_option",
+                        json!({ "sessionId": session.acp_id, "configId": option["id"], "value": value }),
+                        Some(INIT_TIMEOUT),
+                    )
+                    .await
+            }
+            None => Err("the agent does not offer it".into()),
+        };
+        match result {
+            Ok(response) => {
+                let mut state = session.state.lock().unwrap();
+                if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                    state.set_config_options(options.clone());
+                } else if let Some(option) = state.config_options.iter_mut().find(|o| find(o)) {
+                    option["currentValue"] = json!(value);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(provider = %self.cfg.id, option = name, value, %error, "ACP option not applied")
+            }
+        }
+    }
+
+    /// Applies the configured mode, model, thinking level and features before a prompt
+    /// (`applyConfiguredOverrides`, `setModeWithSelection`, `setModelWithSelection`). A mode
+    /// that cannot be set is an error: the agent would work with permissions nobody chose.
+    async fn apply_overrides(
+        &self,
+        session: &Session,
+        input: &TurnInput,
+    ) -> Result<Vec<Value>, String> {
         let mut events = Vec::new();
         let acp = &session.acp_id;
         if let Some(mode) = input.mode_id.as_deref() {
@@ -1757,7 +1839,8 @@ impl Inner {
                     Ok(Some(event)) => events.push(event),
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::warn!(provider = %self.cfg.id, mode, %error, "ACP mode switch failed")
+                        tracing::warn!(provider = %self.cfg.id, mode, %error, "ACP mode switch failed");
+                        return Err(format!("Could not switch to mode '{mode}': {error}"));
                     }
                 }
             }
@@ -1820,7 +1903,36 @@ impl Inner {
                 }
             }
         }
-        events
+        // After the model, which can change the levels on offer.
+        if let Some(level) = input
+            .thinking_option_id
+            .as_deref()
+            .filter(|l| !l.is_empty())
+        {
+            let find = |o: &Value| str_at(o, "category") == Some("thought_level");
+            self.write_option(session, "thinking", find, level).await;
+        }
+        // `COPILOT_AGENT_FEATURE_OPTION`, `CURSOR_FAST_FEATURE_OPTION`.
+        let feature = match self.cfg.id.as_str() {
+            _ if self.cfg.copilot => Some(("agent", Some("_agent"))),
+            "cursor" => Some(("fast", None)),
+            _ => None,
+        };
+        if let Some((id, category)) = feature {
+            let value = match input.config.pointer(&format!("/featureValues/{id}")) {
+                Some(Value::String(value)) => Some(value.as_str()),
+                Some(Value::Null) => Some(""),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let find = |o: &Value| {
+                    str_at(o, "id") == Some(id)
+                        && category.is_none_or(|c| str_at(o, "category") == Some(c))
+                };
+                self.write_option(session, id, find, value).await;
+            }
+        }
+        Ok(events)
     }
 
     async fn write_mode(
@@ -1918,6 +2030,13 @@ impl Provider for AcpProvider {
         &self.inner.cfg.id
     }
 
+    fn can_reopen(&self, agent_id: &str) -> bool {
+        let sessions = self.inner.sessions.lock().unwrap();
+        sessions
+            .get(agent_id)
+            .is_none_or(|s| reopen_method(&s.caps).is_some())
+    }
+
     fn available(&self) -> bool {
         self.inner
             .cfg
@@ -1931,7 +2050,13 @@ impl Provider for AcpProvider {
     }
 
     fn modes(&self) -> Value {
-        self.inner.cfg.modes.clone()
+        let probed = self.inner.probed_modes.lock().unwrap().clone();
+        probed.unwrap_or_else(|| self.inner.cfg.modes.clone())
+    }
+
+    fn session_modes(&self, agent_id: &str) -> Option<Value> {
+        let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
+        session.reported_modes()
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
@@ -2013,8 +2138,16 @@ impl Inner {
                 .await;
         }
         send(json!({ "type": "turn_started", "provider": provider })).await;
-        for event in self.apply_overrides(&session, &input).await {
-            send(event).await;
+        match self.apply_overrides(&session, &input).await {
+            Ok(events) => {
+                for event in events {
+                    send(event).await;
+                }
+            }
+            Err(error) => {
+                send(json!({ "type": "turn_failed", "provider": provider, "error": error })).await;
+                return;
+            }
         }
         if *cancel.borrow() {
             send(json!({ "type": "turn_canceled", "provider": provider, "reason": "Interrupted" }))

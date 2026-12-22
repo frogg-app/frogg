@@ -3,7 +3,6 @@
 //! revision check, and report whether `worktree.setup` differs from the committed copy.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -177,12 +176,7 @@ fn lifecycle(v: Option<&Value>) -> Vec<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+    let out = super::git_guard::read_command(root, args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -279,6 +273,7 @@ pub fn handle(message: &Value, registry: &Registry) -> Value {
 mod tests {
     use super::*;
     use crate::workspaces::testutil::temp_dir;
+    use std::process::Command;
 
     fn seed(home: &Path, root: &Path) -> Registry {
         let path = crate::store::Layout::new(home).projects_file();

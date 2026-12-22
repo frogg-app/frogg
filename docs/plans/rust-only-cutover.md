@@ -22,9 +22,9 @@ start`, the systemd/launchd/Windows service units (they run `daemon start`) and 
   pairing; provider accounts, updates, usage and plugins; in-app daemon update; workspace labels,
   project config, GitHub clone, to-dos, import, directory creation and icons; `fs.directory.zip`;
   archived chat search; `server_info` advertises only what no-worker mode serves.
-- **Native Claude:** drives the installed `claude` CLI over stream-json and is the default
-  without the worker (`FROGG_RS_NATIVE_CLAUDE`); dogfooded. Conversation rewind still needs the
-  sidecar.
+- **Native Claude:** drives the installed `claude` CLI over stream-json; opt-in with
+  `FROGG_RS_NATIVE_CLAUDE=1`. The provider sidecar is the default on every brand until this is on
+  par (conversation rewind still needs the sidecar).
 - **Parity green (curated):** `run-parity.mjs --no-worker --modes node,rust:<every native flag>`
   on 2026-12-18: Node 258/271 (3 known host failures), Rust 224/271 with 0 regressions once the
   slow-client terminal snapshot test is rerun (it failed once under full-run load on a debug

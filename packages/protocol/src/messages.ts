@@ -2009,6 +2009,8 @@ export const ArchiveChatsSearchRequestSchema = z.object({
   type: z.literal("archive.chats.search.request"),
   query: z.string().max(500).optional(),
   limit: z.number().int().min(1).max(500).optional(),
+  /** Only this workspace's chats. Added in 1.8 (Rust daemon); older daemons ignore it. */
+  workspaceId: z.string().optional(),
   requestId: z.string(),
 });
 export type ArchiveChatsSearchRequest = z.infer<typeof ArchiveChatsSearchRequestSchema>;

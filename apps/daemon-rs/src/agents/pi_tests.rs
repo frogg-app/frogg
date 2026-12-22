@@ -168,7 +168,7 @@ async fn pi_turn_maps_timeline_and_persists_session() {
         .starts_with("rate limited (stopReason=error, model=fake/m1"));
 
     // History from the stored session file, through a fresh process.
-    let history = provider.load_history(handle.clone()).await;
+    let history = provider.load_history(handle.clone()).await.unwrap();
     let kinds: Vec<_> = history
         .iter()
         .map(|i| i["type"].as_str().unwrap())
@@ -343,6 +343,7 @@ async fn pi_images_mcp_and_extension_at_launch() {
     );
     assert!(reply["images"].is_null());
     assert_eq!(reply["extension"], true);
+    assert_eq!(reply["agent"], "m1");
     let argv: Vec<&str> = reply["argv"]
         .as_array()
         .unwrap()
@@ -738,7 +739,7 @@ async fn omp_history_replays_subagent_transcripts() {
     };
     collect(&provider, input("sa3", "omp subagents"), Value::Null, None).await;
     let handle = provider.persistence_handle("sa3").unwrap();
-    let history = provider.load_history(handle).await;
+    let history = provider.load_history(handle).await.unwrap();
     let (subs, items): (Vec<&Value>, Vec<&Value>) = history
         .iter()
         .partition(|i| i["type"] == "provider_subagent");
@@ -880,7 +881,7 @@ async fn rewind_moves_the_branch(omp: bool) {
     let file = tree_session(&dir.0);
     let persistence = json!({ "provider": provider.id(), "sessionId": "s", "nativeHandle": file });
     // Stored history names each user message by its entry.
-    let history = provider.load_history(persistence.clone()).await;
+    let history = provider.load_history(persistence.clone()).await.unwrap();
     assert_eq!(
         user_rows(&history),
         [
@@ -901,7 +902,7 @@ async fn rewind_moves_the_branch(omp: bool) {
         .rewind("s", "u2", "conversation", &agent)
         .await
         .unwrap();
-    let history = provider.load_history(persistence.clone()).await;
+    let history = provider.load_history(persistence.clone()).await.unwrap();
     assert_eq!(user_rows(&history), [("first".into(), "u1".into())]);
     assert!(history.iter().any(|i| i["text"] == "one"));
     assert!(!history.iter().any(|i| i["text"] == "two"));
@@ -910,7 +911,7 @@ async fn rewind_moves_the_branch(omp: bool) {
         .rewind("s", "u1", "conversation", &agent)
         .await
         .unwrap();
-    assert!(provider.load_history(persistence).await.is_empty());
+    assert!(provider.load_history(persistence).await.unwrap().is_empty());
     let _ = provider.close("rw").await;
 }
 

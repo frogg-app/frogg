@@ -208,7 +208,7 @@ async fn add(home: &Path, cwd: &Path, raw: &str) -> Result<(), String> {
                 .join("marketplaces")
                 .join(format!(".add-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(staging.parent().unwrap()).map_err(|e| e.to_string())?;
-            let out = tokio::process::Command::new("git")
+            let out = crate::command::hidden("git")
                 .args(["clone", "--depth", "1", "--quiet", url])
                 .arg(&staging)
                 .env("GIT_TERMINAL_PROMPT", "0")

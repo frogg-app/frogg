@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::archive_bundle::{bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
 use super::{envelope, has_str, Outcome};
+use crate::agents::workspace::History;
 
 pub fn claims(message: &Value) -> bool {
     if !has_str(message, "requestId") {
@@ -93,12 +94,19 @@ pub fn backfill(
         }
         *r = true;
     }
-    tokio::task::spawn_blocking(move || {
+    tokio::spawn(async move {
         for (id, workspace, archived_at) in missing {
-            let sessions: Vec<Value> = hub
-                .workspace_archive_agents(&id)
+            let agents = hub.workspace_archive_histories(&id).await;
+            // Written once, so not while a chat cannot be read: the next listing tries again.
+            if agents
                 .iter()
-                .map(minimal_session)
+                .any(|(_, history)| *history == History::Failed)
+            {
+                continue;
+            }
+            let sessions: Vec<Value> = agents
+                .iter()
+                .map(|(agent, _)| minimal_session(agent))
                 .filter(|s| s["messages"].as_array().is_some_and(|m| !m.is_empty()))
                 .collect();
             if sessions.is_empty() {
@@ -208,6 +216,9 @@ fn texts(session: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+/// The most chats one search returns, as the protocol says.
+const MAX_CHATS: usize = 500;
+
 /// `searchMinimalTranscripts`: every term must appear in the title or a message.
 fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
     let lowered = query.to_lowercase();
@@ -259,8 +270,13 @@ pub fn handle_with(message: &Value, home: &Path, agents: Agents) -> Outcome {
     let request_id = message["requestId"].clone();
     if message["type"] == "archive.chats.search.request" {
         let query = message["query"].as_str().unwrap_or_default();
+        // Released clients ask for more; they get what there may be.
         let limit = message["limit"].as_u64().unwrap_or(200) as usize;
-        let chats = search(&list(home, agents), query, limit);
+        let mut transcripts = list(home, agents);
+        if let Some(id) = message["workspaceId"].as_str() {
+            transcripts.retain(|t| t["workspaceId"] == id);
+        }
+        let chats = search(&transcripts, query, limit.min(MAX_CHATS));
         return Outcome::reply(
             "archive.chats.search.response",
             json!({ "requestId": request_id, "chats": chats, "error": null }),
@@ -374,6 +390,15 @@ mod tests {
         };
         assert!(search(&list(&home, &no_agents), "two", 10).is_empty());
         assert_eq!(search(&list(&home, &hub), "two", 10).len(), 1);
+        // One workspace's chats, however many others there are; released clients ask for more
+        // than the protocol allows.
+        let request = json!({ "type": "archive.chats.search.request", "requestId": "r",
+            "limit": 10_000, "workspaceId": "w1" });
+        assert!(claims(&request));
+        let reply = handle_with(&request, &home, &hub).reply;
+        let chats = reply["message"]["payload"]["chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0]["workspaceId"], "w1");
         let _ = std::fs::remove_dir_all(home);
     }
 }

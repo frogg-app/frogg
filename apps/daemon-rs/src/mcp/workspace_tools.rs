@@ -4,8 +4,7 @@
 //! reloads and publishes the workspace updates, as after the session RPCs.
 //!
 //! As in `tools.rs`, a call returns None when this module cannot answer exactly as Node
-//! would: arguments zod rejects, a non-GitHub change-request checkout, or a project
-//! whose source checkout only Node resolves.
+//! would: arguments zod rejects, or a change-request checkout on an unknown forge.
 
 use std::sync::Arc;
 
@@ -169,7 +168,7 @@ async fn create_workspace(
     let a = Args(args);
     let isolation = a.required_string("isolation")?;
     let path = a.string("path")?;
-    let project_id = a.string("projectId")?;
+    let project_id = a.string("projectId")?.filter(|id| !id.is_empty());
     let title = trimmed(&a, "title")?;
     let mode = a.string("mode")?;
     if mode.is_some_and(|m| !["branch-off", "checkout-branch", "checkout-pr"].contains(&m)) {
@@ -226,13 +225,16 @@ async fn create_workspace(
             Err(e) => return Some(Outcome::Err(e)),
         }
     } else {
-        // `resolveWorktreeSourceCwd({ projectId })`: Node words its misses.
+        // `resolveWorktreeSourceCwd({ projectId })`.
         let id = project_id?;
-        registry
+        let project = registry
             .projects()
             .into_iter()
-            .find(|p| p.project_id == id && p.archived_at.is_none())?
-            .root_path
+            .find(|p| p.project_id == id && p.archived_at.is_none());
+        match project {
+            Some(project) => project.root_path,
+            None => return Some(Outcome::Err(format!("Project not found: {id}"))),
+        }
     };
     // `resolveWorkspaceWorktreeTarget`.
     let absent = |options: &[bool], message: &str| -> Result<(), String> {
@@ -291,11 +293,6 @@ async fn create_workspace(
     };
     if let Err(e) = target {
         return Some(Outcome::Err(e));
-    }
-    // Only GitHub change requests are native.
-    let claim = json!({ "checkoutSource": request.checkout_source });
-    if !worktree_create::claimable(&claim, Some(&request.cwd)) {
-        return None;
     }
     let input = create::WorktreeInput {
         request,

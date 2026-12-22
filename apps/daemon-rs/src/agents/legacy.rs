@@ -3,32 +3,11 @@
 //! stamping have no owner; at startup each is stamped with the workspace that owned
 //! its directory, then written back.
 
-use std::path::{Path, PathBuf};
-
 use serde_json::json;
 
 use super::Hub;
+use crate::files::resolve;
 use crate::store::registry::WorkspaceRecord;
-
-/// `path.resolve` without touching the disk.
-fn resolve(path: &str) -> PathBuf {
-    let base = if Path::new(path).is_absolute() {
-        PathBuf::new()
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
-    let mut out = PathBuf::from("/");
-    for part in base.join(path).components() {
-        match part {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::Normal(p) => out.push(p),
-            _ => {}
-        }
-    }
-    out
-}
 
 fn oldest<'a>(
     candidates: impl Iterator<Item = &'a WorkspaceRecord>,

@@ -154,6 +154,11 @@ fn error(status: u16, message: &str) -> Response {
         .into_response()
 }
 
+/// Nothing the caller did wrong, so never counted against it.
+fn damaged() -> Response {
+    error(503, crate::device_store::DAMAGED_MESSAGE)
+}
+
 fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
@@ -242,6 +247,9 @@ pub async fn claim(
             json!({ "op": "offer", "token": token, "deviceName": name }),
         )
         .await?;
+        if outcome == crate::device_store::DAMAGED {
+            return Some(damaged());
+        }
         return Some(if outcome == "ok" {
             limiter.record_success(key);
             minted(result)
@@ -257,6 +265,9 @@ pub async fn claim(
             json!({ "op": "code", "pairingCode": code, "deviceName": name }),
         )
         .await?;
+        if outcome == crate::device_store::DAMAGED {
+            return Some(damaged());
+        }
         return Some(if outcome == "ok" {
             limiter.record_success(key);
             minted(result)
@@ -272,6 +283,7 @@ pub async fn claim(
     .await?;
     Some(match outcome.as_str() {
         "ok" => minted(result),
+        crate::device_store::DAMAGED => damaged(),
         "not_claim_mode" => error(409, "This daemon is not in claim mode"),
         "not_local" => {
             limiter.record_failure(key);
@@ -305,6 +317,7 @@ pub async fn request(
     .await?;
     Some(match outcome.as_str() {
         "ok" => no_store((StatusCode::CREATED, Json(result)).into_response()),
+        crate::device_store::DAMAGED => damaged(),
         "unclaimed" => error(409, "This daemon has not been claimed yet"),
         _ => error(429, "Too many pending pairing requests"),
     })
@@ -349,6 +362,9 @@ pub async fn login(
         return Some(error(401, "Unauthorized"));
     }
     let (outcome, result) = op(ctx, json!({ "op": "login", "deviceName": name })).await?;
+    if outcome == crate::device_store::DAMAGED {
+        return Some(damaged());
+    }
     if outcome != "ok" {
         return None;
     }
@@ -391,6 +407,9 @@ pub async fn offer(
     qr_mode: Option<&'static str>,
 ) -> Option<Response> {
     let (outcome, result) = issue_offer(ctx, request_host, use_tls).await?;
+    if outcome == crate::device_store::DAMAGED {
+        return Some(damaged());
+    }
     if outcome != "ok" {
         let message = result
             .get("error")
@@ -426,7 +445,10 @@ pub async fn offer_live(ctx: Store<'_>, token: &str) -> bool {
 
 /// `createPairingRequestPollHandler`.
 pub async fn poll(ctx: Store<'_>, poll_id: &str) -> Option<Response> {
-    let (_, result) = op(ctx, json!({ "op": "poll", "pollId": poll_id })).await?;
+    let (outcome, result) = op(ctx, json!({ "op": "poll", "pollId": poll_id })).await?;
+    if outcome == crate::device_store::DAMAGED {
+        return Some(damaged());
+    }
     Some(no_store(Json(result).into_response()))
 }
 
@@ -512,6 +534,7 @@ mod tests {
             home: &home,
             auth: &unset,
             caller: None,
+            role: crate::auth::Role::Owner,
         };
         let reply = crate::device_rpc::handle(
             &ctx,

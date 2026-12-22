@@ -44,16 +44,13 @@ fn env_positive(name: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-fn brand_env(key: &str) -> Option<String> {
+/// A `FROGG_*` variable under the brand's own prefix.
+pub(crate) fn brand_env(key: &str) -> Option<String> {
     std::env::var(format!("{}_{key}", crate::branding::ENV_PREFIX)).ok()
 }
 
 fn load(home: &Path) -> Value {
-    std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    crate::daemon_config::config_value(home)
 }
 
 /// The mutable view of a persisted config (`createInitialMutableDaemonConfig`
@@ -593,13 +590,12 @@ pub fn patch(home: &Path, patch: &Value) -> Result<Value, String> {
     {
         return Err("Relay endpoint is controlled by a daemon launch override. Remove FROGG_RELAY_ENDPOINT, FROGG_RELAY_USE_TLS, or the relay TLS CLI flag before changing it here.".into());
     }
-    let persisted = load(home);
+    let persisted = crate::daemon_config::config_for_write(home)?;
     remember_startup(home, &persisted);
     let next = merge_patch(&persisted, patch);
     let (before, after) = (resolve(&persisted), resolve(&next));
     if after != before || next != persisted {
-        crate::store::atomic::write_json_atomic(&home.join("config.json"), &next)
-            .map_err(|e| e.to_string())?;
+        crate::daemon_config::save_config(home, &next)?;
     }
     // `daemonConfigStore.onChange` -> `broadcastDaemonConfigChanged`.
     if after != before {
@@ -772,9 +768,10 @@ fn override_owners() -> Vec<&'static str> {
 }
 
 /// `daemonConfigStore.reload()`: re-read config.json, broadcast what changed and say which
-/// persisted paths were applied, need a restart, or are held by a launch override.
-pub fn reload(home: &Path) -> Value {
-    let persisted = load(home);
+/// persisted paths were applied, need a restart, or are held by a launch override. Err when
+/// the file is damaged: nothing is applied then.
+pub fn reload(home: &Path) -> Result<Value, String> {
+    let persisted = crate::daemon_config::config_for_write(home)?;
     let start = remember_startup(home, &persisted);
     let previous_persisted = last_known()
         .lock()
@@ -832,11 +829,11 @@ pub fn reload(home: &Path) -> Value {
         .lock()
         .unwrap()
         .insert(home.to_path_buf(), persisted);
-    json!({
+    Ok(json!({
         "appliedPaths": applied,
         "restartRequiredPaths": compact(&restart, &[]),
         "overrideControlledPaths": compact(&overridden, &owners),
-    })
+    }))
 }
 
 fn pointer_mut<'a>(v: &'a mut Value, dotted: &str) -> Option<&'a mut Value> {
@@ -879,11 +876,17 @@ pub fn handle(home: &Path, message: &Value) -> Option<Value> {
                 }),
             })
         }
-        "daemon.config.reload.request" => {
-            let mut payload = reload(home);
-            payload["requestId"] = json!(request_id);
-            Some(json!({ "type": "daemon.config.reload.response", "payload": payload }))
-        }
+        "daemon.config.reload.request" => Some(match reload(home) {
+            Ok(mut payload) => {
+                payload["requestId"] = json!(request_id);
+                json!({ "type": "daemon.config.reload.response", "payload": payload })
+            }
+            Err(error) => json!({
+                "type": "rpc_error",
+                "payload": { "requestId": request_id, "requestType": "daemon.config.reload.request",
+                             "error": error, "code": "daemon_config_reload_failed" },
+            }),
+        }),
         _ => None,
     }
 }
@@ -938,6 +941,35 @@ mod tests {
         .unwrap();
         assert_eq!(cleared["companionModel"], Value::Null);
         assert_eq!(cleared["metadataGeneration"]["providers"], json!([]));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_damaged_config_refuses_patch_and_reload() {
+        let h = home();
+        patch(&h, &json!({ "usageStats": true })).unwrap();
+        let path = h.join("config.json");
+        let broken = r#"{ "daemon": { "usageStats": false }, "providers": {}, }"#;
+        std::fs::write(&path, broken).unwrap();
+        for message in [
+            json!({ "type": "set_daemon_config_request", "requestId": "r",
+                "config": { "autoArchiveAfterMerge": true } }),
+            json!({ "type": "daemon.config.reload.request", "requestId": "r" }),
+        ] {
+            let reply = handle(&h, &message).unwrap();
+            assert_eq!(reply["type"], "rpc_error");
+            assert_eq!(reply["payload"]["requestType"], message["type"]);
+            let error = reply["payload"]["error"].as_str().unwrap();
+            assert!(error.contains("Invalid JSON"), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        // The daemon goes on with what it last read, and takes the file once it is repaired.
+        assert_eq!(get(&h)["usageStats"], true);
+        std::fs::write(&path, r#"{ "daemon": { "usageStats": false } }"#).unwrap();
+        assert_eq!(
+            reload(&h).unwrap()["appliedPaths"],
+            json!(["daemon.usageStats"])
+        );
         let _ = std::fs::remove_dir_all(&h);
     }
 

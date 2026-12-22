@@ -36,7 +36,7 @@ pub async fn call(
     let (command, cmd_args): (&str, Value) = match name {
         "browser_list_tabs" => ("list_tabs", json!({})),
         "browser_new_tab" => match a.opt_str("url")? {
-            Some(url) => ("new_tab", json!({ "url": http_url(url)? })),
+            Some(url) => ("new_tab", json!({ "url": input_url(url, standalone)? })),
             None => ("new_tab", json!({})),
         },
         "browser_snapshot" => ("snapshot", json!({ "browserId": a.browser_id()? })),
@@ -115,7 +115,7 @@ pub async fn call(
         }
         "browser_navigate" => (
             "navigate",
-            json!({ "browserId": a.browser_id()?, "url": http_url(a.str("url")?)? }),
+            json!({ "browserId": a.browser_id()?, "url": input_url(a.str("url")?, standalone)? }),
         ),
         "browser_back" | "browser_forward" | "browser_reload" | "browser_close_tab" => (
             &name["browser_".len()..],
@@ -297,6 +297,46 @@ fn is_browser_id(value: &str) -> bool {
     }
     matches!(parts.as_slice(), [stamp, tail]
         if stamp.len() >= 13 && stamp.bytes().all(|b| b.is_ascii_digit()) && hex(tail))
+}
+
+/// Whether `value` matches the listed pattern of a browser argument.
+pub(crate) fn fits_pattern(name: &str, value: &str) -> bool {
+    if name == "browserId" {
+        is_browser_id(value)
+    } else {
+        is_ref(value)
+    }
+}
+
+/// An http(s) URL, or a bare host for `http://`, that the browser itself can judge.
+pub(crate) fn is_http_url(value: &str) -> bool {
+    loose_http_url(value).is_some()
+}
+
+fn loose_http_url(value: &str) -> Option<String> {
+    let value = value.trim();
+    let lower = value.to_ascii_lowercase();
+    let explicit = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    let host = explicit
+        .unwrap_or(&lower)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return None;
+    }
+    if explicit.is_some() {
+        return Some(value.to_string());
+    }
+    let plain = !value.contains("://") && !value.contains(char::is_whitespace);
+    plain.then(|| format!("http://{value}"))
+}
+
+/// The URL to open. With no worker to judge the unusual ones, the browser does.
+fn input_url(value: &str, standalone: bool) -> Option<String> {
+    http_url(value).or_else(|| standalone.then(|| loose_http_url(value)).flatten())
 }
 
 /// `BrowserHttpUrlInputSchema` (`normalizeHttpUrlInput`) for the plain cases: an
@@ -528,6 +568,9 @@ mod tests {
         assert_eq!(http_url("HTTPS://x.dev").as_deref(), Some("HTTPS://x.dev"));
         assert_eq!(http_url("ftp://x"), None);
         assert_eq!(http_url("a b"), None);
+        assert_eq!(http_url("http://[::1]:80/a b"), None);
+        assert!(is_http_url("http://[::1]:80/a b"));
+        assert!(!is_http_url("ftp://x") && !is_http_url("a b") && !is_http_url(" "));
     }
 
     #[test]

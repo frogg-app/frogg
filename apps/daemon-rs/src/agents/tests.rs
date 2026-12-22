@@ -454,11 +454,17 @@ async fn account_transfer_and_unsupported_rewind() {
 struct Probe {
     inputs: Mutex<Vec<TurnInput>>,
     closed: Mutex<Vec<String>>,
+    chats: bool,
+    /// Its id when not "probe".
+    named: Option<&'static str>,
 }
 
 impl Provider for Probe {
     fn id(&self) -> &str {
-        "probe"
+        self.named.unwrap_or("probe")
+    }
+    fn capabilities(&self) -> Value {
+        json!({ "supportsChatProfile": self.chats })
     }
     fn close(&self, agent_id: &str) -> provider::BoxResult {
         self.closed.lock().unwrap().push(agent_id.to_string());
@@ -545,6 +551,63 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
 }
 
 #[tokio::test]
+async fn an_agent_in_a_chat_folder_gets_the_chat_profile() {
+    let home = temp_home();
+    let cwd = home.join("chats").join("one");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let probe = Arc::new(Probe {
+        chats: true,
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    hub.set_mcp("http://127.0.0.1:1/mcp/agents", "secret");
+    let config = json!({ "provider": "probe", "cwd": cwd, "modeId": "auto",
+        "providerOptions": { "allowedTools": ["Bash"] },
+        "mcpServers": { "x": { "type": "http", "url": "http://x" } } });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    run(&hub, &id, json!({ "text": "switch mode" })).await;
+    {
+        let state = hub.state.lock().unwrap();
+        let stored = &state.agents[&id].record["config"];
+        for key in ["modeId", "providerOptions", "mcpServers", "chat"] {
+            assert!(stored.get(key).is_none(), "{key}: {stored}");
+        }
+        let snapshot = hub.snapshot(&state.agents[&id]);
+        assert_eq!(snapshot["currentModeId"], "default");
+        assert_eq!(snapshot["availableModes"], json!([]));
+        assert_eq!(snapshot["features"][0]["id"], "web_access");
+        assert_eq!(snapshot["features"][0]["value"], true);
+    }
+    let input = probe.inputs.lock().unwrap()[0].clone();
+    assert_eq!(input.config["chat"], true);
+    assert_eq!(input.mcp_servers, None);
+    assert_eq!(input.provider_options, None);
+    assert_eq!(input.mode_id.as_deref(), Some("default"));
+    let append = input.config["daemonAppendSystemPrompt"].as_str().unwrap();
+    assert!(append.contains("standalone chat"), "{append}");
+
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": "bypassPermissions" }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+    // A provider that cannot enforce the profile is refused.
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "mock", "cwd": cwd } }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["status"], "agent_create_failed", "{reply}");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn images_and_mcp_servers_reach_the_provider() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
@@ -615,6 +678,44 @@ async fn provider_mode_and_usage_changes_become_agent_state() {
     assert_eq!(snapshot["lastUsage"]["contextWindowUsedTokens"], 7.0);
     let rows = &hub.state.lock().unwrap().agents[&id].timeline.rows;
     assert!(rows.iter().all(|r| r.item["type"] != "mode_changed"));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_running_cost_is_booked_once_per_owner() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let store = crate::identity::IdentityStore::shared(&home).unwrap();
+    let turn = |owner: Option<&str>, cost: f64| {
+        if let Some(owner) = owner {
+            let mut state = hub.state.lock().unwrap();
+            let record = &mut state.agents.get_mut(&id).unwrap().record;
+            record.insert("usageOwner".into(), json!(owner));
+        }
+        hub.apply_stream(
+            &id,
+            "t",
+            json!({ "type": "turn_completed", "usage": { "totalCostUsd": cost } }),
+        );
+    };
+    let now = crate::identity::store::now_ms();
+    // Spend from before the chat had an owner is nobody's.
+    turn(None, 4.0);
+    turn(Some("ada"), 5.0);
+    turn(Some("ada"), 5.5);
+    turn(Some("bob"), 6.0);
+    assert_eq!(store.month_spend("ada", now), 1.5);
+    assert_eq!(store.month_spend("bob", now), 0.5);
+    let snapshot = {
+        let state = hub.state.lock().unwrap();
+        hub.snapshot(&state.agents[&id])
+    };
+    assert_eq!(snapshot["sessionUsage"]["totalCostUsd"], 6.0);
+    assert_eq!(snapshot["sessionUsage"]["turns"], 4);
+    assert!(snapshot["sessionUsage"]
+        .get("lastReportedCostUsd")
+        .is_none());
     std::fs::remove_dir_all(home).ok();
 }
 
@@ -720,8 +821,252 @@ async fn clean_cut_uses_the_cheapest_model_and_cuts_children() {
     assert_eq!(marker["summary"], "S");
     assert_eq!(marker["summaryModel"], "probe-haiku-1");
     drop(state);
-    // Internal summary sessions are released.
-    assert_eq!(probe.closed.lock().unwrap().len(), 2);
+    // Internal summary sessions are released, and the cut chats' old sessions closed.
+    let mut closed = probe.closed.lock().unwrap().clone();
+    closed.retain(|a| !a.starts_with("internal-"));
+    assert_eq!(probe.closed.lock().unwrap().len(), 4);
+    assert_eq!(closed, vec![parent, child]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Keeps one conversation per open session, like Claude; summaries wait for `gate`.
+#[derive(Default)]
+struct Keeper {
+    open: Arc<Mutex<HashMap<String, String>>>,
+    slow: std::sync::atomic::AtomicBool,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+impl Provider for Keeper {
+    fn id(&self) -> &str {
+        "keeper"
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
+        let session = self.open.lock().unwrap().get(agent_id).cloned()?;
+        Some(json!({ "provider": "keeper", "sessionId": session, "metadata": {} }))
+    }
+    fn close(&self, agent_id: &str) -> provider::BoxResult {
+        let (open, agent) = (self.open.clone(), agent_id.to_string());
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            open.lock().unwrap().remove(&agent);
+            Ok(())
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let resumed = input
+            .persistence
+            .as_ref()
+            .and_then(|p| p["sessionId"].as_str().map(str::to_owned));
+        self.open
+            .lock()
+            .unwrap()
+            .entry(input.agent_id.clone())
+            .or_insert_with(|| resumed.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
+        let wait = input.agent_id.starts_with("internal-")
+            && self.slow.load(std::sync::atomic::Ordering::SeqCst);
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if wait {
+                gate.notified().await;
+            }
+            for event in [
+                json!({ "type": "timeline", "item": { "type": "assistant_message", "text": "ok" } }),
+                json!({ "type": "turn_completed" }),
+            ] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_clean_cut_leaves_the_old_conversation_behind() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+            "config": { "provider": "keeper", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let session = || {
+        hub.state.lock().unwrap().agents[&id].record["persistence"]["sessionId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    run(&hub, &id, json!({ "text": "one" })).await;
+    let first = session().unwrap();
+    let reply = call(&hub, &conn(), cut.clone()).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    assert_eq!(session(), None);
+    run(&hub, &id, json!({ "text": "two" })).await;
+    let second = session().unwrap();
+    assert_ne!(second, first);
+
+    // A message sent while the summary is written wins: the cut is refused, not half made.
+    keeper.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let cutting = tokio::spawn({
+        let hub = hub.clone();
+        async move { call(&hub, &conn(), cut).await }
+    });
+    while !keeper
+        .open
+        .lock()
+        .unwrap()
+        .keys()
+        .any(|a| a.starts_with("internal-"))
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "running";
+    keeper.gate.notify_one();
+    let reply = cutting.await.unwrap();
+    assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+    assert_eq!(session(), Some(second));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn reloading_a_chat_closes_its_session_and_goes_on_with_it() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": "keeper", "cwd": home.to_str().unwrap() } });
+    let reply = call(&hub, &conn(), create).await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let session = || keeper.open.lock().unwrap().get(&id).cloned();
+    run(&hub, &id, json!({ "text": "one" })).await;
+    let first = session();
+    assert!(first.is_some());
+    let reload = json!({ "type": "refresh_agent_request", "requestId": "r", "agentId": id });
+    let reply = call(&hub, &conn(), reload).await;
+    assert_eq!(reply["payload"]["status"], "agent_refreshed", "{reply}");
+    assert_eq!(session(), None);
+    assert!(!hub.state.lock().unwrap().agents[&id].process_live);
+    run(&hub, &id, json!({ "text": "two" })).await;
+    assert_eq!(session(), first);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_wait_without_a_time_limit_lasts_as_long_as_the_turn() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper]);
+    let id = idle_agent(&hub, "keeper", home.to_str().unwrap()).await;
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "running";
+    let wait = |timeout: Value| {
+        let mut wait =
+            json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id });
+        if !timeout.is_null() {
+            wait["timeoutMs"] = timeout;
+        }
+        let hub = hub.clone();
+        tokio::spawn(async move { call(&hub, &conn(), wait).await })
+    };
+    let short = wait(json!(20)).await.unwrap();
+    assert_eq!(short["payload"]["status"], "timeout");
+    let open = [wait(json!(0)), wait(Value::Null)];
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(open.iter().all(|w| !w.is_finished()));
+    {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.status = "idle";
+        for waiter in agent.waiters.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
+    for wait in open {
+        assert_eq!(wait.await.unwrap()["payload"]["status"], "idle");
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// An agent of `provider` without a prompt.
+async fn idle_agent(hub: &Arc<Hub>, provider: &str, cwd: &str) -> String {
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": provider, "cwd": cwd } });
+    let reply = call(hub, &conn(), create).await;
+    reply["payload"]["agentId"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_daemon_in_use_has_no_mock_provider() {
+    assert!(mock_ids(false, false).is_empty());
+    assert_eq!(mock_ids(true, false), ["mock"]);
+    assert!(mock_ids(false, true).contains(&"claude"));
+}
+
+#[tokio::test]
+async fn archiving_an_agent_archives_the_agents_it_started() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let cwd = home.to_str().unwrap();
+    let mut ids: Vec<String> = Vec::new();
+    for (parent, workspace, tab) in [
+        (None, "w1", false),
+        (Some(0), "w1", false),
+        (Some(1), "w1", false),
+        (Some(0), "w2", false),
+        (Some(0), "w1", true),
+        (None, "w1", false),
+    ] {
+        let id = create(&hub, cwd).await;
+        let parent = parent.map(|p: usize| ids[p].clone());
+        let labels = |agent: &mut Agent| {
+            let mut labels = json!({ "kept": "yes" });
+            if let Some(parent) = parent {
+                labels[PARENT_AGENT_ID_LABEL] = json!(parent);
+            }
+            if tab {
+                labels["frogg.open-agent-tab.c1"] = json!("true");
+            }
+            agent.record.insert("labels".into(), labels);
+            agent.record.insert("workspaceId".into(), json!(workspace));
+            Ok(())
+        };
+        hub.mutate(&id, labels).unwrap();
+        ids.push(id);
+    }
+    let archive = json!({ "type": "archive_agent_request", "requestId": "a", "agentId": ids[0] });
+    call(&hub, &conn(), archive).await;
+    let state = hub.state.lock().unwrap();
+    let archived: Vec<bool> = ids
+        .iter()
+        .map(|id| state.agents[id].str("archivedAt").is_some())
+        .collect();
+    assert_eq!(archived, [true, true, true, false, false, false]);
+    for id in &ids[3..5] {
+        assert_eq!(state.agents[id].record["labels"], json!({ "kept": "yes" }));
+    }
+    drop(state);
     std::fs::remove_dir_all(home).ok();
 }
 
@@ -1428,7 +1773,7 @@ impl Provider for SubagentHistory {
     }
     fn load_history(&self, _persistence: Value) -> provider::BoxHistory {
         Box::pin(async {
-            vec![
+            Ok(vec![
                 json!({ "type": "user_message", "text": "go" }),
                 json!({ "type": "provider_subagent", "provider": "subhist",
                     "event": { "type": "upsert", "id": "s1", "title": "Child",
@@ -1439,7 +1784,7 @@ impl Provider for SubagentHistory {
                 json!({ "type": "provider_subagent", "provider": "subhist",
                     "event": { "type": "upsert", "id": "s1", "status": "completed" } }),
                 json!({ "type": "assistant_message", "text": "done" }),
-            ]
+            ])
         })
     }
     fn run_turn(
@@ -2269,6 +2614,47 @@ async fn agent_message_is_framed_as_the_sender() {
 }
 
 #[tokio::test]
+async fn a_prompt_from_an_agent_tool_names_its_sender_and_reopens_an_archived_agent() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let sender = create(&hub, home.to_str().unwrap()).await;
+    let receiver = create(&hub, home.to_str().unwrap()).await;
+    let archive = || hub.archive(&receiver).unwrap();
+    let archived = || !hub.agent_snapshot(&receiver).unwrap()["archivedAt"].is_null();
+    let last_text = || {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&receiver].timeline.rows;
+        let prompt = rows.iter().rev().find(|r| r.item["type"] == "user_message");
+        prompt.unwrap().item["text"].as_str().unwrap().to_string()
+    };
+    // The daemon's own notices leave an archived agent alone.
+    archive();
+    assert!(hub.send_system(&receiver, "child finished", false).is_err());
+    assert!(archived());
+
+    hub.prompt_for_mcp(&receiver, "hi", Some(&sender))
+        .await
+        .unwrap();
+    assert!(!archived());
+    let text = last_text();
+    let from = format!("<cross-session-message from=\"agent:{sender}\"");
+    assert!(text.starts_with(&from), "{text}");
+    until_status(&hub, &receiver, "idle").await;
+
+    // Without a calling agent the prompt is sent as it is.
+    archive();
+    hub.prompt_for_mcp(&receiver, "plain", None).await.unwrap();
+    assert_eq!(last_text(), "plain");
+    until_status(&hub, &receiver, "idle").await;
+
+    // A client's message reopens it too.
+    archive();
+    run(&hub, &receiver, json!({ "text": "again" })).await;
+    assert!(!archived());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn account_transfer_relocates_the_claude_transcript() {
     let home = temp_home();
     let cwd = home.join("proj");
@@ -2325,5 +2711,837 @@ async fn account_transfer_relocates_the_claude_transcript() {
     std::fs::remove_dir_all(&dir_b).unwrap();
     let back = call(&hub, &c, send(json!("a"))).await;
     assert_eq!(back["payload"]["accepted"], false, "{back}");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn records_in_the_old_layout_move_and_stay_deleted() {
+    let home = temp_home();
+    let agents = home.join("agents");
+    std::fs::create_dir_all(agents.join("zz-older")).unwrap();
+    let record = |title: &str, at: &str| {
+        json!({ "id": "a1", "provider": "mock", "cwd": home, "title": title,
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": at })
+        .to_string()
+    };
+    let flat = agents.join("a1.json");
+    let older = agents.join("zz-older/a1.json");
+    std::fs::write(&flat, record("new", "2026-01-03T00:00:00.000Z")).unwrap();
+    std::fs::write(&older, record("old", "2026-01-02T00:00:00.000Z")).unwrap();
+    let title = |hub: &Hub| {
+        let state = hub.state.lock().unwrap();
+        state
+            .agents
+            .get("a1")
+            .map(|a| a.str("title").map(str::to_owned))
+    };
+    let hub = Hub::load(&home);
+    assert_eq!(title(&hub), Some(Some("new".into())));
+    let rename = json!({ "type": "update_agent_request", "requestId": "r",
+        "agentId": "a1", "name": "renamed" });
+    call(&hub, &conn(), rename).await;
+    assert!(!flat.exists());
+    let hub = Hub::load(&home);
+    assert_eq!(title(&hub), Some(Some("renamed".into())));
+    hub.delete("a1").unwrap();
+    assert!(!older.exists());
+    assert_eq!(title(&Hub::load(&home)), None);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn an_account_runs_only_the_models_it_allows() {
+    let home = temp_home();
+    let cwd = home.to_str().unwrap().to_string();
+    let write = |a: Value| {
+        std::fs::write(
+            home.join("config.json"),
+            json!({ "providerAccounts": { "claude": { "enabled": true, "activeAccountId": "a",
+            "accounts": [
+                { "id": "a", "provider": "claude", "name": "A", "configDir": home.join("a"),
+                  "allowedModels": a },
+                { "id": "b", "provider": "claude", "name": "B", "configDir": home.join("b"),
+                  "allowedModels": [] },
+                { "id": "c", "provider": "claude", "name": "C", "configDir": home.join("c") },
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write(json!(["opus"]));
+    let probe = Arc::new(Probe {
+        named: Some("claude"),
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let c = conn();
+    let open = |config: Value| {
+        let mut full = json!({ "provider": "claude", "cwd": cwd });
+        for (k, v) in config.as_object().unwrap() {
+            full[k] = v.clone();
+        }
+        json!({ "type": "create_agent_request", "requestId": "c", "config": full })
+    };
+    let error = |reply: &Value| reply["payload"]["error"].as_str().unwrap_or("").to_string();
+    let refused = call(&hub, &c, open(json!({ "model": "haiku" }))).await;
+    assert!(
+        error(&refused).contains("'haiku' is not permitted"),
+        "{refused}"
+    );
+    let refused = call(&hub, &c, open(json!({ "providerAccountId": "b" }))).await;
+    assert!(error(&refused).contains("permits no models"), "{refused}");
+    let free = open(json!({ "model": "haiku", "providerAccountId": "c" }));
+    let free = call(&hub, &c, free).await;
+    assert_eq!(free["payload"]["status"], "agent_created", "{free}");
+
+    let made = call(&hub, &c, open(json!({ "model": "opus" }))).await;
+    let id = made["payload"]["agentId"].as_str().unwrap().to_string();
+    for change in [
+        json!({ "type": "set_agent_model_request", "modelId": "haiku" }),
+        json!({ "type": "agent.config.apply.request",
+            "config": { "modeId": "plan", "modelId": "haiku" } }),
+    ] {
+        let mut change = change;
+        change["requestId"] = json!("m");
+        change["agentId"] = json!(id);
+        let reply = call(&hub, &c, change).await;
+        assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+        let state = hub.state.lock().unwrap();
+        assert_eq!(state.agents[&id].config_str("model"), Some("opus"));
+        assert_ne!(state.agents[&id].config_str("modeId"), Some("plan"));
+    }
+    // A list that got shorter stops the next turn of a chat that is already there.
+    write(json!(["sonnet"]));
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": "hi" }),
+    )
+    .await;
+    until_status(&hub, &id, "error").await;
+    assert!(probe.inputs.lock().unwrap().is_empty());
+    {
+        let state = hub.state.lock().unwrap();
+        let error = state.agents[&id].str("lastError").unwrap_or("").to_string();
+        assert!(error.contains("'opus' is not permitted"), "{error}");
+    }
+    // Without a model the provider's default counts ("big").
+    hub.mutate_with(&id, false, |agent| {
+        agent.record["config"]["model"] = Value::Null;
+        Ok(())
+    })
+    .unwrap();
+    for (allowed, status, turns) in [("sonnet", "error", 0), ("big", "idle", 1)] {
+        write(json!([allowed]));
+        call(
+            &hub,
+            &c,
+            json!({ "type": "send_agent_message_request", "requestId": "s",
+                "agentId": id, "text": "hi" }),
+        )
+        .await;
+        until_status(&hub, &id, status).await;
+        assert_eq!(probe.inputs.lock().unwrap().len(), turns);
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Reads its history from a process that can hang or fail; each turn adds to it.
+#[derive(Default)]
+pub(crate) struct SlowHistory {
+    pub(crate) stored: Arc<Mutex<Vec<Value>>>,
+    pub(crate) failing: std::sync::atomic::AtomicBool,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Provider for SlowHistory {
+    fn id(&self) -> &str {
+        "slow"
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, _persistence: Value) -> provider::BoxHistory {
+        let failing = self.failing.load(std::sync::atomic::Ordering::SeqCst);
+        let (stored, gate) = (self.stored.clone(), self.gate.clone());
+        Box::pin(async move {
+            let _open = gate.lock().await;
+            if failing {
+                return Err("timed out".into());
+            }
+            let items = stored.lock().unwrap().clone();
+            Ok(items)
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let answer = json!({ "type": "assistant_message", "text": "ok" });
+        self.stored.lock().unwrap().extend([
+            json!({ "type": "user_message", "text": input.prompt }),
+            answer.clone(),
+        ]);
+        Box::pin(async move {
+            let item = json!({ "type": "timeline", "item": answer });
+            let _ = out.send(ProviderEvent::Stream(item)).await;
+            let done = json!({ "type": "turn_completed" });
+            let _ = out.send(ProviderEvent::Stream(done)).await;
+        })
+    }
+}
+
+/// An agent with one finished turn, its provider, and a hub restarted since.
+pub(crate) async fn restarted_slow_agent(
+    home: &std::path::Path,
+    record: Value,
+) -> (Arc<SlowHistory>, Arc<Hub>, String) {
+    let provider = Arc::new(SlowHistory::default());
+    let hub = Hub::load_with(home, vec![provider.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "first",
+                "config": { "provider": "slow", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    finished(&hub, &id).await;
+    let _ = hub.mutate(&id, |agent| {
+        agent
+            .record
+            .extend(record.as_object().cloned().unwrap_or_default());
+        Ok(())
+    });
+    let hub = Hub::load_with(home, vec![provider.clone()]);
+    (provider, hub, id)
+}
+
+async fn finished(hub: &Arc<Hub>, id: &str) {
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    let done = call(hub, &conn(), wait).await;
+    assert_eq!(done["payload"]["status"], "idle", "{done}");
+}
+
+/// The timeline a client gets: its epoch and the user messages in it.
+async fn shown_prompts(hub: &Arc<Hub>, id: &str) -> (String, Vec<String>) {
+    let reply = call(
+        hub,
+        &conn(),
+        json!({ "type": "agent.timeline.list_prompts.request", "requestId": "p", "agentId": id }),
+    )
+    .await;
+    let prompts = reply["payload"]["prompts"].as_array().unwrap();
+    (
+        reply["payload"]["epoch"].as_str().unwrap().to_owned(),
+        prompts
+            .iter()
+            .map(|p| p["preview"].as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_chat_resumed_after_a_restart_keeps_its_earlier_messages() {
+    let home = temp_home();
+    let flag = json!({ "interruptedTurn": { "at": now(), "reason": "daemon_restart" } });
+    let (provider, hub, id) = restarted_slow_agent(&home, flag).await;
+    let open = provider.gate.clone().lock_owned().await;
+    let resuming = {
+        let hub = hub.clone();
+        tokio::spawn(async move { hub.resume_interrupted(lifecycle::now_ms()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // While the provider is silent, the rest of the daemon answers.
+    let list = json!({ "type": "fetch_agents_request", "requestId": "l" });
+    let list = tokio::time::timeout(Duration::from_secs(2), call(&hub, &conn(), list)).await;
+    assert_eq!(
+        list.unwrap()["payload"]["entries"][0]["agent"]["id"],
+        json!(id)
+    );
+    drop(open);
+    assert_eq!(resuming.await.unwrap(), [id.clone()]);
+    finished(&hub, &id).await;
+    let (_, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0], "first");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn forking_or_listing_prompts_loads_an_unopened_chat() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let fork = json!({ "type": "agent.fork_context.request", "requestId": "f", "agentId": id });
+    let fork = call(&hub, &conn(), fork).await;
+    assert!(fork["payload"]["itemCount"].as_u64().unwrap() > 0, "{fork}");
+    let hub = Hub::load_with(&home, vec![provider]);
+    assert_eq!(shown_prompts(&hub, &id).await.1, ["first"]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_history_that_could_not_be_read_is_read_again() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let failing = |on| {
+        provider
+            .failing
+            .store(on, std::sync::atomic::Ordering::SeqCst)
+    };
+    failing(true);
+    assert!(shown_prompts(&hub, &id).await.1.is_empty());
+    // A prompt still goes out, before the older messages are known.
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "second" });
+    call(&hub, &conn(), send).await;
+    finished(&hub, &id).await;
+    let (epoch, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts, ["second"]);
+    failing(false);
+    let (reloaded, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts, ["first", "second"]);
+    assert_ne!(reloaded, epoch);
+    // Once read, it stays.
+    failing(true);
+    assert_eq!(shown_prompts(&hub, &id).await, (reloaded, prompts));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_clean_cut_survives_a_restart() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    let reply = call(&hub, &conn(), cut).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    let sent = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "after restart" });
+    // Whether or not the new, empty session can be read.
+    for failing in [false, true] {
+        provider.stored.lock().unwrap().clear();
+        provider
+            .failing
+            .store(failing, std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        // Another save does not lose it either.
+        let _ = hub.mutate(&id, |_| Ok(()));
+        shown_prompts(&hub, &id).await;
+        let shown: Vec<bool> = {
+            let state = hub.state.lock().unwrap();
+            let rows = state.agents[&id].timeline.rows.iter();
+            rows.map(|r| r.item.get("cleanCut").is_some()).collect()
+        };
+        assert_eq!(shown, vec![true; usize::from(!failing)]);
+        let record = hub.state.lock().unwrap().agents[&id].record.clone();
+        call(&hub, &conn(), sent.clone()).await;
+        finished(&hub, &id).await;
+        let prompt = provider.stored.lock().unwrap()[0]["text"].clone();
+        let prompt = prompt.as_str().unwrap().to_string();
+        assert!(prompt.starts_with("<clean_cut_summary>"), "{prompt}");
+        assert!(prompt.ends_with("after restart"), "{prompt}");
+        // Only the first prompt carries it, also after another restart.
+        let again = Hub::load_with(&home, vec![provider.clone()]);
+        call(&again, &conn(), sent.clone()).await;
+        finished(&again, &id).await;
+        let stored = provider.stored.lock().unwrap().clone();
+        assert_eq!(stored[stored.len() - 2]["text"], "after restart");
+        // As before the prompt, for the next round.
+        again.mutate(&id, |a| Ok(a.record = record)).unwrap();
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
+    let home = temp_home();
+    let fakes = ["claude", "codex"].map(|id| {
+        let fake: Arc<dyn Provider> = Arc::new(mock::MockProvider::new(id));
+        fake
+    });
+    let hub = Hub::load_with(&home, fakes.to_vec());
+    let start = |config: Value| {
+        let hub = hub.clone();
+        async move {
+            let create = json!({ "type": "create_agent_request", "requestId": "c",
+                "initialPrompt": "Respond with exactly: ONE", "config": config });
+            let reply = call(&hub, &conn(), create).await;
+            let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+            finished(&hub, &id).await;
+            (id, reply["payload"]["agent"]["currentModeId"].clone())
+        }
+    };
+    let cwd = home.to_str().unwrap();
+    assert_eq!(
+        start(json!({ "provider": "claude", "cwd": cwd })).await.1,
+        "auto"
+    );
+    let (id, mode) = start(
+        json!({ "provider": "claude", "cwd": cwd, "modeId": "acceptEdits",
+        "thinkingOptionId": "high", "featureValues": { "fast_mode": true },
+        "providerOptions": { "a": 1 } }),
+    )
+    .await;
+    assert_eq!(mode, "acceptEdits");
+    let cut = |extra: Value| {
+        let mut cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+        cut.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (hub, id) = (hub.clone(), id.clone());
+        async move {
+            let reply = call(&hub, &conn(), cut).await;
+            assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+            hub.state.lock().unwrap().agents[&id].record["config"].clone()
+        }
+    };
+    // On the same provider the settings stay.
+    let config = cut(json!({ "model": "m" })).await;
+    assert_eq!(config["modeId"], "acceptEdits");
+    assert_eq!(config["thinkingOptionId"], "high");
+    let config = cut(json!({ "provider": "codex" })).await;
+    assert_eq!(config["modeId"], "auto-review");
+    for key in ["thinkingOptionId", "featureValues", "providerOptions"] {
+        assert!(config.get(key).is_none(), "{key}: {config}");
+    }
+    let config = cut(json!({ "provider": "mock", "thinkingOptionId": "low" })).await;
+    assert_eq!(config["thinkingOptionId"], "low");
+    assert!(config.get("modeId").is_none());
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// A provider whose rewinds move the conversation: to a fork, or to nothing at "first".
+#[derive(Default)]
+struct Rewinder {
+    /// Messages after a rewind, 1 when unset.
+    rows: usize,
+    opened_with: Mutex<Option<TurnInput>>,
+    moved: Mutex<Option<String>>,
+}
+
+impl Provider for Rewinder {
+    fn id(&self) -> &str {
+        "probe"
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, persistence: Value) -> provider::BoxHistory {
+        let text = persistence["sessionId"].clone();
+        let rows = self.rows.max(1);
+        Box::pin(async move {
+            Ok(vec![
+                json!({ "type": "assistant_message", "text": text });
+                rows
+            ])
+        })
+    }
+    fn rewind(
+        &self,
+        _session_id: &str,
+        message_id: &str,
+        _mode: &str,
+        agent: &TurnInput,
+    ) -> provider::BoxResult {
+        *self.opened_with.lock().unwrap() = Some(agent.clone());
+        let next = if message_id == "first" { "" } else { "fork" };
+        *self.moved.lock().unwrap() = Some(next.into());
+        Box::pin(async { Ok(()) })
+    }
+    fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
+        self.moved.lock().unwrap().take()
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            for event in [
+                json!({ "type": "thread_started", "provider": "probe", "sessionId": "s1" }),
+                json!({ "type": "turn_completed", "provider": "probe" }),
+            ] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_session_keeps_its_account_when_the_active_one_changes() {
+    let home = temp_home();
+    let active = |id: Value| {
+        let account = |id: &str| {
+            json!({ "id": id, "name": id, "provider": "codex",
+            "configDir": home.join(id), "createdAt": "2026-01-01T00:00:00.000Z" })
+        };
+        let config = json!({ "providerAccounts": { "codex": { "enabled": true,
+            "accounts": [account("work"), account("home")], "activeAccountId": id } } });
+        crate::daemon_config::save_config(&home, &config).unwrap();
+    };
+    active(json!("work"));
+    let probe = Arc::new(Probe {
+        named: Some("codex"),
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let new = |account: Option<Value>| {
+        let mut config = json!({ "provider": "codex", "cwd": cwd });
+        if let Some(account) = account {
+            config["providerAccountId"] = account;
+        }
+        probe_agent(&hub, cwd, json!({ "config": config }))
+    };
+    let stored = |id: &str| {
+        hub.state.lock().unwrap().agents[id].record["config"]
+            .get("providerAccountId")
+            .cloned()
+    };
+    let pinned = new(None).await;
+    let named = new(Some(json!("home"))).await;
+    let primary = new(Some(Value::Null)).await;
+    // From before accounts were pinned: keeps the one active at its next turn.
+    let older = new(None).await;
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&older)
+        .unwrap()
+        .record["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("providerAccountId");
+    active(json!("home"));
+    for (id, account) in [
+        (&pinned, json!("work")),
+        (&named, json!("home")),
+        (&primary, Value::Null),
+        (&older, json!("home")),
+    ] {
+        run(&hub, id, json!({ "text": "hello" })).await;
+        let launched = probe.inputs.lock().unwrap().last().unwrap().clone();
+        assert_eq!(json!(launched.provider_account_id.unwrap()), account);
+        assert_eq!(stored(id), Some(account));
+    }
+    // No active account: the primary folder, for good.
+    active(Value::Null);
+    assert_eq!(stored(&new(None).await), Some(Value::Null));
+    // Unreadable settings do not decide it.
+    std::fs::write(home.join("config.json"), "{ broken").unwrap();
+    assert_eq!(stored(&new(None).await), None);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_starts_by_itself_shows_in_the_chat() {
+    let home = temp_home();
+    let (provider, log) = codex::tests::logged("codex", &[]);
+    let hub = Hub::load_with(&home, vec![Arc::new(provider)]);
+    let cwd = home.to_str().unwrap();
+    let config = json!({ "provider": "codex", "cwd": cwd });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    let text = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        let rows = agent.timeline.rows.iter();
+        let texts = rows.filter(|r| r.item["type"] == "assistant_message");
+        let text: String = texts.map(|r| r.item["text"].as_str().unwrap()).collect();
+        (text, agent.status)
+    };
+    run(&hub, &id, json!({ "text": "then-auto" })).await;
+    for _ in 0..500 {
+        if text() == ("Hello!by itself".to_string(), "idle") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(text(), ("Hello!by itself".to_string(), "idle"));
+    // Sent while Codex works by itself: both end.
+    run(&hub, &id, json!({ "text": "then-hang" })).await;
+    for _ in 0..500 {
+        if text().1 == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    run(
+        &hub,
+        &id,
+        json!({ "text": "hello", "activeTurnBehavior": "interrupt" }),
+    )
+    .await;
+    assert!(text().0.ends_with("Hello!"), "{:?}", text());
+    std::fs::remove_file(log).ok();
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// A daemon with one agent whose rewinds leave `rows` messages.
+pub(crate) async fn hub_with_long_rewinds(
+    home: &std::path::Path,
+    rows: usize,
+) -> (Arc<Hub>, String) {
+    let rewinder = Rewinder {
+        rows,
+        ..Rewinder::default()
+    };
+    let hub = Hub::load_with(home, vec![Arc::new(rewinder)]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    run(&hub, &id, json!({ "text": "hello" })).await;
+    (hub, id)
+}
+
+#[tokio::test]
+async fn a_rewind_shows_and_stores_the_conversation_it_moved_to() {
+    let home = temp_home();
+    let rewinder = Arc::new(Rewinder::default());
+    let hub = Hub::load_with(&home, vec![rewinder.clone()]);
+    let cwd = home.to_str().unwrap();
+    let config = json!({ "provider": "probe", "cwd": cwd, "providerOptions": { "x": 1 } });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    run(&hub, &id, json!({ "text": "hello" })).await;
+    let c = conn();
+    for (target, session, rows) in [("second", json!("fork"), 1), ("first", Value::Null, 0)] {
+        let reply = call(
+            &hub,
+            &c,
+            json!({ "type": "agent.rewind.request", "requestId": "r",
+            "agentId": id, "messageId": target, "mode": "conversation" }),
+        )
+        .await;
+        assert_eq!(reply["payload"]["ok"], true, "{reply}");
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert_eq!(agent.record["persistence"]["sessionId"], session);
+        assert_eq!(agent.timeline.rows.len(), rows);
+    }
+    // The session can be opened from what the rewind is given.
+    let input = rewinder.opened_with.lock().unwrap().take().unwrap();
+    assert_eq!(input.persistence.unwrap()["sessionId"], "fork");
+    assert_eq!(input.provider_options, Some(json!({ "x": 1 })));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_provider_config_change_applies_without_a_restart_and_keeps_live_sessions() {
+    let home = std::env::temp_dir().join(format!("frogg-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let write = |providers: Value| {
+        let config = json!({ "agents": { "providers": providers } });
+        crate::daemon_config::save_config(&home, &config).unwrap();
+    };
+    let acp = |command: &str| json!({ "extends": "acp", "label": "Mine", "command": [command] });
+    write(json!({}));
+    let hub = Hub::load(&home);
+    let same = |a: &Arc<dyn Provider>, b: &Arc<dyn Provider>| Arc::ptr_eq(a, b);
+    assert!(!hub.sync_providers(), "nothing changed");
+    assert!(hub.provider("mine").is_none() && hub.provider("omp").is_none());
+    let pi = hub.provider("pi").unwrap();
+
+    write(json!({ "mine": acp("sh"), "omp": { "enabled": true } }));
+    let mut events = hub.subscribe();
+    hub.apply_provider_config();
+    assert!(hub.provider("mine").unwrap().available());
+    assert!(hub.provider("omp").is_some());
+    assert!(
+        same(&pi, &hub.provider("pi").unwrap()),
+        "an unchanged one stays"
+    );
+    let pushed = events.recv().await.unwrap();
+    assert_eq!(pushed.kind, EventKind::Providers { custom_icons: true });
+    assert!(
+        pushed.frame.contains("providers_snapshot_update") && pushed.frame.contains("\"mine\"")
+    );
+
+    // One agent has a live session with it, the other has none.
+    let first = hub.provider("mine").unwrap();
+    for (id, live) in [("live", true), ("idle", false)] {
+        let record = json!({ "id": id, "provider": "mine", "cwd": "/tmp" });
+        let mut agent = Agent::fresh(record.as_object().unwrap().clone());
+        agent.process_live = live;
+        hub.state.lock().unwrap().agents.insert(id.into(), agent);
+    }
+    let serves = |id: &str| hub.provider_of(&hub.state.lock().unwrap().agents[id]);
+    write(json!({ "mine": acp("no-such-command-here") }));
+    assert!(hub.sync_providers());
+    assert!(hub.provider("omp").is_none());
+    let second = hub.provider("mine").unwrap();
+    assert!(!same(&first, &second) && !second.available());
+    assert!(same(&first, &serves("live").unwrap()));
+    assert!(same(&second, &serves("idle").unwrap()));
+
+    // Removed altogether: the live session goes on, and a damaged file changes nothing.
+    write(json!({}));
+    assert!(hub.sync_providers());
+    assert!(hub.provider("mine").is_none() && serves("idle").is_none());
+    std::fs::write(home.join("config.json"), "{,").unwrap();
+    assert!(!hub.sync_providers());
+    assert!(same(&first, &serves("live").unwrap()));
+    // Once its session is closed it is bound to what is configured.
+    hub.unload_idle(Some(&["live".into()]), None, 0);
+    assert!(serves("live").is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_acp_agent_is_ready_with_its_modes_without_a_project_folder() {
+    let home = temp_home();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fake-acp-agent.py"
+    );
+    let config = json!({ "agents": { "providers": { "mine": { "extends": "acp",
+        "label": "Mine", "command": ["python3", "-I", script] } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hub = Hub::load(&home);
+    let entry = hub.provider_snapshot("", Some("mine")).await.remove(0);
+    assert_eq!(entry["status"], "ready", "{entry}");
+    assert!(!entry["modes"].as_array().unwrap().is_empty(), "{entry}");
+    assert_eq!(entry.get("defaultModeId"), Some(&Value::Null));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn archiving_an_agent_releases_its_todo_claims() {
+    let home = temp_home();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(home.join("projects")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let ts = "2026-01-01T00:00:00.000Z";
+    std::fs::write(
+        home.join("projects/projects.json"),
+        json!([{ "projectId": "p1", "rootPath": repo, "kind": "git", "displayName": "repo",
+                 "createdAt": ts, "updatedAt": ts, "archivedAt": null }])
+        .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::load(&home);
+    let agent = create(&hub, repo.to_str().unwrap()).await;
+    let store = crate::mcp::tools::todo_store(&hub);
+    let ask = |kind: &str, more: Value| {
+        let mut request = json!({ "type": format!("project.todo.{kind}.request"),
+            "requestId": "r", "projectId": "p1" });
+        for (k, v) in more.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        crate::mcp::todo::session(&store, &request).1
+    };
+    let todo = ask("create", json!({ "title": "Port it" }))["item"]["id"].clone();
+    let caller = crate::mcp::todo::TodoCaller {
+        project_id: "p1".into(),
+        agent_id: agent.clone(),
+        session_id: None,
+        workspace_id: "w1".into(),
+        branch: None,
+    };
+    let claim = json!({ "todoId": todo }).as_object().unwrap().clone();
+    crate::mcp::todo::call(&store, "todo_claim", &claim, Ok(caller)).await;
+    let item = ask("get", json!({ "todoId": todo }))["item"].clone();
+    assert_eq!(item["status"], "claimed");
+    assert_eq!(item["claims"][0]["stale"], false);
+
+    hub.archive(&agent).unwrap();
+    assert!(!hub.agent_running(&agent));
+    let mut item = Value::Null;
+    for _ in 0..100 {
+        item = ask("get", json!({ "todoId": todo }))["item"].clone();
+        if item["status"] == "ready" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(item["status"], "ready", "{item}");
+    assert_eq!(item["claims"], json!([]));
+    assert_eq!(
+        item["progress"][0]["note"],
+        "Claim released: agent archived"
+    );
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn session_lists_page_with_a_cursor() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let mut all = Vec::new();
+    for n in 0..5 {
+        let id = create(&hub, home.to_str().unwrap()).await;
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&id).unwrap().record;
+        record.insert("title".into(), json!(format!("Chat {}", 4 - n)));
+        // Two share a time: the id decides.
+        let at = format!("2026-01-0{}T00:00:00.000Z", 1 + n / 2);
+        record.insert("updatedAt".into(), json!(at));
+        all.push(id);
+    }
+    let ask = |kind: &str, more: Value| {
+        let mut request = json!({ "type": kind, "requestId": "l" });
+        for (k, v) in more.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let hub = hub.clone();
+        async move { call(&hub, &conn(), request).await }
+    };
+    let ids = |reply: &Value| -> Vec<String> {
+        let entries = reply["payload"]["entries"].as_array().unwrap().iter();
+        entries
+            .map(|e| e["agent"]["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for kind in ["fetch_agents_request", "fetch_agent_history_request"] {
+        let whole = ids(&ask(kind, json!({})).await);
+        assert_eq!(whole.len(), 5);
+        assert_eq!(whole[0], all[4]);
+        let (mut walked, mut cursor) = (Vec::new(), Value::Null);
+        for _ in 0..3 {
+            let mut page = json!({ "limit": 2 });
+            if !cursor.is_null() {
+                page["cursor"] = cursor.clone();
+            }
+            let reply = ask(kind, json!({ "page": page })).await;
+            walked.extend(ids(&reply));
+            assert_eq!(reply["payload"]["pageInfo"]["prevCursor"], cursor);
+            cursor = reply["payload"]["pageInfo"]["nextCursor"].clone();
+        }
+        assert_eq!(walked, whole);
+        assert_eq!(cursor, Value::Null, "the last page names no next one");
+    }
+
+    let sort = json!([{ "key": "title", "direction": "asc" }]);
+    let kind = "fetch_agents_request";
+    let first = ask(kind, json!({ "sort": sort, "page": { "limit": 1 } })).await;
+    assert_eq!(ids(&first), [all[4].clone()]);
+    let cursor = first["payload"]["pageInfo"]["nextCursor"].clone();
+    for (cursor, search) in [
+        (json!("!!"), None),
+        (cursor.clone(), None),
+        (cursor, Some("x")),
+    ] {
+        let mut more = json!({ "page": { "limit": 1, "cursor": cursor } });
+        if let Some(search) = search {
+            more["search"] = json!(search);
+        }
+        let refused = ask("fetch_agent_history_request", more).await;
+        assert_eq!(refused["type"], "rpc_error", "{refused}");
+        assert_eq!(refused["payload"]["code"], "invalid_cursor");
+    }
+
+    let synced = ask(kind, json!({ "sync": {}, "page": { "limit": 2 } })).await;
+    assert_eq!(ids(&synced).len(), 5);
+    let found = json!({ "search": "chat", "page": { "limit": 2 } });
+    let found = ask("fetch_agent_history_request", found).await;
+    assert_eq!(found["payload"]["searchTruncated"], true);
+    assert_eq!(found["payload"]["pageInfo"]["hasMore"], false);
     std::fs::remove_dir_all(home).ok();
 }

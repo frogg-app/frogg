@@ -530,6 +530,8 @@ function createAgentBridge() {
       const payload = payloadOf(
         await dispatch("send_agent_message_request", {
           agentId,
+          // A plugin never brings an archived agent back.
+          unarchive: false,
           text: [text, ...inlined].join("\n\n"),
           ...(images.length ? { images } : {}),
         }),

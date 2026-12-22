@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
-pub type BoxHistory = Pin<Box<dyn Future<Output = Vec<Value>> + Send>>;
+/// A stored conversation's items, or why it could not be read.
+pub type BoxHistory = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
 pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub type BoxSteer = Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
 pub type BoxValue = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
@@ -34,7 +35,7 @@ pub struct ImageInput {
 /// A provider as configured: a built-in, or a `config.json` `agents.providers`
 /// entry (custom-providers.mdx) that overrides one or derives a new id from an
 /// implementation (`extends`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderSpec {
     /// The provider id agents carry.
     pub id: String,
@@ -87,6 +88,38 @@ pub struct TurnInput {
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
     pub mcp_servers: Option<Value>,
+}
+
+impl TurnInput {
+    /// What tells a command the agent runs whose it is (`buildLaunchContext`); the CLI links an
+    /// agent it starts to this one. Empty outside an agent.
+    pub fn agent_env(&self) -> Vec<(String, String)> {
+        if self.agent_id.is_empty() {
+            return Vec::new();
+        }
+        vec![
+            ("FROGG_AGENT_ID".into(), self.agent_id.clone()),
+            ("FROGG_AGENT_CWD".into(), self.cwd.clone()),
+        ]
+    }
+
+    /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
+    /// for a new agent; the provider's own comes with a `nativeHandle`.
+    pub fn resume_id(&self) -> &str {
+        let reported = self
+            .persistence
+            .as_ref()
+            .and_then(|p| p.get("nativeHandle"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| !h.is_empty());
+        let made_up =
+            || uuid::Uuid::parse_str(&self.session_id).is_ok_and(|u| u.get_version_num() == 4);
+        if reported || !made_up() {
+            &self.session_id
+        } else {
+            ""
+        }
+    }
 }
 
 pub enum ProviderEvent {
@@ -156,6 +189,11 @@ pub trait Provider: Send + Sync {
     fn modes(&self) -> Value {
         json!([])
     }
+    /// The modes an agent's live session reported, when they can differ from
+    /// [`Provider::modes`].
+    fn session_modes(&self, _agent_id: &str) -> Option<Value> {
+        None
+    }
     /// Timeline items of an earlier conversation, oldest first, for rehydrating an
     /// agent after a restart or resume (`streamHistory` in TS).
     fn history(&self, _session_id: &str) -> Vec<Value> {
@@ -172,6 +210,10 @@ pub trait Provider: Send + Sync {
     /// is empty.
     fn assigns_session_id(&self) -> bool {
         false
+    }
+    /// False when closing the agent's process would lose its conversation.
+    fn can_reopen(&self, _agent_id: &str) -> bool {
+        true
     }
     /// The full persistence handle for an agent's conversation, read after each
     /// turn; replaces the stored one when Some.
@@ -192,14 +234,15 @@ pub trait Provider: Send + Sync {
     /// Timeline items of a stored conversation, from its persistence handle.
     /// It may also yield `provider_subagent` stream events (OMP's sub-agent
     /// descriptors and transcripts): the manager applies those to its subagent
-    /// store instead of the timeline.
+    /// store instead of the timeline. An error is retried the next time the history is
+    /// needed; a conversation with nothing in it is an empty list.
     fn load_history(&self, _persistence: Value) -> BoxHistory {
-        Box::pin(async { Vec::new() })
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// A stored conversation's items for the background text index. Must not leave a process
     /// running: empty when reading it would (it is indexed once it is opened).
     fn stored_history(&self, _persistence: Value) -> BoxHistory {
-        Box::pin(async { Vec::new() })
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// Rewinds the conversation, files or both to just before the user message
     /// `message_id` (`supportsRewind*` capabilities). `agent` carries the
@@ -216,7 +259,8 @@ pub trait Provider: Send + Sync {
     }
     /// The conversation id a successful [`Provider::rewind`] of `session_id` moved
     /// the agent to, when the rewind forked a new one (Codex): the manager stores
-    /// it as the agent's `persistence.sessionId` before reloading history.
+    /// it as the agent's `persistence.sessionId` before reloading history. Empty when the
+    /// conversation starts over with nothing to resume (Claude): the handle is dropped.
     fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
         None
     }
@@ -296,7 +340,11 @@ pub trait Provider: Send + Sync {
     /// `isAvailable`: false when the provider cannot launch here (its binary is not
     /// installed), so the snapshot reports it `unavailable` without fetching models.
     fn available(&self) -> bool {
-        true
+        self.unavailable_reason().is_none()
+    }
+    /// Why it cannot launch, when that is not just a missing binary.
+    fn unavailable_reason(&self) -> Option<String> {
+        None
     }
     /// `listDraftFeatures`: the `AgentFeature[]` a draft config would offer, or None
     /// when this provider does not compute draft features natively yet.
@@ -317,15 +365,7 @@ pub trait Provider: Send + Sync {
 
 /// True when `command` names an executable: an existing path, or a file on PATH.
 pub fn on_path(command: &str) -> bool {
-    let command = command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    if command.contains('/') {
-        return std::path::Path::new(command).is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(command).is_file()))
+    crate::command::find(command).is_some()
 }
 
 /// True for the events that end a turn.

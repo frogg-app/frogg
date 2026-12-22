@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
@@ -152,9 +152,9 @@ impl PiProcess {
         } else {
             PathBuf::from(cwd)
         };
-        let mut command = Command::new(bin);
+        let mut command = crate::command::tool_for(bin, env);
+        crate::command::args(&mut command, args);
         command
-            .args(args)
             .current_dir(dir)
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
@@ -289,7 +289,7 @@ impl PiProcess {
     }
 
     pub async fn kill(&self) {
-        let _ = self.child.lock().await.start_kill();
+        super::procs::kill(&mut *self.child.lock().await).await;
     }
 }
 
@@ -2435,7 +2435,7 @@ impl PiProvider {
             PiFlavor::pi()
         };
         if spec.id != flavor.id {
-            // Configured once at startup; the strings live for the daemon.
+            // Leaked once per change of the provider's config; the strings live for the daemon.
             flavor.id = Box::leak(spec.id.clone().into_boxed_str());
             if let Some(label) = &spec.label {
                 flavor.label = Box::leak(label.clone().into_boxed_str());
@@ -2506,7 +2506,9 @@ async fn open_session(
     }
     let (launch, temp_dir) = prepare_launch(flavor, input).await?;
     let argv = launch_argv(flavor, input, &launch);
-    let spawned = PiProcess::spawn(&argv, &input.cwd, &flavor.env);
+    let mut env = flavor.env.clone();
+    env.extend(input.agent_env());
+    let spawned = PiProcess::spawn(&argv, &input.cwd, &env);
     let (process, events) = match spawned {
         Ok(p) => p,
         Err(e) => {
@@ -3062,9 +3064,13 @@ fn attach_user_ids(items: &mut [Value], entries: &[Value]) {
     }
 }
 
-async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) -> Vec<Value> {
+async fn read_history(
+    flavor: PiFlavor,
+    sessions: Sessions,
+    persistence: Value,
+) -> Result<Vec<Value>, String> {
     let Some(file) = non_empty(&persistence, "nativeHandle").map(str::to_owned) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     // A live process holds the branch a rewind moved to (`getMessages`).
     let live = sessions
@@ -3085,7 +3091,7 @@ async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) 
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            return history_with_ids(&flavor, &messages, &file, leaf);
+            return Ok(history_with_ids(&flavor, &messages, &file, leaf));
         }
     }
     let cwd = persistence
@@ -3095,18 +3101,18 @@ async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) 
         .to_string();
     let mut argv = flavor.probe_argv();
     argv.extend(["--session".into(), file.clone()]);
-    let Ok((process, _events)) = PiProcess::spawn(&argv, &cwd, &flavor.env) else {
-        return Vec::new();
-    };
+    let (process, _events) =
+        PiProcess::spawn(&argv, &cwd, &flavor.env).map_err(|e| e.to_string())?;
     let messages = process
         .request(json!({ "type": "get_messages" }), Some(RPC_TIMEOUT))
         .await;
     process.kill().await;
-    let messages = messages
-        .ok()
-        .and_then(|d| d.get("messages").and_then(Value::as_array).cloned())
+    let messages = messages?
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
         .unwrap_or_default();
-    history_with_ids(&flavor, &messages, &file, None)
+    Ok(history_with_ids(&flavor, &messages, &file, None))
 }
 
 fn history_with_ids(
@@ -3741,6 +3747,8 @@ impl Provider for PiProvider {
 
     fn close(&self, agent_id: &str) -> BoxResult {
         let session = self.sessions.lock().unwrap().remove(agent_id);
+        // The manager keeps the handle; a closed session's must not outlive a clean cut.
+        self.handles.lock().unwrap().remove(agent_id);
         Box::pin(async move {
             if let Some(session) = session {
                 session.process.kill().await;

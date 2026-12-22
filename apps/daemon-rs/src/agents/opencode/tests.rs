@@ -107,7 +107,11 @@ fn last(events: &[Value]) -> &Value {
 async fn runs_a_turn_and_resumes_its_session() {
     let log = std::env::temp_dir().join(format!("fake-opencode-{}.log", uuid::Uuid::new_v4()));
     std::env::set_var("FAKE_OPENCODE_LOG", &log);
-    let provider = OpenCodeProvider::new(launch());
+    // Its own home: every fake server numbers its sessions alike.
+    let mut own = launch();
+    own.home = std::env::temp_dir().join(format!("fake-opencode-{}", uuid::Uuid::new_v4()));
+    let home = own.home.clone();
+    let provider = OpenCodeProvider::new(own);
     let events = turn(&provider, input("a1", "made-up-uuid", "hello"), None, None).await;
 
     let started = events
@@ -116,6 +120,10 @@ async fn runs_a_turn_and_resumes_its_session() {
         .unwrap();
     let session = started["sessionId"].as_str().unwrap().to_string();
     assert!(session.starts_with("ses_"));
+    let bound = home.join(format!("agent-env/{session}.json"));
+    let bound: Value = serde_json::from_str(&std::fs::read_to_string(bound).unwrap()).unwrap();
+    assert_eq!(bound["FROGG_AGENT_ID"], "a1");
+    let _ = std::fs::remove_dir_all(&home);
     let items = items(&events);
     let text: String = items
         .iter()
@@ -163,7 +171,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     // History replays the stored messages.
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let kinds: Vec<&str> = history
         .iter()
         .map(|i| i["type"].as_str().unwrap())
@@ -709,7 +718,8 @@ async fn resumed_sessions_recover_their_children() {
     provider.children.lock().unwrap().clear();
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let subs: Vec<&Value> = history
         .iter()
         .filter(|i| i["type"] == "provider_subagent")
@@ -830,7 +840,8 @@ async fn rewind_reverts_the_session_and_hides_rewound_messages() {
 
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let texts: Vec<&str> = history.iter().filter_map(|i| i["text"].as_str()).collect();
     assert_eq!(texts, ["first", "ok"]);
 }

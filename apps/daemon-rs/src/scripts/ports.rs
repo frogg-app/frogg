@@ -81,7 +81,7 @@ fn allocate_from_range(start: u16, end: u16, reserved: &HashSet<u16>) -> anyhow:
 async fn allocate_from_script(command: &str, request: &AllocateRequest<'_>) -> anyhow::Result<u16> {
     let branch = request.branch_name.unwrap_or("");
     let cwd = request.cwd.to_string_lossy().into_owned();
-    let mut child = tokio::process::Command::new(command);
+    let mut child = crate::command::tool(command);
     child
         .args([request.script_name, request.workspace_id, branch, &cwd])
         .current_dir(request.cwd)

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
 
 use super::backend::{
@@ -151,9 +151,9 @@ struct Session {
 
 impl Session {
     async fn spawn(options: &CliOptions) -> Result<Arc<Self>, String> {
-        let mut command = Command::new(&options.command);
+        let mut command = crate::command::tool(&options.command);
+        crate::command::args(&mut command, cli_args(&options.model));
         command
-            .args(cli_args(&options.model))
             .current_dir(&options.cwd)
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("ANTHROPIC_AUTH_TOKEN")

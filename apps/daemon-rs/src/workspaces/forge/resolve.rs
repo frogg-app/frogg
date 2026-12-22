@@ -165,6 +165,25 @@ pub fn resolve_sync(cwd: &Path) -> Resolution {
     }
 }
 
+/// [`resolve_sync`], waiting for the probe of a host not seen before (`resolve` in TS).
+pub async fn resolve(cwd: &Path) -> Resolution {
+    let first = resolve_sync(cwd);
+    if first != Resolution::Unknown {
+        return first;
+    }
+    let url = origin_url_sync(cwd);
+    let Some((host, _)) = url.as_deref().and_then(remote_host_and_path) else {
+        return first;
+    };
+    // `ssh -G`, the logins, then the Gitea family check.
+    let deadline = Instant::now() + PROBE_TIMEOUT * 3;
+    let probing = || in_flight().lock().unwrap().contains(&host);
+    while probing() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    resolve_sync(cwd)
+}
+
 fn start_probe(url: &str, host: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
@@ -188,7 +207,7 @@ fn start_probe(url: &str, host: &str) {
 }
 
 async fn run_ok(bin: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = crate::command::tool(bin);
     cmd.args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
@@ -300,7 +319,7 @@ fn http_status(dump: &str) -> Option<u16> {
 /// `detectGiteaFamilySoftware`: Forgejo only when its version namespace answers 2xx;
 /// a 404 or an inconclusive probe keeps the Gitea default.
 async fn gitea_family(tea_bin: &str, login: &str) -> ForgeId {
-    let mut cmd = tokio::process::Command::new(tea_bin);
+    let mut cmd = crate::command::tool(tea_bin);
     cmd.args(["api", "--login", login, "-i", "/api/forgejo/v1/version"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);

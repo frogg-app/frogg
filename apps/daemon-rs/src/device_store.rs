@@ -31,6 +31,9 @@ const REQUEST_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_PENDING_REQUESTS: usize = 8;
 /// `PAIRING_CODE_ALPHABET`.
 const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// The outcome of a step that needs principals.json while it cannot be read or saved.
+pub const DAMAGED: &str = "damaged";
+pub const DAMAGED_MESSAGE: &str = "The daemon's list of paired devices (principals.json) is damaged or cannot be saved. Repair or restore that file on the daemon host.";
 const DEFAULT_DEVICE_NAME: &str = "Paired device";
 /// `DAEMON_PERMISSIONS`.
 const ALL_PERMISSIONS: [&str; 9] = [
@@ -425,6 +428,7 @@ fn upgrade(raw: Value) -> (Value, bool) {
 }
 
 struct Principals {
+    home: PathBuf,
     path: PathBuf,
     backup: PathBuf,
 }
@@ -432,19 +436,30 @@ struct Principals {
 impl Principals {
     fn new(home: &Path) -> Self {
         Self {
+            home: home.to_path_buf(),
             path: home.join("principals.json"),
             backup: home.join("principals.v1.bak.json"),
         }
     }
 
-    fn read(&self) -> (Value, bool) {
-        match std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        {
-            Some(raw) => upgrade(raw),
+    fn parse(raw: Option<std::sync::Arc<Value>>) -> (Value, bool) {
+        match raw {
+            Some(raw) => upgrade((*raw).clone()),
             None => (json!({ "version": 2, "principals": [] }), false),
         }
+    }
+
+    /// For looking only: a damaged file reads as its last good copy.
+    fn read(&self) -> Value {
+        Self::parse(crate::daemon_config::principals_state(&self.home).usable()).0
+    }
+
+    /// For a change that is written back: refused while the file is damaged, or the write
+    /// would erase every device it still holds.
+    fn read_for_write(&self) -> Result<(Value, bool), String> {
+        crate::daemon_config::principals_state(&self.home)
+            .for_write()
+            .map(Self::parse)
     }
 
     fn write(&self, value: &Value, upgraded: bool) -> std::io::Result<()> {
@@ -453,8 +468,8 @@ impl Principals {
             set_private(&self.backup);
         }
         let text = crate::store::atomic::to_json_pretty(value) + "\n";
-        crate::store::atomic::write_file_atomic(&self.path, text.as_bytes())?;
-        set_private(&self.path);
+        crate::store::atomic::write_private_atomic(&self.path, text.as_bytes())?;
+        crate::store::guarded::wrote(&self.path, value);
         Ok(())
     }
 
@@ -528,7 +543,7 @@ impl Devices {
     fn mint(&self, device_name: &str, role: &str, via: &str) -> Option<Value> {
         let _guard = self.write.lock().unwrap();
         let store = Principals::new(&self.home);
-        let (mut file, upgraded) = store.read();
+        let (mut file, upgraded) = store.read_for_write().ok()?;
         let now = iso(now_ms());
         let credential = base64url(&random_bytes::<32>());
         let label = match device_name.trim() {
@@ -586,7 +601,10 @@ impl Devices {
     ) -> Option<DeviceRecord> {
         let _guard = self.write.lock().unwrap();
         let store = Principals::new(&self.home);
-        let (file, upgraded) = store.read();
+        // While the file is damaged a known device is still found in its last good copy; a
+        // new one cannot be registered.
+        let target = store.read_for_write();
+        let (file, upgraded) = target.clone().unwrap_or_else(|_| (store.read(), false));
         let mut principals = Principals::principals(&file);
         for principal in &principals {
             let found = principal
@@ -600,6 +618,7 @@ impl Devices {
                 return Some(to_device(principal, credential));
             }
         }
+        target.ok()?;
         let now = iso(now_ms());
         let device_name = match name.trim() {
             "" => "Unnamed device",
@@ -647,7 +666,7 @@ impl Devices {
     /// `findDeviceByToken`.
     pub fn find_by_token(&self, token: &str) -> Option<DeviceRecord> {
         let digest = hash_credential(token);
-        let (file, _) = Principals::new(&self.home).read();
+        let file = Principals::new(&self.home).read();
         let mut found = None;
         for principal in Principals::principals(&file) {
             for credential in principal
@@ -671,13 +690,6 @@ impl Devices {
         found
     }
 
-    fn persisted_config(&self) -> Value {
-        std::fs::read_to_string(self.home.join("config.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or(Value::Null)
-    }
-
     /// `daemon.auth.claimScope`: the env, then config.json, then the brand.
     fn claim_scope_local(&self) -> bool {
         if let Some(scope) = crate::branding::env_value("CLAIM_SCOPE") {
@@ -687,9 +699,14 @@ impl Devices {
                 _ => {}
             }
         }
-        match self
-            .persisted_config()
-            .pointer("/daemon/auth/claimScope")
+        let config = crate::daemon_config::config_state(&self.home);
+        if config.is_unknown() {
+            return true;
+        }
+        match config
+            .usable()
+            .as_deref()
+            .and_then(|c| c.pointer("/daemon/auth/claimScope"))
             .and_then(Value::as_str)
         {
             Some("local") => true,
@@ -799,13 +816,20 @@ impl Devices {
             .unwrap_or(DEFAULT_DEVICE_NAME);
         let ok = |result: Value| Some(("ok".to_string(), result));
         let outcome = |o: &str| Some((o.to_string(), Value::Null));
-        match body.get("op").and_then(Value::as_str)? {
+        let refused = || Some((DAMAGED.to_string(), json!({ "error": DAMAGED_MESSAGE })));
+        let minted = |result: Option<Value>| result.map_or_else(refused, ok);
+        let op = body.get("op").and_then(Value::as_str)?;
+        // Before a token, a code or an approval is used up on a device that cannot be saved.
+        if op != "offer_live" && self.writable().is_err() {
+            return refused();
+        }
+        match op {
             "offer" => {
                 let token = body.get("token").and_then(Value::as_str).unwrap_or("");
                 if !self.offers.lock().unwrap().consume(token, now_ms()) {
                     return outcome("invalid");
                 }
-                ok(self.mint(name, "owner", "claim")?)
+                minted(self.mint(name, "owner", "claim"))
             }
             "code" => {
                 let code = body
@@ -813,7 +837,7 @@ impl Devices {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 match self.codes.lock().unwrap().redeem(code, now_ms()) {
-                    Some(role) => ok(self.mint(name, &role, "code")?),
+                    Some(role) => minted(self.mint(name, &role, "code")),
                     None => outcome("invalid"),
                 }
             }
@@ -824,15 +848,13 @@ impl Devices {
                 if self.claim_scope_local() && body.get("localClaimant") != Some(&json!(true)) {
                     return outcome("not_local");
                 }
-                let (file, _) = Principals::new(&self.home).read();
-                if auth.password_hash.is_some() || Principals::is_claimed(&file) {
+                if auth.password_hash.is_some() || auth.is_claimed() || self.is_claimed() {
                     return outcome("claimed");
                 }
-                ok(self.mint(name, "owner", "claim")?)
+                minted(self.mint(name, "owner", "claim"))
             }
             "request" => {
-                let (file, _) = Principals::new(&self.home).read();
-                if !Principals::is_claimed(&file) {
+                if !self.is_claimed() {
                     return outcome("unclaimed");
                 }
                 let remote = body.get("remoteAddress").and_then(Value::as_str);
@@ -849,13 +871,15 @@ impl Devices {
                     Some(state) if state["status"] == "approved" => {
                         let device_name = state["name"].as_str().unwrap_or(DEFAULT_DEVICE_NAME);
                         let role = state["role"].as_str().unwrap_or("operator");
-                        let minted = self.mint(device_name, role, "approval")?;
-                        ok(json!({ "status": "approved", "result": minted }))
+                        minted(
+                            self.mint(device_name, role, "approval")
+                                .map(|m| json!({ "status": "approved", "result": m })),
+                        )
                     }
                     Some(state) => ok(state),
                 }
             }
-            "login" => ok(self.mint(name, "owner", "password")?),
+            "login" => minted(self.mint(name, "owner", "password")),
             "offer_live" => {
                 let token = body.get("token").and_then(Value::as_str).unwrap_or("");
                 ok(json!({ "live": self.offer_live(token) }))
@@ -923,14 +947,24 @@ impl Devices {
             .unwrap_or_default()
     }
 
-    /// `claimStore.isClaimed()`.
+    /// `claimStore.isClaimed()`. A damaged file nobody has a good copy of counts as claimed.
     pub fn is_claimed(&self) -> bool {
-        Principals::is_claimed(&Principals::new(&self.home).read().0)
+        crate::daemon_config::principals_state(&self.home).is_unknown()
+            || Principals::is_claimed(&Principals::new(&self.home).read())
+    }
+
+    /// Err, with what to tell the user, while principals.json is damaged: devices can then
+    /// be looked up but not added, changed or removed.
+    pub fn writable(&self) -> Result<(), String> {
+        match crate::daemon_config::principals_state(&self.home).for_write() {
+            Ok(_) => Ok(()),
+            Err(_) => Err(DAMAGED_MESSAGE.into()),
+        }
     }
 
     /// `claimStore.listDevices()`, in file order.
     pub fn list_credentials(&self) -> Vec<Value> {
-        let (file, _) = Principals::new(&self.home).read();
+        let file = Principals::new(&self.home).read();
         let mut out = Vec::new();
         for principal in Principals::principals(&file) {
             for credential in principal
@@ -974,7 +1008,9 @@ impl Devices {
     fn mutate_credential(&self, id: &str, f: impl FnOnce(&mut Map<String, Value>)) -> bool {
         let _guard = self.write.lock().unwrap();
         let store = Principals::new(&self.home);
-        let (mut file, upgraded) = store.read();
+        let Ok((mut file, upgraded)) = store.read_for_write() else {
+            return false;
+        };
         let mut f = Some(f);
         let mut changed = false;
         if let Some(principals) = file.get_mut("principals").and_then(Value::as_array_mut) {
@@ -1028,7 +1064,9 @@ impl Devices {
     pub fn revoke(&self, id: &str) -> bool {
         let _guard = self.write.lock().unwrap();
         let store = Principals::new(&self.home);
-        let (mut file, upgraded) = store.read();
+        let Ok((mut file, upgraded)) = store.read_for_write() else {
+            return false;
+        };
         let mut removed = false;
         let principals: Vec<Value> = Principals::principals(&file)
             .into_iter()
@@ -1280,6 +1318,81 @@ mod tests {
             .unwrap();
         assert_eq!(device.name, "Phone");
         assert_eq!(device.principal_id, minted["principalId"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_refuses_every_change_and_is_left_alone() {
+        // With a last good copy, and damaged before this process ever read it.
+        for known in [true, false] {
+            let dir = home();
+            let path = dir.join("principals.json");
+            let devices = Devices::new(&dir, "srv", "host", "127.0.0.1:7000");
+            let auth = open(&dir);
+            let (_, issued) = devices.op(&json!({ "op": "issue_offer" }), &auth).unwrap();
+            assert!(issued["url"].is_string());
+            let (token, _) = devices.offers.lock().unwrap().issue(now_ms());
+            let (code, _) = devices.issue_code("owner", None);
+            let mut id = "crd_x".to_string();
+            if known {
+                let (_, minted) = devices
+                    .op(&json!({ "op": "open", "localClaimant": true }), &auth)
+                    .unwrap();
+                id = minted["credentialId"].as_str().unwrap().into();
+                devices
+                    .register_client_device("cli", "CLI", "local")
+                    .unwrap();
+            }
+            let broken = r#"{"version":2,"principals":[,]}"#;
+            std::fs::write(&path, broken).unwrap();
+            for body in [
+                json!({ "op": "offer", "token": token }),
+                json!({ "op": "code", "pairingCode": code }),
+                json!({ "op": "open", "localClaimant": true }),
+                json!({ "op": "request" }),
+                json!({ "op": "poll", "pollId": "x" }),
+                json!({ "op": "login" }),
+                json!({ "op": "issue_offer" }),
+            ] {
+                assert_eq!(devices.op(&body, &auth).unwrap().0, DAMAGED, "{body}");
+            }
+            assert!(devices.is_claimed());
+            assert!(devices.writable().is_err());
+            assert!(!devices.set_role(&id, "viewer"));
+            assert!(!devices.revoke(&id));
+            assert!(devices.rename(&id, "n").is_none());
+            assert!(devices
+                .register_client_device("new", "n", "local")
+                .is_none());
+            // Known devices are still found.
+            assert_eq!(devices.credential(&id).is_some(), known);
+            assert_eq!(
+                devices
+                    .register_client_device("cli", "CLI", "local")
+                    .is_some(),
+                known
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+            // Neither the token nor the code was used up.
+            std::fs::remove_file(&path).unwrap();
+            let offer = json!({ "op": "offer", "token": token });
+            assert_eq!(devices.op(&offer, &auth).unwrap().0, "ok");
+            let redeem = json!({ "op": "code", "pairingCode": code });
+            assert_eq!(devices.op(&redeem, &auth).unwrap().0, "ok");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn open_is_refused_when_the_auth_state_says_claimed() {
+        let dir = home();
+        let devices = Devices::new(&dir, "srv", "host", "127.0.0.1:7000");
+        let auth = AuthConfig {
+            claimed_at: true,
+            ..open(&dir)
+        };
+        let body = json!({ "op": "open", "localClaimant": true });
+        assert_eq!(devices.op(&body, &auth).unwrap().0, "claimed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

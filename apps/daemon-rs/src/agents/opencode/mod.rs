@@ -32,6 +32,7 @@
 //! Frogg bridge plugin, rewind, importable sessions, and server generations
 //! rotated per runtime env.
 
+mod agent_env;
 pub mod mapper;
 
 use std::collections::{HashMap, HashSet};
@@ -48,7 +49,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
@@ -282,15 +283,30 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     let _ = std::fs::create_dir_all(&launch.home);
     let mut args = launch.args.clone();
     args.extend(["serve".into(), "--port".into(), port.to_string()]);
-    let mut command = Command::new(&launch.command);
+    let mut command = crate::command::tool_for(&launch.command, &launch.env);
+    crate::command::args(&mut command, &args);
     command
-        .args(&args)
         .current_dir(&launch.home)
         .envs(launch.env.iter().cloned())
+        // Not those of whatever started the daemon: see `agent_env`.
+        .env_remove("FROGG_AGENT_ID")
+        .env_remove("FROGG_AGENT_CWD")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let set = launch.env.iter().rfind(|(k, _)| k == agent_env::CONFIG_ENV);
+    let config = set
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(agent_env::CONFIG_ENV).ok());
+    match agent_env::install(&launch.home, config.as_deref()) {
+        Ok(config) => {
+            command.env(agent_env::CONFIG_ENV, config);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "commands OpenCode runs will not know which agent they belong to")
+        }
+    }
     let mut child = super::procs::spawn(command)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);
@@ -343,7 +359,8 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
             return Err(failed(&format!("OpenCode server exited ({status})")));
         }
         Err(_) => {
-            let _ = child.kill().await;
+            super::procs::kill(&mut child).await;
+            let _ = child.wait().await;
             return Err(failed("OpenCode server startup timeout"));
         }
     }
@@ -1236,6 +1253,9 @@ async fn run_inner(
         Ok(s) => s,
         Err(e) => return fail(e).await,
     };
+    if let Err(error) = agent_env::bind(&launch.home, &session, input.agent_env()) {
+        tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
+    }
     let _ = out
         .send(ProviderEvent::Stream(json!({
             "type": "thread_started", "provider": PROVIDER, "sessionId": session,
@@ -1542,8 +1562,12 @@ impl Provider for OpenCodeProvider {
             self.active.clone(),
         );
         let agent_id = agent_id.to_string();
+        let home = self.launch.home.clone();
         Box::pin(async move {
             let session = sessions.lock().unwrap().remove(&agent_id);
+            if let Some(session) = &session {
+                agent_env::unbind(&home, session);
+            }
             let server = slot.lock().await.clone();
             if let (Some(session), Some(server)) = (session, server.as_ref()) {
                 server.mcp_agents.lock().unwrap().remove(&agent_id);
@@ -1561,7 +1585,9 @@ impl Provider for OpenCodeProvider {
                 let mut guard = slot.lock().await;
                 if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
                     if let Some(server) = guard.take() {
-                        let _ = server.child.lock().await.kill().await;
+                        let mut child = server.child.lock().await;
+                        crate::agents::procs::kill(&mut child).await;
+                        let _ = child.wait().await;
                     }
                 }
             }
@@ -1681,15 +1707,13 @@ impl Provider for OpenCodeProvider {
                 .filter(|s| s.starts_with("ses"))
                 .map(str::to_owned)
             else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             let directory = persistence
                 .pointer("/metadata/cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let Ok(server) = server_with_modes(&slot, &launch, &modes).await else {
-                return Vec::new();
-            };
+            let server = server_with_modes(&slot, &launch, &modes).await?;
             // The session's revert point hides the messages it rewound.
             let revert = server
                 .http
@@ -1711,8 +1735,7 @@ impl Provider for OpenCodeProvider {
                     None,
                 )
                 .await
-                .map(|m| mapper::history_items(&mapper::unreverted(m, revert.as_ref())))
-                .unwrap_or_default();
+                .map(|m| mapper::history_items(&mapper::unreverted(m, revert.as_ref())))?;
             // The session's sub-agents, as `provider_subagent` events the
             // manager restores beside the timeline. A fresh map: the manager's
             // subagent store is empty whenever it loads history.
@@ -1720,7 +1743,7 @@ impl Provider for OpenCodeProvider {
             let dir = directory.unwrap_or_default();
             items.extend(discover_children(&server.http, &session, &dir, &mut known).await);
             children.lock().unwrap().insert(session, known);
-            items
+            Ok(items)
         })
     }
 

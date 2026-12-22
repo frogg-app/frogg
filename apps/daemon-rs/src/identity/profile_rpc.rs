@@ -202,7 +202,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         return None;
     }
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
-    if let Err(error) = store.sync(&super::store::read_principals(ctx.home)) {
+    if let Err(error) = store.sync_file(ctx.home) {
         tracing::warn!(%error, "identity sync failed");
     }
     for user in attest::drain_inbox(ctx.home, store) {
@@ -220,6 +220,12 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             // Validate everything before writing anything, so a bad email never half-applies.
             if let Some(e) = email.filter(|e| !e.trim().is_empty()) {
                 normalize("email", e).ok_or("Enter a valid email address")?;
+            }
+            if let Some(devices) = ctx
+                .devices
+                .filter(|_| device_name.as_deref().is_some_and(|n| !n.is_empty()))
+            {
+                devices.writable()?;
             }
             let mut outcome = None;
             if name.as_deref().is_some_and(|n| !n.is_empty())
@@ -450,6 +456,7 @@ mod tests {
             home,
             auth: &auth,
             caller: Some(caller),
+            role: crate::auth::Role::Owner,
         };
         handle(&ctx, store, &message).unwrap()["payload"].clone()
     }

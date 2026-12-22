@@ -319,14 +319,13 @@ impl Hub {
             .and_then(|c| c.pointer("/agents/metadataGeneration/providers").cloned())
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let mut ids: Vec<&String> = self.providers.keys().collect();
-        ids.sort();
+        let ids = self.provider_ids();
         let mut cache = HashMap::new();
         let mut entries = Vec::new();
         for id in ids {
-            let models = self.catalog(&mut cache, cwd, id).await;
+            let models = self.catalog(&mut cache, cwd, &id).await;
             if !models.is_empty() {
-                entries.push((id.clone(), models));
+                entries.push((id, models));
             }
         }
         let current = focused.and_then(|id| self.focused_selection(id, cwd));
@@ -372,6 +371,7 @@ impl Hub {
             };
             let caller = |p: String| {
                 one_shot(
+                    &self.home,
                     provider.clone(),
                     cwd,
                     c.model.clone(),

@@ -534,7 +534,7 @@ fn parse_workflow_child_meta(text: &str) -> Option<Value> {
 
 /// A sub-agent fact (`SubagentObservation`), already folded to its store event
 /// (`foldSubagentObservations`).
-fn declared(
+pub(super) fn declared(
     id: &str,
     title: Option<String>,
     description: Option<String>,
@@ -563,21 +563,21 @@ fn with_ts(mut e: Value, timestamp: Option<String>) -> Value {
     e
 }
 
-fn status_event(id: &str, status: &str, timestamp: Option<String>) -> Value {
+pub(super) fn status_event(id: &str, status: &str, timestamp: Option<String>) -> Value {
     with_ts(
         json!({ "type": "upsert", "id": id, "status": status }),
         timestamp,
     )
 }
 
-fn subtitle_event(id: &str, subtitle: &str, timestamp: Option<String>) -> Value {
+pub(super) fn subtitle_event(id: &str, subtitle: &str, timestamp: Option<String>) -> Value {
     with_ts(
         json!({ "type": "upsert", "id": id, "subtitle": subtitle }),
         timestamp,
     )
 }
 
-fn timeline_event(id: &str, item: Value, timestamp: Option<String>) -> Value {
+pub(super) fn timeline_event(id: &str, item: Value, timestamp: Option<String>) -> Value {
     with_ts(
         json!({ "type": "timeline", "id": id, "item": item }),
         timestamp,
@@ -585,7 +585,7 @@ fn timeline_event(id: &str, item: Value, timestamp: Option<String>) -> Value {
 }
 
 /// `resolveObservedClaudeModelId` without the CLI-reported catalog: the raw id.
-fn observed_model(v: Option<&Value>) -> Option<String> {
+pub(super) fn observed_model(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
         .and_then(trimmed_non_empty)
         .filter(|m| m != "<synthetic>")
@@ -640,7 +640,7 @@ fn model_label(model: &str) -> String {
 }
 
 /// `buildClaudeSubagentSubtitle`.
-fn subagent_subtitle(
+pub(super) fn subagent_subtitle(
     title: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
@@ -1004,7 +1004,7 @@ fn observe_workflows(
             .iter()
             .find(|(r, _)| r == run_id)
             .map(|(_, r)| r);
-        observe_workflow_children(converter, &id, &workflow, run, out, declared_ids);
+        observe_workflow_children(converter, &id, &workflow, run, out, declared_ids, false);
         let tokens = workflow.get("totalTokens").and_then(Value::as_f64);
         if let Some(subtitle) = subagent_subtitle(
             Some("Workflow"),
@@ -1043,7 +1043,8 @@ struct WorkflowChild {
     finished: bool,
 }
 
-/// `collectWorkflowChildren` + `observeWorkflowChildren` with `terminalizeRunning`.
+/// `collectWorkflowChildren` + `observeWorkflowChildren`; with `terminalizeRunning` unless the
+/// run is `live`.
 fn observe_workflow_children(
     converter: &mut Converter,
     workflow_id: &str,
@@ -1051,6 +1052,7 @@ fn observe_workflow_children(
     run: Option<&WorkflowRunFiles>,
     out: &mut Vec<Value>,
     declared_ids: &mut HashSet<String>,
+    live: bool,
 ) {
     let mut children: Vec<WorkflowChild> = Vec::new();
     fn upsert<'a>(children: &'a mut Vec<WorkflowChild>, id: &str) -> &'a mut WorkflowChild {
@@ -1257,10 +1259,113 @@ fn observe_workflow_children(
         };
         let status = declared_state.unwrap_or(if child.finished {
             "completed"
+        } else if live {
+            "running"
         } else {
             "failed"
         });
         out.push(status_event(&id, status, None));
+    }
+}
+
+/// A finished workflow's result from its task output file (`readClaudeWorkflowResultFile`).
+pub(super) fn workflow_output(path: &Path) -> Option<String> {
+    const MAX: u64 = 1024 * 1024;
+    if std::fs::metadata(path).ok()?.len() > MAX {
+        return None;
+    }
+    let output: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    workflow_result_text(output.get("result"))
+}
+
+/// The workflow runs a session has directories for.
+pub(super) fn workflow_runs(session_dir: &Path) -> Vec<String> {
+    sorted_dir(&session_dir.join("subagents").join("workflows"))
+        .into_iter()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The agents a running workflow fans out, which Claude never announces: they are read from the
+/// run's directory (`ClaudeWorkflowChildrenWatcher`).
+#[derive(Default)]
+pub(super) struct WorkflowFeed {
+    /// The directory's files and sizes at the last read.
+    seen: Vec<(std::ffi::OsString, u64)>,
+    /// Timeline events already reported, and each child's last descriptor facts.
+    sent: HashSet<String>,
+    facts: HashMap<(String, &'static str), Value>,
+}
+
+impl WorkflowFeed {
+    /// The store events for what changed since the last read. `live` is false for the last one.
+    pub(super) fn read(
+        &mut self,
+        session_dir: &Path,
+        run_id: &str,
+        workflow_id: &str,
+        live: bool,
+    ) -> Vec<Value> {
+        let dir = session_dir.join("subagents").join("workflows").join(run_id);
+        let entries = sorted_dir(&dir);
+        let seen: Vec<_> = entries
+            .iter()
+            .map(|e| (e.file_name(), e.metadata().map_or(0, |m| m.len())))
+            .collect();
+        if live && seen == self.seen {
+            return Vec::new();
+        }
+        self.seen = seen;
+        let mut run = WorkflowRunFiles::default();
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if name == "journal.jsonl" {
+                run.journal = Some(text);
+            } else if let Some(id) = meta_agent_id(&name) {
+                if let Some(meta) = parse_workflow_child_meta(&text) {
+                    run.meta_by_agent.insert(id, meta);
+                }
+            } else if let Some(id) = name
+                .strip_prefix("agent-")
+                .and_then(|n| n.strip_suffix(".jsonl"))
+            {
+                run.contents_by_agent.push((id.to_string(), vec![text]));
+            }
+        }
+        let summary = session_dir.join("workflows").join(format!("{run_id}.json"));
+        let summary = std::fs::read_to_string(summary)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null);
+        let mut events = Vec::new();
+        observe_workflow_children(
+            &mut Converter::default(),
+            workflow_id,
+            &summary,
+            Some(&run),
+            &mut events,
+            &mut HashSet::new(),
+            live,
+        );
+        events.retain(|event| {
+            if str_field(event, "type") == Some("timeline") {
+                return self.sent.insert(event.to_string());
+            }
+            let id = str_field(event, "id").unwrap_or("").to_string();
+            let kind = if event.get("title").is_some() {
+                "declared"
+            } else if event.get("subtitle").is_some() {
+                "subtitle"
+            } else {
+                "status"
+            };
+            self.facts.insert((id, kind), event.clone()).as_ref() != Some(event)
+        });
+        events
     }
 }
 
@@ -1488,7 +1593,7 @@ fn has_tool_like_block(block: &Value) -> bool {
     str_field(block, "type").is_some_and(|t| t.to_lowercase().contains("tool"))
 }
 
-fn compaction_item(entry: &Value) -> Value {
+pub(super) fn compaction_item(entry: &Value) -> Value {
     let metadata = ["compact_metadata", "compactMetadata", "compactionMetadata"]
         .iter()
         .find_map(|k| entry.get(*k).filter(|v| v.is_object()));
@@ -2172,16 +2277,20 @@ fn is_drive(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
 
-/// `escapeMarkdownImageSource`: a Windows or POSIX path as a `file:` URI.
-fn markdown_image_source(path: &str) -> String {
-    let source = if let Some(uri) = windows_file_uri(path) {
+/// The `file:` URI of an absolute path; any other as it is.
+pub(super) fn file_uri(path: &str) -> String {
+    if let Some(uri) = windows_file_uri(path) {
         uri
     } else if path.starts_with('/') {
         format!("file://{}", encode_file_path(path))
     } else {
         path.to_string()
-    };
-    source.replace('\\', "\\\\").replace(')', "\\)")
+    }
+}
+
+/// `escapeMarkdownImageSource`: a Windows or POSIX path as a `file:` URI.
+fn markdown_image_source(path: &str) -> String {
+    file_uri(path).replace('\\', "\\\\").replace(')', "\\)")
 }
 
 /// `renderProviderImageOutputAsAssistantMarkdown` for a base64 image.
@@ -3913,6 +4022,35 @@ mod tests {
                 "timestamp": "2026-08-06T08:05:00.000Z" })
         );
         assert!(!out.iter().any(|i| i["name"] == "task_notification"));
+    }
+
+    #[test]
+    fn a_running_workflows_agents_are_reported_once() {
+        let root = std::env::temp_dir().join(format!("workflow-feed-{}", uuid::Uuid::new_v4()));
+        let run = root.join("subagents/workflows/wf_1");
+        std::fs::create_dir_all(&run).unwrap();
+        assert_eq!(workflow_runs(&root), ["wf_1"]);
+        let started = json!({ "type": "started", "agentId": "k1", "label": "Reader" });
+        std::fs::write(run.join("journal.jsonl"), format!("{started}\n")).unwrap();
+        let line = json!({ "type": "assistant", "uuid": "a", "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": { "content": [{ "type": "text", "text": "Reading" }] } });
+        std::fs::write(run.join("agent-k1.jsonl"), format!("{line}\n")).unwrap();
+        let mut feed = WorkflowFeed::default();
+        let events = feed.read(&root, "wf_1", "c1", true);
+        assert_eq!(events[0]["id"], "c1::k1");
+        assert_eq!(events[0]["title"], "Reader");
+        assert_eq!(events[0]["parentSubagentId"], "c1");
+        assert_eq!(events[1]["item"]["text"], "Reading");
+        assert_eq!(events[2]["status"], "running");
+        assert!(feed.read(&root, "wf_1", "c1", true).is_empty());
+
+        let result = json!({ "type": "result", "agentId": "k1", "result": "Found it" });
+        std::fs::write(run.join("journal.jsonl"), format!("{started}\n{result}\n")).unwrap();
+        let events = feed.read(&root, "wf_1", "c1", false);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0]["item"]["text"], "Found it");
+        assert_eq!(events[1]["status"], "completed");
     }
 
     #[test]

@@ -792,6 +792,7 @@ async fn switch_branch(cwd: &str, branch: &str) -> anyhow::Result<&'static str> 
             &["rev-parse", "--abbrev-ref", "HEAD"],
             git::Opts {
                 read_only: false,
+                by_user: true,
                 ..READ
             },
         )
@@ -802,6 +803,7 @@ async fn switch_branch(cwd: &str, branch: &str) -> anyhow::Result<&'static str> 
                 &["checkout", &name],
                 git::Opts {
                     read_only: false,
+                    by_user: true,
                     ..READ
                 },
             )
@@ -820,6 +822,7 @@ async fn switch_branch(cwd: &str, branch: &str) -> anyhow::Result<&'static str> 
         ],
         git::Opts {
             read_only: false,
+            by_user: true,
             ..READ
         },
     )

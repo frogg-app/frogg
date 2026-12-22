@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use super::provider_rpc::claude_account_dirs;
-use crate::store::atomic::write_json_atomic;
+use crate::store::atomic::{to_json_pretty, write_private_atomic};
 
 pub const TYPES: &[&str] = &[
     "provider.mcp.list.request",
@@ -29,12 +29,39 @@ pub fn config_file(user_home: &Path, dir: &Path) -> PathBuf {
     }
 }
 
+/// The file's keys; none when it does not exist or is empty. Any other failure is an error, so
+/// that a file which cannot be understood is never written over.
+fn read_strict(path: &Path) -> Result<Map<String, Value>, String> {
+    let fail = |why: String| format!("Could not read {}: {why}", path.display());
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(fail(e.to_string())),
+    };
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_str(&text) {
+        Ok(Value::Object(root)) => Ok(root),
+        Ok(_) => Err(fail("it is not a JSON object".into())),
+        Err(e) => Err(fail(format!("it is not valid JSON ({e})"))),
+    }
+}
+
 fn read(path: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+    read_strict(path).unwrap_or_default()
+}
+
+/// Where a write to `path` must land: the end of its symlinks, so that a link stays a link.
+fn write_target(path: &Path) -> Result<PathBuf, String> {
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::read_link(&target) {
+            Ok(next) => target = target.parent().unwrap_or(Path::new(".")).join(next),
+            Err(_) => return Ok(target),
+        }
+    }
+    Err(format!("Too many symlinks at {}", path.display()))
 }
 
 /// OAuth tokens Claude Code stored for remote servers, keyed `name|hash`.
@@ -156,18 +183,17 @@ fn mutate(
         .map(|a| a.2)
         .ok_or_else(|| format!("Unknown account: {account}"))?;
     let file = config_file(user_home, &dir);
-    let mut root = read(&file);
-    let mut servers = root
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut root = read_strict(&file)?;
+    let mut servers = match root.get("mcpServers") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(servers)) => servers.clone(),
+        Some(_) => return Err(format!("mcpServers in {} is not an object", file.display())),
+    };
     f(&mut servers)?;
     root.insert("mcpServers".into(), Value::Object(servers));
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    write_json_atomic(&file, &Value::Object(root)).map_err(|e| e.to_string())
+    // It holds API keys (`env`, `headers`) and account details.
+    let text = to_json_pretty(&Value::Object(root));
+    write_private_atomic(&write_target(&file)?, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn handle(home: &Path, user_home: &Path, message: &Value) -> Value {
@@ -236,6 +262,12 @@ mod tests {
         assert_eq!(servers[0]["status"], "configured");
         assert_eq!(servers[1]["status"], "needs_auth");
         let stored = read(&user.join(".claude.json"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(user.join(".claude.json")).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(stored["mcpServers"]["fs"]["command"], "npx");
         assert!(
             add("fs", json!({ "type": "stdio", "command": "x" }))["payload"]["error"].is_string()
@@ -254,6 +286,72 @@ mod tests {
                 .len(),
             1
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_file_it_cannot_read_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("frogg-mcp-{}", uuid::Uuid::new_v4()));
+        let (home, user) = (root.join("frogg"), root.join("user"));
+        std::fs::create_dir_all(user.join(".claude")).unwrap();
+        let file = user.join(".claude.json");
+        let send = |kind: &str| {
+            handle(
+                &home,
+                &user,
+                &json!({ "type": kind, "requestId": "r", "accountId": "default:claude",
+                "name": "gh", "server": { "type": "http", "url": "https://example.test/" } }),
+            )["payload"]["error"]
+                .clone()
+        };
+        for bad in [
+            &b"{\"oauthAccount\": {\"id\": 1}, "[..],
+            b"[1]",
+            b"{\"mcpServers\": [], \"keep\": 1}",
+            b"{\"keep\": \"\xff\"}",
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            for kind in ["provider.mcp.add.request", "provider.mcp.remove.request"] {
+                let error = send(kind);
+                assert!(
+                    error.as_str().is_some_and(|e| e.contains(".claude.json")),
+                    "{error}"
+                );
+                assert_eq!(std::fs::read(&file).unwrap(), bad);
+            }
+        }
+        std::fs::write(&file, r#"{"z":{"b":1},"a":[2]}"#).unwrap();
+        assert_eq!(send("provider.mcp.add.request"), Value::Null);
+        let stored = read(&file);
+        assert_eq!((&stored["z"]["b"], &stored["a"][0]), (&json!(1), &json!(2)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_stays_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("frogg-mcp-{}", uuid::Uuid::new_v4()));
+        let (home, user) = (root.join("frogg"), root.join("user"));
+        std::fs::create_dir_all(user.join(".claude")).unwrap();
+        std::fs::create_dir_all(user.join("dotfiles")).unwrap();
+        let (link, target) = (user.join(".claude.json"), user.join("dotfiles/claude.json"));
+        std::fs::write(&target, r#"{"keep":1}"#).unwrap();
+        symlink("dotfiles/claude.json", &link).unwrap();
+        let r = handle(
+            &home,
+            &user,
+            &json!({ "type": "provider.mcp.add.request", "requestId": "r",
+            "accountId": "default:claude", "name": "gh",
+            "server": { "type": "http", "url": "https://example.test/" } }),
+        );
+        assert_eq!(r["payload"]["error"], Value::Null, "{r}");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let stored = read(&target);
+        assert_eq!(stored["keep"], 1);
+        assert!(stored["mcpServers"]["gh"].is_object());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(root);
     }
 }

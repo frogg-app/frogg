@@ -21,7 +21,10 @@ use serde_json::{json, Value};
 
 use crate::http_proxy::{HttpProxy, FRONT_SECRET_HEADER};
 use crate::store::atomic::{to_json_pretty, write_file_atomic};
-use crate::store::registry::{load_projects, load_workspaces, ProjectRecord, WorkspaceRecord};
+use crate::store::registry::{
+    load_projects, load_workspaces, try_load_projects, try_load_workspaces, ProjectRecord,
+    WorkspaceRecord,
+};
 use crate::store::Layout;
 use crate::supervisor::UpstreamUrl;
 
@@ -91,7 +94,7 @@ impl Registry {
         let mut state = self.state.lock().await;
         self.drain(&mut state, Duration::ZERO).await;
         let path = self.layout.workspaces_file();
-        let mut records = load_workspaces(&path);
+        let mut records = try_load_workspaces(&path)?;
         let before = records.clone();
         let result = update(&mut records);
         if records != before {
@@ -108,7 +111,7 @@ impl Registry {
         let mut state = self.state.lock().await;
         self.drain(&mut state, Duration::ZERO).await;
         let path = self.layout.projects_file();
-        let mut records = load_projects(&path);
+        let mut records = try_load_projects(&path)?;
         let before = records.clone();
         let result = update(&mut records);
         if records != before {
@@ -323,7 +326,7 @@ impl Registry {
         match file {
             File::Projects => {
                 let path = self.layout.projects_file();
-                let mut records = load_projects(&path);
+                let mut records = try_load_projects(&path).map_err(|e| e.to_string())?;
                 apply_changes(&mut records, upserts, &removes, |r: &ProjectRecord| {
                     r.project_id.clone()
                 })?;
@@ -331,7 +334,7 @@ impl Registry {
             }
             File::Workspaces => {
                 let path = self.layout.workspaces_file();
-                let mut records = load_workspaces(&path);
+                let mut records = try_load_workspaces(&path).map_err(|e| e.to_string())?;
                 apply_changes(&mut records, upserts, &removes, |r: &WorkspaceRecord| {
                     r.workspace_id.clone()
                 })?;
@@ -455,6 +458,48 @@ mod tests {
         );
         assert!(err.is_err());
         assert_eq!(records.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_registry_is_never_written_over() {
+        let home = crate::workspaces::testutil::temp_dir();
+        let registry = Registry::new(&home, None);
+        let path = Layout::new(&home).workspaces_file();
+        let add = |id: &'static str| {
+            move |records: &mut Vec<WorkspaceRecord>| {
+                records.push(serde_json::from_value(workspace(id, None)).unwrap())
+            }
+        };
+        registry.mutate_workspaces(add("a")).await.unwrap();
+        registry.mutate_workspaces(add("b")).await.unwrap();
+        assert_eq!(registry.workspaces().len(), 2);
+        assert!(crate::store::registry::ensure_readable(&home).is_ok());
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let cut = &text[..text.len() - 20];
+        std::fs::write(&path, cut).unwrap();
+        let error = registry.mutate_workspaces(add("c")).await.unwrap_err();
+        assert!(error.to_string().contains("workspaces.json"), "{error}");
+        let write = json!({ "file": "workspaces", "upserts": [workspace("d", None)] });
+        assert!(registry.apply_node_write(&write).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), cut);
+        // Readers keep seeing what was there, and nothing is cleaned up on that basis.
+        assert_eq!(registry.workspaces().len(), 2);
+        assert!(crate::store::registry::ensure_readable(&home).is_err());
+
+        // A folder in its place stands in for any other read error.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(registry.mutate_workspaces(add("c")).await.is_err());
+        std::fs::remove_dir(&path).unwrap();
+
+        std::fs::write(&path, &text).unwrap();
+        registry.mutate_workspaces(add("c")).await.unwrap();
+        assert_eq!(registry.workspaces().len(), 3);
+        // A deleted file is an empty registry.
+        std::fs::remove_file(&path).unwrap();
+        assert!(registry.workspaces().is_empty());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]

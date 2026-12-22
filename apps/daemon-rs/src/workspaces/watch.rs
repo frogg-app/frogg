@@ -120,11 +120,8 @@ fn git_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// `loadIgnoredDirs`: ignored directories git reports, absolute.
 fn ignored_dirs(root: &Path) -> HashSet<PathBuf> {
-    let Ok(out) = std::process::Command::new("git")
-        .args(["ls-files", "-o", "-i", "--directory", "--exclude-standard"])
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
+    let args = ["ls-files", "-o", "-i", "--directory", "--exclude-standard"];
+    let Ok(out) = super::git_guard::read_command(root, &args)
         .stderr(std::process::Stdio::null())
         .output()
     else {
@@ -138,12 +135,8 @@ fn ignored_dirs(root: &Path) -> HashSet<PathBuf> {
 }
 
 fn is_ignored_by_git(root: &Path, dir: &Path) -> bool {
-    std::process::Command::new("git")
-        .args(["check-ignore", "-q", "--"])
+    super::git_guard::read_command(root, &["check-ignore", "-q", "--"])
         .arg(dir)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

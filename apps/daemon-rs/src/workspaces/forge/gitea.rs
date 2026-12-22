@@ -24,7 +24,6 @@ use crate::workspaces::git::{self, checkout_error, Ctx};
 use crate::workspaces::Outcome;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
-use tokio::process::Command;
 
 const TEA_TIMEOUT: Duration = Duration::from_millis(30_000);
 const REVIEW_COMMENTS_FAN_OUT_CONCURRENCY: usize = 5;
@@ -232,7 +231,7 @@ fn command_error(args: &[&str], stderr: String) -> TeaError {
 }
 
 async fn tea_run(tea: &str, cwd: &str, args: &[&str]) -> Result<String, TeaError> {
-    let mut cmd = Command::new(tea);
+    let mut cmd = crate::command::tool(tea);
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
