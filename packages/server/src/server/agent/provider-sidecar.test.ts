@@ -229,6 +229,40 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("resumes an open session to change what only a launch can", async () => {
+    const client = createTestAgentClient("claude");
+    const create = vi.spyOn(client, "createSession");
+    const resume = vi.spyOn(client, "resumeSession");
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    const spoken = { ...config, systemPrompt: "Speak" };
+    const open = async (params: Record<string, unknown>) =>
+      await sidecar.request("session.open", { agentId: "a1", ...params });
+    const { persistence } = await open({ config });
+    const live = persistence as { sessionId: string };
+    const handle = { provider: "claude", sessionId: "older", metadata: { cwd: home } };
+    await open({ config, handle });
+    expect(resume).not.toHaveBeenCalled();
+
+    await open({ config: spoken, handle });
+    await open({ config: spoken, handle });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls[0]?.[0].sessionId).toBe(live.sessionId);
+    expect(resume.mock.calls[0]?.[1]).toMatchObject({ systemPrompt: "Speak" });
+
+    // Turned off again, also when the handle still remembers the prompt.
+    await sidecar.request("session.close", { agentId: "a1" });
+    const remembers = { ...handle, metadata: { cwd: home, systemPrompt: "Speak" } };
+    await open({ config, handle: remembers });
+    expect(resume.mock.calls[1]?.[0].metadata).toEqual({ cwd: home });
+
+    // Nothing stored to resume: it starts over.
+    await open({ config: { ...config, mcpServers: { x: { type: "http", url: "u" } } } });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(resume).toHaveBeenCalledTimes(2);
+    sidecar.input.end();
+  });
+
   test("opens a session just for a rewind, unless a turn takes it over", async () => {
     const client = createTestAgentClient("claude");
     const resume = client.resumeSession.bind(client);

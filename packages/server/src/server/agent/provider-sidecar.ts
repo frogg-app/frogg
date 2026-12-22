@@ -53,6 +53,8 @@ interface OpenSession {
   turnId?: string;
   /** The settings the daemon last asked for, to tell what changed since. */
   requested: ConfigChanges;
+  /** The settings it was launched with that only a new launch can change (`launchSettings`). */
+  launchedWith: string;
   /** Settles when the latest settings change has been applied; changes run one at a time. */
   configuring: Promise<unknown>;
   /** Opened only to rewind: closed again afterwards unless a turn has taken it over. */
@@ -74,6 +76,25 @@ function requestedConfig(config: AgentSessionConfig): ConfigChanges {
     thinkingOptionId: config.thinkingOptionId ?? null,
     featureValues: { ...config.featureValues },
   };
+}
+
+/** Read only when Claude starts: a session open with others is resumed to take them up. */
+function launchSettings(config: AgentSessionConfig): string {
+  return JSON.stringify([
+    config.systemPrompt ?? null,
+    config.daemonAppendSystemPrompt ?? null,
+    config.mcpServers ?? null,
+  ]);
+}
+
+/**
+ * The daemon's config says all there is to say about these. What the handle remembers from an
+ * earlier launch would bring back a prompt or server that was removed since.
+ */
+function withoutLaunchSettings(handle: AgentPersistenceHandle): AgentPersistenceHandle {
+  if (!handle.metadata) return handle;
+  const { systemPrompt: _prompt, mcpServers: _servers, ...metadata } = handle.metadata;
+  return { ...handle, metadata };
 }
 
 /** What of `wanted` the daemon has not asked this session for yet. */
@@ -228,10 +249,30 @@ export async function runProviderSidecar(
     return open.session;
   };
 
+  const closeSession = async (agentId: string) => {
+    const open = sessions.get(agentId);
+    sessions.delete(agentId);
+    if (open) {
+      open.unsubscribe();
+      await open.session.close();
+    }
+  };
+
   const openSession = async (params: Params, temporary: boolean) => {
     const agentId = String(params.agentId);
-    const existing = sessions.get(agentId);
     const config = params.config as AgentSessionConfig;
+    const launchedWith = launchSettings(config);
+    let handle = params.handle as AgentPersistenceHandle | null | undefined;
+    let existing = sessions.get(agentId);
+    // Not under a rewind that is still using the session; the next turn sees to it.
+    if (existing && !temporary && !existing.temporary && existing.launchedWith !== launchedWith) {
+      // Its own handle is the newest, but without a stored one there is nothing to resume.
+      if (handle) handle = existing.session.describePersistence() ?? handle;
+      await closeSession(agentId).catch((error: unknown) => {
+        logger.warn({ err: error, agentId }, "Could not close a session to change its settings");
+      });
+      existing = undefined;
+    }
     if (existing) {
       // A rewind takes the session as it is.
       if (temporary) return { persistence: existing.session.describePersistence() };
@@ -253,14 +294,14 @@ export async function runProviderSidecar(
       },
       ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
     };
-    const handle = params.handle as AgentPersistenceHandle | null | undefined;
     const session = handle
-      ? await client.resumeSession(handle, config, launch)
+      ? await client.resumeSession(withoutLaunchSettings(handle), config, launch)
       : await client.createSession(config, launch);
     const open: OpenSession = {
       session,
       unsubscribe: () => undefined,
       requested,
+      launchedWith,
       configuring: Promise.resolve(),
       temporary,
     };
@@ -285,15 +326,6 @@ export async function runProviderSidecar(
       return await opened;
     } finally {
       if (opening.get(agentId) === opened) opening.delete(agentId);
-    }
-  };
-
-  const closeSession = async (agentId: string) => {
-    const open = sessions.get(agentId);
-    sessions.delete(agentId);
-    if (open) {
-      open.unsubscribe();
-      await open.session.close();
     }
   };
 
