@@ -1,12 +1,13 @@
 //! Reads the same on-disk state as the Node daemon: `$FROGG_HOME/config.json` for
 //! listen/CORS/password, and `$FROGG_HOME/principals.json` for issued credentials.
 //!
-//! Both are read best-effort — a missing or malformed file yields defaults, which
-//! is what the Node daemon does, rather than refusing to boot.
+//! A missing file yields defaults. A damaged one never does: the last good copy stays in
+//! force, and with none the daemon counts as claimed (`store/guarded.rs`).
 
 use crate::auth::{AuthConfig, Device, Role};
 use crate::hostnames::{merge_hostnames, parse_hostnames_env, Hostnames};
 use crate::netclass::TrustedProxies;
+use crate::store::guarded::{self, Loaded as FileState};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -98,13 +99,11 @@ struct AuthSection {
 struct PrincipalsFile {
     #[serde(default, rename = "claimedAt")]
     claimed_at: Option<String>,
-    #[serde(default)]
     principals: Vec<Principal>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct Principal {
-    #[serde(default)]
     credentials: Vec<Credential>,
 }
 
@@ -147,20 +146,56 @@ pub fn resolve_home() -> Option<PathBuf> {
     Some(crate::branding::home_path(PathBuf::from(base)))
 }
 
-pub fn load(home: Option<&Path>) -> Loaded {
-    let config: PersistedConfig = home
-        .map(|h| h.join("config.json"))
-        .and_then(read_json)
+/// `config.json`: an object whose access fields have the types they are read as.
+pub fn config_state(home: &Path) -> FileState {
+    guarded::read(&home.join("config.json"), |value| {
+        if !value.is_object() {
+            return Err("expected an object".into());
+        }
+        PersistedConfig::deserialize(value)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// `principals.json`, version 1 or 2. Anything else is damaged: read leniently, it would
+/// look like a daemon nobody owns.
+pub fn principals_state(home: &Path) -> FileState {
+    guarded::read(&home.join("principals.json"), |value| {
+        if !matches!(value["version"].as_i64(), Some(1 | 2)) {
+            return Err("unknown version".into());
+        }
+        PrincipalsFile::deserialize(value)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// The `daemon` section in force, and whether config.json is damaged with no good copy to
+/// go by: it may hold the password.
+fn daemon_section(home: Option<&Path>) -> (DaemonSection, bool) {
+    let Some(state) = home.map(config_state) else {
+        return Default::default();
+    };
+    let unknown = state.is_unknown();
+    let section = state
+        .usable()
+        .and_then(|v| PersistedConfig::deserialize(&*v).ok())
+        .and_then(|c| c.daemon)
         .unwrap_or_default();
-    let daemon = config.daemon.unwrap_or_default();
-    let auth = build_auth(
+    (section, unknown)
+}
+
+pub fn load(home: Option<&Path>) -> Loaded {
+    let (daemon, unknown) = daemon_section(home);
+    let mut auth = build_auth(
         home,
         daemon.auth.as_ref(),
         daemon.trust_lan,
         env_password_hash(),
     );
+    auth.claimed_at |= unknown;
     // `resolveTrustedProxiesConfig`: the env, then config.json, then loopback.
-    let mut auth = auth;
     auth.trusted_proxies =
         TrustedProxies::parse_env(std::env::var("FROGG_TRUSTED_PROXIES").ok().as_deref())
             .or(match daemon.trusted_proxies.clone() {
@@ -215,9 +250,12 @@ fn build_auth(
     legacy_trust_lan: Option<bool>,
     env_password_hash: Option<String>,
 ) -> AuthConfig {
-    let principals: PrincipalsFile = home
-        .map(|h| h.join("principals.json"))
-        .and_then(read_json)
+    let state = home.map(principals_state).unwrap_or(FileState::Missing);
+    // Who owns the daemon is not known: it is not up for claiming.
+    let unknown = state.is_unknown();
+    let principals: PrincipalsFile = state
+        .usable()
+        .and_then(|v| PrincipalsFile::deserialize(&*v).ok())
         .unwrap_or_default();
     // What the identity store adds (user, signing key, key epoch); absent fields stay
     // unassigned, so a missing or unreadable identity.db changes nothing.
@@ -253,7 +291,7 @@ fn build_auth(
         trusted_proxies: Default::default(),
         password_hash: env_password_hash.or_else(|| section.and_then(|a| a.password.clone())),
         devices,
-        claimed_at: principals.claimed_at.is_some(),
+        claimed_at: principals.claimed_at.is_some() || unknown,
         local_token,
         // `<BRAND>_TRUST_LAN` / `<BRAND>_CLAIM_MODE` win over config.json (config.ts).
         trust_lan: parse_boolean_env(crate::branding::env_value("TRUST_LAN"))
@@ -316,19 +354,14 @@ impl AuthStore {
         }
         let stamps = Self::stamps(self.home.as_deref());
         if stamps != cache.0 {
-            let config: PersistedConfig = self
-                .home
-                .as_deref()
-                .map(|h| h.join("config.json"))
-                .and_then(read_json)
-                .unwrap_or_default();
-            let daemon = config.daemon.unwrap_or_default();
-            let auth = build_auth(
+            let (daemon, unknown) = daemon_section(self.home.as_deref());
+            let mut auth = build_auth(
                 self.home.as_deref(),
                 daemon.auth.as_ref(),
                 daemon.trust_lan,
                 self.env_password_hash.clone(),
             );
+            auth.claimed_at |= unknown;
             *cache = (stamps, Arc::new(auth));
         }
         cache.1.clone()
@@ -369,17 +402,6 @@ fn read_or_create_server_id(home: Option<&Path>) -> String {
 fn ephemeral_server_id() -> String {
     // Matches the Node daemon's srv_<token> shape.
     format!("srv_{}", uuid::Uuid::new_v4().simple())
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
-    let raw = std::fs::read_to_string(&path).ok()?;
-    match serde_json::from_str(&raw) {
-        Ok(value) => Some(value),
-        Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "ignoring unreadable config file");
-            None
-        }
-    }
 }
 
 #[cfg(test)]
@@ -458,6 +480,77 @@ mod tests {
             .unwrap();
         assert!(store.current().devices.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Writes a file and moves its mtime, so the store looks again.
+    fn rewrite(path: PathBuf, text: &str, tick: u64) {
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(tick))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_the_last_good_auth_state() {
+        let dir = tempdir();
+        let principals =
+            r#"{"version":2,"principals":[{"id":"p","credentials":[{"id":"c","sha256":"aa"}]}]}"#;
+        let config = r#"{"daemon":{"auth":{"password":"$2b$12$abc"}}}"#;
+        std::fs::write(dir.join("principals.json"), principals).unwrap();
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).auth);
+        let mut tick = 0;
+        for bad in [
+            "",
+            "{",
+            "{}",
+            r#"{"version":2}"#,
+            r#"{"daemon":{"auth":[7]}}"#,
+        ] {
+            for name in ["principals.json", "config.json"] {
+                // `{}` and unknown keys are fine in config.json.
+                if name == "config.json" && matches!(bad, "{}" | r#"{"version":2}"#) {
+                    continue;
+                }
+                tick += 5;
+                rewrite(dir.join(name), bad, tick);
+                let auth = store.current();
+                assert_eq!(
+                    auth.devices,
+                    [Device::new("aa", Role::Owner)],
+                    "{name} {bad}"
+                );
+                assert_eq!(
+                    auth.password_hash.as_deref(),
+                    Some("$2b$12$abc"),
+                    "{name} {bad}"
+                );
+            }
+        }
+        // Repaired: the file counts again.
+        rewrite(dir.join("config.json"), "{}", tick + 5);
+        assert!(store.current().password_hash.is_none());
+        std::fs::remove_file(dir.join("principals.json")).unwrap();
+        assert!(!store.current().is_claimed(), "a deleted file is a reset");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_damaged_from_the_start_counts_as_claimed() {
+        for (name, text) in [
+            ("principals.json", "{"),
+            ("principals.json", "{}"),
+            ("config.json", "{ not json"),
+        ] {
+            let dir = tempdir();
+            std::fs::write(dir.join(name), text).unwrap();
+            std::fs::write(dir.join("local-token"), "tok").unwrap();
+            let auth = load(Some(&dir)).auth;
+            assert!(auth.is_claimed(), "{name}");
+            assert!(auth.devices.is_empty());
+            assert_eq!(auth.local_token.as_deref(), Some("tok"), "the host gets in");
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]

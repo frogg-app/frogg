@@ -2841,7 +2841,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                 Ok(client_id) => {
                                     let device = bind_device(&state, &client, &client_id, &text);
                                     // No device, no session: it could be neither revoked nor re-roled.
-                                    if device.is_none() && state.devices.is_some() {
+                                    // But the host itself gets in while the device list is damaged and
+                                    // cannot take a new entry: that is where it is repaired.
+                                    let host_repair = client.via == Some(auth::Via::LocalToken)
+                                        && state.devices.as_ref().is_some_and(|d| d.writable().is_err());
+                                    if device.is_none() && state.devices.is_some() && !host_repair {
                                         let (code, reason) = match client.via {
                                             Some(auth::Via::Device) => (WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED),
                                             _ => (1011, "This device could not be registered"),

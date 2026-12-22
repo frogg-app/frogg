@@ -108,7 +108,7 @@ pub fn register_key_b64(home: &std::path::Path, device_id: &str, key_b64: &str) 
         return;
     };
     if store.device(device_id).is_none() {
-        let _ = store.sync(&super::store::read_principals(home));
+        let _ = store.sync_file(home);
     }
     if store.register_key(device_id, key) {
         tracing::info!(device_id, "device signing key registered");
@@ -123,7 +123,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
     }
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
     // Pick up pairings and revokes made through principals.json since the last call.
-    if let Err(error) = store.sync(&super::store::read_principals(ctx.home)) {
+    if let Err(error) = store.sync_file(ctx.home) {
         tracing::warn!(%error, "identity sync failed");
     }
     let caller = Caller::of(ctx, store);
@@ -172,6 +172,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             if level != Role::Owner && devices.is_last_owner(id) {
                 return Err(LAST_OWNER.into());
             }
+            devices.writable()?;
             if !devices.set_role(id, level.as_legacy()) {
                 return Err("Unknown device".into());
             }
@@ -206,6 +207,7 @@ fn revoke_one(ctx: &Ctx, store: &IdentityStore, caller: &Caller, id: &str) -> Re
     if devices.is_last_owner(id) {
         return Err(LAST_OWNER.into());
     }
+    devices.writable()?;
     if !devices.revoke(id) {
         return Ok(false);
     }

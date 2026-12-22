@@ -122,6 +122,13 @@ impl Ctx<'_> {
         self.devices.ok_or_else(|| Denied(UNAVAILABLE.into()))
     }
 
+    /// The device store, for a request that changes it.
+    fn require_writable(&self) -> Result<&Devices, Denied> {
+        let devices = self.require()?;
+        devices.writable().map_err(Denied)?;
+        Ok(devices)
+    }
+
     /// `callerRole`: the bound device's role as stored now, or the session's own role when no
     /// device is bound. A bound device the store no longer has is never more than a viewer.
     pub(crate) fn caller_role(&self) -> String {
@@ -305,7 +312,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             })),
         },
         "auth.device.rename.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let id = str_field(message, "deviceId").unwrap_or("");
             if devices.credential(id).is_none() {
                 return deny("Unknown device");
@@ -321,7 +328,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         })()
         .map_err(|e| (e, json!({ "device": null }))),
         "auth.device.revoke.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let id = str_field(message, "deviceId").unwrap_or("");
             if devices.credential(id).is_none() {
                 return Ok(json!({ "revoked": false }));
@@ -346,6 +353,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
                 let Some(devices) = ctx.devices else {
                     return deny("Device roles cannot be managed on this daemon");
                 };
+                devices.writable().map_err(Denied)?;
                 let parsed = parse_role(role).ok_or_else(|| Denied("Invalid role".into()))?;
                 if role != "owner" && devices.is_last_owner(id) {
                     return deny(LAST_OWNER_ERROR);
@@ -359,7 +367,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             .map_err(|e| (e, json!({ "credentialId": id, "role": null })))
         }
         "auth.pairing_code.create.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let role = str_field(message, "role").unwrap_or("operator");
             if parse_role(role).is_none() {
                 return deny("Invalid role");
@@ -407,7 +415,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
             .map(|d| json!({ "requests": d.pending_requests() }))
             .map_err(|e| (e, json!({ "requests": [] }))),
         "auth.pairing_request.decide.request" => (|| {
-            let devices = ctx.require()?;
+            let devices = ctx.require_writable()?;
             let approve = str_field(message, "decision") == Some("approve");
             let role = str_field(message, "role");
             if approve {

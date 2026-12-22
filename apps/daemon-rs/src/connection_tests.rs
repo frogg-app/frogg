@@ -330,3 +330,27 @@ async fn a_lowered_local_device_keeps_its_role_when_it_reconnects() {
     let (_back, info) = join(&served, LOCAL_TOKEN, "lap").await;
     assert_eq!(info["callerRole"], "owner");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_device_list_stays_claimed_and_only_lets_the_host_in() {
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("local-token"), LOCAL_TOKEN).unwrap();
+    let broken = r#"{"version":2,"claimedAt":"t","principals":[,]}"#;
+    std::fs::write(home.join("principals.json"), broken).unwrap();
+    let served = serve_home(home).await;
+    assert_eq!(offer_status(&served, None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        offer_status(&served, Some(LOCAL_TOKEN)).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The host's own connection works, but changes no device.
+    let (mut host, info) = join(&served, LOCAL_TOKEN, "cli").await;
+    assert_eq!(info["callerRole"], "owner");
+    let code = json!({ "type": "auth.pairing_code.create.request", "requestId": "r" });
+    let reply = ask(&mut host, code).await.unwrap();
+    assert_eq!(reply["payload"]["code"], serde_json::Value::Null);
+    assert_eq!(reply["payload"]["error"], device_store::DAMAGED_MESSAGE);
+    let path = served.home.join("principals.json");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
