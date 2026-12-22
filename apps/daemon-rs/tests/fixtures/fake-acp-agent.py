@@ -10,6 +10,7 @@ Prompts:
   and reports the output.
 - anything else: a reasoning chunk, two assistant chunks, a tool call with an
   update, a plan, then end_turn with usage.
+- contains "options": reports each config option's value and how often it was set.
 - contains "echo": reports the prompt block types and the session's MCP
   server names ("blocks text,image mcp frogg").
 Supports session/load for ids it created in this process, plus session/set_mode.
@@ -22,6 +23,13 @@ import os
 import sys
 
 mcp_by_session = {}
+OPTIONS = [{"id": "effort", "type": "select", "category": "thought_level",
+            "name": "Effort", "currentValue": "low",
+            "options": [{"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High"}]}]
+if os.environ.get("FAKE_ACP_FAST") == "1":
+    OPTIONS.append({"id": "fast", "type": "select", "name": "Fast", "currentValue": "off",
+                    "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]})
 
 sessions = set()
 next_id = [1000]
@@ -88,6 +96,12 @@ def prompt(rid, params):
                      "content": {"type": "text", "text": "chose " + str(chosen)}})
         send({"id": rid, "result": {"stopReason": "end_turn"}})
         return
+    if "options" in text:
+        state = " ".join("%s=%s/%d" % (o["id"], o["currentValue"], o.get("writes", 0)) for o in OPTIONS)
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-options",
+                     "content": {"type": "text", "text": state}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "echo" in text:
         kinds = ",".join(b.get("type", "") for b in params.get("prompt", []))
         names = ",".join(s.get("name", "") for s in mcp_by_session.get(sid, []))
@@ -138,10 +152,7 @@ def session_state():
         "models": {"currentModelId": "fast", "availableModels": [
             {"modelId": "fast", "name": "Fast"},
             {"modelId": "smart", "name": "Smart", "description": "Slower"}]},
-        "configOptions": [{"id": "effort", "type": "select", "category": "thought_level",
-                           "name": "Effort", "currentValue": "low",
-                           "options": [{"value": "low", "name": "Low"},
-                                       {"value": "high", "name": "High"}]}],
+        "configOptions": OPTIONS,
     }
 
 
@@ -182,6 +193,14 @@ def main():
         elif method == "session/set_mode":
             sys.stderr.write("set_mode %s\n" % params.get("modeId"))
             send({"id": rid, "result": {}})
+        elif method == "session/set_config_option":
+            option = next(o for o in OPTIONS if o["id"] == params["configId"])
+            if params["value"] in [c["value"] for c in option["options"]]:
+                option["currentValue"] = params["value"]
+                option["writes"] = option.get("writes", 0) + 1
+                send({"id": rid, "result": {"configOptions": OPTIONS}})
+            else:
+                send({"id": rid, "error": {"code": -32602, "message": "no such value"}})
         elif method == "session/prompt":
             prompt(rid, params)
         elif method == "session/close":

@@ -582,6 +582,36 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn applies_the_thinking_level_and_features() {
+        let mut config = fake_config();
+        config.id = "cursor".into();
+        config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
+        let provider = AcpProvider::new(config);
+        for (level, fast, reported) in [
+            (Some("high"), json!("on"), "effort=high/1 fast=on/1"),
+            // Already set: not sent again.
+            (Some("high"), json!("on"), "effort=high/1 fast=on/1"),
+            (Some("low"), json!(true), "effort=low/2 fast=on/1"),
+            (None, Value::Null, "effort=low/2 fast=on/1"),
+            // One the agent refuses leaves the turn running on the old one.
+            (Some("huge"), json!("off"), "effort=low/2 fast=off/2"),
+        ] {
+            let mut next = input("t1", "", "options");
+            next.thinking_option_id = level.map(str::to_owned);
+            next.config = json!({ "featureValues": { "fast": fast } });
+            let events = turn(&provider, next, None, false).await;
+            assert_eq!(texts(&events), [json!(reported)]);
+        }
+        // An agent without the option.
+        let mut config = fake_config();
+        config.id = "cursor".into();
+        let mut next = input("t2", "", "options");
+        next.config = json!({ "featureValues": { "fast": "on" } });
+        let events = turn(&AcpProvider::new(config), next, None, false).await;
+        assert_eq!(texts(&events), [json!("effort=low/0")]);
+    }
+
+    #[tokio::test]
     async fn permission_round_trip() {
         let provider = provider();
         let events = turn(

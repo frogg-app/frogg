@@ -1762,7 +1762,51 @@ impl Inner {
         }
     }
 
-    /// Applies the configured mode and model before a prompt
+    /// Sets the select config option `find` picks to `value` unless it has it already.
+    async fn write_option(
+        &self,
+        session: &Session,
+        name: &str,
+        find: impl Fn(&Value) -> bool,
+        value: &str,
+    ) {
+        let option = {
+            let state = session.state.lock().unwrap();
+            let mut options = state.config_options.iter();
+            options
+                .find(|o| str_at(o, "type") == Some("select") && find(o))
+                .cloned()
+        };
+        let result = match &option {
+            Some(option) if str_at(option, "currentValue") == Some(value) => return,
+            Some(option) => {
+                session
+                    .rpc
+                    .request(
+                        "session/set_config_option",
+                        json!({ "sessionId": session.acp_id, "configId": option["id"], "value": value }),
+                        Some(INIT_TIMEOUT),
+                    )
+                    .await
+            }
+            None => Err("the agent does not offer it".into()),
+        };
+        match result {
+            Ok(response) => {
+                let mut state = session.state.lock().unwrap();
+                if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                    state.set_config_options(options.clone());
+                } else if let Some(option) = state.config_options.iter_mut().find(|o| find(o)) {
+                    option["currentValue"] = json!(value);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(provider = %self.cfg.id, option = name, value, %error, "ACP option not applied")
+            }
+        }
+    }
+
+    /// Applies the configured mode, model, thinking level and features before a prompt
     /// (`applyConfiguredOverrides`, `setModeWithSelection`, `setModelWithSelection`).
     async fn apply_overrides(&self, session: &Session, input: &TurnInput) -> Vec<Value> {
         let mut events = Vec::new();
@@ -1848,6 +1892,35 @@ impl Inner {
                         tracing::warn!(provider = %self.cfg.id, model, %error, "ACP model switch failed")
                     }
                 }
+            }
+        }
+        // After the model, which can change the levels on offer.
+        if let Some(level) = input
+            .thinking_option_id
+            .as_deref()
+            .filter(|l| !l.is_empty())
+        {
+            let find = |o: &Value| str_at(o, "category") == Some("thought_level");
+            self.write_option(session, "thinking", find, level).await;
+        }
+        // `COPILOT_AGENT_FEATURE_OPTION`, `CURSOR_FAST_FEATURE_OPTION`.
+        let feature = match self.cfg.id.as_str() {
+            _ if self.cfg.copilot => Some(("agent", Some("_agent"))),
+            "cursor" => Some(("fast", None)),
+            _ => None,
+        };
+        if let Some((id, category)) = feature {
+            let value = match input.config.pointer(&format!("/featureValues/{id}")) {
+                Some(Value::String(value)) => Some(value.as_str()),
+                Some(Value::Null) => Some(""),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let find = |o: &Value| {
+                    str_at(o, "id") == Some(id)
+                        && category.is_none_or(|c| str_at(o, "category") == Some(c))
+                };
+                self.write_option(session, id, find, value).await;
             }
         }
         events
