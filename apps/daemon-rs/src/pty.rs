@@ -221,13 +221,19 @@ impl InputQueue {
     }
 }
 
+/// The smallest terminal the screen parser survives: vt100 panics when a line wraps on a single
+/// row, and when a wide character reaches a single column. (xterm's own minimum is 2 columns.)
+fn usable_size(rows: u16, cols: u16) -> (u16, u16) {
+    (rows.max(2), cols.max(2))
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl PtySession {
     pub fn spawn(spawn: Spawn<'_>) -> Result<Arc<Self>> {
-        let (rows, cols) = (spawn.rows.max(1), spawn.cols.max(1));
+        let (rows, cols) = usable_size(spawn.rows, spawn.cols);
         let pty = NativePtySystem::default();
         let pair = pty
             .openpty(PtySize {
@@ -385,7 +391,7 @@ impl PtySession {
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
-        let (rows, cols) = (rows.max(1), cols.max(1));
+        let (rows, cols) = usable_size(rows, cols);
         let pair = lock(&self.pair);
         pair.master
             .resize(PtySize {
@@ -439,6 +445,21 @@ impl Drop for PtySession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_smallest_terminal_survives_wrapping_and_wide_characters() {
+        use crate::term_state::Events;
+        for asked in [(1, 10), (10, 1), (1, 1), (0, 0)] {
+            let (rows, cols) = super::usable_size(asked.0, asked.1);
+            let mut parser = vt100::Parser::new_with_callbacks(rows, cols, 100, Events::default());
+            parser.process(
+                "a line that wraps \u{4f60}\u{597d}\r\n\u{4f60}\u{597d}\u{4f60}".as_bytes(),
+            );
+            crate::term_reflow::resize(&mut parser, 24, 80, 100);
+            crate::term_reflow::resize(&mut parser, rows, cols, 100);
+            parser.process("and wraps again \u{4f60}\u{597d}".as_bytes());
+            assert_eq!(parser.screen().size(), (rows, cols));
+        }
+    }
 
     /// The pty reader waits on this parser (`PARSE_QUEUE`), so parse speed caps
     /// terminal throughput. Unoptimized vt100 managed ~4 MB/s and starved the
@@ -642,7 +663,7 @@ mod tests {
         assert_eq!(session.size(), (40, 120));
         // Degenerate sizes are clamped rather than rejected.
         session.resize(0, 0).unwrap();
-        assert_eq!(session.size(), (1, 1));
+        assert_eq!(session.size(), (2, 2));
         session.kill();
     }
 
