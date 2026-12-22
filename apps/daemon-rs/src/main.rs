@@ -17,6 +17,7 @@ mod cli;
 mod companion;
 mod config;
 mod connector;
+mod daemon_auto_update;
 mod daemon_config;
 mod daemon_config_store;
 mod envelope;
@@ -633,6 +634,15 @@ async fn main() -> anyhow::Result<()> {
         ));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
+
+        // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.
+        let agents = state.agents.clone();
+        daemon_auto_update::AutoUpdater::new(
+            daemon_update::Service::global(home, &state.listen),
+            home,
+            Box::new(move || agents.as_ref().is_some_and(|hub| hub.any_running())),
+        )
+        .spawn();
     }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,

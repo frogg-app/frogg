@@ -97,6 +97,17 @@ fn iso(ms: i64) -> String {
     )
 }
 
+impl Hub {
+    /// Whether any agent is in a turn (a scheduled daemon update waits for it).
+    pub fn any_running(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .values()
+            .any(|a| a.status == "running" || a.active_turn.is_some())
+    }
+}
+
 /// Why an agent cannot be unloaded now, if it cannot.
 fn busy_reason(agent: &Agent) -> Option<&'static str> {
     if !agent.process_live {
