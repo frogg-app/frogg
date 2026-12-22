@@ -354,7 +354,7 @@ fn accounts_pick_codex_home() {
 
 /// A provider on the fixture that logs to its own file (through the launch
 /// env, so parallel tests do not share it), with a configured id and env.
-fn logged(id: &str, env: &[(&str, &str)]) -> (CodexProvider, std::path::PathBuf) {
+pub(crate) fn logged(id: &str, env: &[(&str, &str)]) -> (CodexProvider, std::path::PathBuf) {
     let log = std::env::temp_dir().join(format!("fake-codex-{}.jsonl", uuid::Uuid::new_v4()));
     let mut spec_env: std::collections::BTreeMap<String, String> = env
         .iter()
@@ -981,6 +981,105 @@ async fn a_thread_that_cannot_be_resumed_fails_the_turn() {
     let events = turn(&provider, reported, |_| None).await;
     assert_eq!(events[0]["type"], "turn_failed");
     assert!(!started());
+    let _ = std::fs::remove_file(&log);
+}
+
+fn text_of(events: &[Value]) -> String {
+    let rows = items(events);
+    let texts = rows.iter().filter(|r| r["type"] == "assistant_message");
+    texts.map(|r| r["text"].as_str().unwrap()).collect()
+}
+
+fn ends(events: &[Value]) -> usize {
+    let is_end = |e: &&Value| crate::agents::provider::is_terminal(e);
+    events.iter().filter(is_end).count()
+}
+
+#[tokio::test]
+async fn another_turn_ending_does_not_end_this_one() {
+    if !has_python() {
+        eprintln!("python3 missing; skipping");
+        return;
+    }
+    // Nobody reads between turns: what Codex did meanwhile is still queued.
+    let (provider, log) = logged("codex", &[]);
+    turn(&provider, input("a", "", "then-auto", None), |_| None).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let events = turn(&provider, input("a", "", "hello", None), |_| None).await;
+    assert_eq!(text_of(&events), "by itselfHello!");
+    assert_eq!(ends(&events), 1);
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    // A prompt Codex added to the turn it was running ends with that turn.
+    let events = turn(&provider, input("a", "", "joins", None), |_| None).await;
+    assert_eq!(text_of(&events), "joined");
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn work_between_turns_is_reported_and_its_questions_answered() {
+    if !has_python() {
+        eprintln!("python3 missing; skipping");
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let (sink, mut background) = mpsc::unbounded_channel();
+    provider.watch_background(sink);
+    let mut next = async || {
+        let next = tokio::time::timeout(Duration::from_secs(10), background.recv());
+        match next.await.expect("nothing reported").unwrap() {
+            Background::Turn { events, cancel, .. } => (events, cancel),
+            Background::Event { event, .. } => panic!("{event}"),
+        }
+    };
+    let allow = |_| Some(json!({ "behavior": "allow" }));
+
+    let events = turn(&provider, input("a", "", "then-auto", None), |_| None).await;
+    assert_eq!(text_of(&events), "Hello!");
+    let (mut events, _cancel) = next().await;
+    let events = collect(&mut events, |_| None).await;
+    assert_eq!(events[0]["type"], "turn_started");
+    assert_eq!(text_of(&events), "by itself");
+    assert_eq!(ends(&events), 1);
+
+    turn(&provider, input("a", "", "then-ask", None), |_| None).await;
+    let (mut events, _cancel) = next().await;
+    let events = collect(&mut events, allow).await;
+    assert_eq!(text_of(&events), "accept");
+
+    // Asked by a sub-agent outside any turn; refused this time.
+    turn(&provider, input("a", "", "then-child-ask", None), |_| None).await;
+    let (mut events, _cancel) = next().await;
+    let deny = |_| Some(json!({ "behavior": "deny" }));
+    let events = collect(&mut events, deny).await;
+    assert_eq!(items(&events)[0]["metadata"]["denied"], true);
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+
+    // Interrupted, and the next turn is an ordinary one.
+    turn(&provider, input("a", "", "then-hang", None), |_| None).await;
+    let (mut events, cancel) = next().await;
+    cancel.send(true).unwrap();
+    let events = collect(&mut events, |_| None).await;
+    assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+    let events = turn(&provider, input("a", "", "hello", None), |_| None).await;
+    assert_eq!(text_of(&events), "Hello!");
+    let answers: Vec<Value> = frames(&log)
+        .iter()
+        .filter(|f| f["id"] == 901 || f["id"] == 902)
+        .map(|f| f["result"]["decision"].clone())
+        .collect();
+    assert_eq!(answers, ["accept", "decline"]);
+
+    // The app-server goes with its session.
+    let session = Arc::downgrade(provider.sessions.lock().unwrap().get("a").unwrap());
+    drop(provider);
+    for _ in 0..100 {
+        if session.upgrade().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(session.upgrade().is_none());
     let _ = std::fs::remove_file(&log);
 }
 

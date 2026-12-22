@@ -4,6 +4,7 @@
 Prompts pick the script: "approve" asks a command approval, "hang" waits for
 turn/interrupt, "steer" waits for turn/steer, "spawn" runs a sub-agent on a
 child thread, a plan-mode turn proposes a plan, "exit-idle" exits after its turn,
+"then-*" works on after its turn, "joins" ends another turn than the one it answers with,
 "exit-start" exits without answering turn/start, "refuse" answers it with an error,
 anything else runs a full turn.
 `--version` prints $FAKE_CODEX_VERSION (default 0.130.0). Threads named
@@ -13,6 +14,7 @@ appended to $FAKE_CODEX_LOG as one JSON line (initialize also logs the env).
 import json
 import os
 import sys
+import time
 
 LOG = os.environ.get("FAKE_CODEX_LOG")
 ARCHIVED = {"thread-archived", "thread-archived-raced"}
@@ -131,6 +133,21 @@ def hang_turn(thread, turn):
             return
 
 
+def text_turn(thread, turn, text):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-" + turn, "delta": text})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
+def ask(rid, thread, turn):
+    send({"id": rid, "method": "item/commandExecution/requestApproval",
+          "params": {"itemId": "cmd-%d" % rid, "threadId": thread, "turnId": turn, "command": "ls", "cwd": "/work"}})
+    while True:
+        frame = read()
+        if frame.get("id") == rid and "method" not in frame:
+            return frame["result"]["decision"]
+
+
 turns = 0
 while True:
     frame = read()
@@ -228,7 +245,24 @@ while True:
         elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:
+            if text.startswith("joins"):
+                # Added to a turn that already runs: only that one ends.
+                text_turn(thread, "auto-0", "joined")
+                continue
             full_turn(thread, turn)
+            # What Codex does by itself once the turn is over.
+            if text.startswith("then-"):
+                time.sleep(0.2)
+            if text.startswith("then-auto"):
+                text_turn(thread, "auto-1", "by itself")
+            if text.startswith("then-ask"):
+                note("turn/started", {"threadId": thread, "turn": {"id": "auto-2"}})
+                note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-9", "delta": ask(901, thread, "auto-2")})
+                note("turn/completed", {"threadId": thread, "turn": {"id": "auto-2", "status": "completed"}})
+            if text.startswith("then-child-ask"):
+                ask(902, "child-thread", "ct-9")
+            if text.startswith("then-hang"):
+                hang_turn(thread, "auto-3")
             if text.startswith("exit-idle"):
                 sys.exit(1)
     else:

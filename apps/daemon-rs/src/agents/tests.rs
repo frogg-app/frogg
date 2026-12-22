@@ -2882,6 +2882,50 @@ async fn a_session_keeps_its_account_when_the_active_one_changes() {
     std::fs::remove_dir_all(home).ok();
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_starts_by_itself_shows_in_the_chat() {
+    let home = temp_home();
+    let (provider, log) = codex::tests::logged("codex", &[]);
+    let hub = Hub::load_with(&home, vec![Arc::new(provider)]);
+    let cwd = home.to_str().unwrap();
+    let config = json!({ "provider": "codex", "cwd": cwd });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    let text = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        let rows = agent.timeline.rows.iter();
+        let texts = rows.filter(|r| r.item["type"] == "assistant_message");
+        let text: String = texts.map(|r| r.item["text"].as_str().unwrap()).collect();
+        (text, agent.status)
+    };
+    run(&hub, &id, json!({ "text": "then-auto" })).await;
+    for _ in 0..500 {
+        if text() == ("Hello!by itself".to_string(), "idle") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(text(), ("Hello!by itself".to_string(), "idle"));
+    // Sent while Codex works by itself: both end.
+    run(&hub, &id, json!({ "text": "then-hang" })).await;
+    for _ in 0..500 {
+        if text().1 == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    run(
+        &hub,
+        &id,
+        json!({ "text": "hello", "activeTurnBehavior": "interrupt" }),
+    )
+    .await;
+    assert!(text().0.ends_with("Hello!"), "{:?}", text());
+    std::fs::remove_file(log).ok();
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// A daemon with one agent whose rewinds leave `rows` messages.
 pub(crate) async fn hub_with_long_rewinds(
     home: &std::path::Path,

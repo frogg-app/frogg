@@ -3711,7 +3711,8 @@ impl Hub {
                         agent.turn_text.push_str(t);
                     }
                 }
-                let frame = self.append_row(agent, id, item, Some(turn_id.to_string()));
+                let turn = (!turn_id.is_empty()).then(|| turn_id.to_string());
+                let frame = self.append_row(agent, id, item, turn);
                 self.emit(id, EventKind::Stream, frame);
             }
             // A provider that owns its conversation ids (ACP `session/new`)
