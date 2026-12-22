@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -235,10 +236,20 @@ pub fn create_window<R: Runtime>(
 
 pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let pending = app.state::<Shell>().pending_link.lock().unwrap().take();
-    match pending {
+    let window = match pending {
         Some(link) => create_window(app, "main", &[("pair", &link)], false),
         None => create_window(app, "main", &[], false),
-    }
+    }?;
+    MAIN_OPENED.store(true, Ordering::SeqCst);
+    Ok(window)
+}
+
+static MAIN_OPENED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the main window was opened since the app started (it may be closed again by now).
+#[cfg(desktop)]
+pub fn main_window_opened() -> bool {
+    MAIN_OPENED.load(Ordering::SeqCst)
 }
 
 /// One window per host and session: popping the same one out again focuses it.

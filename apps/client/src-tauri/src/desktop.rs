@@ -167,12 +167,38 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEven
     }
 }
 
+/// Brings the main window to the front, or opens it again when it was closed while a pop-out kept
+/// the app running. A new window takes the pending link, if there is one.
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    // Before the first one opened, startup is about to do it.
+    if reveal_main(app) || !crate::windows::main_window_opened() {
+        return;
     }
+    // Not from here: this runs in tray and event callbacks, where building a window can deadlock
+    // on Windows.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        static OPENING: Mutex<()> = Mutex::new(());
+        let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        // Two clicks in a row: the second finds the window the first one opened.
+        if reveal_main(&app) {
+            return;
+        }
+        if let Err(e) = crate::windows::create_main_window(&app) {
+            log::warn!("main window: {e}");
+        }
+    });
+}
+
+/// False when there is no main window.
+fn reveal_main<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(w) = app.get_webview_window("main") else {
+        return false;
+    };
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+    true
 }
 
 fn sync_tray<R: Runtime>(app: &AppHandle<R>, show: bool) {

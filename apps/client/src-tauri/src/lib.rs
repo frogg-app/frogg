@@ -92,7 +92,11 @@ fn deliver_link<R: Runtime>(app: &AppHandle<R>, url: String) {
         let _ = window.show();
         let _ = window.set_focus();
         let _ = window.emit(OPEN_URL_EVENT, url);
+        return;
     }
+    // Closed while a pop-out is open: the new window takes the link kept above.
+    #[cfg(desktop)]
+    desktop::show_main(app);
 }
 
 #[derive(Serialize)]
