@@ -69,14 +69,24 @@ use std::time::Duration;
 
 /// Delay before `autoArchive` runs after the first turn ends.
 /// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS`, else
-/// `agents.catalogRefreshTimeoutMs`, each when it is a positive integer up to 2^31-1; else the
-/// native probe's 20 s. Read for each load, so a changed key counts at once.
+/// `agents.catalogRefreshTimeoutMs`, each when it is a positive integer up to 2^31-1; else
+/// 120 s. Read for each load, so a changed key counts at once.
 fn provider_refresh_timeout(home: &Path) -> Duration {
+    set_refresh_timeout(home).unwrap_or(Duration::from_secs(120))
+}
+
+/// The same for listing sessions to import, where the user waits for all providers at once:
+/// shorter unless the user set one.
+fn import_list_timeout(home: &Path) -> Duration {
+    set_refresh_timeout(home).unwrap_or(Duration::from_secs(20))
+}
+
+fn set_refresh_timeout(home: &Path) -> Option<Duration> {
     let env = std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok();
     refresh_timeout(env, home)
 }
 
-fn refresh_timeout(env: Option<String>, home: &Path) -> Duration {
+fn refresh_timeout(env: Option<String>, home: &Path) -> Option<Duration> {
     let configured = || {
         let config = std::fs::read(home.join("config.json")).ok()?;
         let config: Value = serde_json::from_slice(&config).ok()?;
@@ -85,9 +95,7 @@ fn refresh_timeout(env: Option<String>, home: &Path) -> Duration {
             .as_u64()?;
         parse_refresh_timeout(Some(ms.to_string()))
     };
-    parse_refresh_timeout(env)
-        .or_else(configured)
-        .unwrap_or(Duration::from_secs(20))
+    parse_refresh_timeout(env).or_else(configured)
 }
 
 fn parse_refresh_timeout(raw: Option<String>) -> Option<Duration> {
@@ -101,10 +109,12 @@ fn parse_refresh_timeout(raw: Option<String>) -> Option<Duration> {
 fn provider_refresh_timeout_reads_node_env() {
     let home = std::env::temp_dir().join(format!("frogg-refresh-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).unwrap();
-    let of = |env: Option<&str>| refresh_timeout(env.map(str::to_owned), &home).as_millis();
-    assert_eq!(of(None), 20_000);
+    let of = |env: Option<&str>| {
+        refresh_timeout(env.map(str::to_owned), &home).map_or(0, |t| t.as_millis())
+    };
+    assert_eq!(of(None), 0);
     assert_eq!(of(Some("90000")), 90_000);
-    assert_eq!((of(Some("0")), of(Some("x"))), (20_000, 20_000));
+    assert_eq!((of(Some("0")), of(Some("x"))), (0, 0));
     let set = |ms: Value| {
         let config = json!({ "agents": { "catalogRefreshTimeoutMs": ms } });
         std::fs::write(home.join("config.json"), config.to_string()).unwrap();
@@ -114,7 +124,10 @@ fn provider_refresh_timeout_reads_node_env() {
     set(json!(60_000));
     assert_eq!(of(None), 60_000);
     set(json!(0));
-    assert_eq!(of(None), 20_000);
+    assert_eq!(of(None), 0);
+    if std::env::var_os("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").is_none() {
+        assert_eq!(provider_refresh_timeout(&home).as_millis(), 120_000);
+    }
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -5453,7 +5466,7 @@ impl Hub {
         let listing = providers.iter().map(|(id, p)| {
             let list = p.importable_sessions(cwd.clone(), limit + imported);
             async move {
-                let list = tokio::time::timeout(provider_refresh_timeout(&self.home), list).await;
+                let list = tokio::time::timeout(import_list_timeout(&self.home), list).await;
                 let list = list.unwrap_or_else(|_| Err("timed out".into()));
                 if let Err(error) = &list {
                     tracing::warn!(provider = %id, %error, "could not list the sessions to import");
