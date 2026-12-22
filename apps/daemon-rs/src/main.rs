@@ -2332,11 +2332,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         _ => None,
     };
     // Native daemon-config saves (no worker) reach every operator connection, like
-    // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts).
-    let config_watcher = native_tx
-        .as_ref()
-        .filter(|_| client.role.is_some_and(|r| r >= auth::Role::Developer));
-    if let Some(tx) = config_watcher {
+    // Node's broadcast (`daemon_config_changed` is operator-only in roles.ts). The role is
+    // checked as each one is sent: it can change at hello and while connected.
+    if let Some(tx) = native_tx.as_ref() {
         let mut changes = daemon_config_store::changes().subscribe();
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -2344,7 +2342,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match changes.recv().await {
                     Ok(config) => {
                         let frame = daemon_config_store::changed_frame(&config).to_string();
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Developer(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2436,7 +2434,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     {
         let mut conn = agent_conn.lock().unwrap();
         conn.front = conn_id.clone();
-        conn.identity.owner = client.role == Some(auth::Role::Owner);
+        conn.identity.owner = session.role() == Some(auth::Role::Owner);
         conn.identity.home = state.home.clone();
         // `isTrustedBridge`: may relay prompts for someone outside Frogg.
         conn.identity.bridge = client.via == Some(auth::Via::LocalToken)
@@ -2622,6 +2620,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
                 let ok = match out {
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
+                    NativeOut::Developer(text) => {
+                        session.role() < Some(auth::Role::Developer)
+                            || socket.send(Message::Text(text)).await.is_ok()
+                    }
                     NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
                     // Internal nudge; dropped when there is no Node to tell.
                     NativeOut::Upstream(text) => forward(&text, &mut link).await,
@@ -2837,7 +2839,6 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if native_hello {
                             match hostsvc::hello::check(&text) {
                                 Ok(client_id) => {
-                                    let role = client.role.unwrap_or(auth::Role::Viewer);
                                     let device = bind_device(&state, &client, &client_id, &text);
                                     // No device, no session: it could be neither revoked nor re-roled.
                                     if device.is_none() && state.devices.is_some() {
@@ -2849,8 +2850,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         break;
                                     }
                                     session.device_id = device.as_ref().map(|d| d.id.clone());
+                                    // The device's stored role, not the secret's: an owner may have
+                                    // lowered a device that signs in with the password or local token.
+                                    if let Some(d) = &device {
+                                        session.set_role(device_rpc::parse_role(&d.role).unwrap_or(auth::Role::Viewer));
+                                    }
+                                    let role = session.role().unwrap_or(auth::Role::Viewer);
                                     if let Some(d) = &device {
                                         let mut conn = agent_conn.lock().unwrap();
+                                        conn.identity.owner = role == auth::Role::Owner;
                                         conn.identity.device_name = Some(d.name.clone());
                                         conn.identity.principal =
                                             Some((d.principal_id.clone(), d.principal_label.clone()));
@@ -3908,6 +3916,8 @@ fn close_items(
 enum NativeOut {
     /// A reply for the client.
     Client(String),
+    /// A broadcast for connections that act as developer or owner when it is sent.
+    Developer(String),
     /// A binary frame for the client (file transfers).
     Binary(Vec<u8>),
     /// An internal request for Node (its reply is dropped).

@@ -289,3 +289,44 @@ async fn an_unclaimed_daemon_still_offers_the_first_pairing() {
     let served = serve_home(home).await;
     assert_eq!(offer_status(&served, None).await, StatusCode::OK);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lowered_local_device_keeps_its_role_when_it_reconnects() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let (mut first, info) = join(&served, LOCAL_TOKEN, "lap").await;
+    assert_eq!(info["device"]["role"], "owner");
+    let lap = info["device"]["id"].clone();
+    let set_role = |role: &str| {
+        json!({ "type": "auth.device.set_role.request", "requestId": "s",
+            "credentialId": lap, "role": role })
+    };
+    let reply = ask(&mut owner, set_role("viewer")).await.unwrap();
+    assert_eq!(reply["payload"]["error"], serde_json::Value::Null);
+
+    // Both the live session and the next one are viewers, for requests and broadcasts.
+    let (mut again, info) = join(&served, LOCAL_TOKEN, "lap").await;
+    assert_eq!(info["callerRole"], "viewer");
+    assert_eq!(info["device"]["role"], "viewer");
+    let mut raise = set_role("owner");
+    raise["requestId"] = json!("r");
+    for ws in [&mut first, &mut again] {
+        let reply = ask(ws, raise.clone()).await.unwrap();
+        assert_eq!(reply["payload"]["code"], "access_denied");
+    }
+    let _ = daemon_config_store::changes().send(json!({ "marker": served.home }));
+    let changed = |v: &serde_json::Value| v.to_string().contains("daemon_config_changed");
+    until(&mut owner, changed).await.unwrap();
+    for ws in [&mut first, &mut again] {
+        send(ws, json!({ "type": "ping" })).await;
+        let next = until(ws, |v| v["type"] == "pong" || changed(v)).await;
+        assert_eq!(next.unwrap()["type"], "pong");
+    }
+
+    // Another client with the same token is still an owner, and raising works.
+    let (_other, info) = join(&served, LOCAL_TOKEN, "other").await;
+    assert_eq!(info["callerRole"], "owner");
+    ask(&mut owner, set_role("owner")).await.unwrap();
+    let (_back, info) = join(&served, LOCAL_TOKEN, "lap").await;
+    assert_eq!(info["callerRole"], "owner");
+}
