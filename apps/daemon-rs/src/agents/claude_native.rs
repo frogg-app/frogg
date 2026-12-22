@@ -18,7 +18,7 @@
 //! - Frames are mapped to timeline items by the transcript mapper (`claude_history`), with
 //!   text and reasoning streamed from `stream_event` partials.
 //!
-//! The process dies with the daemon (`procs::harden`), and `close` (agent deleted, archived
+//! The process dies with the daemon (`procs::spawn`), and `close` (agent deleted, archived
 //! or idle-unloaded) stops it; the next turn resumes the session by id.
 
 use std::collections::HashMap;
@@ -481,8 +481,7 @@ fn spawn_session(
     for (k, v) in &plan.env {
         command.env(k, v);
     }
-    super::procs::harden(&mut command);
-    let mut child = command.spawn()?;
+    let mut child = super::procs::spawn(command)?;
     let pid = child.id();
     super::procs::track(pid, "claude");
     let stdin = child.stdin.take().expect("piped stdin");

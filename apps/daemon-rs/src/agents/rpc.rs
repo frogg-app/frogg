@@ -86,8 +86,7 @@ impl RpcProcess {
         for (k, v) in &launch.env {
             command.env(k, v);
         }
-        super::procs::harden(&mut command);
-        let mut child = command.spawn()?;
+        let mut child = super::procs::spawn(command)?;
         let pid = child.id();
         super::procs::track(pid, &launch.command);
         let stdin = child.stdin.take().expect("piped stdin");
