@@ -1401,22 +1401,12 @@ impl Provider for ClaudeNativeProvider {
     fn assigns_session_id(&self) -> bool {
         true
     }
-    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> super::provider::BoxValue {
-        let config_dir = self
-            .spec
-            .env
-            .get("CLAUDE_CONFIG_DIR")
-            .filter(|d| !d.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(super::claude_history::config_dir);
-        Box::pin(async move {
-            let found = tokio::task::spawn_blocking(move || {
-                super::claude_history::importable_sessions(&config_dir, cwd.as_deref(), limit)
-            })
-            .await
-            .unwrap_or_default();
-            Ok(Value::Array(found))
-        })
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        super::sidecar::claude_importable_sessions(
+            super::sidecar::spec_config_dir(&self.spec),
+            cwd,
+            limit,
+        )
     }
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()

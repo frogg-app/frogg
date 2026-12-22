@@ -152,6 +152,8 @@ pub struct SidecarProvider {
     /// Claude itself or a config.json provider with `extends: "claude"`: its
     /// transcripts are Claude Code's, read natively.
     claude_based: bool,
+    /// The config dir the provider's own env names (`spec_config_dir`).
+    config_dir: Option<PathBuf>,
 }
 
 impl SidecarProvider {
@@ -160,12 +162,14 @@ impl SidecarProvider {
     pub fn from_spec(launch: SidecarLaunch, spec: &super::provider::ProviderSpec) -> Self {
         let mut provider = Self::claude(launch);
         provider.id = spec.id.clone();
+        provider.config_dir = spec_config_dir(spec);
         provider
     }
 
     pub fn claude(launch: SidecarLaunch) -> Self {
         Self {
             claude_based: true,
+            config_dir: None,
             id: "claude".into(),
             launch,
             process: Arc::default(),
@@ -179,6 +183,32 @@ impl SidecarProvider {
             modes: claude_modes(),
         }
     }
+}
+
+/// The `CLAUDE_CONFIG_DIR` a config.json provider sets for itself.
+pub(super) fn spec_config_dir(spec: &super::provider::ProviderSpec) -> Option<PathBuf> {
+    let dir = spec
+        .env
+        .get("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())?;
+    Some(PathBuf::from(dir))
+}
+
+/// `listImportableSessions` from the transcripts on disk, shared with the native provider.
+pub(super) fn claude_importable_sessions(
+    config_dir: Option<PathBuf>,
+    cwd: Option<String>,
+    limit: usize,
+) -> BoxValue {
+    let config_dir = config_dir.unwrap_or_else(super::claude_history::config_dir);
+    Box::pin(async move {
+        let found = tokio::task::spawn_blocking(move || {
+            super::claude_history::importable_sessions(&config_dir, cwd.as_deref(), limit)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(Value::Array(found))
+    })
 }
 
 /// Claude's `AgentCapabilityFlags`, shared with the native provider.
@@ -392,6 +422,12 @@ impl Provider for SidecarProvider {
     }
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
+    }
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        if !self.claude_based {
+            return Box::pin(async { Ok(json!([])) });
+        }
+        claude_importable_sessions(self.config_dir.clone(), cwd, limit)
     }
     fn async_history(&self) -> bool {
         true
@@ -1035,6 +1071,33 @@ mod tests {
         rewind("first", "conversation").await.unwrap();
         assert_eq!(provider.session_after_rewind("real-1").as_deref(), Some(""));
         assert_eq!(provider.persistence_handle("a1"), None);
+    }
+
+    /// Conversations started in a terminal show up without starting the sidecar.
+    #[tokio::test]
+    async fn sessions_on_disk_can_be_imported() {
+        let root = std::env::temp_dir().join(format!("sidecar-import-{}", uuid::Uuid::new_v4()));
+        let project = super::super::claude_history::project_dir(&root, "/tmp/x");
+        std::fs::create_dir_all(&project).unwrap();
+        let line = json!({ "type": "user", "sessionId": "s1", "cwd": "/tmp/x",
+                           "message": { "content": "Fix the bug" } });
+        std::fs::write(project.join("s1.jsonl"), line.to_string()).unwrap();
+        let mut spec = super::super::provider::ProviderSpec {
+            id: "claude-work".into(),
+            ..Default::default()
+        };
+        let dir = root.to_string_lossy().into_owned();
+        spec.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+        let launch = SidecarLaunch {
+            node: "/nonexistent".into(),
+            script: "none.js".into(),
+        };
+        let provider = SidecarProvider::from_spec(launch, &spec);
+        let found = provider.importable_sessions(Some("/tmp/x".into()), 20);
+        let found = found.await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(found[0]["providerHandleId"], "s1");
+        assert_eq!(found[0]["title"], "Fix the bug");
     }
 
     #[tokio::test]
