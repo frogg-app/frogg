@@ -1,7 +1,7 @@
 //! People an `@` can name (user-profiles phase 3): the host's `users.directory`, cached per
 //! host, matched by name in the composer. Picking a person writes `@Display Name`; once the
 //! message is sent, every picked person still named in it gets a `mention.create` (Enter
-//! mentions, Tab assigns). `mention.new` pushes for me show as a toast.
+//! mentions, Tab assigns). Mentions of me are announced by `native::alerts::mention`.
 
 use std::cell::Cell;
 
@@ -213,8 +213,7 @@ pub fn notify(agent_id: String, text: String, picked: Vec<(Person, Pick)>) {
     });
 }
 
-/// Loads the directory on connect, on `profile.changed`, and shows `mention.new` as a toast.
-/// Call once from the app root.
+/// Loads the directory on connect and on `profile.changed`. Call once from the app root.
 pub fn install(app: AppState) {
     let sub = StoredValue::new_local(None::<(DaemonClient, u64)>);
     Effect::new(move |_| {
@@ -233,24 +232,6 @@ pub fn install(app: AppState) {
             let Event::Session(f) = e else { return };
             match f.kind.as_str() {
                 "profile.changed" | "device.changed" => fetch(cc.clone()),
-                "mention.new" => {
-                    let payload = serde_json::from_str::<Value>(f.raw.get())
-                        .ok()
-                        .and_then(|m| m.get("payload").cloned())
-                        .unwrap_or_default();
-                    let verb = if s(&payload, "kind") == "assign" {
-                        "You were assigned a task"
-                    } else {
-                        "You were mentioned"
-                    };
-                    use crate::shell::toast::{Toast, ToastKind};
-                    let mut t = Toast::new(ToastKind::Info, verb);
-                    let excerpt = s(&payload, "excerpt");
-                    if !excerpt.is_empty() {
-                        t = t.detail(excerpt);
-                    }
-                    crate::state::get().toasts.push(t);
-                }
                 // Phase 4: "continue on <this device>" from another of my devices.
                 "handoff" => {
                     let payload = serde_json::from_str::<Value>(f.raw.get())

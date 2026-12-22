@@ -747,6 +747,12 @@ impl Connections {
                     self.agents.apply_push(host_id, &frame.kind, &p);
                 }
             }
+            // From any host, not only the one on screen.
+            "mention.new" => {
+                if let Ok(p) = frame.payload::<Value>() {
+                    crate::native::alerts::mention(host_id, &p);
+                }
+            }
             // The daemon pushes the providers snapshot whenever a provider settles (after a
             // restart they all start out probing); keep the active host's copy current.
             "providers_snapshot_update"

@@ -126,6 +126,82 @@ pub fn decide(
     Some(flag("playSound", true) && channel(prefs, kind, "sound"))
 }
 
+/// As [`decide`], for a mention of the user or a task assigned to them. The host has already
+/// applied the channels and quiet hours of their profile (Settings › Mentions).
+pub fn decide_mention(
+    prefs: &serde_json::Map<String, Value>,
+    agent_id: &str,
+    mobile: bool,
+    foreground: bool,
+    now: u32,
+) -> Option<bool> {
+    let flag = |k: &str| prefs.get(k).and_then(Value::as_bool).unwrap_or(true);
+    let text = |k: &str| prefs.get(k).and_then(Value::as_str).unwrap_or("");
+    let muted = prefs
+        .get("notifyMuted")
+        .and_then(Value::as_array)
+        .is_some_and(|m| m.iter().any(|a| a.as_str() == Some(agent_id)));
+    if foreground
+        || muted
+        || (mobile && !flag("notifyEnabled"))
+        || in_quiet_hours(text("quietFrom"), text("quietTo"), now)
+    {
+        return None;
+    }
+    Some(flag("playSound"))
+}
+
+/// The host's `mention.new`: a toast, and an OS notification when the app is not in front.
+pub fn mention(host_id: &str, payload: &Value) {
+    use crate::shell::toast::{Toast, ToastKind};
+    let app = crate::state::get();
+    let text = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
+    let title = if text("kind") == "assign" {
+        "You were assigned a task"
+    } else {
+        "You were mentioned"
+    };
+    let (excerpt, agent) = (text("excerpt"), text("sessionId"));
+    let host = app.hosts.find_untracked(host_id);
+    let host_name = host.as_ref().map(|h| h.name.clone()).unwrap_or_default();
+    let elsewhere = app.hosts.active_id.get_untracked().as_deref() != Some(host_id);
+
+    let mut lines = vec![excerpt];
+    if elsewhere {
+        lines.push(&host_name);
+    }
+    lines.retain(|l| !l.is_empty());
+    let mut toast = Toast::new(ToastKind::Info, title);
+    if !lines.is_empty() {
+        toast = toast.detail(lines.join(" · "));
+    }
+    app.toasts.push(toast);
+
+    let mobile = crate::state::notify::mobile();
+    let foreground = if mobile {
+        app_visible()
+    } else {
+        window_focused()
+    };
+    let prefs = app.prefs.all.get_untracked();
+    let Some(sound) = decide_mention(&prefs, agent, mobile, foreground, now_minutes()) else {
+        return;
+    };
+    let (body, sub) = if excerpt.is_empty() {
+        (host_name.as_str(), "")
+    } else {
+        (excerpt, host_name.as_str())
+    };
+    let body = Some(body).filter(|b| !b.is_empty());
+    if agent.is_empty() {
+        crate::native::notify_with(title, body, sound);
+        return;
+    }
+    let server_id = host.as_ref().and_then(|h| h.server_id.as_deref());
+    let sub = Some(sub).filter(|s| !s.is_empty());
+    crate::native::notify_agent(title, body, sound, agent, server_id, sub);
+}
+
 /// One session's state in a snapshot, as the tracker needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snap {
@@ -409,6 +485,25 @@ mod tests {
             viewing: false,
         };
         assert_eq!(decide(&prefs, "finished", "a", false, focused, NOON), None);
+    }
+
+    #[test]
+    fn a_mention_alerts_when_the_app_is_not_in_front() {
+        let mention = |prefs: Value, mobile, foreground| {
+            decide_mention(&p(prefs), "a", mobile, foreground, NOON)
+        };
+        assert_eq!(mention(json!({}), false, false), Some(true));
+        assert_eq!(mention(json!({}), true, false), Some(true));
+        assert_eq!(mention(json!({}), false, true), None);
+        let quiet = json!({ "playSound": false });
+        assert_eq!(mention(quiet, false, false), Some(false));
+        for off in [
+            json!({ "notifyMuted": ["a"] }),
+            json!({ "notifyEnabled": false }),
+            json!({ "quietFrom": "11:00", "quietTo": "13:00" }),
+        ] {
+            assert_eq!(mention(off, true, false), None);
+        }
     }
 
     #[test]
