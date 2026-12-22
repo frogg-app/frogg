@@ -58,7 +58,7 @@ const SCROLLBACK_LINES: usize = 1000;
 
 /// Broadcast depth in chunks (up to 8 KiB each) before a slow subscriber lags.
 /// The ring keeps its newest chunks alive, so this is per-terminal memory.
-const OUTPUT_BACKLOG: usize = 512;
+pub(crate) const OUTPUT_BACKLOG: usize = 512;
 
 /// Chunks the slowest subscriber may trail by before the reader stops reading
 /// the pty, leaving output in the kernel buffer (flow control, as Node pauses

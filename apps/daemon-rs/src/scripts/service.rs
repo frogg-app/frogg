@@ -1714,7 +1714,7 @@ mod tests {
             )
             .unwrap();
         let session = scripts.terminals.session(&info.id).unwrap();
-        const FLOOD: &str = "seq 2000000; (exit 5)";
+        const FLOOD: &str = "seq 400000; (exit 5)";
         // Regression (TRM-14): a trailing `&` or comment still reports the end.
         for (command, code) in [
             ("exit_with() { return $1; }; exit_with 4", 4),
@@ -1739,7 +1739,10 @@ mod tests {
             if command == FLOOD {
                 // The watcher runs on this thread, so it misses all of this.
                 let (_, mut seen) = session.subscribe_at();
-                std::thread::sleep(Duration::from_secs(3));
+                let missed = Instant::now() + Duration::from_secs(20);
+                while seen.len() <= crate::pty::OUTPUT_BACKLOG && Instant::now() < missed {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 use tokio::sync::broadcast::error::TryRecvError;
                 assert!(matches!(seen.try_recv(), Err(TryRecvError::Lagged(_))));
             }
