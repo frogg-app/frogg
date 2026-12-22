@@ -1370,6 +1370,8 @@ pub struct TurnMapper {
     ask_user: Option<AskUser>,
     /// Shared with the permission reply task.
     pub pending_answer: PendingAnswer,
+    /// A compaction began and did not end yet.
+    compacting: Arc<AtomicBool>,
     /// OMP subagent progress per parent tool call (`OmpSubagentCardTracker`).
     subagents: HashMap<String, std::collections::BTreeMap<u64, SubagentItem>>,
     /// OMP subagent descriptors by subagent id (`OmpSubagentIndex`).
@@ -1397,6 +1399,7 @@ impl TurnMapper {
             no_turn_outputs: Vec::new(),
             ask_user: None,
             pending_answer: Arc::default(),
+            compacting: Arc::default(),
             subagents: HashMap::new(),
             subagent_index: HashMap::new(),
             last_todo: None,
@@ -2011,11 +2014,9 @@ impl TurnMapper {
                 out
             }
             "compaction_start" | "compaction_end" => {
-                let status = if kind == "compaction_start" {
-                    "loading"
-                } else {
-                    "completed"
-                };
+                let began = kind == "compaction_start";
+                self.compacting.store(began, Ordering::SeqCst);
+                let status = if began { "loading" } else { "completed" };
                 let trigger = if str_of(event, "reason") == Some("manual") {
                     "manual"
                 } else {
@@ -2205,6 +2206,8 @@ struct Session {
     thinking: Mutex<Option<String>>,
     last_usage: Mutex<Option<Value>>,
     pending_answer: PendingAnswer,
+    /// [`TurnMapper::compacting`].
+    compacting: Arc<AtomicBool>,
     /// True while a prompt's turn runs (what [`Provider::steer`] may join).
     turn_active: AtomicBool,
     /// The MCP config and Frogg extension written for this process.
@@ -2568,6 +2571,7 @@ async fn open_session(
     let pending_answer = PendingAnswer::default();
     let mut mapper = TurnMapper::new(flavor.clone(), &input.session_id);
     mapper.pending_answer = pending_answer.clone();
+    let compacting = mapper.compacting.clone();
     let session = Arc::new(Session {
         process,
         reader: Arc::new(tokio::sync::Mutex::new(Reader { events, mapper })),
@@ -2580,6 +2584,7 @@ async fn open_session(
         thinking: Mutex::new(input.thinking_option_id.clone()),
         last_usage: Mutex::new(None),
         pending_answer,
+        compacting,
         turn_active: AtomicBool::new(false),
         temp_dir,
         leaf: Mutex::new(None),
@@ -2768,6 +2773,14 @@ fn assistant_text(flavor: &PiFlavor, text: String) -> Value {
         "item": { "type": "assistant_message", "text": text } })
 }
 
+fn compact_frame(args: Option<String>) -> Value {
+    let mut command = json!({ "type": "compact" });
+    if let Some(args) = args {
+        command["customInstructions"] = json!(args);
+    }
+    command
+}
+
 /// Slash commands the provider runs itself (`tryHandleOutOfBand`); None when
 /// the prompt goes to the agent.
 async fn run_command(
@@ -2782,11 +2795,7 @@ async fn run_command(
     let mut out = Vec::new();
     match name.to_lowercase().as_str() {
         "compact" => {
-            let mut command = json!({ "type": "compact" });
-            if let Some(args) = &args {
-                command["customInstructions"] = json!(args);
-            }
-            let request = process.request(command, None);
+            let request = process.request(compact_frame(args), None);
             tokio::pin!(request);
             let (mut started, mut completed) = (false, false);
             let compaction = |status: &str| {
@@ -2839,6 +2848,21 @@ async fn run_command(
                 ));
             }
         }
+        _ => return side_command(flavor, session, name, args).await,
+    }
+    Some(out)
+}
+
+/// The ones among them that Pi answers whether or not a turn reads its events.
+async fn side_command(
+    flavor: &PiFlavor,
+    session: &Session,
+    name: &str,
+    args: Option<String>,
+) -> Option<Vec<Value>> {
+    let process = &session.process;
+    let mut out = Vec::new();
+    match name.to_lowercase().as_str() {
         "autocompact" => {
             let mode = args.as_deref().unwrap_or("toggle").trim().to_lowercase();
             let enabled = match mode.as_str() {
@@ -2910,6 +2934,25 @@ async fn run_command(
         _ => return None,
     }
     Some(out)
+}
+
+/// `/compact` while a turn runs: the turn shows the compaction, this only a refusal.
+async fn compact_beside(flavor: &PiFlavor, session: &Session, args: Option<String>) -> Vec<Value> {
+    let Err(error) = session.process.request(compact_frame(args), None).await else {
+        return Vec::new();
+    };
+    // The turn may still have to read what came just before the refusal.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut out = Vec::new();
+    if session.compacting.swap(false, Ordering::SeqCst) {
+        out.push(json!({ "type": "timeline", "provider": flavor.id,
+            "item": { "type": "compaction", "status": "completed", "trigger": "manual" } }));
+    }
+    out.push(assistant_text(
+        flavor,
+        format!("[Error] Failed to compact context: {error}"),
+    ));
+    out
 }
 
 /// The outcome of the `prompt` command: its data, and for a slash command
@@ -3949,6 +3992,37 @@ impl Provider for PiProvider {
             // ambiguous, so the manager falls back rather than lose it.
             Ok(session.turn_active.load(Ordering::SeqCst))
         })
+    }
+
+    fn out_of_band(&self, agent_id: &str, prompt: &str) -> Option<BoxHistory> {
+        let (name, args) = parse_slash(prompt)?;
+        let command = name.to_lowercase();
+        let known = handled_commands(self.flavor.is_omp());
+        let steers = matches!(command.as_str(), "steer" | "follow-up");
+        if !known.iter().any(|(n, ..)| *n == command) || steers && args.is_none() {
+            return None;
+        }
+        let (flavor, sessions) = (self.flavor.clone(), self.sessions.clone());
+        let agent_id = agent_id.to_string();
+        Some(Box::pin(async move {
+            // A turn that just began may still be starting its process.
+            let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+            let session = loop {
+                let session = sessions.lock().unwrap().get(&agent_id).cloned();
+                if let Some(session) = session.filter(|s| s.process.is_alive()) {
+                    break session;
+                }
+                if tokio::time::Instant::now() > deadline {
+                    return Err(format!("{} is not running", flavor.label));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            if command == "compact" {
+                return Ok(compact_beside(&flavor, &session, args).await);
+            }
+            let events = side_command(&flavor, &session, &command, args).await;
+            Ok(events.unwrap_or_default())
+        }))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {

@@ -3493,19 +3493,26 @@ impl Hub {
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
         }
-        if self.provider_of(agent).is_none() {
+        let Some(provider) = self.provider_of(agent) else {
             return Err(format!(
                 "Provider {} is not available",
                 agent.str("provider").unwrap_or("")
             ));
-        }
-        if let Some(error) = self
-            .provider_of(agent)
-            .and_then(|p| p.start_error(&agent.record))
-        {
+        };
+        if let Some(error) = provider.start_error(&agent.record) {
             return Err(error);
         }
-        if shell.is_none()
+        // So does a command the provider can run while its turn goes on (`tryRunOutOfBand`).
+        let attached = ["images", "attachments"].iter().any(|key| {
+            let list = message.get(*key).and_then(Value::as_array);
+            list.is_some_and(|a| !a.is_empty())
+        });
+        let aside =
+            (agent.status == "running" && shell.is_none() && sender_agent.is_none() && !attached)
+                .then(|| provider.out_of_band(&id, &text))
+                .flatten();
+        let beside = shell.is_some() || aside.is_some();
+        if !beside
             && interrupt
             && agent.status == "running"
             && !self.acknowledges_interrupt(agent, &id)
@@ -3533,7 +3540,7 @@ impl Hub {
             .get("lastUserMessageAt")
             .is_none_or(Value::is_null)
             && sender_agent.is_none()
-            && shell.is_none()
+            && !beside
             && agent.record.get("internal") != Some(&json!(true))
             && agent.str("title").is_none_or(|t| t.trim().is_empty())
             && !text.trim().is_empty()
@@ -3609,13 +3616,17 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
-        if let Some(command) = shell {
+        if beside {
             agent.shell.summary = summary;
             let cwd = agent.str("cwd").unwrap_or("").to_string();
             self.persist(agent);
             self.publish(&mut state, &id);
             drop(state);
-            tokio::spawn(self.clone().shell_escape(id.clone(), command, cwd));
+            if let Some(command) = shell {
+                tokio::spawn(self.clone().shell_escape(id.clone(), command, cwd));
+            } else if let Some(events) = aside {
+                tokio::spawn(self.clone().show_aside(id.clone(), events));
+            }
             return Ok(id);
         }
         let prompt = agent
@@ -3684,6 +3695,17 @@ impl Hub {
             tokio::spawn(async move { hub.response_loop(id).await });
         }
         Ok(id)
+    }
+
+    /// Shows what a command that ran beside the agent's turn has to say.
+    async fn show_aside(self: Arc<Self>, id: String, events: provider::BoxHistory) {
+        let events = events.await.unwrap_or_else(|error| {
+            let item = json!({ "type": "assistant_message", "text": format!("[Error] {error}") });
+            vec![json!({ "type": "timeline", "item": item })]
+        });
+        for event in events {
+            self.apply_stream(&id, "", event);
+        }
     }
 
     /// Delivers a prompt into the running turn; when the provider cannot take it, queues it,

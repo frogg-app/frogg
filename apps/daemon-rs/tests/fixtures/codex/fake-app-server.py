@@ -104,6 +104,12 @@ def steer_turn(thread, turn):
             send({"id": frame["id"], "result": {}})
             note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "interrupted"}})
             return
+        if str(frame.get("method")).startswith("thread/goal/"):
+            send({"id": frame["id"], "result": {}})
+        if frame.get("method") == "thread/compact/start":
+            send({"id": frame["id"], "result": {}})
+            note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
+            note("item/completed", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
 
 
 def spawn_turn(thread, turn):

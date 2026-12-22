@@ -1701,6 +1701,47 @@ async fn run_goal(rpc: &RpcProcess, thread_id: &str, goal: commands::Goal) -> St
     }
 }
 
+/// A command's status line (`formatOutOfBandStatusMessage`).
+fn status_line(provider: &str, text: &str) -> Value {
+    let text = format!("{}\n\n", text.trim_end_matches('\n'));
+    timeline(
+        provider,
+        json!({ "type": "assistant_message", "text": text }),
+    )
+}
+
+/// The agent's app-server with its thread loaded; a turn that just began may still be at it.
+async fn loaded_session(
+    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+    agent_id: &str,
+) -> Result<(Arc<Session>, String), String> {
+    let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    loop {
+        if let Some(session) = live_session(sessions, agent_id) {
+            let thread = session.thread_id.lock().unwrap().clone();
+            if let Some(thread) = thread {
+                return Ok((session, thread));
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err("Codex thread is not available".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `executeCompactCommand`: asks for the compaction; Codex reports it as items.
+async fn start_compact(rpc: &RpcProcess, thread_id: &str) -> Result<(), String> {
+    rpc.request(
+        "thread/compact/start",
+        json!({ "threadId": thread_id }),
+        Some(REQUEST_TIMEOUT),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("Failed to compact context: {e}"))
+}
+
 /// `isDefinitiveCodexSteerRejection`, by message (codes are not kept).
 fn steer_rejected(message: &str) -> bool {
     let expected = message
@@ -1856,22 +1897,9 @@ async fn compact(
     thread_id: &str,
 ) {
     let provider = mapper.provider.clone();
-    let started = session
-        .rpc
-        .request(
-            "thread/compact/start",
-            json!({ "threadId": thread_id }),
-            Some(REQUEST_TIMEOUT),
-        )
-        .await;
-    if let Err(e) = started {
-        let text = format!(
-            "Failed to compact context: {}\n\n",
-            e.trim_end_matches('\n')
-        );
-        let row = json!({ "type": "assistant_message", "text": text });
+    if let Err(e) = start_compact(&session.rpc, thread_id).await {
         let _ = out
-            .send(ProviderEvent::Stream(timeline(&provider, row)))
+            .send(ProviderEvent::Stream(status_line(&provider, &e)))
             .await;
     } else {
         let mut incoming = session.incoming.lock().await;
@@ -2032,9 +2060,8 @@ async fn run(
         if name == "goal" && session.goals {
             let goal = commands::parse_goal(args.as_deref());
             let status = run_goal(&session.rpc, &thread_id, goal).await;
-            let row = json!({ "type": "assistant_message", "text": format!("{}\n\n", status.trim_end_matches('\n')) });
             let _ = out
-                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .send(ProviderEvent::Stream(status_line(&provider, &status)))
                 .await;
             let _ = out
                 .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
@@ -2643,6 +2670,34 @@ impl Provider for CodexProvider {
                 Err(e) => Err(e),
             }
         })
+    }
+
+    /// `/compact` and `/goal`. Codex runs a compaction asked for now after the turn, and
+    /// reports it like one it began by itself.
+    fn out_of_band(&self, agent_id: &str, prompt: &str) -> Option<super::provider::BoxHistory> {
+        let (name, args) = commands::parse_slash(prompt)?;
+        let goal = match name.as_str() {
+            "compact" => None,
+            "goal" if self.goals.get() == Some(&true) => {
+                Some(commands::parse_goal(args.as_deref()))
+            }
+            _ => return None,
+        };
+        let (sessions, agent_id) = (self.sessions.clone(), agent_id.to_string());
+        let provider = self.launch.provider_id().to_string();
+        Some(Box::pin(async move {
+            let loaded = loaded_session(&sessions, &agent_id).await;
+            let status = match (loaded, goal) {
+                (Ok((session, thread)), Some(goal)) => run_goal(&session.rpc, &thread, goal).await,
+                (Ok((session, thread)), None) => match start_compact(&session.rpc, &thread).await {
+                    Ok(()) => return Ok(Vec::new()),
+                    Err(error) => error,
+                },
+                (Err(e), Some(_)) => format!("Failed to update goal: {e}"),
+                (Err(e), None) => format!("Failed to compact context: {e}"),
+            };
+            Ok(vec![status_line(&provider, &status)])
+        }))
     }
 
     /// `revertConversation`: fork the thread before the target turn

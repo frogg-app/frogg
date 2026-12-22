@@ -1375,6 +1375,13 @@ impl Provider for Steerable {
     fn supports_steer(&self) -> bool {
         true
     }
+    fn out_of_band(&self, _agent: &str, prompt: &str) -> Option<provider::BoxHistory> {
+        let said = prompt.strip_prefix("/goal ")?.to_string();
+        let item = json!({ "type": "assistant_message", "text": format!("Goal set: {said}") });
+        Some(Box::pin(async move {
+            Ok(vec![json!({ "type": "timeline", "item": item })])
+        }))
+    }
     fn steer(
         &self,
         _agent: &str,
@@ -1440,6 +1447,8 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // A command the provider runs beside its turn leaves the turn alone.
+    call(&hub, &conn(), send("/goal ship")).await;
     call(&hub, &conn(), send("also this")).await;
     let done = call(
         &hub,
@@ -1460,7 +1469,8 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
         .filter(|r| r.item["type"] == "user_message")
         .map(|r| r.item["text"].as_str().unwrap())
         .collect();
-    assert_eq!(users, ["first", "also this"]);
+    assert_eq!(users, ["first", "/goal ship", "also this"]);
+    assert!(rows.iter().any(|r| r.item["text"] == "Goal set: ship"));
     std::fs::remove_dir_all(home).ok();
 }
 

@@ -876,6 +876,21 @@ async fn steer_into_turn(omp: bool) {
         .steer("st", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
+    // They run beside the turn.
+    assert!(provider.out_of_band("st", "compact").is_none());
+    assert!(provider.out_of_band("st", "/review it").is_none());
+    let compacted = provider.out_of_band("st", "/compact").unwrap();
+    assert_eq!(compacted.await.unwrap(), Vec::<Value>::new());
+    let refused = provider.out_of_band("st", "/compact boom").unwrap();
+    assert_eq!(
+        refused.await.unwrap()[0]["item"]["text"],
+        "[Error] Failed to compact context: nothing to compact"
+    );
+    let set = provider.out_of_band("st", "/autocompact off").unwrap();
+    assert_eq!(
+        set.await.unwrap()[0]["item"]["text"],
+        "Auto-compaction disabled."
+    );
     assert!(provider
         .steer("st", "also this".into(), vec![], None, true)
         .await
@@ -885,6 +900,8 @@ async fn steer_into_turn(omp: bool) {
     }
     turn.await.unwrap();
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    let compactions = events.iter().filter(|e| e["item"]["type"] == "compaction");
+    assert_eq!(compactions.count(), 4);
     assert!(
         events.iter().any(|e| e["item"]["text"]
             .as_str()

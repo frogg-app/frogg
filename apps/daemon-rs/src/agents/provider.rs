@@ -351,6 +351,11 @@ pub trait Provider: Send + Sync {
     ) -> BoxSteer {
         Box::pin(async { Ok(false) })
     }
+    /// `tryHandleOutOfBand`: a slash command that runs beside the agent's running turn instead of
+    /// ending it (`/compact`, `/goal`). Yields the events to show. None when `prompt` is not one.
+    fn out_of_band(&self, _agent_id: &str, _prompt: &str) -> Option<BoxHistory> {
+        None
+    }
     /// Releases what the provider holds for an agent (its process, session or
     /// server-side state). Called when the agent is deleted or archived, and
     /// after internal one-shot turns. Idempotent.

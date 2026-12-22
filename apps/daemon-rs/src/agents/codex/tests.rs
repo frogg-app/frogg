@@ -650,6 +650,15 @@ async fn steer_reaches_the_running_turn() {
         .steer("steer-a", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
+    // They run beside the turn.
+    assert!(provider.out_of_band("steer-a", "/review").is_none());
+    let goal = provider.out_of_band("steer-a", "/goal ship it").unwrap();
+    assert_eq!(
+        goal.await.unwrap()[0]["item"]["text"],
+        "Goal set: ship it\n\n"
+    );
+    let compacted = provider.out_of_band("steer-a", "/compact").unwrap();
+    assert_eq!(compacted.await.unwrap(), Vec::<Value>::new());
     assert!(provider
         .steer(
             "steer-a",
@@ -668,6 +677,11 @@ async fn steer_reaches_the_running_turn() {
         .map(|i| i["text"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(text, "steered=also this");
+    let compactions = items(&events)
+        .into_iter()
+        .filter(|i| i["type"] == "compaction");
+    assert_eq!(compactions.count(), 2);
+    assert!(!frames(&log).iter().any(|f| f["method"] == "turn/interrupt"));
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
     let steer = frames(&log)
         .into_iter()
