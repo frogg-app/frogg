@@ -6415,7 +6415,7 @@ fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
 }
 
 /// The user's home folder (`os.homedir()`).
-fn user_home() -> String {
+pub(crate) fn user_home() -> String {
     let set = |key: &str| std::env::var(key).ok().filter(|h| !h.is_empty());
     set("HOME")
         .or_else(|| set("USERPROFILE"))

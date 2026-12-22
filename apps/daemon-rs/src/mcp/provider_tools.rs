@@ -59,7 +59,7 @@ pub(super) async fn call(
 
 /// The snapshot's cwd when a tool names none (`resolveProviderSnapshotTarget(undefined)`).
 fn home_cwd() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    crate::agents::user_home()
 }
 
 /// `toProviderSummary`.
@@ -157,8 +157,10 @@ async fn inspect(
         Some(_) => return None,
     };
     // Features Rust cannot compute for this provider stay Node's whole answer.
-    hub.provider_draft_features_supported(&provider)
-        .then_some(())?;
+    let computed = hub.provider_draft_features_supported(&provider);
+    if !computed && !node.absent() {
+        return None;
+    }
     let cwd = match scoped_cwd(services, node, caller, a.string("cwd")?).await? {
         Ok((cwd, _)) => cwd,
         Err(e) => return Some(Outcome::Err(e)),
@@ -193,9 +195,11 @@ async fn inspect(
     if let Some(features) = features {
         config["featureValues"] = Value::Object(features);
     }
-    let features = match hub.draft_features(&provider, &cwd, &config).await? {
-        Ok(features) => features,
-        Err(e) => return Some(Outcome::Err(e)),
+    let features = match hub.draft_features(&provider, &cwd, &config).await {
+        Some(Ok(features)) => features,
+        Some(Err(e)) => return Some(Outcome::Err(e)),
+        // As `list_provider_features_request` answers for such a provider.
+        None => json!([]),
     };
     Some(Outcome::Ok(json!({
         "provider": provider,

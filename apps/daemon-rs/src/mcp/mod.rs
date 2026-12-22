@@ -12,6 +12,7 @@
 pub(crate) mod activity;
 mod catalog;
 mod local;
+mod schema;
 pub(crate) mod todo;
 pub(crate) mod todo_plugins;
 pub(crate) mod todo_session;

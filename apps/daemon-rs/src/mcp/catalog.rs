@@ -116,6 +116,20 @@ impl Host {
     }
 }
 
+/// The input schema of `name` as an agent or a top-level caller sees it, whatever groups
+/// the host registers. None for a name no host lists.
+pub(super) fn schema(name: &str, agent_scoped: bool) -> Option<Value> {
+    let fixture = fixture();
+    let shape = if agent_scoped { "agent" } else { "top" };
+    let groups = fixture["groups"].as_object()?.values();
+    std::iter::once(&fixture[shape])
+        .chain(groups)
+        .filter_map(Value::as_array)
+        .flatten()
+        .find(|tool| tool["name"] == name)
+        .map(|tool| tool["inputSchema"].clone())
+}
+
 /// `Server._oninitialize`: the requested version when supported, else the latest.
 fn initialize(requested: &str) -> Value {
     let fixture = fixture();
