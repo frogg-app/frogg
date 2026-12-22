@@ -356,6 +356,8 @@ struct Agent {
     /// may hold secrets.
     env: Vec<(String, String)>,
     shell: shell_escape::Pending,
+    /// [`Hub::setup_note`] of the live session; empty when no setup was running.
+    setup_note: Option<String>,
 }
 
 /// A prompt waiting for its turn.
@@ -879,10 +881,27 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
-    /// `applyDaemonAppendSystemPrompt`: a worktree setup that still runs, the daemon's
-    /// `appendSystemPrompt` setting, the agent's provider-account system prompt and (when the
-    /// agent gets the Frogg tools) the running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
-    /// is dropped.
+    /// What an agent is told about a worktree setup that runs when its session starts. A live
+    /// session keeps what it was told: providers reopen a session whose system prompt changed,
+    /// which stops its background work.
+    fn setup_note(&self, input: &TurnInput) -> String {
+        let told = |state: &State| state.agents.get(&input.agent_id)?.setup_note.clone();
+        if let Some(note) = told(&self.state.lock().unwrap()) {
+            return note;
+        }
+        let note = crate::workspaces::setup_status::prompt_for(&input.cwd).unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        let agent = state.agents.get_mut(&input.agent_id);
+        if let Some(agent) = agent.filter(|a| a.process_live) {
+            agent.setup_note = Some(note.clone());
+        }
+        note
+    }
+
+    /// `applyDaemonAppendSystemPrompt`: a worktree setup that was running at launch, the
+    /// daemon's `appendSystemPrompt` setting, the agent's provider-account system prompt and
+    /// (when the agent gets the Frogg tools) the running connectors, joined into
+    /// `config.daemonAppendSystemPrompt`. Any stored value is dropped.
     async fn apply_daemon_append_system_prompt(
         &self,
         provider: &str,
@@ -890,7 +909,7 @@ impl Hub {
         connectors: bool,
     ) {
         let account_id = input.provider_account_id.clone();
-        let setup = crate::workspaces::setup_status::prompt_for(&input.cwd).unwrap_or_default();
+        let setup = self.setup_note(input);
         let Some(obj) = input.config.as_object_mut() else {
             return;
         };
@@ -6517,6 +6536,7 @@ impl Agent {
             attached_prompts: VecDeque::new(),
             env: Vec::new(),
             shell: Default::default(),
+            setup_note: None,
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
@@ -6572,6 +6592,7 @@ impl Agent {
     fn process_closed(&mut self) {
         self.process_live = false;
         self.held_provider = None;
+        self.setup_note = None;
         self.process_since_ms = None;
         self.idle_since_ms = None;
     }

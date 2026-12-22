@@ -552,6 +552,88 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_worktree_setup_that_starts_or_ends_does_not_reopen_a_live_session() {
+    use crate::workspaces::{setup, setup_status};
+    let home = temp_home();
+    let worktree = home.join("worktree");
+    std::fs::create_dir_all(worktree.join(".git/frogg")).unwrap();
+    std::fs::write(
+        worktree.join("frogg.json"),
+        r#"{"worktree":{"setup":["npm ci"]}}"#,
+    )
+    .unwrap();
+    let cwd = worktree.to_str().unwrap();
+    let job = setup::Job {
+        workspace_id: "wks_note".into(),
+        repo_root: cwd.into(),
+        worktree_path: cwd.into(),
+        branch_name: "note".into(),
+        workspace_cwd: cwd.into(),
+        should_bootstrap: true,
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake-claude-stream-json.py")
+        .display()
+        .to_string();
+    // Reopens the session when the system prompt changes, as the default Claude path does.
+    let claude = Arc::new(claude_native::ClaudeNativeProvider::from_spec(
+        &provider::ProviderSpec {
+            id: "fake-claude".into(),
+            extends: "claude".into(),
+            command: Some(vec!["python3".into(), script]),
+            ..Default::default()
+        },
+    ));
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone(), claude.clone()]);
+    let on_claude = json!({ "config": { "provider": "fake-claude", "cwd": cwd } });
+    let told = || {
+        let input = probe.inputs.lock().unwrap().pop().unwrap();
+        let prompt = input.config["daemonAppendSystemPrompt"].as_str();
+        prompt.is_some_and(|p| p.contains("- `npm ci`"))
+    };
+    let hi = || json!({ "text": "say hi" });
+
+    let before = probe_agent(&hub, cwd, json!({})).await;
+    let claude_before = probe_agent(&hub, cwd, on_claude.clone()).await;
+    run(&hub, &before, hi()).await;
+    assert!(!told());
+    run(&hub, &claude_before, hi()).await;
+    let pid_before = claude.process_id(&claude_before);
+    assert!(pid_before.is_some());
+
+    setup_status::begin(&job);
+    run(&hub, &before, hi()).await;
+    assert!(!told());
+    run(&hub, &claude_before, hi()).await;
+    assert_eq!(claude.process_id(&claude_before), pid_before);
+    let during = probe_agent(&hub, cwd, json!({})).await;
+    let claude_during = probe_agent(&hub, cwd, on_claude).await;
+    run(&hub, &during, hi()).await;
+    assert!(told());
+    run(&hub, &claude_during, hi()).await;
+    let pid_during = claude.process_id(&claude_during);
+    assert!(pid_during.is_some());
+
+    setup_status::finish(cwd, "completed");
+    run(&hub, &during, hi()).await;
+    assert!(told());
+    run(&hub, &claude_during, hi()).await;
+    assert_eq!(claude.process_id(&claude_during), pid_during);
+
+    // A new session is told how things are now.
+    if let Some(agent) = hub.state.lock().unwrap().agents.get_mut(&during) {
+        agent.process_closed();
+    }
+    run(&hub, &during, hi()).await;
+    assert!(!told());
+    for id in [&claude_before, &claude_during] {
+        claude.close(id).await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_shell_command_runs_beside_the_agent_and_its_output_goes_along_next() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
