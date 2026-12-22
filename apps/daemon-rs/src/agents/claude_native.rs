@@ -75,7 +75,12 @@ pub fn enabled() -> Option<bool> {
 /// A frame for the running turn, from the reader task.
 enum Frame {
     Message(Value),
-    CanUseTool { request_id: String, request: Value },
+    /// Sub-agent events that come with no message of their own.
+    Events(Vec<Value>),
+    CanUseTool {
+        request_id: String,
+        request: Value,
+    },
     Cancel(String),
     Exit(String),
 }
@@ -86,8 +91,7 @@ struct Route {
     tx: mpsc::UnboundedSender<Frame>,
 }
 
-/// Task tool calls' (sub-agent type, description), for their `sub_agent` cards.
-type SubagentCalls = Arc<Mutex<HashMap<String, (Option<String>, Option<String>)>>>;
+type SharedTasks = Arc<Mutex<super::claude_tasks::Tasks>>;
 
 /// What a turn the session starts by itself runs with: the agent's last launch input. Its
 /// `provider` holds no sessions, so a session does not keep itself alive.
@@ -103,7 +107,8 @@ struct Session {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
     route: Mutex<Option<Route>>,
     owner: Mutex<Option<Arc<Owner>>>,
-    subagents: SubagentCalls,
+    /// The session's sub-agents.
+    tasks: SharedTasks,
     /// The CLI reports when it reads each prompt (`msg_lifecycle_v1`).
     reports_prompts: AtomicBool,
     next: AtomicU64,
@@ -133,22 +138,41 @@ impl Session {
         (token, rx)
     }
 
+    /// Reports sub-agent events, in the running turn if there is one.
+    fn report(self: &Arc<Self>, events: Vec<Value>) {
+        if !events.is_empty() {
+            self.dispatch(&mut self.route.lock().unwrap(), Frame::Events(events));
+        }
+    }
+
     /// Hands a frame to the running turn, or to one opened for it when Claude works between
     /// prompts (`startAutonomousTurn`). False when nothing takes it.
     fn dispatch(self: &Arc<Self>, route: &mut Option<Route>, frame: Frame) -> bool {
         if let Some(route) = route {
             return route.tx.send(frame).is_ok();
         }
-        let opens = match &frame {
-            Frame::Message(frame) => starts_turn(frame),
-            Frame::CanUseTool { .. } => true,
-            _ => false,
+        let Some(owner) = self.owner.lock().unwrap().clone() else {
+            return false;
         };
-        let owner = self.owner.lock().unwrap().clone().filter(|_| opens);
-        let Some(owner) = owner else { return false };
         let Some(sink) = owner.provider.background.lock().unwrap().clone() else {
             return false;
         };
+        match &frame {
+            Frame::Message(frame) if starts_turn(frame) => {}
+            Frame::CanUseTool { .. } => {}
+            Frame::Events(events) => {
+                for event in events {
+                    if str_of(event, "type") == Some("provider_subagent") {
+                        let _ = sink.send(Background::Event {
+                            agent_id: owner.input.agent_id.clone(),
+                            event: event.clone(),
+                        });
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        }
         let (token, rx) = self.open_route(route);
         let (out, events) = mpsc::channel(64);
         let (cancel, cancel_rx) = watch::channel(false);
@@ -659,7 +683,7 @@ fn spawn_session(
         pending: Mutex::default(),
         route: Mutex::default(),
         owner: Mutex::default(),
-        subagents: Arc::default(),
+        tasks: Arc::default(),
         reports_prompts: AtomicBool::new(false),
         next: AtomicU64::new(1),
         alive: AtomicBool::new(true),
@@ -726,6 +750,8 @@ fn spawn_session(
         } else {
             format!("Claude exited ({status}): {stderr}")
         };
+        let lost = session.tasks.lock().unwrap().fail_running();
+        session.report(lost);
         let mut route = session.route.lock().unwrap();
         session.dispatch(&mut route, Frame::Exit(message));
     });
@@ -769,7 +795,12 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     }
                 }
                 // Frogg's own observation hooks: let the tool run as configured.
-                "hook_callback" => session.respond(&id, Ok(json!({}))).await,
+                "hook_callback" => {
+                    let input = request.get("input").unwrap_or(&Value::Null);
+                    let events = session.tasks.lock().unwrap().observe_hook(input);
+                    session.report(events);
+                    session.respond(&id, Ok(json!({}))).await
+                }
                 other => {
                     session
                         .respond(&id, Err(format!("Frogg does not handle {other}")))
@@ -800,7 +831,80 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                     *session.mode.lock().unwrap() = Some(mode.to_string());
                 }
             }
-            session.dispatch(&mut session.route.lock().unwrap(), Frame::Message(frame));
+            let (events, workflows) = {
+                let mut tasks = session.tasks.lock().unwrap();
+                (tasks.observe(&frame), tasks.take_started_workflows())
+            };
+            // A message that opens a turn has its sub-agent events shown in it.
+            let first = starts_turn(&frame);
+            let mut route = session.route.lock().unwrap();
+            if first {
+                session.dispatch(&mut route, Frame::Message(frame.clone()));
+            }
+            if !events.is_empty() {
+                session.dispatch(&mut route, Frame::Events(events));
+            }
+            if !first {
+                session.dispatch(&mut route, Frame::Message(frame));
+            }
+            drop(route);
+            for id in workflows {
+                tokio::spawn(watch_workflow(Arc::downgrade(session), id));
+            }
+        }
+    }
+}
+
+/// How often a running workflow's directory is read (`WORKFLOW_CHILDREN_POLL_INTERVAL_MS`).
+const WORKFLOW_POLL: Duration = Duration::from_secs(2);
+
+/// Reports the agents of the workflow `id` while it runs, from its run directory.
+async fn watch_workflow(session: std::sync::Weak<Session>, id: String) {
+    let directory = |session: &Session| {
+        let owner = session.owner.lock().unwrap().clone()?;
+        let session_id = session.session_id.lock().unwrap().clone()?;
+        let dirs = transcript_dirs(&owner.provider.spec, &owner.input.provider_account_id);
+        let transcript =
+            super::claude_history::find_transcript(&dirs, &owner.input.cwd, &session_id)?;
+        Some(transcript.with_extension(""))
+    };
+    let runs = |dir: Option<PathBuf>| {
+        dir.map(|d| super::claude_history::workflow_runs(&d))
+            .unwrap_or_default()
+    };
+    let before = match session.upgrade() {
+        Some(session) => runs(directory(&session)),
+        None => return,
+    };
+    let mut run = None;
+    let mut feed = super::claude_history::WorkflowFeed::default();
+    loop {
+        tokio::time::sleep(WORKFLOW_POLL).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let live = session.tasks.lock().unwrap().is_running(&id);
+        if let Some(dir) = directory(&session) {
+            if run.is_none() {
+                let now = runs(Some(dir.clone()));
+                run = session.tasks.lock().unwrap().claim_run(&now, &before);
+            }
+            if let Some(run) = run.clone() {
+                let id = id.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    let events = feed.read(&dir, &run, &id, live);
+                    (feed, events)
+                });
+                let Ok((back, events)) = read.await else {
+                    return;
+                };
+                feed = back;
+                let wrap = |event| json!({ "type": "provider_subagent", "provider": "claude", "event": event });
+                session.report(events.into_iter().map(wrap).collect());
+            }
+        }
+        if !live {
+            return;
         }
     }
 }
@@ -814,7 +918,9 @@ async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Resu
             json!([{ "matcher": null, "hookCallbackIds": [format!("hook_{i}")] }]),
         );
     }
-    let mut request = json!({ "subtype": "initialize", "hooks": hooks });
+    // Sub-agents' panes show their messages.
+    let mut request =
+        json!({ "subtype": "initialize", "hooks": hooks, "forwardSubagentText": true });
     if let Some(append) = append {
         request["appendSystemPrompt"] = json!(append);
     }
@@ -1007,7 +1113,7 @@ struct TurnMapper {
     context_window: Option<f64>,
     /// What the context holds after a compaction, until the next request says.
     compacted: Option<f64>,
-    subagents: SubagentCalls,
+    tasks: SharedTasks,
 }
 
 impl TurnMapper {
@@ -1059,8 +1165,7 @@ impl TurnMapper {
             }
             // A background command finished. A sub-agent's own card says so already.
             Some("task_notification") => {
-                let call = str_of(frame, "tool_use_id").unwrap_or("");
-                if self.subagents.lock().unwrap().contains_key(call) {
+                if self.tasks.lock().unwrap().owns_notification(frame) {
                     return Vec::new();
                 }
                 let items = self.converter.convert(frame);
@@ -1082,34 +1187,7 @@ impl TurnMapper {
             .pointer("/detail/input")
             .cloned()
             .unwrap_or(Value::Null);
-        let text = |k: &str| {
-            input
-                .get(k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let fresh = (
-            text("name").or_else(|| text("subagent_type")),
-            text("description"),
-        );
-        let mut subagents = self.subagents.lock().unwrap();
-        let entry = subagents.entry(call).or_insert((None, None));
-        if fresh.0.is_some() {
-            entry.0 = fresh.0;
-        }
-        if fresh.1.is_some() {
-            entry.1 = fresh.1;
-        }
-        let mut detail = json!({ "type": "sub_agent", "log": "", "actions": [] });
-        if let Some(t) = &entry.0 {
-            detail["subAgentType"] = json!(t);
-        }
-        if let Some(d) = &entry.1 {
-            detail["description"] = json!(d);
-        }
-        item["detail"] = detail;
+        item["detail"] = self.tasks.lock().unwrap().card(&call, &input);
         item
     }
 
@@ -2033,7 +2111,7 @@ impl Turn {
             stream_out: None,
             compacted: None,
             context_window: *session.context_window.lock().unwrap(),
-            subagents: session.subagents.clone(),
+            tasks: session.tasks.clone(),
         };
         // The mode Frogg holds; the CLI's own changes are reported against it.
         let mut announced_mode = session.mode.lock().unwrap().clone();
@@ -2093,6 +2171,11 @@ impl Turn {
                 }
                 Frame::Cancel(id) => {
                     prompts.remove(&id);
+                }
+                Frame::Events(events) => {
+                    for event in events {
+                        let _ = out.send(ProviderEvent::Stream(event)).await;
+                    }
                 }
                 Frame::CanUseTool {
                     request_id,
@@ -2241,7 +2324,8 @@ impl Turn {
             }
         };
         if str_of(&terminal, "type") != Some("turn_completed") {
-            for event in mapper.flush() {
+            let stopped = session.tasks.lock().unwrap().cancel_foreground();
+            for event in mapper.flush().into_iter().chain(stopped) {
                 let _ = out.send(ProviderEvent::Stream(event)).await;
             }
         }
@@ -2527,13 +2611,26 @@ mod tests {
             .iter()
             .filter(|e| e.pointer("/item/callId") == Some(&json!("tu-a")))
             .collect();
-        assert_eq!(cards.len(), 2, "{cards:?}");
+        assert_eq!(cards.len(), 5, "{cards:?}");
         for card in &cards {
             assert_eq!(card["item"]["detail"]["type"], "sub_agent");
             assert_eq!(card["item"]["detail"]["subAgentType"], "general-purpose");
             assert_eq!(card["item"]["detail"]["description"], "Compute 6*7");
         }
-        assert_eq!(cards[1]["item"]["status"], "completed");
+        assert_eq!(cards[4]["item"]["status"], "completed");
+        assert_eq!(cards[4]["item"]["detail"]["log"], "[Bash] echo 42");
+        // Its pane opens and shows what it does.
+        let pane: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "provider_subagent")
+            .map(|e| &e["event"])
+            .collect();
+        assert_eq!(pane[0]["title"], "general-purpose");
+        assert!(pane.iter().any(|e| e["item"]["text"] == "Multiplying"));
+        assert!(pane
+            .iter()
+            .any(|e| e["subtitle"] == "general-purpose · High"));
+        assert_eq!(pane.last().unwrap()["status"], "completed");
         // The sub-agent's own frames stay out of the parent timeline.
         assert_eq!(texts(&events), "42");
         assert!(!events

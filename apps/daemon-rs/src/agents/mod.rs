@@ -23,6 +23,7 @@ mod auto_title;
 pub mod chat;
 pub mod claude_history;
 pub mod claude_native;
+mod claude_tasks;
 pub mod codex;
 mod diagnostics;
 mod idle;

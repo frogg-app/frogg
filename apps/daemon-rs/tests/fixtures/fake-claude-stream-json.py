@@ -148,6 +148,18 @@ def handle_user(msg):
         send({"type": "user", "session_id": session, "parent_tool_use_id": "tu-a",
               "agent_id": "a1", "message": {"role": "user", "content": [
                   {"type": "text", "text": "6*7?"}]}})
+        for hook in hooks[:1]:
+            send({"type": "control_request", "request_id": "hook-a",
+                  "request": {"subtype": "hook_callback", "callback_id": hook, "input": {
+                      "hook_event_name": "PreToolUse", "agent_id": "a1",
+                      "effort": {"level": "high"}}}})
+        for block in ({"type": "tool_use", "id": "tu-c", "name": "Bash",
+                       "input": {"command": "echo 42"}},
+                      {"type": "text", "text": "Multiplying"}):
+            if block["type"] == "text" and not state.get("forward"):
+                continue
+            send({"type": "assistant", "session_id": session, "parent_tool_use_id": "tu-a",
+                  "message": {"id": "msg-c", "role": "assistant", "content": [block]}})
         send({"type": "system", "subtype": "task_notification", "task_id": "a1",
               "tool_use_id": "tu-a", "status": "completed", "session_id": session})
         send({"type": "user", "session_id": session, "parent_tool_use_id": None,
@@ -203,6 +215,7 @@ for line in sys.stdin:
         sub = req["subtype"]
         if sub == "initialize":
             initialized[0] = True
+            state["forward"] = req.get("forwardSubagentText")
             for matchers in (req.get("hooks") or {}).values():
                 for m in matchers:
                     hooks.extend(m.get("hookCallbackIds", []))
