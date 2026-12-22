@@ -3939,6 +3939,8 @@ async fn handle_text(
                 if agents::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
+                            // The role can change while connected.
+                            conn.lock().unwrap().shell = session.may_use_terminals();
                             // Applied here, in arrival order; only waits finish later.
                             match hub.dispatch(&message, conn) {
                                 agents::Dispatch::Now(frames) => {

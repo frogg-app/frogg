@@ -147,6 +147,16 @@ pub async fn kill(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
+/// Stops a process and everything it started.
+pub async fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = tokio::task::spawn_blocking(move || kill_group(pid)).await;
+    }
+    kill(child).await;
+    let _ = child.wait().await;
+}
+
 /// Records a spawned child (and on Windows, ties it to the daemon's job).
 pub fn track(pid: Option<u32>, label: &str) {
     let Some(pid) = pid else { return };

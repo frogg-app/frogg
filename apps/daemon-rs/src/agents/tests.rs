@@ -550,6 +550,59 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
     assert_eq!(done["payload"]["status"], "idle", "{done}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_command_runs_beside_the_agent_and_its_output_goes_along_next() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    let send = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+        "agentId": id, "text": text, "_shell": true })
+    };
+    // Not from a device that may use terminals, whatever it claims: plain text.
+    call(&hub, &conn(), send("!echo no")).await;
+    finished(&hub, &id).await;
+    assert_eq!(
+        probe.inputs.lock().unwrap().pop().unwrap().prompt,
+        "!echo no"
+    );
+
+    let c = conn();
+    c.lock().unwrap().shell = true;
+    let sent = call(&hub, &c, send("!pwd; echo oops >&2; exit 2")).await;
+    assert_eq!(sent["payload"]["accepted"], true, "{sent}");
+    let last = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert_eq!(agent.status, "idle");
+        agent.timeline.rows.last().unwrap().item.clone()
+    };
+    while last()["status"] != "failed" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let shown = last();
+    assert_eq!(shown["detail"]["type"], "shell");
+    assert_eq!(shown["detail"]["exitCode"], 2);
+    assert!(probe.inputs.lock().unwrap().is_empty());
+
+    run(&hub, &id, json!({ "text": "/compact" })).await;
+    assert_eq!(
+        probe.inputs.lock().unwrap().pop().unwrap().prompt,
+        "/compact"
+    );
+    run(&hub, &id, json!({ "text": "why?" })).await;
+    let prompt = probe.inputs.lock().unwrap().pop().unwrap().prompt;
+    assert!(prompt.starts_with("<bash-input>pwd; echo oops"), "{prompt}");
+    assert!(
+        prompt.contains("<bash-stderr>oops\n</bash-stderr>\n\nwhy?"),
+        "{prompt}"
+    );
+    run(&hub, &id, json!({ "text": "again" })).await;
+    assert_eq!(probe.inputs.lock().unwrap().pop().unwrap().prompt, "again");
+}
+
 #[tokio::test]
 async fn what_a_terminal_adds_to_a_chat_is_shown() {
     let home = temp_home();

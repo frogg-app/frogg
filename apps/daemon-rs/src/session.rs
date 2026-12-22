@@ -86,6 +86,13 @@ impl SessionState {
         self.client.as_ref()
     }
 
+    /// Whether the connection may open a terminal, and so run commands on this host.
+    pub fn may_use_terminals(&self) -> bool {
+        self.authorization
+            .as_ref()
+            .is_some_and(|a| a.allows_inbound("create_terminal_request"))
+    }
+
     /// `session.allowsPermission`; false when the front did not authorize the connection.
     pub fn allows_permission(&self, permission: authz::Permission) -> bool {
         self.authorization
@@ -230,6 +237,9 @@ mod tests {
             Admission::Allowed
         );
         let viewer = SessionState::new(Some(Role::Viewer));
+        assert!(!viewer.may_use_terminals());
+        assert!(SessionState::new(Some(Role::Developer)).may_use_terminals());
+        assert!(!SessionState::new(None).may_use_terminals());
         assert_eq!(
             viewer.admit(r#"{"type":"brand_new_request"}"#),
             Admission::Allowed

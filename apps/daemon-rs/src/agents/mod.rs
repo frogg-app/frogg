@@ -44,6 +44,7 @@ pub mod providers;
 pub mod rpc;
 pub mod sender;
 mod session_usage;
+mod shell_escape;
 pub mod sidecar;
 pub mod structured;
 mod text_index;
@@ -252,6 +253,8 @@ pub struct Conn {
     pub viewed: HashSet<String>,
     /// Who the connection is, for the `sender` on its prompts.
     pub identity: sender::Identity,
+    /// It may use terminals, so a `!cmd` prompt from it runs as a shell command.
+    pub shell: bool,
 }
 
 impl Conn {
@@ -352,6 +355,7 @@ struct Agent {
     /// `create_agent_request.env`, for every launch until the daemon stops. Not stored, as it
     /// may hold secrets.
     env: Vec<(String, String)>,
+    shell: shell_escape::Pending,
 }
 
 /// A prompt waiting for its turn.
@@ -1876,6 +1880,7 @@ impl Hub {
                 .sender(message.get("onBehalfOf"));
             let mut own = message.clone();
             own[sender::KEY] = sender.unwrap_or(Value::Null);
+            own[shell_escape::KEY] = json!(conn.lock().unwrap().shell);
             if let Err(refusal) = self.usage_gate(&mut own, conn) {
                 return Dispatch::Now(vec![session_frame(refusal)]);
             }
@@ -3457,6 +3462,8 @@ impl Hub {
             }
             None => None,
         };
+        // `!cmd` from the user: run beside the agent, whatever it is doing.
+        let shell = shell_escape::command(message).filter(|_| from_user && sender_agent.is_none());
         let agent = state.agents.get_mut(&id).unwrap();
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
@@ -3473,7 +3480,11 @@ impl Hub {
         {
             return Err(error);
         }
-        if interrupt && agent.status == "running" && !self.acknowledges_interrupt(agent, &id) {
+        if shell.is_none()
+            && interrupt
+            && agent.status == "running"
+            && !self.acknowledges_interrupt(agent, &id)
+        {
             return Err(format!(
                 "Cannot replace agent {id} because its active run cancellation was not acknowledged"
             ));
@@ -3497,6 +3508,7 @@ impl Hub {
             .get("lastUserMessageAt")
             .is_none_or(Value::is_null)
             && sender_agent.is_none()
+            && shell.is_none()
             && agent.record.get("internal") != Some(&json!(true))
             && agent.str("title").is_none_or(|t| t.trim().is_empty())
             && !text.trim().is_empty()
@@ -3513,8 +3525,13 @@ impl Hub {
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows)
             .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
+        let kept = agent.shell.summary.take();
+        let summary = summary.or(kept);
         let at = now();
-        agent.record.insert("lastUserMessageAt".into(), json!(at));
+        // The first real prompt still titles the session and takes a cut's summary along.
+        if shell.is_none() {
+            agent.record.insert("lastUserMessageAt".into(), json!(at));
+        }
         agent.record.insert("lastActivityAt".into(), json!(at));
         agent.record.insert("updatedAt".into(), json!(at));
         let images = self.save_images(message.get("images"));
@@ -3567,10 +3584,21 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
-        let prompt = crate::workspaces::auto_name::prompt_with_attachments(
-            &text,
-            message.get("attachments"),
-        );
+        if let Some(command) = shell {
+            agent.shell.summary = summary;
+            let cwd = agent.str("cwd").unwrap_or("").to_string();
+            self.persist(agent);
+            self.publish(&mut state, &id);
+            drop(state);
+            tokio::spawn(self.clone().shell_escape(id.clone(), command, cwd));
+            return Ok(id);
+        }
+        let prompt = agent
+            .shell
+            .take(crate::workspaces::auto_name::prompt_with_attachments(
+                &text,
+                message.get("attachments"),
+            ));
         if prompt != text {
             agent
                 .attached_prompts
@@ -6445,6 +6473,7 @@ impl Agent {
             queue: VecDeque::new(),
             attached_prompts: VecDeque::new(),
             env: Vec::new(),
+            shell: Default::default(),
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
