@@ -28,10 +28,7 @@ pub fn claims(message: &Value) -> bool {
         return false;
     }
     match message.get("type").and_then(Value::as_str) {
-        Some("create_frogg_worktree_request") => {
-            has_str(message, "cwd")
-                && worktree_create::claimable(message, message.get("cwd").and_then(Value::as_str))
-        }
+        Some("create_frogg_worktree_request") => has_str(message, "cwd"),
         Some("workspace.create.request") => {
             let Some(source) = message.get("source") else {
                 return false;
@@ -39,21 +36,7 @@ pub fn claims(message: &Value) -> bool {
             match source.get("kind").and_then(Value::as_str) {
                 Some("directory") => has_str(source, "path"),
                 Some("chat") => true,
-                Some("worktree") => {
-                    let cwd = source
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or_else(|| {
-                            let id = source.get("projectId")?.as_str()?;
-                            super::registry::global()?
-                                .projects()
-                                .into_iter()
-                                .find(|p| p.project_id == id)
-                                .map(|p| p.root_path)
-                        });
-                    worktree_create::claimable(source, cwd.as_deref())
-                }
+                Some("worktree") => true,
                 _ => false,
             }
         }

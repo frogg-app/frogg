@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::{caller_place, scoped_cwd, Args, NodeHost, Outcome, Services};
 use crate::store::registry::{WorkspaceKind, WorkspaceRecord};
 use crate::workspaces::registry::Registry;
-use crate::workspaces::{archive, create, forge, git, provision, worktree_create};
+use crate::workspaces::{archive, create, git, provision, worktree_create};
 
 pub(super) async fn call(
     services: &Services,
@@ -293,21 +293,6 @@ async fn create_workspace(
     };
     if let Err(e) = target {
         return Some(Outcome::Err(e));
-    }
-    // Only change requests on a known forge are native.
-    let claim = json!({ "checkoutSource": request.checkout_source });
-    if !worktree_create::claimable(&claim, Some(&request.cwd)) {
-        if !node.absent() {
-            return None;
-        }
-        // The host may only need its first probe.
-        forge::resolve::resolve(std::path::Path::new(&request.cwd)).await;
-        if !worktree_create::claimable(&claim, Some(&request.cwd)) {
-            return Some(Outcome::Err(format!(
-                "No supported forge remote is configured for {}",
-                request.cwd
-            )));
-        }
     }
     let input = create::WorktreeInput {
         request,

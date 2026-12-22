@@ -5,7 +5,7 @@
 //!
 //! Change-request checkouts are native for GitHub (`gh api graphql`, like
 //! `getPullRequestCheckoutTarget`), GitLab (`glab mr view`) and Gitea/Forgejo/Codeberg
-//! (`tea`); a remote no forge resolves for is not claimed (see `claimable`).
+//! (`tea`); a remote no forge resolves for is refused.
 
 use std::path::{Path, PathBuf};
 
@@ -97,22 +97,6 @@ pub struct Created {
     pub worktree_path: String,
     pub repo_root: String,
     pub source: Source,
-}
-
-/// Whether the request's forge side is native: a change-request checkout needs
-/// a remote of a known forge (or none, which TS treats as GitHub).
-pub fn claimable(message: &Value, cwd: Option<&str>) -> bool {
-    let source = message.get("checkoutSource");
-    let wants_cr = source.is_some_and(|s| !s.is_null())
-        || message.get("githubPrNumber").is_some_and(|n| !n.is_null());
-    if !wants_cr {
-        return true;
-    }
-    let Some(cwd) = cwd else { return false };
-    match forge::origin_url_sync(Path::new(&git::expand_tilde(cwd))) {
-        None => true,
-        Some(url) => !matches!(resolve::resolve_url(&url), resolve::Resolution::Unknown),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -224,9 +208,15 @@ pub async fn resolve_intent(req: &Request, repo_root: &str, slug: Option<&str>) 
         });
     }
     if let Some((number, forge)) = change_request(req) {
-        let workspace_forge = match resolve::resolve_sync(Path::new(repo_root)) {
+        // Waits for the first probe of a host not seen before.
+        let workspace_forge = match resolve::resolve(Path::new(repo_root)).await {
             resolve::Resolution::Known(r) => r.forge,
-            _ => resolve::ForgeId::GitHub,
+            resolve::Resolution::NoRemote => resolve::ForgeId::GitHub,
+            resolve::Resolution::Unknown => {
+                return Err(WireError::unknown(format!(
+                    "No supported forge remote is configured for {repo_root}"
+                )))
+            }
         };
         if let Some(forge) = forge.filter(|f| f != workspace_forge.id()) {
             return Err(WireError::unknown(format!(
@@ -1003,29 +993,39 @@ mod tests {
     use super::super::testutil::*;
     use super::*;
 
-    #[test]
-    fn change_request_checkout_is_claimed_for_known_forges() {
+    /// The first request for a host may come before its probe: it waits for that instead of
+    /// being refused.
+    #[tokio::test]
+    async fn a_change_request_checkout_waits_to_learn_the_forge() {
         let repo = temp_repo();
-        let cwd = repo.to_string_lossy().to_string();
-        let msg = json!({ "checkoutSource": { "kind": "change_request", "number": 3 } });
-        let origin = |url: &str| {
-            let _ = std::process::Command::new("git")
-                .args(["remote", "remove", "origin"])
-                .current_dir(&repo)
-                .output();
-            std::process::Command::new("git")
-                .args(["remote", "add", "origin", url])
-                .current_dir(&repo)
-                .output()
-                .unwrap();
+        sh(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://git.invalid/acme/app.git",
+            ],
+        );
+        let root = repo.to_string_lossy().to_string();
+        let request = Request {
+            cwd: root.clone(),
+            checkout_source: Some(json!({ "kind": "change_request", "number": 3,
+                "forge": "github" })),
+            ..Default::default()
         };
-        origin("https://gitlab.com/acme/widgets.git");
-        assert!(claimable(&msg, Some(&cwd)));
-        origin("https://codeberg.org/acme/widgets.git");
-        assert!(claimable(&msg, Some(&cwd)));
-        origin("https://github.com/acme/widgets.git");
-        assert!(claimable(&msg, Some(&cwd)));
-        assert!(claimable(&json!({}), None));
+        let refused = |r: Result<Source>| r.err().unwrap().message;
+        let error = refused(resolve_intent(&request, &root, None).await);
+        assert_eq!(
+            error,
+            format!("No supported forge remote is configured for {root}")
+        );
+        resolve::remember(
+            "git.invalid",
+            Some((resolve::ForgeId::GitLab, "git.invalid")),
+        );
+        let error = refused(resolve_intent(&request, &root, None).await);
+        assert!(error.contains("resolved to gitlab"), "{error}");
     }
 
     #[test]
