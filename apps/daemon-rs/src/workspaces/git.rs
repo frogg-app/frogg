@@ -218,6 +218,12 @@ pub async fn current_branch(cwd: &str) -> Option<String> {
     None
 }
 
+/// Whether HEAD is on no branch; false when git could not tell.
+pub async fn is_detached(cwd: &str) -> bool {
+    let head = read_trimmed(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    head.as_deref() == Some("HEAD")
+}
+
 pub async fn ref_exists(cwd: &str, full_ref: &str) -> bool {
     matches!(run(cwd, &["show-ref", "--verify", "--quiet", full_ref], PROBE).await, Ok(o) if o.code == 0)
 }

@@ -284,6 +284,7 @@ pub fn spawn_setup(registry: Arc<Registry>, job: setup::Job, push: Push, conn: S
 
 /// `archiveWorkspaceRecord` for a worktree whose setup could not start.
 async fn archive_record(registry: &Registry, workspace_id: &str) {
+    super::archive::end_workspace_processes(workspace_id).await;
     let now = crate::now_iso8601();
     let changed = registry
         .mutate_workspaces(|records| {

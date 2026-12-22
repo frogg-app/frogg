@@ -224,11 +224,34 @@ pub struct Request {
     pub full: bool,
 }
 
-/// `archiveWorkspaceContents`: the workspace's agents and terminals. Returns its agent ids.
-pub async fn archive_contents(deps: &Deps, workspace_id: &str) -> Vec<String> {
-    if let Some(terminals) = TERMINALS.get() {
+/// Ends the scripts, services and terminals of a workspace that is archived, and gives its
+/// service ports and addresses back.
+pub async fn end_workspace_processes(workspace_id: &str) {
+    end_processes(
+        crate::scripts::service::global().as_deref(),
+        TERMINALS.get().map(Arc::as_ref),
+        workspace_id,
+    )
+    .await;
+}
+
+/// Scripts first: they run in the terminals, and end as stopped rather than as failed.
+async fn end_processes(
+    scripts: Option<&crate::scripts::service::Scripts>,
+    terminals: Option<&crate::terminals::Registry>,
+    workspace_id: &str,
+) {
+    if let Some(scripts) = scripts {
+        scripts.stop_workspace(workspace_id).await;
+    }
+    if let Some(terminals) = terminals {
         terminals.kill_workspace(workspace_id);
     }
+}
+
+/// `archiveWorkspaceContents`: the workspace's agents and terminals. Returns its agent ids.
+pub async fn archive_contents(deps: &Deps, workspace_id: &str) -> Vec<String> {
+    end_workspace_processes(workspace_id).await;
     match &deps.hub {
         Some(hub) => {
             let ids = hub.archive_workspace_agents(workspace_id);

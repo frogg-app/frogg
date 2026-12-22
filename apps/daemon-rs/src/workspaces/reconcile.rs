@@ -99,6 +99,7 @@ pub async fn run(registry: &Registry, ctx: &Ctx, full: bool) -> std::io::Result<
             .await?;
         for id in &archived {
             tracing::info!(workspace = %id, reason = "directory_missing", "workspace archived");
+            super::archive::end_workspace_processes(id).await;
         }
         changes.workspaces.extend(archived.iter().cloned());
         changes.archived = archived;

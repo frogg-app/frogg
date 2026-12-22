@@ -731,6 +731,20 @@ impl Scripts {
         }
     }
 
+    /// Moves a workspace's routes to the branch its folder is on now.
+    pub async fn follow_branch(&self, workspace_id: &str, cwd: &str) {
+        let routed = |r: &RouteEntry| r.workspace_id == workspace_id;
+        if !self.lock().routes.routes().any(routed) {
+            return;
+        }
+        let branch = current_branch(cwd).await;
+        // No branch must be a detached HEAD, not a read that failed.
+        if branch.is_none() && !crate::workspaces::git::is_detached(cwd).await {
+            return;
+        }
+        self.branch_changed(workspace_id, branch.as_deref()).await;
+    }
+
     /// `classifyHost` for the front's request router.
     pub fn classify(&self, host: Option<&str>) -> HostClass {
         self.lock().routes.classify(host)
@@ -1448,6 +1462,25 @@ mod tests {
             scripts.classify(Some("web--app.localhost:6767")),
             HostClass::Registered { .. }
         ));
+
+        // Regression (TRM-13): the address follows the branch, but not a failed read.
+        let routed =
+            |host: &str| matches!(scripts.classify(Some(host)), HostClass::Registered { .. });
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--app.localhost"));
+        let git = |args: &[&str]| crate::workspaces::testutil::sh(&dir, args);
+        git(&["init", "-q", "-b", "feature/x"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "x"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--feature-x--app.localhost"));
+        assert!(!routed("web--app.localhost"));
+        git(&["branch", "-m", "y"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--y--app.localhost"));
+        git(&["checkout", "-q", "--detach"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--app.localhost"));
 
         let changes = scripts.terminals.changes();
         let launch = crate::terminals::resolve_launch_for_host(Some("/bin/sh"), &[], None);

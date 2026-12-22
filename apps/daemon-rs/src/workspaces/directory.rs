@@ -116,6 +116,7 @@ pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Regi
                 .map(|w| w.workspace_id)
                 .collect();
             d.mark(ids);
+            follow_branches(&cwds, &d.registry);
             d.push_checkout_status(&cwds);
             super::merge_archive::on_change(&cwds, &d.registry, &d.hub);
         },
@@ -129,6 +130,24 @@ pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Regi
                 _ = tokio::time::sleep(SWEEP) => d.dirty.lock().unwrap().all = true,
             }
             d.run_pass().await;
+        }
+    });
+}
+
+/// Moves the service addresses of the workspaces in these checkouts to the current branch.
+fn follow_branches(cwds: &[String], registry: &super::registry::Registry) {
+    let Some(scripts) = crate::scripts::service::global() else {
+        return;
+    };
+    let workspaces: Vec<(String, String)> = registry
+        .workspaces()
+        .into_iter()
+        .filter(|w| w.archived_at.is_none() && cwds.contains(&w.cwd))
+        .map(|w| (w.workspace_id, w.cwd))
+        .collect();
+    tokio::spawn(async move {
+        for (id, cwd) in workspaces {
+            scripts.follow_branch(&id, &cwd).await;
         }
     });
 }
