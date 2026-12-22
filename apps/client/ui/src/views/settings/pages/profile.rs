@@ -163,7 +163,22 @@ pub fn Profile() -> impl IntoView {
     view! {
         <Lede>"Sent to this host when you save. Each host gets it from your app; hosts never share it with each other. Everything here is optional."</Lede>
         {move || match data.get() {
-            None => view! { <Section title="You"><Block><span class="set-row-hint">"Loading your profile…"</span></Block></Section> }.into_any(),
+            None => view! {
+                <Section title="You">
+                    {move || match store.error.get() {
+                        Some(e) => view! {
+                            <div class="set-status">
+                                <span class="set-status-err">{format!("Couldn’t load your profile: {e}")}</span>
+                                <Button label="Retry" on_press=Callback::new(move |_| {
+                                    store.error.set(None);
+                                    store.refresh();
+                                }) />
+                            </div>
+                        }.into_any(),
+                        None => view! { <Block><span class="set-row-hint">"Loading your profile…"</span></Block> }.into_any(),
+                    }}
+                </Section>
+            }.into_any(),
             Some(d) => view! { <ProfileForm data=d form=form /> }.into_any(),
         }}
         <Section title="This device">
