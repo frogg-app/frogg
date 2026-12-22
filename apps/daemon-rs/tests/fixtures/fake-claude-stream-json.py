@@ -180,7 +180,10 @@ for line in sys.stdin:
                     hooks.extend(m.get("hookCallbackIds", []))
             ok(rid, {"commands": [{"name": "review", "description": "Review", "argumentHint": ""}],
                      "models": [{"value": "default", "displayName": "Default"},
-                                {"value": "opus", "displayName": "Opus"}]})
+                                {"value": "opus", "displayName": "Opus",
+                                 "resolvedModel": "claude-opus-9", "supportsEffort": True,
+                                 "supportsAdaptiveThinking": True,
+                                 "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}]})
         elif sub == "set_permission_mode":
             state["mode"] = req["mode"]
             ok(rid, {"mode": req["mode"]})

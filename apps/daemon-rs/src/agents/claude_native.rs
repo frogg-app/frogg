@@ -179,7 +179,10 @@ pub struct ClaudeNativeProvider {
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     handles: Arc<Mutex<HashMap<String, Value>>>,
     commands: Arc<Mutex<HashMap<String, Value>>>,
+    /// The CLI's `ModelInfo[]`, once a process has reported it.
     models: Arc<Mutex<Option<Value>>>,
+    /// Context windows results have named, by model id (`recordClaudeContextWindow`).
+    windows: Arc<Mutex<HashMap<String, f64>>>,
     capabilities: Value,
     modes: Value,
     /// Rewound session id -> the session that replaces it (`session_after_rewind`).
@@ -201,6 +204,7 @@ impl ClaudeNativeProvider {
             handles: Arc::default(),
             commands: Arc::default(),
             models: Arc::default(),
+            windows: Arc::default(),
             capabilities,
             modes,
             rewound: Arc::default(),
@@ -218,6 +222,19 @@ impl ClaudeNativeProvider {
             self.prompt_ids.lock().unwrap().insert(id.into(), uuid);
         }
         frame
+    }
+
+    /// Remembers a model's context window under every id the CLI knows it by, so its next
+    /// session opens with a meter.
+    fn record_window(&self, model: &str, window: f64) {
+        let models = self.models.lock().unwrap();
+        let row = models
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|m| m.iter().find(|m| model_ids(m).contains(&model)));
+        let ids = row.map_or_else(|| vec![model], model_ids);
+        let mut windows = self.windows.lock().unwrap();
+        windows.extend(ids.into_iter().map(|id| (id.to_string(), window)));
     }
 
     fn binary(&self) -> Vec<String> {
@@ -1330,7 +1347,7 @@ impl ClaudeNativeProvider {
                 .insert(input.agent_id.clone(), commands_of(&commands));
         }
         if let Some(models) = session.init.lock().unwrap().get("models").cloned() {
-            *self.models.lock().unwrap() = Some(models_of(&models));
+            *self.models.lock().unwrap() = Some(models);
         }
         self.sessions
             .lock()
@@ -1365,27 +1382,120 @@ fn commands_of(commands: &Value) -> Value {
     )
 }
 
-/// `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
-fn models_of(models: &Value) -> Value {
-    Value::Array(
-        models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| {
-                let id = str_of(m, "value")?;
-                let mut out = json!({ "provider": "claude", "id": id,
-                    "label": str_of(m, "displayName").unwrap_or(id) });
-                if let Some(d) = str_of(m, "description") {
-                    out["description"] = json!(d);
-                }
-                if id == "default" {
-                    out["isDefault"] = json!(true);
-                }
-                Some(out)
-            })
-            .collect(),
-    )
+/// `CLAUDE_EFFORT_LABELS`, in the order the picker shows them.
+const EFFORT_LABELS: &[(&str, &str)] = &[
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "Extra High"),
+    ("max", "Max"),
+];
+const DEFAULT_THINKING: &str = "low";
+/// Models a Claude settings.json can name (`CLAUDE_SETTINGS_MODEL_ENV_KEYS`).
+const SETTINGS_MODELS: &[&str] = &[
+    "model",
+    "env.ANTHROPIC_MODEL",
+    "env.ANTHROPIC_SMALL_FAST_MODEL",
+    "env.ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "env.ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
+];
+
+/// `toEffortLevels` + `buildClaudeThinkingOptions` for a `ModelInfo`.
+fn thinking_options(model: &Value) -> Option<Value> {
+    let supports = model.get("supportsEffort").and_then(Value::as_bool);
+    let mut levels = strings(model.get("supportedEffortLevels"));
+    if supports == Some(false) || (levels.is_empty() && supports != Some(true)) {
+        return None;
+    }
+    if levels.is_empty() {
+        levels = ["low", "medium", "high", "max"].map(str::to_owned).to_vec();
+    }
+    let mut options = Vec::new();
+    if model.get("supportsAdaptiveThinking") == Some(&json!(true)) {
+        options.push(json!({ "id": "off", "label": "Off" }));
+    }
+    for level in &levels {
+        let label = EFFORT_LABELS.iter().find(|(id, _)| id == level);
+        let mut option = json!({ "id": level, "label": label.map_or(level.as_str(), |l| l.1) });
+        if level == DEFAULT_THINKING {
+            option["isDefault"] = json!(true);
+        }
+        options.push(option);
+    }
+    if levels.iter().any(|l| l == "xhigh") {
+        options.push(json!({ "id": "ultracode", "label": "Ultra Code" }));
+    }
+    Some(Value::Array(options))
+}
+
+/// The ids a `ModelInfo` answers to: its own, then the wire id it resolves to.
+fn model_ids(model: &Value) -> Vec<&str> {
+    let mut ids: Vec<&str> = ["value", "resolvedModel"]
+        .iter()
+        .filter_map(|k| str_of(model, k))
+        .collect();
+    ids.dedup();
+    ids
+}
+
+/// `buildClaudeModelDefinitions`: `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
+/// `windows` holds the context windows seen so far, by model id.
+fn models_of(models: &Value, windows: &HashMap<String, f64>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for model in models.as_array().into_iter().flatten() {
+        let Some(id) = str_of(model, "value") else {
+            continue;
+        };
+        let mut row = json!({ "provider": "claude", "id": id,
+            "label": str_of(model, "displayName").unwrap_or(id) });
+        if let Some(d) = str_of(model, "description") {
+            row["description"] = json!(d);
+        }
+        if let Some(window) = windows.get(id) {
+            row["contextWindowMaxTokens"] = json!(window);
+        }
+        let aliases: Vec<&str> = model_ids(model).into_iter().filter(|a| *a != id).collect();
+        if !aliases.is_empty() {
+            row["aliases"] = json!(aliases);
+        }
+        if let Some(options) = thinking_options(model) {
+            row["thinkingOptions"] = options;
+            row["defaultThinkingOptionId"] = json!(DEFAULT_THINKING);
+        }
+        // The CLI lists its preferred model first.
+        if out.is_empty() {
+            row["isDefault"] = json!(true);
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// `readClaudeSettingsModels`: the models the settings.json in `config_dir` names that the
+/// catalogue does not have, by id or alias.
+fn add_settings_models(models: &mut Vec<Value>, config_dir: &std::path::Path) {
+    let settings = std::fs::read_to_string(config_dir.join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    for key in SETTINGS_MODELS {
+        let value = settings.pointer(&format!("/{}", key.replace('.', "/")));
+        let Some(id) = value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+        else {
+            continue;
+        };
+        let known = models.iter().any(|m| {
+            str_of(m, "id") == Some(id) || strings(m.get("aliases")).iter().any(|a| a == id)
+        });
+        if !known {
+            models.push(json!({ "provider": "claude", "id": id, "label": id,
+                "description": format!("From Claude settings.json {key}") }));
+        }
+    }
 }
 
 impl Provider for ClaudeNativeProvider {
@@ -1476,25 +1586,34 @@ impl Provider for ClaudeNativeProvider {
         Box::pin(async move { Ok(cached.unwrap_or(json!([]))) })
     }
     fn models(&self, cwd: &str) -> BoxValue {
-        let cached = self.models.lock().unwrap().clone();
-        let models = self.models.clone();
+        let (cache, windows) = (self.models.clone(), self.windows.clone());
+        let cached = cache.lock().unwrap().clone();
+        let config_dir = super::sidecar::spec_config_dir(&self.spec)
+            .unwrap_or_else(super::claude_history::config_dir);
         let plan = self.plan(&TurnInput {
             cwd: cwd.to_string(),
             config: json!({}),
             ..Default::default()
         });
         Box::pin(async move {
-            if let Some(cached) = cached {
-                return Ok(cached);
-            }
-            // A short-lived process just for `initialize`, as the SDK's catalog fetch does.
-            let session = spawn_session(&plan, None, false, None, None)
-                .map_err(|e| format!("could not start claude: {e}"))?;
-            let reply = initialize(&session, None, false).await;
-            session.kill().await;
-            let list = models_of(&reply?["models"]);
+            let reported = match cached {
+                Some(cached) => cached,
+                None => {
+                    // A short-lived process just for `initialize`, as the SDK's catalog fetch
+                    // does.
+                    let session = spawn_session(&plan, None, false, None, None)
+                        .map_err(|e| format!("could not start claude: {e}"))?;
+                    let reply = initialize(&session, None, false).await;
+                    session.kill().await;
+                    let reported = reply?["models"].clone();
+                    *cache.lock().unwrap() = Some(reported.clone());
+                    reported
+                }
+            };
+            let mut list = models_of(&reported, &windows.lock().unwrap());
+            add_settings_models(&mut list, &config_dir);
+            let list = Value::Array(list);
             super::claude_history::record_model_labels(&list);
-            *models.lock().unwrap() = Some(list.clone());
             Ok(list)
         })
     }
@@ -1631,6 +1750,7 @@ impl Provider for ClaudeNativeProvider {
             handles: self.handles.clone(),
             commands: self.commands.clone(),
             models: self.models.clone(),
+            windows: self.windows.clone(),
             capabilities: Value::Null,
             modes: Value::Null,
             rewound: self.rewound.clone(),
@@ -1686,6 +1806,14 @@ impl Provider for ClaudeNativeProvider {
                         Ok(_) => *session.model.lock().unwrap() = Some(model),
                         Err(e) => tracing::warn!(error = %e, "claude set_model failed"),
                     }
+                }
+            }
+
+            // A window an earlier session on this model learned.
+            if let Some(model) = session.model.lock().unwrap().as_ref() {
+                let mut window = session.context_window.lock().unwrap();
+                if window.is_none() {
+                    *window = this.windows.lock().unwrap().get(model).copied();
                 }
             }
 
@@ -1850,6 +1978,11 @@ impl Provider for ClaudeNativeProvider {
                                     json!({ "type": "turn_completed", "provider": provider });
                                 if let Some(u) = usage(&frame, &session, mapper.stream_used()) {
                                     e["usage"] = u;
+                                }
+                                let window = *session.context_window.lock().unwrap();
+                                let model = session.model.lock().unwrap().clone();
+                                if let (Some(model), Some(window)) = (model, window) {
+                                    this.record_window(&model, window);
                                 }
                                 e
                             } else {
@@ -2227,6 +2360,48 @@ mod tests {
         let models = p.models("/tmp").await.unwrap();
         assert_eq!(models[0]["id"], "default");
         assert_eq!(models[1]["label"], "Opus");
+        assert!(models[0].get("thinkingOptions").is_none());
+        let opus = &models[1];
+        let levels: Vec<_> = opus["thinkingOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            levels,
+            ["off", "low", "medium", "high", "xhigh", "max", "ultracode"]
+        );
+        assert_eq!(opus["defaultThinkingOptionId"], "low");
+        assert_eq!(opus["aliases"], json!(["claude-opus-9"]));
+        // A turn on the model tells its context window.
+        assert!(opus.get("contextWindowMaxTokens").is_none());
+        let mut turn = input("a1", "say hi");
+        turn.model = Some("opus".into());
+        run(&p, turn, None, Value::Null).await;
+        let models = p.models("/tmp").await.unwrap();
+        assert_eq!(models[1]["contextWindowMaxTokens"], 200000.0);
+        p.close("a1").await.unwrap();
+    }
+
+    #[test]
+    fn models_named_in_claude_settings_are_offered() {
+        let root = std::env::temp_dir().join(format!("claude-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = json!({ "model": "opus", "env": { "ANTHROPIC_MODEL": "claude-opus-9",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": " glm-5 " } });
+        std::fs::write(root.join("settings.json"), settings.to_string()).unwrap();
+        let reported = json!([{ "value": "opus", "displayName": "Opus",
+                                "resolvedModel": "claude-opus-9" }]);
+        let mut models = models_of(&reported, &HashMap::new());
+        add_settings_models(&mut models, &root);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(models.len(), 2, "{models:?}");
+        assert_eq!(models[1]["id"], "glm-5");
+        assert_eq!(
+            models[1]["description"],
+            "From Claude settings.json env.ANTHROPIC_DEFAULT_HAIKU_MODEL"
+        );
     }
 
     /// Two turns: u1 -> a1 (tool use) -> tool result -> a1b, then u2 -> a2; a sidechain,
