@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use super::features;
 use super::provider::{
-    Background, BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+    Background, BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -1644,6 +1644,62 @@ async fn serve_client_request(
 // ---------------------------------------------------------------------------
 // Process and session lifecycle.
 
+/// The timeline items of a replayed conversation: chunks joined, each tool call once.
+fn replayed_items(mut translator: Translator, updates: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    let none = |_: &str| None;
+    for update in updates {
+        let new = if str_at(&update, "sessionUpdate") == Some("user_message_chunk") {
+            translator.fallback_message_id = None;
+            let text = content_block_text(update.get("content"));
+            if text.is_empty() {
+                continue;
+            }
+            let mut item = json!({ "type": "user_message", "text": text });
+            if let Some(id) = str_at(&update, "messageId") {
+                item["messageId"] = json!(id);
+            }
+            vec![item]
+        } else {
+            let events = translator.translate(&update, &none).into_iter();
+            events
+                .filter(|e| e["type"] == "timeline")
+                .map(|mut e| e["item"].take())
+                .collect()
+        };
+        for item in new {
+            if item["type"] == "tool_call" {
+                let call = str_at(&item, "callId").unwrap_or("").to_string();
+                match calls.get(&call) {
+                    Some(at) => items[*at] = item,
+                    None => {
+                        calls.insert(call, items.len());
+                        items.push(item);
+                    }
+                }
+                continue;
+            }
+            let streamed = matches!(
+                str_at(&item, "type"),
+                Some("user_message" | "assistant_message" | "reasoning")
+            );
+            match items.last_mut() {
+                Some(last)
+                    if streamed
+                        && last["type"] == item["type"]
+                        && last["messageId"] == item["messageId"] =>
+                {
+                    let joined = [&last["text"], &item["text"]].map(|t| t.as_str().unwrap_or(""));
+                    last["text"] = json!(joined.concat());
+                }
+                _ => items.push(item),
+            }
+        }
+    }
+    items
+}
+
 /// How the agent reopens an earlier session, when it can.
 fn reopen_method(caps: &Value) -> Option<&'static str> {
     if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
@@ -1680,16 +1736,12 @@ impl Inner {
         Ok((session, fresh))
     }
 
-    /// Spawns and initializes the agent, then reopens `resume_id`, or opens a new
-    /// session when it is empty. Returns the session, whether its id
-    /// differs from `resume_id`, and the session response.
-    async fn new_session(
+    /// Spawns and initializes the agent. Returns what it sends and its `agentCapabilities`.
+    async fn connect(
         &self,
         cwd: &str,
-        mcp: Vec<Value>,
-        resume_id: &str,
         agent_env: Vec<(String, String)>,
-    ) -> Result<(Arc<Session>, bool, Value), String> {
+    ) -> Result<(Arc<RpcProcess>, mpsc::UnboundedReceiver<Incoming>, Value), String> {
         let (command, args) = self
             .cfg
             .command
@@ -1737,7 +1789,113 @@ impl Inner {
             .get("agentCapabilities")
             .cloned()
             .unwrap_or(Value::Null);
-        let mut incoming = incoming;
+        Ok((rpc, incoming, caps))
+    }
+
+    /// `listImportableSessions`: `session/list`, page by page, when the agent has it.
+    async fn importable_sessions(
+        self: Arc<Self>,
+        cwd: Option<String>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let home = super::user_home();
+        let (rpc, _incoming, caps) = self
+            .connect(cwd.as_deref().unwrap_or(&home), Vec::new())
+            .await?;
+        let lists = caps.pointer("/sessionCapabilities/list");
+        let mut sessions = Vec::new();
+        let mut cursor = Value::Null;
+        while lists.is_some_and(|l| !l.is_null() && *l != json!(false)) {
+            let mut params = json!({});
+            if !cursor.is_null() {
+                params["cursor"] = cursor.clone();
+            }
+            if let Some(cwd) = &cwd {
+                params["cwd"] = json!(cwd);
+            }
+            let page = rpc
+                .request("session/list", params, Some(INIT_TIMEOUT))
+                .await;
+            let page = match page {
+                Ok(page) => page,
+                Err(error) => {
+                    rpc.kill().await;
+                    return Err(error);
+                }
+            };
+            let rows = page["sessions"].as_array().into_iter().flatten();
+            sessions.extend(rows.filter_map(|s| {
+                let at = str_at(s, "updatedAt").and_then(crate::push::time::parse_iso_ms);
+                Some(json!({
+                    "providerHandleId": str_at(s, "sessionId")?,
+                    "cwd": str_at(s, "cwd")?,
+                    "title": str_at(s, "title"),
+                    "lastActivityMs": at.unwrap_or(0),
+                }))
+            }));
+            let next = page["nextCursor"].clone();
+            if str_at(&page, "nextCursor").is_none_or(str::is_empty)
+                || next == cursor
+                || sessions.len() >= limit
+            {
+                break;
+            }
+            cursor = next;
+        }
+        rpc.kill().await;
+        sessions.truncate(limit);
+        Ok(json!(sessions))
+    }
+
+    /// The conversation as the agent replays it on `session/load` (`replayingHistory`). Empty
+    /// for an agent that cannot, and for an agent that has had no session yet.
+    async fn load_history(self: Arc<Self>, persistence: Value) -> Result<Vec<Value>, String> {
+        let stored = str_at(&persistence, "sessionId").unwrap_or("");
+        let id = super::provider::resume_id(Some(&persistence), stored).to_string();
+        if id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cwd = persistence
+            .pointer("/metadata/cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (rpc, mut incoming, caps) = self.connect(cwd, Vec::new()).await?;
+        if reopen_method(&caps) != Some("session/load") {
+            rpc.kill().await;
+            return Ok(Vec::new());
+        }
+        let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+        let loaded = rpc
+            .request("session/load", params, Some(INIT_TIMEOUT))
+            .await;
+        rpc.kill().await;
+        loaded.map_err(|e| format!("Failed to load the {} session: {e}", self.cfg.id))?;
+        // Replayed before the answer, so all of it is here.
+        let updates = std::iter::from_fn(|| incoming.try_recv().ok()).filter_map(|m| match m {
+            Incoming::Notification { method, params }
+                if method == "session/update" && str_at(&params, "sessionId") == Some(&id) =>
+            {
+                params.get("update").cloned()
+            }
+            _ => None,
+        });
+        Ok(replayed_items(
+            Translator::new(&self.cfg.id, self.cfg.copilot),
+            updates,
+        ))
+    }
+
+    /// Connects, then reopens `resume_id`, or opens a new
+    /// session when it is empty. Returns the session, whether its id
+    /// differs from `resume_id`, and the session response.
+    async fn new_session(
+        &self,
+        cwd: &str,
+        mcp: Vec<Value>,
+        resume_id: &str,
+        agent_env: Vec<(String, String)>,
+    ) -> Result<(Arc<Session>, bool, Value), String> {
+        let (rpc, mut incoming, caps) = self.connect(cwd, agent_env).await?;
         let mut translator = Translator::new(&self.cfg.id, self.cfg.copilot);
         // cwd and mcpServers must be present even when empty (see TS).
         let base = json!({ "cwd": cwd, "mcpServers": mcp });
@@ -2271,6 +2429,18 @@ impl Provider for AcpProvider {
         Some(Box::pin(
             inner.draft_features(cwd.to_string(), config.clone()),
         ))
+    }
+
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        Box::pin(self.inner.clone().importable_sessions(cwd, limit))
+    }
+
+    fn async_history(&self) -> bool {
+        true
+    }
+
+    fn load_history(&self, persistence: Value) -> BoxHistory {
+        Box::pin(self.inner.clone().load_history(persistence))
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {

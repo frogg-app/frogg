@@ -2232,6 +2232,10 @@ async fn provider_catalog_and_import_answer_natively() {
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;
     assert_eq!(imported["payload"]["status"], "agent_resumed", "{imported}");
+    // With what the session last ran with.
+    let agent = &imported["payload"]["agent"];
+    assert_eq!(agent["title"], "Imported sess-1", "{agent}");
+    assert_eq!(agent["currentModeId"], "always-ask", "{agent}");
     let id = imported["payload"]["agentId"].as_str().unwrap().to_string();
     let again = call(&hub, &conn(), import.clone()).await;
     assert_eq!(again["payload"]["status"], "agent_create_failed");

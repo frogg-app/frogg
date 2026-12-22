@@ -1040,3 +1040,28 @@ async fn auto_accept_is_a_feature_and_the_old_full_access_mode_means_it() {
     let policy = json!({ "toolPolicy": {}, "featureValues": { "auto_accept": true } });
     assert!(!auto_accept(&policy, None));
 }
+
+#[tokio::test]
+async fn lists_past_sessions_and_what_they_ran_with() {
+    let provider = OpenCodeProvider::new(launch());
+    let listed = provider.importable_sessions(Some("/a b".into()), 20).await;
+    let listed = listed.unwrap();
+    assert_eq!(listed[0]["providerHandleId"], "ses_past");
+    assert_eq!(listed[0]["cwd"], "/a b");
+    assert_eq!(listed[0]["title"], "Past chat");
+    assert_eq!(listed[0]["lastActivityMs"], 2000);
+    assert_eq!(listed[1]["title"], Value::Null);
+    assert_eq!(listed[1]["lastActivityMs"], 500);
+
+    let messages = json!([
+        { "info": { "role": "user", "agent": "plan",
+                    "model": { "providerID": "a", "modelID": "x/y" } } },
+        { "info": { "role": "assistant", "agent": "build", "providerID": "b", "modelID": "z" } },
+    ]);
+    let known = import_config(&json!({ "title": "T" }), &messages);
+    let expected = json!({ "title": "T", "model": "a/x/y", "modeId": "plan" });
+    assert_eq!(known, expected);
+    let session = json!({ "agent": "build", "model": { "providerID": "c", "id": "m" } });
+    let known = import_config(&session, &messages);
+    assert_eq!(known, json!({ "model": "c/m", "modeId": "build" }));
+}

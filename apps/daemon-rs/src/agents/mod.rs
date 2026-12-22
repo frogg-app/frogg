@@ -38,6 +38,7 @@ mod name_search;
 pub mod opencode;
 mod owned;
 pub mod pi;
+mod pi_sessions;
 pub mod procs;
 pub mod projection;
 pub mod provider;
@@ -5079,15 +5080,23 @@ impl Hub {
             .by_id
             .iter()
             .filter(|(id, _)| filter.as_ref().is_none_or(|f| f.contains(*id)))
+            .filter(|(_, p)| p.available())
             .map(|(id, p)| (id.clone(), p.clone()))
             .collect();
         providers.sort_by(|a, b| a.0.cmp(&b.0));
-        let lists = futures_util::future::join_all(
-            providers
-                .iter()
-                .map(|(_, p)| p.importable_sessions(cwd.clone(), limit + imported)),
-        )
-        .await;
+        // Most ask a program, which must not hold up the others when it hangs.
+        let listing = providers.iter().map(|(id, p)| {
+            let list = p.importable_sessions(cwd.clone(), limit + imported);
+            async move {
+                let list = tokio::time::timeout(provider_refresh_timeout(), list).await;
+                let list = list.unwrap_or_else(|_| Err("timed out".into()));
+                if let Err(error) = &list {
+                    tracing::warn!(provider = %id, %error, "could not list the sessions to import");
+                }
+                list
+            }
+        });
+        let lists = futures_util::future::join_all(listing).await;
         let wanted = cwd
             .as_deref()
             .map(|c| std::fs::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
@@ -5241,12 +5250,11 @@ impl Hub {
                 .agents
                 .iter()
                 .filter(|(_, a)| {
+                    let stored = a.record.get("persistence");
                     a.str("provider") == Some(provider)
-                        && a.record
-                            .get("persistence")
-                            .and_then(|p| p.get("sessionId"))
-                            .and_then(Value::as_str)
-                            == Some(handle)
+                        && ["sessionId", "nativeHandle"]
+                            .iter()
+                            .any(|key| stored.and_then(|p| p[key].as_str()) == Some(handle))
                 })
                 .map(|(id, a)| {
                     let archived = a.record.get("archivedAt").is_some_and(|v| !v.is_null());
@@ -5295,9 +5303,15 @@ impl Hub {
             "provider": provider, "sessionId": handle, "nativeHandle": handle,
             "metadata": { "cwd": cwd },
         });
-        let mut request = json!({
-            "config": { "provider": provider, "cwd": cwd }, "labels": labels,
-        });
+        let mut config = json!({ "provider": provider, "cwd": cwd });
+        if let Some(p) = self.provider(provider) {
+            match p.import_config(handle, cwd).await {
+                Ok(Value::Object(known)) => config.as_object_mut().unwrap().extend(known),
+                Ok(_) => {}
+                Err(error) => return failed(error),
+            }
+        }
+        let mut request = json!({ "config": config, "labels": labels });
         if let Some(ws) = &workspace {
             request["workspaceId"] = json!(ws);
         }

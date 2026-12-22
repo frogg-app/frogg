@@ -116,19 +116,21 @@ impl TurnInput {
     /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
     /// for a new agent; the provider's own comes with a `nativeHandle`.
     pub fn resume_id(&self) -> &str {
-        let reported = self
-            .persistence
-            .as_ref()
-            .and_then(|p| p.get("nativeHandle"))
-            .and_then(Value::as_str)
-            .is_some_and(|h| !h.is_empty());
-        let made_up =
-            || uuid::Uuid::parse_str(&self.session_id).is_ok_and(|u| u.get_version_num() == 4);
-        if reported || !made_up() {
-            &self.session_id
-        } else {
-            ""
-        }
+        resume_id(self.persistence.as_ref(), &self.session_id)
+    }
+}
+
+/// [`TurnInput::resume_id`] of a stored handle.
+pub fn resume_id<'a>(persistence: Option<&Value>, session_id: &'a str) -> &'a str {
+    let reported = persistence
+        .and_then(|p| p.get("nativeHandle"))
+        .and_then(Value::as_str)
+        .is_some_and(|h| !h.is_empty());
+    let made_up = || uuid::Uuid::parse_str(session_id).is_ok_and(|u| u.get_version_num() == 4);
+    if reported || !made_up() {
+        session_id
+    } else {
+        ""
     }
 }
 
@@ -259,6 +261,11 @@ pub trait Provider: Send + Sync {
     /// lastPromptPreview, lastActivityMs}`.
     fn importable_sessions(&self, _cwd: Option<String>, _limit: usize) -> BoxValue {
         Box::pin(async { Ok(json!([])) })
+    }
+    /// What an imported session last ran with, for the new agent's config: `title`, `model`,
+    /// `modeId`, `thinkingOptionId`, each only when known.
+    fn import_config(&self, _handle: &str, _cwd: &str) -> BoxValue {
+        Box::pin(async { Ok(json!({})) })
     }
     /// True when history must be loaded with [`Provider::load_history`] (it
     /// needs a process or I/O) rather than [`Provider::history`].

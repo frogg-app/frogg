@@ -36,7 +36,9 @@ if os.environ.get("FAKE_ACP_FAST") == "1":
     OPTIONS.append({"id": "fast", "type": "select", "name": "Fast", "currentValue": "off",
                     "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]})
 
-sessions = set()
+# With FAKE_ACP_HISTORY=1 it lists two past sessions, on two pages, and replays "old-1".
+HISTORY = os.environ.get("FAKE_ACP_HISTORY") == "1"
+sessions = {"old-1"} if HISTORY else set()
 next_id = [1000]
 queued = []
 
@@ -196,6 +198,16 @@ def publish_commands(sid):
             {"name": "compact", "description": "Compact the conversation"}]})
 
 
+def replay(sid):
+    for kind, text in [("user_message_chunk", "What is "), ("user_message_chunk", "this?"),
+                       ("agent_thought_chunk", "hm"), ("agent_message_chunk", "A "),
+                       ("agent_message_chunk", "test.")]:
+        update(sid, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+    call = {"toolCallId": "old-t", "title": "ls", "kind": "execute"}
+    update(sid, dict(call, sessionUpdate="tool_call", status="in_progress"))
+    update(sid, dict(call, sessionUpdate="tool_call_update", status="completed"))
+
+
 def main():
     while True:
         msg = read()
@@ -205,7 +217,14 @@ def main():
         if method == "initialize":
             send({"id": rid, "result": {"protocolVersion": 1,
                                         "agentCapabilities": {"loadSession": os.environ.get("FAKE_ACP_NO_LOAD") != "1",
-                                                              "sessionCapabilities": {"close": {}}}}})
+                                                              "sessionCapabilities": dict(
+                                                                  {"close": {}}, **({"list": {}} if HISTORY else {}))}}})
+        elif method == "session/list":
+            first = params.get("cursor") is None
+            send({"id": rid, "result": {
+                "sessions": [{"sessionId": "old-1" if first else "old-2", "cwd": params.get("cwd", "/tmp"),
+                              "title": "Past chat", "updatedAt": "2026-01-02T00:00:00Z"}],
+                "nextCursor": "p2" if first else None}})
         elif method == "session/new":
             sid = "acp-%d" % (len(sessions) + 1)
             sessions.add(sid)
@@ -214,6 +233,8 @@ def main():
             publish_commands(sid)
         elif method == "session/load":
             if params.get("sessionId") in sessions:
+                if params["sessionId"] == "old-1":
+                    replay("old-1")
                 send({"id": rid, "result": session_state()})
             else:
                 send({"id": rid, "error": {"code": -32002, "message": "Resource not found"}})

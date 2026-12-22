@@ -183,7 +183,10 @@ impl Http {
 
     fn url(&self, path: &str, directory: Option<&str>) -> String {
         match directory {
-            Some(d) if !d.is_empty() => format!("{}{path}?directory={}", self.base, encode(d)),
+            Some(d) if !d.is_empty() => {
+                let join = if path.contains('?') { '&' } else { '?' };
+                format!("{}{path}{join}directory={}", self.base, encode(d))
+            }
             _ => format!("{}{path}", self.base),
         }
     }
@@ -1077,6 +1080,43 @@ fn prompt_body(input: &TurnInput) -> Value {
     Value::Object(body)
 }
 
+/// `OPENCODE_PERSISTED_SESSION_LIMIT`: the fewest sessions of one folder to ask for.
+const LISTED_SESSIONS: usize = 200;
+
+/// `normalizeOpenCodeSessionTitle`.
+fn session_title(session: &Value) -> Option<&str> {
+    let title = session["title"].as_str()?.trim();
+    (!title.is_empty()).then_some(title)
+}
+
+/// `importSession`: the title, agent and model of a session, else what its messages ran with.
+fn import_config(session: &Value, messages: &Value) -> Value {
+    let text = |v: &Value| Some(v.as_str()?.trim().to_string()).filter(|t| !t.is_empty());
+    let model = |provider: &Value, id: &Value| Some(format!("{}/{}", text(provider)?, text(id)?));
+    let infos = || {
+        messages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| &m["info"])
+    };
+    let said = |info: &Value| match info["role"].as_str() {
+        Some("user") => model(&info["model"]["providerID"], &info["model"]["modelID"]),
+        _ => model(&info["providerID"], &info["modelID"]),
+    };
+    let ran = &session["model"];
+    let model = model(&ran["providerID"], &ran["id"]).or_else(|| infos().find_map(said));
+    let mode = text(&session["agent"]).or_else(|| infos().find_map(|i| text(&i["agent"])));
+    let mut out = json!({});
+    let title = session_title(session).map(str::to_owned);
+    for (key, value) in [("title", title), ("model", model), ("modeId", mode)] {
+        if let Some(value) = value {
+            out[key] = json!(value);
+        }
+    }
+    out
+}
+
 /// The former name of the Build agent with Auto Accept on.
 const LEGACY_FULL_ACCESS: &str = "full-access";
 
@@ -1487,12 +1527,12 @@ impl Provider for OpenCodeProvider {
         crate::agents::provider::on_path(&self.launch.command)
     }
 
-    /// `OPENCODE_CAPABILITIES`, less what is not ported (listing, dynamic
-    /// modes).
+    /// `OPENCODE_CAPABILITIES`, less what is not ported (dynamic modes).
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,
             "supportsSessionPersistence": true,
+            "supportsSessionListing": true,
             "supportsDynamicModes": false,
             "supportsMcpServers": true,
             "supportsReasoningStream": true,
@@ -1724,6 +1764,46 @@ impl Provider for OpenCodeProvider {
                 )
                 .await
                 .map(|_| ())
+        })
+    }
+
+    /// `collectOpenCodeImportableSessionsFromSdk`.
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        Box::pin(async move {
+            let server = server_with_modes(&slot, &launch, &modes).await?;
+            // The server filters by folder as it is spelled there; the caller checks again.
+            let limit = limit.max(cwd.as_ref().map_or(0, |_| LISTED_SESSIONS));
+            let path = format!("/experimental/session?archived=true&roots=true&limit={limit}");
+            let listed = server.http.ok("GET", &path, cwd.as_deref(), None).await;
+            let listed = listed.map_err(|e| format!("Failed to list OpenCode sessions: {e}"))?;
+            let rows = listed.as_array().into_iter().flatten().filter_map(|s| {
+                let updated = s.pointer("/time/updated").and_then(Value::as_f64);
+                let at = updated.or_else(|| s.pointer("/time/created")?.as_f64());
+                Some(json!({
+                    "providerHandleId": s["id"].as_str()?,
+                    "cwd": s["directory"].as_str()?,
+                    "title": session_title(s),
+                    "lastActivityMs": at.unwrap_or(0.0) as i64,
+                }))
+            });
+            Ok(json!(rows.collect::<Vec<_>>()))
+        })
+    }
+
+    fn import_config(&self, handle: &str, cwd: &str) -> BoxValue {
+        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let (path, cwd) = (format!("/session/{}", encode(handle)), cwd.to_string());
+        let missing = format!("Failed to load OpenCode session {handle}");
+        Box::pin(async move {
+            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let get = |path: String| {
+                let (http, cwd) = (server.http.clone(), cwd.clone());
+                async move { http.ok("GET", &path, Some(&cwd), None).await }
+            };
+            let session = get(path.clone()).await.map_err(|_| missing)?;
+            let messages = get(format!("{path}/message")).await.unwrap_or_default();
+            Ok(import_config(&session, &messages))
         })
     }
 

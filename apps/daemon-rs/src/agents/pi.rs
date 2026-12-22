@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::pi_sessions;
 use super::provider::{
     Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
     ProviderEvent, TurnInput,
@@ -3920,6 +3921,7 @@ impl Provider for PiProvider {
         json!({
             "supportsStreaming": true,
             "supportsSessionPersistence": true,
+            "supportsSessionListing": true,
             "supportsDynamicModes": self.flavor.is_omp(),
             "supportsMcpServers": false,
             "supportsReasoningStream": true,
@@ -3951,6 +3953,28 @@ impl Provider for PiProvider {
 
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
+    }
+
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        let layout = if self.flavor.is_omp() {
+            &pi_sessions::OMP
+        } else {
+            &pi_sessions::PI
+        };
+        let env = self.flavor.env.clone();
+        Box::pin(async move {
+            let read = move || pi_sessions::list(layout, &env, cwd.as_deref(), limit);
+            let found = tokio::task::spawn_blocking(read).await;
+            found.map(Value::Array).map_err(|e| e.to_string())
+        })
+    }
+
+    fn import_config(&self, handle: &str, _cwd: &str) -> BoxValue {
+        let file = handle.to_string();
+        Box::pin(async move {
+            let read = tokio::task::spawn_blocking(move || pi_sessions::config(&file));
+            read.await.map_err(|e| e.to_string())
+        })
     }
 
     fn async_history(&self) -> bool {

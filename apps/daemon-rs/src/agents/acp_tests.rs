@@ -713,6 +713,41 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn lists_and_reads_past_sessions() {
+        // An agent that does not list sessions has none to offer.
+        let none = provider().importable_sessions(Some(cwd()), 20).await;
+        assert_eq!(none.unwrap(), json!([]));
+        let mut config = fake_config();
+        config.env.push(("FAKE_ACP_HISTORY".into(), "1".into()));
+        let provider = AcpProvider::new(config);
+        let listed = provider.importable_sessions(Some(cwd()), 20).await.unwrap();
+        assert_eq!(listed[0]["providerHandleId"], "old-1");
+        assert_eq!(listed[1]["providerHandleId"], "old-2");
+        assert_eq!(listed[0]["cwd"], cwd());
+        assert_eq!(listed[0]["title"], "Past chat");
+        assert_eq!(listed[0]["lastActivityMs"], 1_767_312_000_000_i64);
+
+        let handle =
+            |id: &str| json!({ "sessionId": id, "nativeHandle": id, "metadata": { "cwd": cwd() } });
+        let items = provider.load_history(handle("old-1")).await.unwrap();
+        let told: Vec<_> = items.iter().map(|i| (&i["type"], &i["text"])).collect();
+        assert_eq!(
+            told[..3],
+            [
+                (&json!("user_message"), &json!("What is this?")),
+                (&json!("reasoning"), &json!("hm")),
+                (&json!("assistant_message"), &json!("A test.")),
+            ]
+        );
+        assert_eq!(items.len(), 4, "{items:?}");
+        assert_eq!(items[3]["status"], "completed");
+        assert!(provider.load_history(handle("gone")).await.is_err());
+        // A chat that never ran has no session to ask for.
+        let unused = json!({ "sessionId": uuid::Uuid::new_v4().to_string() });
+        assert!(provider.load_history(unused).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn the_agent_knows_which_one_it_is() {
         let provider = provider();
         let events = turn(&provider, input("who-1", "", "whoami"), None, false).await;

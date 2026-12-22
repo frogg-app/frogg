@@ -334,6 +334,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, AGENTS)
         if method == "GET" and path == "/command":
             return self.reply(200, COMMANDS)
+        if method == "GET" and path == "/experimental/session":
+            return self.reply(200, [
+                {"id": "ses_past", "directory": query.get("directory", ["/tmp"])[0], "title": " Past chat ",
+                 "time": {"created": 1000, "updated": 2000}},
+                {"id": "ses_plain", "directory": "/tmp", "title": "", "time": {"created": 500}}])
         if method == "GET" and path == "/provider":
             return self.reply(200, PROVIDERS)
         if method == "POST" and path == "/mcp":
