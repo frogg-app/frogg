@@ -491,6 +491,36 @@ impl Principals {
     }
 }
 
+/// 1.7 refuses the whole file over a role it does not know, and earlier builds could store
+/// "developer". Nothing is written when there is none.
+fn write_old_role_names(home: &Path) {
+    let store = Principals::new(home);
+    if !store.path.exists() {
+        return;
+    }
+    let Ok((mut file, upgraded)) = store.read_for_write() else {
+        return;
+    };
+    let mut changed = false;
+    let principals = file.get_mut("principals").and_then(Value::as_array_mut);
+    for credential in principals
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get_mut("credentials").and_then(Value::as_array_mut))
+        .flatten()
+    {
+        if credential["role"] == "developer" {
+            credential["role"] = json!(crate::auth::Role::Developer.as_legacy());
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(error) = store.write(&file, upgraded) {
+            tracing::warn!(%error, "could not write principals.json");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn set_private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -518,6 +548,7 @@ pub struct Devices {
 
 impl Devices {
     pub fn new(home: &Path, server_id: &str, hostname: &str, listen: &str) -> Self {
+        write_old_role_names(home);
         Self {
             home: home.to_path_buf(),
             server_id: server_id.into(),

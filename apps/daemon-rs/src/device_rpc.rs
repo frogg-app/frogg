@@ -368,6 +368,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
                 };
                 devices.writable().map_err(Denied)?;
                 let parsed = parse_role(role).ok_or_else(|| Denied("Invalid role".into()))?;
+                // 1.7 reads only the old names in principals.json.
+                let role = parsed.as_legacy();
                 if role != "owner" && devices.is_last_owner(id) {
                     return deny(LAST_OWNER_ERROR);
                 }
@@ -381,10 +383,9 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         }
         "auth.pairing_code.create.request" => (|| {
             let devices = ctx.require_writable()?;
-            let role = str_field(message, "role").unwrap_or("operator");
-            if parse_role(role).is_none() {
-                return deny("Invalid role");
-            }
+            let role = parse_role(str_field(message, "role").unwrap_or("operator"))
+                .ok_or_else(|| Denied("Invalid role".into()))?
+                .as_legacy();
             if role == "owner" {
                 ctx.require_owner()?;
             }
@@ -430,7 +431,14 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         "auth.pairing_request.decide.request" => (|| {
             let devices = ctx.require_writable()?;
             let approve = str_field(message, "decision") == Some("approve");
-            let role = str_field(message, "role");
+            let role = match str_field(message, "role") {
+                Some(role) => Some(
+                    parse_role(role)
+                        .ok_or_else(|| Denied("Invalid role".into()))?
+                        .as_legacy(),
+                ),
+                None => None,
+            };
             if approve {
                 if role.unwrap_or("operator") == "owner" {
                     ctx.require_owner()?;
@@ -733,6 +741,51 @@ mod tests {
             json!({ "type": "auth.device.set_role.request", "requestId": "r", "credentialId": "crd_x", "role": "owner" }),
         );
         assert_eq!(p["error"], "Unknown device credential");
+    }
+
+    /// 1.7 refuses the whole file over a role named "developer".
+    #[test]
+    fn the_new_role_name_is_stored_as_the_old_one() {
+        let (home, devices) = setup(&[("crd_a", "owner"), ("crd_b", "viewer")]);
+        let ask = |message: Value| run(&devices, &home, Some("crd_a"), message);
+        let p = ask(
+            json!({ "type": "auth.device.set_role.request", "requestId": "r", "credentialId": "crd_b", "role": "developer" }),
+        );
+        assert_eq!(p["role"], "operator");
+        assert_eq!(devices.credential("crd_b").unwrap()["role"], "operator");
+        let p = ask(
+            json!({ "type": "auth.pairing_code.create.request", "requestId": "r", "role": "developer" }),
+        );
+        assert_eq!(p["role"], "operator");
+        let auth = AuthConfig::default();
+        let code = json!({ "op": "code", "pairingCode": p["code"], "deviceName": "Tab" });
+        assert_eq!(devices.op(&code, &auth).unwrap().1["role"], "operator");
+        let (_, created) = devices
+            .op(&json!({ "op": "request", "deviceName": "Laptop" }), &auth)
+            .unwrap();
+        let list = json!({ "type": "auth.pairing_request.list.request", "requestId": "r" });
+        let id = ask(list)["requests"][0]["id"].clone();
+        let decide = |role: &str| {
+            ask(
+                json!({ "type": "auth.pairing_request.decide.request", "requestId": "r", "pairingRequestId": id, "decision": "approve", "role": role }),
+            )
+        };
+        assert_eq!(decide("admin")["error"], "Invalid role");
+        assert_eq!(decide("developer")["error"], Value::Null);
+        let (_, polled) = devices
+            .op(&json!({ "op": "poll", "pollId": created["pollId"] }), &auth)
+            .unwrap();
+        assert_eq!(polled["result"]["role"], "operator");
+    }
+
+    #[test]
+    fn a_stored_new_role_name_is_rewritten_at_start() {
+        let (home, _) = setup(&[("crd_a", "owner"), ("crd_b", "developer")]);
+        let raw = std::fs::read_to_string(home.join("principals.json")).unwrap();
+        assert!(
+            raw.contains("operator") && !raw.contains("developer"),
+            "{raw}"
+        );
     }
 
     #[test]
