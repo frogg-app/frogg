@@ -703,6 +703,8 @@ export interface AgentCreateSessionOptions {
    * Defaults to true. Providers that cannot honor false should no-op.
    */
   persistSession?: boolean;
+  /** False offers the model no tools. Providers that cannot honor it should no-op. */
+  tools?: boolean;
 }
 
 /** Runtime-only intent for a persisted-session resume. Never persist this option. */

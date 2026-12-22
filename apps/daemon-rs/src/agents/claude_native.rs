@@ -506,7 +506,14 @@ impl ClaudeNativeProvider {
         .to_vec();
         // `buildClaudeChatOptions`: only these tools, and nothing loaded from disk.
         let is_chat = super::chat::enforced(config);
-        if is_chat {
+        if input.is_internal() {
+            args.extend([
+                "--setting-sources=user,project,local".into(),
+                "--strict-mcp-config".into(),
+                "--tools".into(),
+                String::new(),
+            ]);
+        } else if is_chat {
             args.extend([
                 "--setting-sources=".into(),
                 "--strict-mcp-config".into(),
@@ -652,6 +659,28 @@ impl ClaudeNativeProvider {
             chat: is_chat,
         }
     }
+}
+
+/// The mode a turn runs in. The daemon's own runs get nothing allowed unasked, and refuse
+/// whatever is asked.
+fn mode_of(input: &TurnInput) -> Option<String> {
+    if input.is_internal() {
+        return Some("default".into());
+    }
+    input
+        .mode_id
+        .clone()
+        .or_else(|| str_of(&input.config, "modeId").map(str::to_owned))
+}
+
+/// The transcript one of the daemon's own runs leaves: the CLI has no way to not write it in
+/// this mode, so it is deleted at close, as Node does.
+fn internal_transcript(session: &Session) -> Option<PathBuf> {
+    let owner = session.owner.lock().unwrap().clone()?;
+    let input = &owner.input;
+    let id = session.session_id.lock().unwrap().clone()?;
+    let dirs = transcript_dirs(&owner.provider.spec, &input.provider_account_id);
+    super::claude_history::find_transcript(&dirs, &input.cwd, &id).filter(|_| input.is_internal())
 }
 
 fn spawn_session(
@@ -1562,10 +1591,7 @@ impl ClaudeNativeProvider {
             }
             session.kill().await;
         }
-        let mode = input
-            .mode_id
-            .clone()
-            .or_else(|| str_of(&input.config, "modeId").map(str::to_owned));
+        let mode = mode_of(input);
         let model = input
             .model
             .clone()
@@ -1834,6 +1860,9 @@ impl Provider for ClaudeNativeProvider {
         Box::pin(async move {
             if let Some(session) = session {
                 session.kill().await;
+                if let Some(transcript) = internal_transcript(&session) {
+                    std::fs::remove_file(transcript).map_err(|e| e.to_string())?;
+                }
             }
             Ok(())
         })
@@ -2020,11 +2049,7 @@ impl Provider for ClaudeNativeProvider {
                 }
             };
             // Mode and model changes between turns (`setMode` / `setModel`).
-            let mode = input
-                .mode_id
-                .clone()
-                .or_else(|| str_of(&input.config, "modeId").map(str::to_owned));
-            if let Some(mode) = mode {
+            if let Some(mode) = mode_of(&input) {
                 let current = session.mode.lock().unwrap().clone();
                 if current.as_deref() != Some(mode.as_str()) {
                     match session
@@ -2451,6 +2476,28 @@ mod tests {
         let Some(p) = fake("") else { return };
         let events = run(&p, input("a7", "echo agent"), None, Value::Null).await;
         assert_eq!(texts(&events), "a7 in /tmp");
+    }
+
+    #[tokio::test]
+    async fn the_daemons_own_runs_use_no_tools_and_leave_no_transcript() {
+        let Some(mut p) = fake("") else { return };
+        let dir = std::env::temp_dir().join(format!("claude-own-{}", uuid::Uuid::new_v4()));
+        let config_dir = dir.to_string_lossy().into_owned();
+        p.spec.env.insert("CLAUDE_CONFIG_DIR".into(), config_dir);
+        let project = super::super::claude_history::project_dir(&dir, "/tmp");
+        std::fs::create_dir_all(&project).unwrap();
+        let transcript = project.join("sess-1.jsonl");
+        for (agent, kept) in [("internal-1", false), ("a1", true)] {
+            std::fs::write(&transcript, "{}").unwrap();
+            let mut turn = input(agent, "echo args");
+            turn.mode_id = Some("auto".into());
+            let args = texts(&run(&p, turn, None, Value::Null).await);
+            assert_eq!(args.contains("--permission-mode auto"), kept, "{args}");
+            assert_eq!(args.contains("--tools"), !kept, "{args}");
+            p.close(agent).await.unwrap();
+            assert_eq!(transcript.exists(), kept, "{agent}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

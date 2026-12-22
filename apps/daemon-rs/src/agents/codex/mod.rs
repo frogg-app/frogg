@@ -1851,7 +1851,7 @@ async fn run(
                     .unwrap()
                     .insert(input.agent_id.clone(), s.clone());
                 let sink = ctx.background.lock().unwrap().clone();
-                if let Some(sink) = sink.filter(|_| !input.agent_id.starts_with("internal-")) {
+                if let Some(sink) = sink.filter(|_| !input.is_internal()) {
                     let idle = BetweenTurns {
                         sink,
                         session: Arc::downgrade(&s),
@@ -2759,7 +2759,7 @@ impl Provider for CodexProvider {
             let sessions = ctx.sessions.clone();
             run(ctx, input, out, cancel).await;
             // One-shot internal turns get a fresh agent id each time: reap them.
-            if agent.starts_with("internal-") {
+            if crate::agents::provider::is_internal(&agent) {
                 let session = sessions.lock().unwrap().remove(&agent);
                 if let Some(s) = session {
                     s.rpc.kill().await;

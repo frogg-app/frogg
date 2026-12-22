@@ -107,6 +107,12 @@ impl TurnInput {
         env
     }
 
+    /// One of the daemon's own runs (a title, a summary): it leaves no conversation behind and
+    /// uses no tools.
+    pub fn is_internal(&self) -> bool {
+        is_internal(&self.agent_id)
+    }
+
     /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
     /// for a new agent; the provider's own comes with a `nativeHandle`.
     pub fn resume_id(&self) -> &str {
@@ -125,6 +131,13 @@ impl TurnInput {
         }
     }
 }
+
+/// `Hub::one_shot` names its runs so.
+pub fn is_internal(agent_id: &str) -> bool {
+    agent_id.starts_with(INTERNAL_PREFIX)
+}
+
+pub const INTERNAL_PREFIX: &str = "internal-";
 
 pub enum ProviderEvent {
     /// An `AgentStreamEvent` (`timeline`, `turn_*`, `thread_started`, ...).

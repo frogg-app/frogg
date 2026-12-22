@@ -135,7 +135,13 @@ describe("provider sidecar", () => {
     await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
     const env = { PROBE_X: "1", FROGG_AGENT_ID: "other" };
     await sidecar.request("session.open", { agentId: "a2", config, env });
-    expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
+    await sidecar.request("session.open", { agentId: "internal-1", config, internal: true });
+    expect(create.mock.calls.map(([, , options]) => options)).toEqual([
+      undefined,
+      undefined,
+      { persistSession: false, tools: false },
+    ]);
+    expect(create.mock.calls.map(([, launch]) => launch?.env).slice(0, 2)).toEqual([
       { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
       {
         CLAUDE_CONFIG_DIR: "/acct/active",

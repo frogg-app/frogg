@@ -8,7 +8,7 @@
  * `apps/daemon-rs/src/agents/sidecar.rs`.
  *
  * Requests (all keyed by `agentId`):
- *   session.open    { agentId, config, handle?, accountId?, skills?, env? } -> { persistence }
+ *   session.open    { agentId, config, handle?, accountId?, skills?, env?, internal? } -> { persistence }
  *   session.configure { agentId, changes }                    -> { notice }
  *   session.turn    { agentId, prompt }                       -> { turnId }
  *   session.permission { agentId, requestId, response }      -> {}
@@ -297,7 +297,12 @@ export async function runProviderSidecar(
     };
     const session = handle
       ? await client.resumeSession(withoutLaunchSettings(handle), config, launch)
-      : await client.createSession(config, launch);
+      : await client.createSession(
+          config,
+          launch,
+          // One of the daemon's own runs (a title, a summary).
+          params.internal === true ? { persistSession: false, tools: false } : undefined,
+        );
     const open: OpenSession = {
       session,
       unsubscribe: () => undefined,

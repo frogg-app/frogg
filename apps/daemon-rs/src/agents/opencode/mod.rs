@@ -1609,7 +1609,7 @@ impl Provider for OpenCodeProvider {
                     let abort_path = format!("{path}/abort");
                     let abort = server.http.call("POST", &abort_path, None, None);
                     let _ = tokio::time::timeout(ABORT_TIMEOUT, abort).await;
-                    if agent_id.starts_with("internal-") {
+                    if crate::agents::provider::is_internal(&agent_id) {
                         let _ = server.http.call("DELETE", &path, None, None).await;
                     }
                 }

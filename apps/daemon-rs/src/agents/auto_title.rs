@@ -77,11 +77,14 @@ pub(super) fn fallback_title(prompt: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
+/// Also how title runs from before they were deleted are kept out of the import list.
+pub(super) const PROMPT_PREFIX: &str =
+    "Write a short title (at most 6 words) for a coding session that starts with this request.";
+
 fn prompt_for(text: &str) -> String {
     let excerpt: String = text.chars().take(4000).collect();
     format!(
-        "Write a short title (at most 6 words) for a coding session that starts with this \
-         request. No quotes or trailing punctuation.\n\n<request>\n{excerpt}\n</request>"
+        "{PROMPT_PREFIX} No quotes or trailing punctuation.\n\n<request>\n{excerpt}\n</request>"
     )
 }
 

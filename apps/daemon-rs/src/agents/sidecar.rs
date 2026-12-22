@@ -287,6 +287,10 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
     config.insert("provider".into(), json!(provider));
     config.insert("cwd".into(), json!(input.cwd));
     config.remove("providerAccountId");
+    if input.is_internal() {
+        // Nothing is allowed unasked, and one-shot runs refuse whatever is asked.
+        config.insert("modeId".into(), json!("default"));
+    }
     match &input.mcp_servers {
         Some(servers) => config.insert("mcpServers".into(), servers.clone()),
         None => config.remove("mcpServers"),
@@ -305,7 +309,8 @@ fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
-            "accountId": account, "skills": skills, "env": env })
+            "accountId": account, "skills": skills, "env": env,
+            "internal": input.is_internal() })
 }
 
 /// Stops the sidecar (and so every `claude` it held) when no agent has a session open. The

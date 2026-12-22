@@ -4982,6 +4982,7 @@ impl Hub {
                 let first = s("firstPromptPreview").trim_start();
                 if first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
                     || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
+                    || first.starts_with(auto_title::PROMPT_PREFIX)
                 {
                     continue;
                 }
@@ -6498,7 +6499,7 @@ async fn one_shot(
     prompt: String,
 ) -> Result<String, String> {
     let mut input = TurnInput {
-        agent_id: format!("internal-{}", uuid::Uuid::new_v4()),
+        agent_id: format!("{}{}", provider::INTERNAL_PREFIX, uuid::Uuid::new_v4()),
         cwd: cwd.to_string(),
         prompt,
         session_id: uuid::Uuid::new_v4().to_string(),
