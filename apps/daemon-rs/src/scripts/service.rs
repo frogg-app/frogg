@@ -571,10 +571,13 @@ impl Scripts {
             script_name.to_string(),
             terminal_id.to_string(),
         );
-        let mut output = (!service).then(|| session.subscribe_at().1);
+        let (started, output) = session.subscribe_at();
+        let mut output = (!service).then_some(output);
         let session = session.clone();
         tokio::spawn(async move {
             let mut tail: Vec<u8> = Vec::new();
+            // Bytes read since some were missed.
+            let mut since_lag = usize::MAX;
             loop {
                 let finished = tokio::select! {
                     change = changes.recv() => match change {
@@ -590,18 +593,32 @@ impl Scripts {
                     },
                     chunk = async {
                         match output.as_mut() {
-                            Some(rx) => rx.recv().await.ok(),
+                            Some(rx) => rx.recv().await,
                             None => std::future::pending().await,
                         }
                     } => match chunk {
-                        Some((_, bytes)) => {
+                        // The mark may be in what was missed, which the screen has read: ask it,
+                        // and go on from the same place.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            tail.clear();
+                            let (at, rx) = session.subscribe_at();
+                            output = Some(rx);
+                            since_lag = 0;
+                            finished_on_screen(&session, started, at).await.map(|code| (code, false))
+                        }
+                        Ok((seq, bytes)) => {
                             tail.extend_from_slice(&bytes);
-                            let found = command_finished(&tail);
+                            let mut found = command_finished(&tail);
+                            // The mark may also have been cut in two there.
+                            if found.is_none() && since_lag < 64 {
+                                found = finished_on_screen(&session, started, seq).await;
+                            }
+                            since_lag = since_lag.saturating_add(bytes.len());
                             let keep = tail.len().saturating_sub(64);
                             tail.drain(..keep);
                             found.map(|code| (code, false))
                         }
-                        None => {
+                        Err(_) => {
                             output = None;
                             None
                         }
@@ -954,12 +971,32 @@ fn command_finished(bytes: &[u8]) -> Option<Option<i32>> {
     let at = bytes.windows(START.len()).rposition(|w| w == START)?;
     let rest = &bytes[at + START.len()..];
     let end = rest.iter().position(|b| *b == 0x07)?;
-    let body = std::str::from_utf8(&rest[..end]).ok()?;
-    match body.strip_prefix(';') {
-        None if body.is_empty() => Some(None),
-        Some(code) => code.parse::<i32>().ok().map(Some),
-        None => None,
+    match rest[..end].strip_prefix(b";") {
+        None if end == 0 => Some(None),
+        Some(code) if !code.is_empty() => exit_code(code),
+        _ => None,
     }
+}
+
+/// [`command_finished`] for what the terminal printed after chunk `started`, up to `at` or later.
+async fn finished_on_screen(
+    session: &crate::pty::PtySession,
+    started: u64,
+    at: u64,
+) -> Option<Option<i32>> {
+    let mark = |s: &mut crate::pty::Screen| {
+        let (seq, code) = s.finished.as_ref()?;
+        (*seq > started).then(|| exit_code(code))?
+    };
+    session.screen_at(at, mark).await.0
+}
+
+/// The exit code a finished mark carries, if any. None: this is no such mark.
+fn exit_code(text: &[u8]) -> Option<Option<i32>> {
+    if text.is_empty() {
+        return Some(None);
+    }
+    std::str::from_utf8(text).ok()?.parse().ok().map(Some)
 }
 
 /// `waitForTerminalBootstrapReadiness`: the shell printed something, or the timeout.
@@ -1677,12 +1714,15 @@ mod tests {
             )
             .unwrap();
         let session = scripts.terminals.session(&info.id).unwrap();
+        const FLOOD: &str = "seq 2000000; (exit 5)";
         // Regression (TRM-14): a trailing `&` or comment still reports the end.
         for (command, code) in [
             ("exit_with() { return $1; }; exit_with 4", 4),
             ("sleep 0.1 &", 0),
             ("echo 'hi' # note", 0),
             ("false # it's", 1),
+            // Regression (TRM-15): so does one that prints more than the watcher keeps up with.
+            (FLOOD, 5),
         ] {
             scripts.lock().runtime.set(RuntimeEntry {
                 workspace_id: "w1".into(),
@@ -1696,6 +1736,13 @@ mod tests {
             scripts.watch("w1", "once", &info.id, false, changes, &session);
             let input = typed(command, Shell::of("/bin/sh", false));
             session.write_input(input.as_bytes()).unwrap();
+            if command == FLOOD {
+                // The watcher runs on this thread, so it misses all of this.
+                let (_, mut seen) = session.subscribe_at();
+                std::thread::sleep(Duration::from_secs(3));
+                use tokio::sync::broadcast::error::TryRecvError;
+                assert!(matches!(seen.try_recv(), Err(TryRecvError::Lagged(_))));
+            }
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let entry = scripts.lock().runtime.get("w1", "once").unwrap();

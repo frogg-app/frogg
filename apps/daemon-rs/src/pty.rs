@@ -33,6 +33,8 @@ pub struct Screen {
     filter: Filter,
     /// Sequence number of the last output chunk parsed into this screen.
     pub parsed: u64,
+    /// The last `OSC 633;D` (a command finished): the chunk it ended in, and its exit code text.
+    pub finished: Option<(u64, Vec<u8>)>,
 }
 
 /// An output chunk and its sequence number (1, 2, ...).
@@ -286,6 +288,7 @@ impl PtySession {
             modes: InputModes::default(),
             filter: Filter::default(),
             parsed: 0,
+            finished: None,
         }));
         let (title_tx, titles) = watch::channel(None);
         let sent = Arc::new(Mutex::new(0u64));
@@ -316,6 +319,9 @@ impl PtySession {
                 let replies = filter.feed(parser, modes, &chunk);
                 screen.parsed = seq;
                 let title = screen.parser.callbacks_mut().take_title();
+                if let Some(code) = screen.parser.callbacks_mut().take_finished() {
+                    screen.finished = Some((seq, code));
+                }
                 drop(screen);
                 if let Some(title) = title {
                     let _ = title_tx.send(Some(title));

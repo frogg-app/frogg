@@ -13,9 +13,16 @@ use serde_json::Value;
 pub struct Events {
     /// A title set since the last [`Events::take_title`].
     title: Option<String>,
+    /// The parameters of the last `OSC 633;D`: a command the shell ran has finished.
+    finished: Option<Vec<u8>>,
 }
 
 impl Events {
+    /// What came after `D;` in the last mark since this was last asked.
+    pub fn take_finished(&mut self) -> Option<Vec<u8>> {
+        self.finished.take()
+    }
+
     pub fn take_title(&mut self) -> Option<String> {
         self.title.take()
     }
@@ -28,6 +35,9 @@ impl vt100::Callbacks for Events {
 
     // vt100 splits OSC params on ';', so a title containing one arrives here.
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [b"633", b"D", rest @ ..] = params {
+            self.finished = Some(rest.first().map_or_else(Vec::new, |code| code.to_vec()));
+        }
         if let [code, rest @ ..] = params {
             if (*code == b"0" || *code == b"2") && rest.len() > 1 {
                 let joined: Vec<String> = rest
