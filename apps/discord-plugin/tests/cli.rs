@@ -1,5 +1,5 @@
-//! The real binary, as agents and the service run it: env-only configuration, the
-//! `scripts/discord/triage` wrapper, the detached typing child and `serve` on a mock gateway.
+//! The real binary, as agents and the service run it: env-only configuration, the `triage`
+//! verbs, the detached typing child and `serve` on a mock gateway.
 
 mod common;
 
@@ -93,13 +93,8 @@ impl Cli {
     }
 }
 
-#[cfg(unix)]
-fn wrapper() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/discord/triage")
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn dispatch_then_the_triage_wrapper_answers() {
+async fn dispatch_then_triage_answers() {
     let c = Cli::new().await;
     let post = c.e.d().say(CHANNEL, PAZ, "Hello from Discord");
     c.e.write_state(&json!({ "cursor": "1", "ledger": {}, "agent": null }));
@@ -113,26 +108,23 @@ async fn dispatch_then_the_triage_wrapper_answers() {
         "acct-paz"
     );
 
-    #[cfg(unix)]
-    {
-        let (code, out, err) = c
-            .run(
-                &wrapper(),
-                Some("agent-1"),
-                &["done", "--field", "Branch=feat/x", "-"],
-                "Hi!\nAll good.",
-            )
-            .await;
-        assert_eq!(code, 0, "{err}");
-        assert_eq!(out.trim(), post);
-        let m = c.e.d().channels[&post].messages.last().unwrap().clone();
-        let head = m["components"][0]["components"][0]["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(head.starts_with("### ✅ Hi!"));
-        assert_eq!(c.e.state()["ledger"][&post]["status"], "done");
-    }
+    let (code, out, err) = c
+        .run(
+            Path::new(BIN),
+            Some("agent-1"),
+            &["triage", "done", "--field", "Branch=feat/x", "-"],
+            "Hi!\nAll good.",
+        )
+        .await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), post);
+    let m = c.e.d().channels[&post].messages.last().unwrap().clone();
+    let head = m["components"][0]["components"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(head.starts_with("### ✅ Hi!"));
+    assert_eq!(c.e.state()["ledger"][&post]["status"], "done");
 
     let (code, out, _) = c.run(Path::new(BIN), None, &["status"], "").await;
     assert_eq!(code, 0);

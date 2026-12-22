@@ -1465,9 +1465,7 @@ mod tests {
             }
             script.push_str("echo \"unexpected glab call: $all\" >&2\nexit 99\n");
             let bin = dir.join("glab");
-            std::fs::write(&bin, script).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::workspaces::testutil::write_script(&bin, script);
             Self {
                 bin: bin.to_string_lossy().into_owned(),
                 dir,

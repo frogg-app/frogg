@@ -27,11 +27,12 @@ async fn new_post_spawns_a_triage_agent_and_commits() {
     assert_eq!(c["config"]["modeId"], "bypassPermissions");
     assert_eq!(c["config"]["providerAccountId"], "acct-paz");
     assert_eq!(c["config"]["cwd"], "/repo/triage");
-    assert_eq!(c["config"]["title"], "DISCORD: The rail  flickers");
+    assert_eq!(c["config"]["title"], "Discord: The rail  flickers");
     assert!(c.get("workspaceId").is_none());
     let prompt = c["initialPrompt"].as_str().unwrap();
-    assert!(prompt.starts_with("Act as the discord-triage agent"));
-    assert!(prompt.contains("You own 1 new #frogg-app post(s)"));
+    // The mock has no `/users/@me`, so the bot goes by the fallback name.
+    assert!(prompt.starts_with("Act as Discord, this Discord channel's agent."));
+    assert!(prompt.contains("You own 1 new post(s)"));
     assert!(prompt.contains(&format!(
         "[post {post}] paz 10:20 UTC:\n  The rail <@123> flickers\n  more detail"
     )));
@@ -39,7 +40,7 @@ async fn new_post_spawns_a_triage_agent_and_commits() {
 
     // The shared workspace is remembered and titled.
     let titles = e.dm().of_type("workspace.title.set.request");
-    assert_eq!(titles[0]["title"], "Discord triage");
+    assert_eq!(titles[0]["title"], "Discord");
     let s = e.state();
     assert_eq!(s["workspaceId"], titles[0]["workspaceId"]);
     assert_eq!(s["ledger"][&post]["agentId"], "agent-1");
@@ -83,7 +84,7 @@ async fn follow_up_post_steers_the_busy_agent_and_marks_seen() {
     assert_eq!(steers[0]["agentId"], "agent-1");
     assert_eq!(steers[0]["activeTurnBehavior"], "steer");
     let text = steers[0]["text"].as_str().unwrap();
-    assert!(text.starts_with("New messages in your #frogg-app thread(s)."));
+    assert!(text.starts_with("New messages in your Discord thread(s)."));
     assert!(text.contains(&format!("[post {second}]")));
     // A busy agent: 👀, not 🤔.
     assert_eq!(e.d().my_reacts(CHANNEL, &second), vec!["👀"]);
@@ -160,11 +161,11 @@ async fn thread_with_no_live_owner_gets_a_new_agent_in_the_shared_workspace() {
 
     let c = &e.dm().of_type("create_agent_request")[0];
     assert_eq!(c["workspaceId"], "wks_triage");
-    assert_eq!(c["config"]["title"], "DISCORD: Rail flicker");
+    assert_eq!(c["config"]["title"], "Discord: Rail flicker");
     assert!(c["initialPrompt"]
         .as_str()
         .unwrap()
-        .contains("You now own an existing #frogg-app thread"));
+        .contains("You now own an existing thread"));
     let s = e.state();
     assert_eq!(s["ledger"][&root]["agentId"], "agent-1");
     assert_eq!(s["ledger"][&root]["threadCursor"], reply.as_str());
@@ -476,7 +477,7 @@ async fn project_rules_lead_a_new_agents_prompt() {
     assert!(prompt.starts_with("Project rules"));
     assert!(prompt.contains("Every report gets a GitHub issue; dedupe first."));
     assert!(!prompt.contains("not these"));
-    assert!(prompt.contains("Act as the discord-triage agent"));
+    assert!(prompt.contains("Act as Discord, this Discord channel's agent."));
     // The agent is told which lane it serves.
     assert_eq!(c["env"]["FROGG_DISCORD_LANE"], CHANNEL);
 }

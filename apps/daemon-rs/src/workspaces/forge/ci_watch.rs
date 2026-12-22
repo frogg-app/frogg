@@ -240,7 +240,6 @@ mod tests {
     #[tokio::test]
     async fn a_poke_finds_new_runs_past_a_cached_empty_answer() {
         use crate::workspaces::testutil::{sh, temp_dir, temp_repo};
-        use std::os::unix::fs::PermissionsExt;
         let (repo, dir) = (temp_repo(), temp_dir());
         sh(
             &repo,
@@ -251,8 +250,7 @@ mod tests {
             "#!/bin/sh\ncase \"$*\" in *actions/runs\\?*) cat '{}';; *jobs*) echo '{{\"jobs\":[]}}';; *) exit 1;; esac\n",
             runs.display()
         );
-        std::fs::write(&gh, script).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::workspaces::testutil::write_script(&gh, script);
         std::fs::write(&runs, r#"{"workflow_runs":[]}"#).unwrap();
 
         let cwd = repo.to_string_lossy().to_string();

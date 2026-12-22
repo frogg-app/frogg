@@ -54,7 +54,7 @@ async fn done_opens_the_thread_posts_a_done_card_and_settles() {
     );
     let renames = e.dm().of_type("update_agent_request");
     assert_eq!(renames[0]["agentId"], "agent-1");
-    assert_eq!(renames[0]["name"], "DISCORD: Rail flicker");
+    assert_eq!(renames[0]["name"], "Discord: Rail flicker");
 
     let d = e.d();
     let m = d.channels[&post].messages.last().unwrap().clone();

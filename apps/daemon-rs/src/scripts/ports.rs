@@ -451,14 +451,11 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let script = dir.join("port.sh");
-            std::fs::write(
+            crate::workspaces::testutil::write_script(
                 &script,
                 "#!/bin/sh\n[ \"$1\" = web ] && [ \"$FROGG_BRANCH_NAME\" = dev ] && echo 4321\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let by_script = PortAllocation {
                 port_script: Some(script.to_string_lossy().into_owned()),
                 range: None,

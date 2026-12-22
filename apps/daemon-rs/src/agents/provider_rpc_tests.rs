@@ -441,10 +441,8 @@ async fn usage_list_reports_every_provider_unavailable_without_credentials() {
 
 #[cfg(unix)]
 fn fake_cli(dir: &Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::workspaces::testutil::write_script(&path, format!("#!/bin/sh\n{body}\n"));
 }
 
 fn test_env(d: &Dirs, bin: &Path) -> updates::Env {

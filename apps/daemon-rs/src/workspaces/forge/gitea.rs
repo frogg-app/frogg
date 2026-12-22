@@ -2093,12 +2093,10 @@ mod tests {
             }
             script.push_str("echo \"unexpected: $args\" >&2; exit 1\n");
             let bin = dir.join("tea");
-            std::fs::write(&bin, script).unwrap();
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::workspaces::testutil::write_script(&bin, script);
+            #[cfg(not(unix))]
+            std::fs::write(&bin, script).unwrap();
             Self { bin, log }
         }
         fn tea(&self) -> &str {

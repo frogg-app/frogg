@@ -954,7 +954,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn finished_jobs_and_workflow_files_are_asked_for_once() {
-        use std::os::unix::fs::PermissionsExt;
         let repo = crate::workspaces::testutil::temp_repo();
         let log = repo.join("calls.log");
         let gh = repo.join("gh");
@@ -973,8 +972,7 @@ mod tests {
              *) echo '{runs}';;\nesac\n",
             log.display()
         );
-        std::fs::write(&gh, script).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::workspaces::testutil::write_script(&gh, script);
         let (gh, cwd) = (gh.to_str().unwrap(), repo.to_str().unwrap());
         for _ in 0..2 {
             let listed = fetch_actions_runs(gh, cwd, None).await.unwrap();

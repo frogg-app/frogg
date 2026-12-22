@@ -385,9 +385,7 @@ mod tests {
         let dir = crate::workspaces::testutil::temp_dir();
         let script = |name: &str, body: &str| {
             let p = dir.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::workspaces::testutil::write_script(&p, format!("#!/bin/sh\n{body}\n"));
             p.to_string_lossy().to_string()
         };
         let gh = script("gh", r#"[ "$4" = ghes.acme.io ] && exit 0; exit 1"#);

@@ -2136,12 +2136,10 @@ mod tests {
             }
             script.push_str("echo \"unexpected gh call: $all\" >&2\nexit 99\n");
             let bin = dir.join("gh");
-            std::fs::write(&bin, script).unwrap();
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::workspaces::testutil::write_script(&bin, script);
+            #[cfg(not(unix))]
+            std::fs::write(&bin, script).unwrap();
             Self {
                 bin: bin.to_string_lossy().into_owned(),
                 dir,
@@ -2580,13 +2578,9 @@ mod tests {
         resolve::remember("ghes.p3test.io", Some((ForgeId::GitHub, "ghes.p3test.io")));
         let dir = temp_dir();
         let bin = dir.join("gh");
-        std::fs::write(
-            &bin,
+        crate::workspaces::testutil::write_script(&bin,
             "#!/bin/sh\necho \"[{\\\"number\\\":1,\\\"title\\\":\\\"$GH_HOST $4\\\",\\\"url\\\":\\\"u\\\",\\\"state\\\":\\\"OPEN\\\",\\\"labels\\\":[]}]\"\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let m = msg(
             "forge.search.request",
             &repo,

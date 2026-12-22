@@ -377,6 +377,25 @@ pub(crate) mod testutil {
     use serde_json::Value;
     use std::path::{Path, PathBuf};
 
+    /// Writes an executable script a test then runs. `cp` makes the final file, so this process
+    /// never holds it open for writing: a child another test forks meanwhile would inherit that
+    /// handle, and running the script would fail with "Text file busy" (ETXTBSY).
+    #[cfg(unix)]
+    pub fn write_script(path: &Path, body: impl AsRef<[u8]>) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut draft = path.as_os_str().to_owned();
+        draft.push(".draft");
+        let draft = PathBuf::from(draft);
+        std::fs::write(&draft, body).unwrap();
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = std::process::Command::new("cp")
+            .args(["-p".as_ref(), draft.as_os_str(), path.as_os_str()])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        std::fs::remove_file(&draft).unwrap();
+    }
+
     pub fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("frogg-p3-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

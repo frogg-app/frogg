@@ -1334,6 +1334,10 @@ test("create_agent_request does not title an existing workspace from the agent p
       title: null,
       updatedAt: "2026-05-07T00:00:00.000Z",
     });
+    // Agent records are written in the background; let them land before the directory goes.
+    vi.useRealTimers();
+    await agentManager.flush();
+    await agentStorage.flush();
   } finally {
     vi.useRealTimers();
     rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
