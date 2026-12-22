@@ -17,6 +17,7 @@ mod cli;
 mod command;
 mod companion;
 mod config;
+mod conn_socket;
 mod connector;
 mod daemon_auto_update;
 mod daemon_config;
@@ -2189,20 +2190,24 @@ async fn ws_upgrade(
         decision => {
             tracing::warn!(?decision, %peer, "rejected websocket upgrade");
             let reason = auth_close_reason(&decision);
-            return select_protocol(ws, protocol_header.as_deref()).on_upgrade(
-                move |mut socket| async move {
-                    let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code: WS_CLOSE_DAEMON_AUTH_FAILED,
-                            reason: reason.into(),
-                        })))
-                        .await;
-                },
-            );
+            // Whoever this is, only a close frame is owed.
+            let ws = select_protocol(ws, protocol_header.as_deref())
+                .max_message_size(conn_socket::MAX_REFUSED)
+                .max_frame_size(conn_socket::MAX_REFUSED);
+            return ws.on_upgrade(move |mut socket| async move {
+                let _ = socket
+                    .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                        code: WS_CLOSE_DAEMON_AUTH_FAILED,
+                        reason: reason.into(),
+                    })))
+                    .await;
+            });
         }
     };
 
-    let ws = select_protocol(ws, protocol_header.as_deref());
+    let ws = select_protocol(ws, protocol_header.as_deref())
+        .max_message_size(conn_socket::MAX_MESSAGE)
+        .max_frame_size(conn_socket::MAX_MESSAGE);
     let via = role
         .and(token.as_deref())
         .map(|t| state.auth.current().via(addr.locality(), t));
@@ -2212,6 +2217,7 @@ async fn ws_upgrade(
         bearer: token,
         addr,
         browser: origin.is_some(),
+        relayed: relay_session,
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
 }
@@ -2258,6 +2264,8 @@ struct Client {
     /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
     /// which has none, so it is told; see `proxy::Upstream::connect`.
     browser: bool,
+    /// Comes through the relay session this front dialled into itself.
+    relayed: bool,
 }
 
 /// How long a client's frames wait for a supervised worker that is still starting before the
@@ -2285,7 +2293,7 @@ const WS_CLOSE_HELLO_TIMEOUT: u16 = 4001;
 /// RFC 6455's registered "try again later".
 const WS_CLOSE_TRY_AGAIN: u16 = 1013;
 
-async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
+async fn close_socket(socket: &mut conn_socket::Socket, code: u16, reason: &'static str) {
     let _ = socket
         .send(Message::Close(Some(axum::extract::ws::CloseFrame {
             code,
@@ -2296,7 +2304,7 @@ async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
 
 /// Closes a connection that missed broadcasts, for its client to reconnect and refetch. It may
 /// have stopped reading, so the close frame is not waited for long.
-async fn close_lagged(socket: &mut WebSocket, client: &Client, feed: &str) {
+async fn close_lagged(socket: &mut conn_socket::Socket, client: &Client, feed: &str) {
     tracing::warn!(client = %client.addr.ip, feed, "closing a connection that fell behind");
     let close = close_socket(socket, WS_CLOSE_TRY_AGAIN, "Client fell behind");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
@@ -2320,7 +2328,11 @@ fn before_hello(text: &str) -> BeforeHello {
     }
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) {
+    let limits = conn_socket::Limits::default();
+    let mut socket = conn_socket::Socket::new(socket, limits, client.relayed);
+    let mut silence = tokio::time::interval(limits.check);
+    silence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Frames produced locally (native terminal output) rather than by upstream.
     let (local_tx, mut local_rx) = mpsc::channel::<terminals::Out>(256);
     let registry = state
@@ -2403,7 +2415,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             tokio::spawn(async move {
                 while let Some(message) = emit_rx.recv().await {
                     let frame = voice::conn::envelope(message).to_string();
-                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                    if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -2428,7 +2440,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match changes.recv().await {
                     Ok(config) => {
                         let frame = daemon_config_store::changed_frame(&config).to_string();
-                        if tx.send(NativeOut::Developer(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2448,7 +2460,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match events.recv().await {
                     Ok(message) => {
                         let frame = json!({ "type": "session", "message": message }).to_string();
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2468,7 +2480,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             loop {
                 match changes.recv().await {
                     Ok(frame) => {
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2489,7 +2501,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             let tx = tx.clone();
             tokio::spawn(async move {
                 while let Some(frame) = emit_rx.recv().await {
-                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                    if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -2604,11 +2616,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 close_socket(&mut socket, WS_CLOSE_HELLO_TIMEOUT, "Hello timeout").await;
                 break;
             }
+            // A peer that is gone without closing (sleep, lost network) is let go.
+            _ = silence.tick(), if greeted => {
+                if !socket.check().await {
+                    break;
+                }
+            }
             Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
                 if !greeted {
                     continue;
                 }
                 let text = json!({ "type": "session", "message": frame }).to_string();
+                if session.role() < Some(authz::outbound_role(&text)) {
+                    continue;
+                }
                 if socket.send(Message::Text(text)).await.is_err() {
                     break;
                 }
@@ -2748,8 +2769,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         false
                     }
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
-                    NativeOut::Developer(text) => {
-                        session.role() < Some(auth::Role::Developer)
+                    NativeOut::Unasked(text) => {
+                        session.role() < Some(authz::outbound_role(&text))
                             || socket.send(Message::Text(text)).await.is_ok()
                     }
                     NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
@@ -3406,7 +3427,7 @@ fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
 
 async fn handle_text(
     text: &str,
-    socket: &mut WebSocket,
+    socket: &mut conn_socket::Socket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Attachments>,
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
@@ -4123,8 +4144,9 @@ fn close_items(
 enum NativeOut {
     /// A reply for the client.
     Client(String),
-    /// A broadcast for connections that act as developer or owner when it is sent.
-    Developer(String),
+    /// A frame the client did not ask for. Written only while the connection's role may see it
+    /// ([`authz::outbound_role`]), as the role can change after it was queued.
+    Unasked(String),
     /// A binary frame for the client (file transfers).
     Binary(Vec<u8>),
     /// An internal request for Node (its reply is dropped).

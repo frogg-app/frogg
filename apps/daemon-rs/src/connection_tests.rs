@@ -339,6 +339,58 @@ async fn a_lowered_local_device_keeps_its_role_when_it_reconnects() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn broadcasts_reach_only_the_roles_they_are_for() {
+    let served = serve_devices(&[
+        ("crd_o", "owner"),
+        ("crd_d", "operator"),
+        ("crd_v", "viewer"),
+    ])
+    .await;
+    let mark = served.home.display().to_string();
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let (mut developer, _) = join(&served, "crd_d", "lap").await;
+    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let status = json!({ "type": "status", "payload": { "status": "storage_alert", "m": mark } });
+    let run = json!({ "type": "daemon.update.run.progress", "payload": { "m": mark } });
+    let prompt = json!({ "type": "project.branches.prompt", "payload": { "m": mark } });
+    for (who, ws, wants) in [
+        ("owner", &mut owner, [true, true]),
+        ("developer", &mut developer, [false, true]),
+        ("viewer", &mut viewer, [false, false]),
+    ] {
+        let _ = daemon_update::events().send(run.clone());
+        let ours = |v: &serde_json::Value| v["message"]["payload"]["m"] == mark;
+        if wants[0] {
+            let got = until(ws, ours).await.unwrap();
+            assert_eq!(got["message"], run, "{who}");
+        }
+        fanout::send(session_frame(status.clone()).to_string());
+        if wants[1] {
+            let got = until(ws, |v| ours(v) && v["message"] != run).await.unwrap();
+            assert_eq!(got["message"], status, "{who}");
+        }
+        fanout::send(session_frame(prompt.clone()).to_string());
+        // What it must not see would have come first.
+        let got = until(ws, |v| {
+            ours(v) && !(wants[0] && v["message"] == run) && !(wants[1] && v["message"] == status)
+        });
+        assert_eq!(got.await.unwrap()["message"], prompt, "{who}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_message_is_taken_and_a_refused_socket_takes_little() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let pad = "x".repeat(20 * 1024 * 1024);
+    send(&mut owner, json!({ "type": "ping", "pad": pad })).await;
+    until(&mut owner, |v| v["type"] == "pong").await.unwrap();
+    // A wrong credential gets its reason.
+    let mut stranger = dial(&served, "nobody").await;
+    assert_eq!(until(&mut stranger, |_| true).await.unwrap_err().0, 4401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_device_list_stays_claimed_and_only_lets_the_host_in() {
     let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).unwrap();
