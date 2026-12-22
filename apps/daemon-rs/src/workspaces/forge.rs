@@ -15,6 +15,7 @@
 //! `checkout_pr_create_request` without a title or a body stays with Node when there is a
 //! worker, unless native agents are on (`git_metadata.rs` then writes the text first).
 
+pub mod batch;
 mod ci;
 pub mod ci_watch;
 pub(super) mod gitea;
@@ -26,11 +27,14 @@ pub mod resolve;
 
 use super::git::{self, checkout_error, Ctx};
 use super::{has_str, opt_is, Outcome};
+use futures_util::{future::BoxFuture, StreamExt};
 use resolve::{ForgeId, Resolution};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Checkouts looked up by themselves at once.
+const PARALLEL_POLLS: usize = 4;
 const GH_TIMEOUT: Duration = Duration::from_millis(30_000);
 const GITHUB_HOSTS: [&str; 2] = ["github.com", "ssh.github.com"];
 const CHECK_ANNOTATION_PAGE_MAX: usize = 20;
@@ -335,6 +339,19 @@ pub async fn gh_run(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<String, GhError> {
+    match gh_output(gh, cwd, args, env).await {
+        (stdout, None) => Ok(stdout),
+        (_, Some(error)) => Err(error),
+    }
+}
+
+/// [`gh_run`] with what a failed run still printed.
+async fn gh_output(
+    gh: &str,
+    cwd: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (String, Option<GhError>) {
     let mut cmd = crate::command::tool(gh);
     cmd.args(args)
         .current_dir(cwd)
@@ -349,31 +366,35 @@ pub async fn gh_run(
     }
     let output = match tokio::time::timeout(GH_TIMEOUT, cmd.output()).await {
         Err(_) => {
-            return Err(command_error(
+            let error = command_error(
                 args,
                 format!(
                     "gh was terminated before completing (timed out after {}ms or exceeded the output limit)",
                     GH_TIMEOUT.as_millis()
                 ),
-            ))
+            );
+            return (String::new(), Some(error));
         }
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(GhError::Missing),
-        Ok(Err(e)) => return Err(command_error(args, e.to_string())),
+        Ok(Err(e)) => {
+            let error = match e.kind() {
+                std::io::ErrorKind::NotFound => GhError::Missing,
+                _ => command_error(args, e.to_string()),
+            };
+            return (String::new(), Some(error));
+        }
         Ok(Ok(o)) => o,
     };
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
-        return Ok(stdout.trim().to_string());
+        return (stdout, None);
     }
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let message = format!("Command failed: gh {}\n{stderr}", args.join(" "));
     if is_auth_failure_text(&stderr) || is_auth_failure_text(&message) {
-        return Err(GhError::Auth { stderr });
+        return (stdout, Some(GhError::Auth { stderr }));
     }
-    Err(command_error(
-        args,
-        if stderr.is_empty() { message } else { stderr },
-    ))
+    let text = if stderr.is_empty() { message } else { stderr };
+    (stdout, Some(command_error(args, text)))
 }
 
 /// `runGhJson`: empty stdout becomes `fallback`; invalid JSON is a command error.
@@ -449,6 +470,70 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
             handle_github(kind, message, ctx, gh, cwd, reply_cwd, request_id),
         )
         .await
+}
+
+/// The background poll of `polls`' pull requests; `report` gets the `forge` half of each runtime
+/// snapshot, or None when there is no news. GitHub checkouts share their queries ([`batch`]).
+pub async fn poll_pull_requests(
+    polls: Vec<batch::Poll>,
+    ctx: &Ctx,
+    gh: &str,
+    report: &(dyn Fn(&str, Option<Value>) + Sync),
+) {
+    let mut github: std::collections::HashMap<Option<String>, Vec<batch::Poll>> =
+        Default::default();
+    let mut others = Vec::new();
+    for poll in polls {
+        // A host not seen before is recognised while its first poll waits for that.
+        match resolve::resolve_sync(Path::new(&poll.cwd)) {
+            Resolution::Known(r) if r.forge == ForgeId::GitHub => {
+                let host = Some(r.host).filter(|h| !GITHUB_HOSTS.contains(&h.as_str()));
+                github.entry(host).or_default().push(poll);
+            }
+            _ => others.push(poll.cwd),
+        }
+    }
+    let settle = |cwd: &str, state: Option<pr::ForgeState>| {
+        report(cwd, state.as_ref().map(pr::runtime_half));
+    };
+    let mut batches: Vec<BoxFuture<'_, ()>> = Vec::new();
+    for (host, polls) in github {
+        batches.push(Box::pin(batch::poll(gh, ctx, host, polls, &settle)));
+    }
+    let batches = futures_util::future::join_all(batches);
+    let mut singles: Vec<BoxFuture<'_, ()>> = Vec::new();
+    for cwd in others {
+        singles.push(Box::pin(async move {
+            let half = runtime_half(&cwd, ctx, gh).await;
+            report(&cwd, Some(half));
+        }));
+    }
+    tokio::join!(batches, run_some(singles));
+}
+
+/// Runs `all`, [`PARALLEL_POLLS`] at a time.
+async fn run_some(all: Vec<BoxFuture<'_, ()>>) {
+    let mut running = futures_util::stream::iter(all).buffer_unordered(PARALLEL_POLLS);
+    while running.next().await.is_some() {}
+}
+
+/// The `forge` half of `cwd`'s runtime snapshot, asked for by itself.
+async fn runtime_half(cwd: &str, ctx: &Ctx, gh: &str) -> Value {
+    let request = json!({ "type": "checkout_pr_status_request", "cwd": cwd,
+        "requestId": format!("{}git-runtime", super::INTERNAL_REQUEST_PREFIX) });
+    let Some(out) = handle(&request, ctx, gh).await else {
+        return json!({ "featuresEnabled": false, "pullRequest": null, "error": null });
+    };
+    let p = &out.reply["message"]["payload"];
+    let mut half = json!({
+        "featuresEnabled": p["githubFeaturesEnabled"] == true,
+        "pullRequest": p["status"].clone(),
+        "error": p["error"]["message"].as_str().map(|m| json!({ "message": m })),
+    });
+    if let Some(name) = p["forge"].as_str() {
+        half["forge"] = json!(name);
+    }
+    half
 }
 
 /// Whether the checkout has no forge to serve it.
@@ -2745,6 +2830,148 @@ mod tests {
                 "viewerCanEnableAutoMerge": true, "viewerCanDisableAutoMerge": true }
         } } })
         .to_string()
+    }
+
+    /// A repository on GitHub Enterprise `host`, on branch `feature`.
+    fn enterprise_repo(host: &str, slug: &str) -> String {
+        resolve::remember(host, Some((ForgeId::GitHub, host)));
+        let repo = temp_repo();
+        let url = format!("https://{host}/{slug}.git");
+        sh(&repo, &["remote", "add", "origin", &url]);
+        sh(&repo, &["checkout", "-q", "-b", "feature"]);
+        repo.to_string_lossy().into_owned()
+    }
+
+    async fn poll_all(gh: &FakeGh, cwds: &[(&str, bool)]) -> Vec<(String, Option<Value>)> {
+        let polls = cwds.iter().map(|(cwd, asked)| batch::Poll {
+            cwd: cwd.to_string(),
+            asked: *asked,
+        });
+        let seen = std::sync::Mutex::new(Vec::new());
+        let report = |cwd: &str, half: Option<Value>| {
+            seen.lock().unwrap().push((cwd.to_string(), half));
+        };
+        poll_pull_requests(polls.collect(), &ctx(), &gh.bin, &report).await;
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort_by_key(|(cwd, _)| cwds.iter().position(|(c, _)| c == cwd));
+        seen
+    }
+
+    fn batch_answer(left: u32, repositories: Value) -> String {
+        let mut data = repositories;
+        data["rateLimit"] =
+            json!({ "limit": 5000, "remaining": left, "resetAt": "2999-01-01T00:00:00Z" });
+        json!({ "data": data }).to_string()
+    }
+
+    #[tokio::test]
+    async fn background_polls_share_a_query_and_leave_a_reserve() {
+        let host = "ghe-batch.test";
+        let own = enterprise_repo(host, "acme/widgets");
+        let none = enterprise_repo(host, "acme/empty");
+        let fork = enterprise_repo(host, "me/fork");
+        let gone = enterprise_repo(host, "acme/gone");
+        let pr = |number: u32, owner: &str| {
+            json!({ "number": number, "url": format!("https://{host}/acme/widgets/pull/{number}"),
+                "title": "T", "state": "OPEN", "headRefName": "feature", "headRefOid": "x",
+                "headRepositoryOwner": { "login": owner }, "mergeStateStatus": "CLEAN" })
+        };
+        let found = |prs: Value| {
+            json!({ "owner": { "login": "acme" }, "isFork": false, "squashMergeAllowed": true,
+                "pullRequests": { "nodes": prs } })
+        };
+        let first = batch_answer(
+            4000,
+            json!({
+                // Another fork's branch of the same name is not this checkout's.
+                "t0": found(json!([pr(9, "stranger"), pr(7, "Acme")])),
+                "t1": found(json!([])),
+                "t2": { "owner": { "login": "me" }, "isFork": true,
+                    "parent": { "owner": { "login": "acme" }, "name": "upstream" },
+                    "pullRequests": { "nodes": [] } },
+                "t3": null }),
+        );
+        let second = batch_answer(4000, json!({ "t0": found(json!([pr(8, "me")])) }));
+        let checks = json!({ "pullRequest": { "commits": { "nodes": [{ "commit": {
+            "statusCheckRollup": { "contexts": { "nodes": [{ "__typename": "CheckRun",
+                "name": "ci", "status": "IN_PROGRESS",
+                "checkSuite": { "workflowRun": { "databaseId": 5, "workflow": { "name": "CI" } } }
+            }] } } } }] } } });
+        let checks = batch_answer(4000, json!({ "t0": checks }));
+        let gh = FakeGh::new(&[
+            ("FroggBatchPullRequestChecks", 0, &checks, ""),
+            ("\"upstream\"", 0, &second, ""),
+            // `gh` fails for the one it cannot see.
+            (
+                "FroggBatchPullRequestStatus",
+                1,
+                &first,
+                "Could not resolve",
+            ),
+        ]);
+        let all = [
+            (own.as_str(), false),
+            (&none, false),
+            (&fork, false),
+            (&gone, false),
+        ];
+        let seen = poll_all(&gh, &all).await;
+        assert_eq!(gh.calls().len(), 4, "status, checks, and both for the fork");
+        assert_eq!(seen.len(), 4);
+        let half = |i: usize| seen[i].1.clone().unwrap();
+        assert_eq!(half(0)["pullRequest"]["number"], 7);
+        assert_eq!(half(0)["pullRequest"]["checksStatus"], "pending");
+        assert_eq!(half(0)["pullRequest"]["checks"][0]["workflow"], "CI");
+        let github = &half(0)["pullRequest"]["github"];
+        assert_eq!(github["mergeStateStatus"], "CLEAN");
+        assert_eq!(github["repository"]["squashMergeAllowed"], true);
+        assert_eq!(half(1)["featuresEnabled"], true);
+        assert_eq!(half(1)["pullRequest"], Value::Null);
+        assert_eq!(half(1)["error"], Value::Null);
+        assert_eq!(half(2)["pullRequest"]["number"], 8);
+        assert!(half(3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("acme/gone"));
+
+        // Down to the reserve: no news, and nothing more is asked until the reset.
+        let low = batch_answer(2000, json!({ "t0": found(json!([])) }));
+        let gh = FakeGh::new(&[
+            ("FroggBatchPullRequestStatus", 0, &low, ""),
+            ("auth status", 0, "", ""),
+            ("pr view", 1, "", "no pull requests found"),
+            ("repo view", 0, "{}", ""),
+        ]);
+        assert_eq!(poll_all(&gh, &[(&own, false)]).await[0].1, None);
+        assert!(batch::paused_until(host).is_some());
+        assert_eq!(poll_all(&gh, &all).await.len(), 4);
+        assert_eq!(gh.calls().len(), 1);
+        // A checkout somebody waits for is still answered.
+        let asked = poll_all(&gh, &[(&own, true), (&none, false)]).await;
+        assert_eq!(asked[0].1.as_ref().unwrap()["featuresEnabled"], true);
+        assert_eq!(asked[1].1, None);
+    }
+
+    #[tokio::test]
+    async fn a_used_up_allowance_pauses_the_polls_until_it_is_back() {
+        let host = "ghe-limit.test";
+        let cwd = enterprise_repo(host, "acme/widgets");
+        let gh = FakeGh::new(&[
+            (
+                "graphql",
+                1,
+                "",
+                "gh: API rate limit exceeded for user ID 1",
+            ),
+            (
+                "api rate_limit",
+                0,
+                r#"{"resources":{"graphql":{"remaining":0,"reset":32472144000}}}"#,
+                "",
+            ),
+        ]);
+        assert_eq!(poll_all(&gh, &[(&cwd, false)]).await[0].1, None);
+        assert_eq!(batch::paused_until(host), Some(32_472_144_001_000));
     }
 
     fn feature_repo() -> PathBuf {
