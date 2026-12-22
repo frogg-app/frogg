@@ -422,3 +422,76 @@ async fn rewinding_a_long_chat_replays_it_to_older_clients_and_keeps_them_connec
     });
     assert_eq!(told.await.unwrap()["message"]["payload"]["agentId"], id);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let home = served.home.clone();
+    let served = serve_home_with(home.clone(), |app| {
+        app.terminal_registry = Some(terminals::Registry::new(Some(home.clone())));
+        app.native_workspaces = true;
+        app.files = Some(Arc::new(files::FilesCtx::for_test(&home)));
+    })
+    .await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let (mut device, _) = join(&served, "crd_d", "phone").await;
+    let create = json!({ "type": "create_terminal_request", "requestId": "t",
+        "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
+    let made = ask(&mut device, create).await.unwrap();
+    let id = made["payload"]["terminal"]["id"].clone();
+    let sub = json!({ "type": "subscribe_terminal_request", "requestId": "s", "terminalId": id });
+    let slot = ask(&mut device, sub).await.unwrap()["payload"]["slot"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no slot: {made}")) as u8;
+    let typed = |name: &str| {
+        let mut frame = vec![frames::TerminalOpcode::Input as u8, slot];
+        frame.extend(format!("touch {}\r", home.join(name).display()).into_bytes());
+        Tung::Binary(frame.into())
+    };
+    let appears = |name: &'static str, ms: u64| {
+        let path = home.join(name);
+        async move {
+            for _ in 0..ms / 50 {
+                if path.exists() {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            false
+        }
+    };
+    device.send(typed("before")).await.unwrap();
+    assert!(appears("before", 10_000).await);
+    let upload = json!({ "type": "file.upload.request", "requestId": "u", "fileName": "a.txt",
+        "mimeType": "text/plain", "size": 2, "modifiedAt": "2026-01-01T00:00:00.000Z" });
+    send(&mut device, session_frame(upload)).await;
+    let part = |op, body: &[u8]| Tung::Binary(files::encode_file_frame(op, "u", body).into());
+    let begin = part(files::upload::FILE_BEGIN, br#"{"mime":"text/plain"}"#);
+    device.send(begin).await.unwrap();
+    assert!(appears("uploads/upload_u/a.txt", 5_000).await);
+
+    let lower = json!({ "type": "auth.device.set_role.request", "requestId": "l",
+        "credentialId": "crd_d", "role": "viewer" });
+    let reply = ask(&mut owner, lower).await.unwrap();
+    assert_eq!(reply["payload"]["error"], serde_json::Value::Null);
+    device.send(typed("after")).await.unwrap();
+    device
+        .send(part(files::upload::FILE_CHUNK, b"hi"))
+        .await
+        .unwrap();
+    device
+        .send(part(files::upload::FILE_END, b""))
+        .await
+        .unwrap();
+    // It is told its new role, and neither the typing nor the upload went through.
+    let told = until(&mut device, |v| {
+        assert_ne!(v["message"]["type"], "file.upload.response");
+        v["message"]["payload"]["status"] == "server_info"
+    });
+    let told = told.await.unwrap();
+    assert_eq!(told["message"]["payload"]["callerRole"], "viewer");
+    assert_eq!(told["message"]["payload"]["device"]["role"], "viewer");
+    assert!(!appears("after", 1_500).await);
+    assert!(!home.join("uploads/upload_u").exists());
+}

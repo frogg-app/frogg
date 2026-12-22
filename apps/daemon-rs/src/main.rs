@@ -2058,6 +2058,7 @@ async fn serve_service_host(
 ) -> Response {
     let client = state.client(peer, request.headers());
     let locality = client.locality();
+    let mut device = None;
     if locality != netclass::Locality::Loopback {
         let token = auth::extract_http_bearer_token(header(request.headers(), "authorization"));
         let decision = state.auth.current().authorize_throttled(
@@ -2070,10 +2071,16 @@ async fn serve_service_host(
             tracing::warn!(%peer, "Rejected service proxy request without valid daemon credentials");
             return scripts::proxy::unauthorized();
         }
+        device = state
+            .devices
+            .as_ref()
+            .zip(token.as_deref())
+            .and_then(|(devices, token)| devices.find_by_token(token))
+            .map(|d| d.id);
     }
     match class {
         scripts::routes::HostClass::Registered { port, .. } => {
-            scripts::proxy::forward(request, port, &client.ip, "http").await
+            scripts::proxy::forward(request, port, &client.ip, "http", device).await
         }
         _ => scripts::proxy::not_found(),
     }
@@ -2455,9 +2462,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut sent_server_info: Option<String> = None;
     // The handshake this front answers itself when it has no worker (`hostsvc::hello`).
     let role_known = client.role.is_some() && !state.expects_upstream;
-    let native_features = hostsvc::hello::daemon()
-        .map(|d| d.native)
-        .unwrap_or_default();
+    // Who said `hello`, for the fresh server_info a role change sends.
+    let mut caller: Option<(String, Option<device_store::DeviceRecord>)> = None;
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     // Uploads land natively when nothing upstream would receive them (`files::upload`).
     let mut uploads = state
@@ -2582,6 +2588,34 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     device_rpc::DeviceEvent::Role(id, role) if id == bound => {
                         session.set_role(role);
                         agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
+                        // What it already had open follows too (`applyCredentialRole`).
+                        if let Some(browser) = browser_conn.as_ref() {
+                            browser.sync(&session);
+                        }
+                        if role < auth::Role::Developer {
+                            // Dropping the store discards the files it was still receiving.
+                            if let Some(ctx) = state.files.as_ref().filter(|_| uploads.is_some()) {
+                                uploads = Some(files::upload::Uploads::new(ctx.home()));
+                            }
+                            if let Some((tx, ctx)) = files_native {
+                                files::watch::restrict_to_workspaces(tx, ctx);
+                            }
+                        }
+                        if let Some((client_id, device)) = caller.as_mut() {
+                            if let Some(d) = device.as_mut() {
+                                d.role = role.as_legacy().to_string();
+                            }
+                            let frame = caller_server_info(&state, role, client_id, device.as_ref());
+                            let frame = companion::runtime()
+                                .and_then(|rt| rt.patch_server_info(&frame))
+                                .unwrap_or(frame);
+                            last_server_info = Some(frame.clone());
+                            let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
+                            sent_server_info = Some(frame.clone());
+                            if socket.send(Message::Text(frame)).await.is_err() {
+                                break;
+                            }
+                        }
                     }
                     _ if !greeted => {}
                     // Every bound client refetches; the payload names whose profile it was.
@@ -2861,7 +2895,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
-            incoming = socket.recv() => {
+            // A revocation or a new role applies before anything the client sent after it.
+            incoming = socket.recv(), if bound.is_none() || device_events.is_empty() => {
                 let Some(Ok(msg)) = incoming else { break };
                 let keep = match msg {
                     Message::Text(text) => {
@@ -2978,28 +3013,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         },
                                     ));
                                     presence_rx = Some(session_presence::global().subscribe());
-                                    let security = (role == auth::Role::Owner).then(|| {
-                                        hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
-                                    });
-                                    let frame = hostsvc::hello::server_info(&hostsvc::hello::Facts {
-                                        server_id: &state.server_id,
-                                        hostname: &state.hostname,
-                                        version: DAEMON_VERSION,
-                                        role,
-                                        client_id: &client_id,
-                                        native: native_features,
-                                        device: device.as_ref().map(|d| hostsvc::hello::CallerDevice {
-                                            id: &d.id,
-                                            name: &d.name,
-                                            role: &d.role,
-                                            principal_id: &d.principal_id,
-                                        }),
-                                        security,
-                                        permissions: None,
-                                        voice: Some(crate::voice::mode::capability(&crate::voice::service::shared())),
-                                        spoken_notifications: hostsvc::hello::spoken_notifications(),
-                                    })
-                                    .to_string();
+                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref());
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                                     presence.observe(session.client().map(|c| c.client_id.as_str()));
                                     if let Some(browser) = browser_conn.as_ref() {
@@ -3011,6 +3025,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                     last_server_info = Some(frame.clone());
                                     let frame = host_facts.as_ref().and_then(|f| f.patch(&frame)).unwrap_or(frame);
                                     sent_server_info = Some(frame.clone());
+                                    caller = Some((client_id, device));
                                     if socket.send(Message::Text(frame)).await.is_err() {
                                         break;
                                     }
@@ -3155,6 +3170,41 @@ fn claim_push(
         push::native::Intercept::Forward => None,
         push::native::Intercept::Claimed(reply) => Some(reply),
     }
+}
+
+/// The `server_info` for a connection this front greets itself, as its role sees it.
+fn caller_server_info(
+    state: &AppState,
+    role: auth::Role,
+    client_id: &str,
+    device: Option<&device_store::DeviceRecord>,
+) -> String {
+    let security = (role == auth::Role::Owner).then(|| {
+        hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
+    });
+    hostsvc::hello::server_info(&hostsvc::hello::Facts {
+        server_id: &state.server_id,
+        hostname: &state.hostname,
+        version: DAEMON_VERSION,
+        role,
+        client_id,
+        native: hostsvc::hello::daemon()
+            .map(|d| d.native)
+            .unwrap_or_default(),
+        device: device.map(|d| hostsvc::hello::CallerDevice {
+            id: &d.id,
+            name: &d.name,
+            role: &d.role,
+            principal_id: &d.principal_id,
+        }),
+        security,
+        permissions: None,
+        voice: Some(crate::voice::mode::capability(
+            &crate::voice::service::shared(),
+        )),
+        spoken_notifications: hostsvc::hello::spoken_notifications(),
+    })
+    .to_string()
 }
 
 /// Returns false when the connection should close.
