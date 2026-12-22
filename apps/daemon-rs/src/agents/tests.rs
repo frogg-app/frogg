@@ -2715,6 +2715,41 @@ async fn account_transfer_relocates_the_claude_transcript() {
 }
 
 #[tokio::test]
+async fn records_in_the_old_layout_move_and_stay_deleted() {
+    let home = temp_home();
+    let agents = home.join("agents");
+    std::fs::create_dir_all(agents.join("zz-older")).unwrap();
+    let record = |title: &str, at: &str| {
+        json!({ "id": "a1", "provider": "mock", "cwd": home, "title": title,
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": at })
+        .to_string()
+    };
+    let flat = agents.join("a1.json");
+    let older = agents.join("zz-older/a1.json");
+    std::fs::write(&flat, record("new", "2026-01-03T00:00:00.000Z")).unwrap();
+    std::fs::write(&older, record("old", "2026-01-02T00:00:00.000Z")).unwrap();
+    let title = |hub: &Hub| {
+        let state = hub.state.lock().unwrap();
+        state
+            .agents
+            .get("a1")
+            .map(|a| a.str("title").map(str::to_owned))
+    };
+    let hub = Hub::load(&home);
+    assert_eq!(title(&hub), Some(Some("new".into())));
+    let rename = json!({ "type": "update_agent_request", "requestId": "r",
+        "agentId": "a1", "name": "renamed" });
+    call(&hub, &conn(), rename).await;
+    assert!(!flat.exists());
+    let hub = Hub::load(&home);
+    assert_eq!(title(&hub), Some(Some("renamed".into())));
+    hub.delete("a1").unwrap();
+    assert!(!older.exists());
+    assert_eq!(title(&Hub::load(&home)), None);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn an_account_runs_only_the_models_it_allows() {
     let home = temp_home();
     let cwd = home.to_str().unwrap().to_string();

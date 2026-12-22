@@ -326,7 +326,10 @@ fn win32_root(path: &str) -> &str {
 #[derive(Debug, Clone, Default)]
 pub struct AgentIndex {
     pub records: BTreeMap<String, AgentRecord>,
+    /// The file each record in `records` came from.
     pub paths: BTreeMap<String, PathBuf>,
+    /// Every file that holds a record of the id, that one included.
+    pub copies: BTreeMap<String, Vec<PathBuf>>,
     pub skipped: Vec<PathBuf>,
 }
 
@@ -340,6 +343,20 @@ impl AgentIndex {
                 .and_then(|value| parse_record(&value).ok());
             match parsed {
                 Some(record) => {
+                    let copies = index.copies.entry(record.id().to_string()).or_default();
+                    copies.push(path.clone());
+                    // Of two copies the one written last counts.
+                    let updated = |r: &AgentRecord| {
+                        let at = r.str_field("updatedAt");
+                        at.and_then(crate::workspaces::archive_bundle::parse_iso_ms)
+                    };
+                    if index
+                        .records
+                        .get(record.id())
+                        .is_some_and(|have| updated(have) > updated(&record))
+                    {
+                        continue;
+                    }
                     index.paths.insert(record.id().to_string(), path);
                     index.records.insert(record.id().to_string(), record);
                 }

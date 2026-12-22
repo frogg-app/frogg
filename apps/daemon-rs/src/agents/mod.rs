@@ -528,6 +528,9 @@ pub struct Hub {
     attention: broadcast::Sender<Attention>,
     home: PathBuf,
     agents_dir: PathBuf,
+    /// The files that hold each agent's record; the one it was last read from or written to
+    /// is last. Homes from before the per-project folders have records elsewhere.
+    record_files: Mutex<HashMap<String, Vec<PathBuf>>>,
     providers: std::sync::RwLock<Providers>,
     /// Where providers report turns their sessions start by themselves.
     background: mpsc::UnboundedSender<provider::Background>,
@@ -660,6 +663,14 @@ impl Hub {
         let layout = store::Layout::new(home);
         let index = store::agents::AgentIndex::scan(&layout.agents_dir());
         let mut agents = BTreeMap::new();
+        let mut record_files = HashMap::new();
+        for (id, mut files) in index.copies {
+            if let Some(current) = index.paths.get(&id) {
+                files.retain(|f| f != current);
+                files.push(current.clone());
+            }
+            record_files.insert(id, files);
+        }
         for (id, record) in index.records {
             let archived = record.archived_at().is_some();
             agents.insert(id, Agent::restored(record.fields, archived));
@@ -695,6 +706,7 @@ impl Hub {
             attention: broadcast::channel(256).0,
             home: home.to_path_buf(),
             agents_dir: layout.agents_dir(),
+            record_files: Mutex::new(record_files),
             providers: std::sync::RwLock::new(providers),
             background,
             generation: uuid::Uuid::new_v4().to_string(),
@@ -1503,6 +1515,17 @@ impl Hub {
             .join(format!("{id}.json"));
         if let Err(error) = atomic::write_json_atomic(&path, &Value::Object(record)) {
             tracing::warn!(%error, agent = id, "failed to persist agent record");
+            return;
+        }
+        let mut record_files = self.record_files.lock().unwrap();
+        let files = record_files.entry(id.to_string()).or_default();
+        if files.last() != Some(&path) {
+            // Moved: the file it was in would come back as a second copy.
+            if let Some(previous) = files.pop() {
+                let _ = std::fs::remove_file(previous);
+            }
+            files.retain(|f| *f != path);
+            files.push(path);
         }
     }
 
@@ -1514,7 +1537,17 @@ impl Hub {
                 agent.str("cwd").unwrap_or(""),
             ))
             .join(format!("{id}.json"));
-        let _ = std::fs::remove_file(path);
+        let mut files = self.record_files.lock().unwrap().remove(id);
+        let files = files.get_or_insert_with(Vec::new);
+        files.push(path);
+        for file in files {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(%error, agent = id, file = %file.display(), "failed to remove agent record");
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Loads the provider's history into an empty timeline once (restart, resume).
