@@ -80,23 +80,26 @@ pub fn strip_clean_cut_prompt(text: &str) -> &str {
 
 /// Joins an agent's clean-cut chain into one timeline, oldest first: each earlier provider
 /// session's history (`earlier(previousSessionId)`), the cut's compaction marker, then the
-/// rows of the session after it. Rows that already carry their cut markers (a live timeline)
-/// are returned as they are.
+/// rows of the session after it. Rows that already carry cut markers (a live timeline) are
+/// joined to what came before the first of them ([`links_before`]).
 pub fn chain_rows(
     chain: &[Value],
-    current: Vec<Value>,
+    mut current: Vec<Value>,
     earlier: &dyn Fn(&Value, &str) -> Vec<Value>,
 ) -> Vec<Value> {
-    let has_cut = |r: &Value| r["item"].get("cleanCut").is_some_and(|c| !c.is_null());
-    if chain.is_empty() || current.iter().any(has_cut) {
+    let chain = &chain[..links_before(chain.len(), current.iter().map(|r| is_cut(&r["item"])))];
+    if chain.is_empty() {
         return current;
+    }
+    // The chain's last link writes this marker itself.
+    if current.first().is_some_and(|r| is_cut(&r["item"])) {
+        current.remove(0);
     }
     let mut out: Vec<Value> = Vec::new();
     for link in chain {
-        let Some(session) = link.get("previousSessionId").and_then(Value::as_str) else {
-            continue;
-        };
-        for mut item in earlier(link, session) {
+        let session = link.get("previousSessionId").and_then(Value::as_str);
+        let items = session.map(|session| earlier(link, session));
+        for mut item in items.unwrap_or_default() {
             let at = item
                 .as_object_mut()
                 .and_then(|o| o.remove("_ts"))
@@ -115,6 +118,29 @@ pub fn chain_rows(
         out.push(row);
     }
     out
+}
+
+/// True for the marker a clean cut leaves in the timeline.
+pub fn is_cut(item: &Value) -> bool {
+    item.get("cleanCut").is_some_and(|c| !c.is_null())
+}
+
+/// How many of a clean-cut chain's `links` ended sessions that a timeline does not hold.
+/// `cuts` says for each of its rows whether it is a cut marker. One that begins with a marker
+/// was reloaded after that cut, so what came before is missing; otherwise the rows before the
+/// first marker are the oldest there are.
+pub fn links_before(links: usize, cuts: impl Iterator<Item = bool>) -> usize {
+    let mut first = false;
+    let mut count = 0;
+    for (index, cut) in cuts.enumerate() {
+        first |= cut && index == 0;
+        count += usize::from(cut);
+    }
+    match (first, count) {
+        (_, 0) => links,
+        (true, _) => (links + 1).saturating_sub(count),
+        (false, _) => 0,
+    }
 }
 
 fn rows(agent: &Value) -> &[Value] {
@@ -680,9 +706,26 @@ mod chain_tests {
     #[test]
     fn live_timelines_with_markers_are_left_alone() {
         let chain = vec![json!({ "summary": "x", "previousSessionId": "s0" })];
-        let current = vec![json!({ "seq": 0, "timestamp": "t",
-            "item": { "type": "compaction", "cleanCut": { "summary": "x" } } })];
+        let row = |item: Value| json!({ "seq": 0, "timestamp": "t", "item": item });
+        let cut = |s: &str| row(json!({ "type": "compaction", "cleanCut": { "summary": s } }));
+        let current = vec![row(msg("user", "one")), cut("x")];
         let out = chain_rows(&chain, current.clone(), &|_, _| vec![msg("user", "dup")]);
         assert_eq!(out, current);
+
+        // Reloaded after the first cut, then cut again: only what came before is added.
+        let chain = vec![
+            json!({ "summary": "x", "previousSessionId": "s0", "at": "t" }),
+            json!({ "summary": "y", "previousSessionId": "s1", "at": "t" }),
+        ];
+        let current = vec![cut("x"), row(msg("user", "two")), cut("y")];
+        let out = chain_rows(&chain, current, &|_, session| vec![msg("user", session)]);
+        let said: Vec<&str> = out
+            .iter()
+            .map(|r| match is_cut(&r["item"]) {
+                true => s(&r["item"]["cleanCut"], "summary"),
+                false => s(&r["item"], "text"),
+            })
+            .collect();
+        assert_eq!(said, ["s0", "x", "two", "y"]);
     }
 }

@@ -108,9 +108,15 @@ impl Hub {
                     .record
                     .get("persistence")
                     .and_then(|p| p.get("sessionId")));
+            // A cut put back in front of an unreadable session is not its content; one that
+            // no prompt followed has none to miss.
+            let mut rows = agent.timeline.rows.iter();
+            let bare = rows.all(|r| crate::workspaces::archive_bundle::is_cut(&r.item));
+            let unsent = super::pending_clean_cut_summary(&agent.timeline.rows).is_some()
+                && super::cut_is_unsent(&agent.record);
             let history = if !agent.hydrated {
                 History::Failed
-            } else if used && agent.timeline.rows.is_empty() {
+            } else if used && bare && !unsent {
                 History::Missing
             } else {
                 cuts
@@ -139,8 +145,8 @@ impl Hub {
         out
     }
 
-    /// Reads the sessions an agent's clean cuts ended into `earlier`, by session id. Skipped
-    /// when the timeline still holds the cuts (`chain_rows` then uses its rows as they are).
+    /// Reads the sessions an agent's clean cuts ended into `earlier`, by session id. Those the
+    /// timeline still holds are skipped (`links_before`).
     async fn load_cut_sessions(
         &self,
         id: &str,
@@ -151,14 +157,13 @@ impl Hub {
             let Some(agent) = state.agents.get(id) else {
                 return History::Complete;
             };
-            let rows = &agent.timeline.rows;
-            if rows.iter().any(|r| r.item.get("cleanCut").is_some()) {
-                return History::Complete;
-            }
+            let rows = agent.timeline.rows.iter();
             let chain = agent.record.get("cleanCutChain").and_then(Value::as_array);
-            chain
-                .into_iter()
-                .flatten()
+            let chain = chain.map(Vec::as_slice).unwrap_or_default();
+            let cuts = rows.map(|r| crate::workspaces::archive_bundle::is_cut(&r.item));
+            let missing = crate::workspaces::archive_bundle::links_before(chain.len(), cuts);
+            chain[..missing]
+                .iter()
                 .filter_map(|link| {
                     let provider = link["previousProvider"].as_str()?;
                     let session = link["previousSessionId"].as_str()?;

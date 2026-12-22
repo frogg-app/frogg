@@ -1434,6 +1434,9 @@ impl Hub {
                 .record
                 .get("persistence")
                 .is_some_and(Value::is_object);
+            if agent.hydrated {
+                Self::restore_cut_marker(agent);
+            }
             return;
         }
         agent.hydrated = true;
@@ -1471,6 +1474,7 @@ impl Hub {
                 next_seq: 1,
             };
         }
+        Self::restore_cut_marker(agent);
         for mut item in items {
             let seq = agent.timeline.next_seq;
             // A history item's own time (`_ts`, ISO 8601), when the provider kept one.
@@ -1489,6 +1493,29 @@ impl Hub {
             agent.timeline.next_seq += 1;
         }
         subagents
+    }
+
+    /// Starts an empty timeline with the clean cut the session began with. The provider's
+    /// history knows nothing of it, but the next prompt may still have to carry its summary.
+    fn restore_cut_marker(agent: &mut Agent) {
+        if !agent.timeline.rows.is_empty() {
+            return;
+        }
+        let Some(mut marker) = last_cut(&agent.record).cloned() else {
+            return;
+        };
+        let at = marker.as_object_mut().and_then(|m| m.remove("at"));
+        let seq = agent.timeline.next_seq;
+        agent.timeline.rows.push(timeline::Row {
+            seq,
+            timestamp: at
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_else(now),
+            item: clean_cut_item(marker),
+            turn_id: None,
+            provider_message_id: None,
+        });
+        agent.timeline.next_seq += 1;
     }
 
     /// [`Hub::fill_history`] for a stored agent, restoring the history's
@@ -3332,6 +3359,9 @@ impl Hub {
                 text.clone(),
             );
         }
+        // The first prompt after a clean cut carries the summary to the provider.
+        let summary = pending_clean_cut_summary(&agent.timeline.rows)
+            .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
         let at = now();
         agent.record.insert("lastUserMessageAt".into(), json!(at));
         agent.record.insert("lastActivityAt".into(), json!(at));
@@ -3383,8 +3413,6 @@ impl Hub {
         if !files.is_empty() {
             item["files"] = Value::Array(files);
         }
-        // The first prompt after a clean cut carries the summary to the provider.
-        let summary = pending_clean_cut_summary(&agent.timeline.rows);
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
@@ -5399,23 +5427,18 @@ impl Hub {
         if reused {
             marker["reusedSummary"] = json!(true);
         }
-        // Kept on the record (timelines are not persisted) so an archived chat can walk back
-        // through every earlier provider session.
-        if marker
-            .get("previousSessionId")
-            .is_some_and(|s| s.is_string())
-        {
-            let mut link = marker.clone();
-            link["at"] = json!(now());
-            let chain = agent
-                .record
-                .entry("cleanCutChain")
-                .or_insert_with(|| json!([]));
-            if let Some(chain) = chain.as_array_mut() {
-                chain.push(link);
-            }
+        // Kept on the record (timelines are not persisted) so a restart keeps the summary and
+        // an archived chat can walk back through every earlier provider session.
+        let mut link = marker.clone();
+        link["at"] = json!(now());
+        let chain = agent
+            .record
+            .entry("cleanCutChain")
+            .or_insert_with(|| json!([]));
+        if let Some(chain) = chain.as_array_mut() {
+            chain.push(link);
         }
-        let item = json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker });
+        let item = clean_cut_item(marker);
         let frame = self.append_row(agent, &id, item, None);
         self.emit(&id, EventKind::Stream, frame);
         agent.record.insert("updatedAt".into(), json!(now()));
@@ -6394,6 +6417,33 @@ fn pending_clean_cut_summary(rows: &[timeline::Row]) -> Option<String> {
         }
     }
     None
+}
+
+/// The timeline item of a clean cut.
+fn clean_cut_item(marker: Value) -> Value {
+    json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker })
+}
+
+/// The latest clean cut on an agent's record.
+fn last_cut(record: &Map<String, Value>) -> Option<&Value> {
+    record.get("cleanCutChain")?.as_array()?.last()
+}
+
+/// [`pending_clean_cut_summary`] while the timeline could not be loaded: the record's latest
+/// cut, when no prompt was sent after it.
+fn unsent_cut_summary(record: &Map<String, Value>, rows: &[timeline::Row]) -> Option<String> {
+    if !rows.is_empty() {
+        return None;
+    }
+    let summary = last_cut(record)?.get("summary").and_then(Value::as_str);
+    summary.filter(|_| cut_is_unsent(record)).map(str::to_owned)
+}
+
+/// True when no prompt was sent after the agent's latest clean cut.
+fn cut_is_unsent(record: &Map<String, Value>) -> bool {
+    let at = last_cut(record).and_then(|c| c.get("at")?.as_str());
+    let prompted = record.get("lastUserMessageAt").and_then(Value::as_str);
+    at.is_some_and(|at| prompted.is_none_or(|prompted| prompted < at))
 }
 
 fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {

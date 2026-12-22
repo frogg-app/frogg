@@ -2754,6 +2754,50 @@ async fn a_history_that_could_not_be_read_is_read_again() {
     std::fs::remove_dir_all(home).ok();
 }
 
+#[tokio::test]
+async fn a_clean_cut_survives_a_restart() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    let reply = call(&hub, &conn(), cut).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    let sent = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "after restart" });
+    // Whether or not the new, empty session can be read.
+    for failing in [false, true] {
+        provider.stored.lock().unwrap().clear();
+        provider
+            .failing
+            .store(failing, std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        // Another save does not lose it either.
+        let _ = hub.mutate(&id, |_| Ok(()));
+        shown_prompts(&hub, &id).await;
+        let shown: Vec<bool> = {
+            let state = hub.state.lock().unwrap();
+            let rows = state.agents[&id].timeline.rows.iter();
+            rows.map(|r| r.item.get("cleanCut").is_some()).collect()
+        };
+        assert_eq!(shown, vec![true; usize::from(!failing)]);
+        let record = hub.state.lock().unwrap().agents[&id].record.clone();
+        call(&hub, &conn(), sent.clone()).await;
+        finished(&hub, &id).await;
+        let prompt = provider.stored.lock().unwrap()[0]["text"].clone();
+        let prompt = prompt.as_str().unwrap().to_string();
+        assert!(prompt.starts_with("<clean_cut_summary>"), "{prompt}");
+        assert!(prompt.ends_with("after restart"), "{prompt}");
+        // Only the first prompt carries it, also after another restart.
+        let again = Hub::load_with(&home, vec![provider.clone()]);
+        call(&again, &conn(), sent.clone()).await;
+        finished(&again, &id).await;
+        let stored = provider.stored.lock().unwrap().clone();
+        assert_eq!(stored[stored.len() - 2]["text"], "after restart");
+        // As before the prompt, for the next round.
+        again.mutate(&id, |a| Ok(a.record = record)).unwrap();
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// A provider whose rewinds move the conversation: to a fork, or to nothing at "first".
 #[derive(Default)]
 struct Rewinder {
