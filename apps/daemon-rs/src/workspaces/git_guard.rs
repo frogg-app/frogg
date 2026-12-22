@@ -440,7 +440,9 @@ impl Guard {
 /// `git <args>` in `cwd`. Blocking when not `by_user` (see [`guard`]).
 pub fn command(cwd: &Path, args: &[&str], by_user: bool) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(["-c", "core.fsmonitor=false"]).current_dir(cwd);
+    // Paths as they are, not octal-escaped: `é.txt` rather than `"\\303\\251.txt"`.
+    cmd.args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false"])
+        .current_dir(cwd);
     if by_user {
         cmd.args(args);
     } else {
