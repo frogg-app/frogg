@@ -114,7 +114,79 @@ fn ipv4_interfaces() -> Vec<(String, String)> {
     unsafe { libc::freeifaddrs(head) };
     out
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn ipv4_interfaces() -> Vec<(String, String)> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut out = Vec::new();
+    let mut size: u32 = 16 * 1024;
+    // The list can grow between two calls; Microsoft suggests a few tries.
+    for _ in 0..4 {
+        // u64s, so the records in it are aligned.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let head = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: `head` points at `size` writable bytes, and `size` says so.
+        let status = unsafe {
+            GetAdaptersAddresses(u32::from(AF_INET), flags, std::ptr::null(), head, &mut size)
+        };
+        if status == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if status != NO_ERROR {
+            break;
+        }
+        let mut cursor = head.cast_const();
+        // SAFETY: a list the call above filled, every pointer into `buffer`, which outlives it.
+        while let Some(adapter) = unsafe { cursor.as_ref() } {
+            cursor = adapter.Next;
+            // `os.networkInterfaces()` lists the adapters that are up.
+            if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK || adapter.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // SAFETY: FriendlyName is a NUL-terminated wide string.
+            let name = unsafe { wide_string(adapter.FriendlyName) };
+            let mut unicast = adapter.FirstUnicastAddress.cast_const();
+            // SAFETY: as above.
+            while let Some(entry) = unsafe { unicast.as_ref() } {
+                unicast = entry.Next;
+                let sockaddr = entry.Address.lpSockaddr;
+                // SAFETY: a non-null sockaddr; its family says how to read it.
+                if sockaddr.is_null() || unsafe { (*sockaddr).sa_family } != AF_INET {
+                    continue;
+                }
+                // SAFETY: AF_INET addresses are SOCKADDR_IN; every view of the union is a u32.
+                let raw = unsafe { (*sockaddr.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr };
+                let ip = std::net::Ipv4Addr::from(u32::from_be(raw));
+                out.push((ip.to_string(), name.clone()));
+            }
+        }
+        break;
+    }
+    out
+}
+
+/// # Safety
+/// `text` is null or a NUL-terminated wide string.
+#[cfg(windows)]
+unsafe fn wide_string(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while *text.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn ipv4_interfaces() -> Vec<(String, String)> {
     Vec::new()
 }
