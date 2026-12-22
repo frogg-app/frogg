@@ -5866,6 +5866,8 @@ impl Hub {
         Ok((id, rx))
     }
 
+    /// The answer once `rx` resolves. Without a `timeout_ms`, or with 0, it waits as long as
+    /// the turn takes.
     async fn wait_complete(
         &self,
         id: &str,
@@ -5873,8 +5875,15 @@ impl Hub {
         rx: oneshot::Receiver<()>,
         timeout_ms: Option<u64>,
     ) -> Value {
-        let wait = Duration::from_millis(timeout_ms.unwrap_or(600_000));
-        let timed_out = tokio::time::timeout(wait, rx).await.is_err();
+        let timed_out = match timeout_ms.filter(|ms| *ms > 0) {
+            Some(ms) => tokio::time::timeout(Duration::from_millis(ms), rx)
+                .await
+                .is_err(),
+            None => {
+                let _ = rx.await;
+                false
+            }
+        };
         let state = self.state.lock().unwrap();
         let Some(agent) = state.agents.get(id) else {
             let error = Some(format!("Agent {id} not found"));

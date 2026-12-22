@@ -969,6 +969,55 @@ async fn reloading_a_chat_closes_its_session_and_goes_on_with_it() {
 }
 
 #[tokio::test]
+async fn a_wait_without_a_time_limit_lasts_as_long_as_the_turn() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper]);
+    let id = idle_agent(&hub, "keeper", home.to_str().unwrap()).await;
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "running";
+    let wait = |timeout: Value| {
+        let mut wait =
+            json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id });
+        if !timeout.is_null() {
+            wait["timeoutMs"] = timeout;
+        }
+        let hub = hub.clone();
+        tokio::spawn(async move { call(&hub, &conn(), wait).await })
+    };
+    let short = wait(json!(20)).await.unwrap();
+    assert_eq!(short["payload"]["status"], "timeout");
+    let open = [wait(json!(0)), wait(Value::Null)];
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(open.iter().all(|w| !w.is_finished()));
+    {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.status = "idle";
+        for waiter in agent.waiters.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
+    for wait in open {
+        assert_eq!(wait.await.unwrap()["payload"]["status"], "idle");
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// An agent of `provider` without a prompt.
+async fn idle_agent(hub: &Arc<Hub>, provider: &str, cwd: &str) -> String {
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": provider, "cwd": cwd } });
+    let reply = call(hub, &conn(), create).await;
+    reply["payload"]["agentId"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
 async fn auto_archive_after_the_first_turn() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
