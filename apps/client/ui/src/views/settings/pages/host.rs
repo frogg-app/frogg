@@ -997,17 +997,32 @@ pub fn DaemonUpdates() -> impl IntoView {
     let set_auto = move |patch: Value| cfg.patch(json!({ "autoUpdate": patch }));
     let show_full = RwSignal::new(false);
     let restart = Action::new();
+    let updating = Memo::new(move |_| {
+        update
+            .data
+            .with(|u| u.as_ref().and_then(active_run).is_some())
+    });
+    // Swap at once instead of on the next poll; the reload drops any older answer in flight.
+    let on_started = Callback::new(move |st: Value| {
+        if active_run(&st).is_some() {
+            update.data.set(Some(st));
+        }
+        update.reload();
+    });
     view! {
         <Banner
             ico=Ico::Upload
             title=Signal::derive(move || format!("{} runs {}", host.get(), version.get().unwrap_or_else(|| "an unknown version".to_owned())))
             body="Pick a channel or an exact version, check, then update. The daemon restarts into the new version and rolls back on its own if it fails to start."
         />
-        <Section title="Update this host">
-            <Block>{move || view! { <HostUpdate version=version.get() /> }}</Block>
-        </Section>
+        // One slot: the form gives way to the progress card for as long as a run is active.
+        <Show when=move || !updating.get()>
+            <Section title="Update this host">
+                <Block>{move || view! { <HostUpdate version=version.get() on_started=on_started /> }}</Block>
+            </Section>
+        </Show>
+        <super::updates::RunProgress run=Signal::derive(move || update.data.with(|u| u.as_ref().and_then(active_run).cloned())) />
         <ErrorLine text=Signal::derive(move || status.error.get().or_else(|| update.error.get())) />
-        <super::updates::RunProgress run=Signal::derive(move || update.data.get().and_then(|u| u.get("run").filter(|r| !r.is_null()).cloned())) />
         <Section title="Updates">
             {move || match auto.get() {
                 None => view! { <Row label="Automatic updates" hint="Configuration unavailable" /> }.into_any(),
@@ -1175,6 +1190,11 @@ fn check_line(c: &Value) -> String {
     }
 }
 
+/// The self-update run in progress, from a `daemon.update.get_status` answer.
+fn active_run(status: &Value) -> Option<&Value> {
+    status.get("run").filter(|r| !r.is_null())
+}
+
 fn run_line(run: &Value) -> String {
     let bytes = match run.get("receivedBytes").and_then(Value::as_f64) {
         Some(r) => format!(
@@ -1202,7 +1222,12 @@ fn run_line(run: &Value) -> String {
 /// install. Daemons without versioned self-update get the npm-era update. Failures show.
 /// The version picker lists the repository's GitHub releases that ship this daemon's bundle.
 #[component]
-pub fn HostUpdate(version: Option<String>) -> impl IntoView {
+pub fn HostUpdate(
+    version: Option<String>,
+    /// Gets the update status once an update has started, for a page that shows its own progress.
+    #[prop(optional, into)]
+    on_started: Option<Callback<Value>>,
+) -> impl IntoView {
     let runs = config::feature_untracked("daemonUpdateRuns");
     let channel = RwSignal::new(channel_of(version.as_deref()).to_owned());
     let pin = RwSignal::new(String::new());
@@ -1293,13 +1318,7 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
         Some(false) => return view! { <NpmUpdate /> }.into_any(),
         Some(true) => {}
     }
-    let running = move || {
-        status.with(|s| {
-            s.as_ref()
-                .and_then(|s| s.get("run"))
-                .is_some_and(|r| !r.is_null())
-        })
-    };
+    let running = move || status.with(|s| s.as_ref().and_then(active_run).is_some());
     let target = move || {
         let p = pin.get().trim().to_owned();
         if !p.is_empty() {
@@ -1353,7 +1372,12 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
                     .await
                     .or(Ok(r))
             },
-            move |v| status.set(Some(v)),
+            move |v| {
+                status.set(Some(v.clone()));
+                if let Some(cb) = on_started {
+                    cb.run(v);
+                }
+            },
         );
     });
     let newer = move || {
@@ -1412,7 +1436,7 @@ pub fn HostUpdate(version: Option<String>) -> impl IntoView {
                 view! { <span class=if err { "set-err" } else { "set-row-hint" }>{check_line(&c)}</span> }
             })}
             {move || status.get().map(|st| {
-                if let Some(r) = st.get("run").filter(|r| !r.is_null()) {
+                if let Some(r) = active_run(&st) {
                     view! { <span class="t-mono hu-run">{run_line(r)}</span> }.into_any()
                 } else if st.get("updatable") == Some(&Value::Bool(false)) {
                     view! { <span class="set-row-hint">{st.get("reason").and_then(Value::as_str).unwrap_or("This install can't update itself.").to_owned()}</span> }.into_any()
