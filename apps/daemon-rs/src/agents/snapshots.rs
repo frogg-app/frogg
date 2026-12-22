@@ -186,7 +186,8 @@ impl Hub {
     async fn ask(&self, listed: &providers::Listed, provider: &dyn Provider, cwd: &str) -> Value {
         let home = user_home();
         let cwd = if cwd.is_empty() { &home } else { cwd };
-        match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
+        match tokio::time::timeout(provider_refresh_timeout(&self.home), provider.models(cwd)).await
+        {
             Ok(Ok(discovered)) => json!({
                 "status": "ready",
                 "models": self.effective_models(&listed.id, discovered),

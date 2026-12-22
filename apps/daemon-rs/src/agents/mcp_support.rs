@@ -104,10 +104,13 @@ impl Hub {
             .is_some_and(|a| a.record.get("internal") == Some(&Value::Bool(true)))
     }
 
-    /// Every agent's snapshot (archived ones included).
+    /// The snapshot of every agent a person may see: archived ones included, Frogg's own
+    /// helpers not.
     pub fn agent_snapshots(&self) -> Vec<Value> {
         let state = self.state.lock().unwrap();
-        state.agents.values().map(|a| self.snapshot(a)).collect()
+        let shown = |a: &&super::Agent| a.record.get("internal") != Some(&Value::Bool(true));
+        let agents = state.agents.values().filter(shown);
+        agents.map(|a| self.snapshot(a)).collect()
     }
 
     /// The daemon home the hub was loaded from (FROGG_HOME).
@@ -330,29 +333,6 @@ impl Hub {
         self.publish(&mut state, id);
         drop(state);
         Ok(())
-    }
-
-    /// `setAgentFeature` for each value: stored in `config.featureValues`.
-    pub fn set_features_for_mcp(
-        &self,
-        id: &str,
-        features: &serde_json::Map<String, Value>,
-    ) -> Result<String, String> {
-        self.mutate(id, |agent| {
-            let config = agent.record.entry("config").or_insert_with(|| json!({}));
-            if let Some(config) = config.as_object_mut() {
-                let values = config.entry("featureValues").or_insert_with(|| json!({}));
-                if !values.is_object() {
-                    *values = json!({});
-                }
-                if let Some(values) = values.as_object_mut() {
-                    for (k, v) in features {
-                        values.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            Ok(())
-        })
     }
 
     /// `setupFinishNotification`: tells `caller` once `child`'s run finishes, errors,

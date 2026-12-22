@@ -48,6 +48,7 @@ pub mod provider;
 pub mod provider_definitions;
 pub mod provider_rpc;
 pub mod providers;
+mod reply_preview;
 pub mod rpc;
 pub mod sender;
 mod session_usage;
@@ -67,35 +68,54 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Delay before `autoArchive` runs after the first turn ends.
-/// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS` when it is a positive
-/// integer up to 2^31-1; else the native probe's 20 s.
-fn provider_refresh_timeout() -> Duration {
-    parse_refresh_timeout(std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok())
+/// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS`, else
+/// `agents.catalogRefreshTimeoutMs`, each when it is a positive integer up to 2^31-1; else the
+/// native probe's 20 s. Read for each load, so a changed key counts at once.
+fn provider_refresh_timeout(home: &Path) -> Duration {
+    let env = std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok();
+    refresh_timeout(env, home)
 }
 
-fn parse_refresh_timeout(raw: Option<String>) -> Duration {
+fn refresh_timeout(env: Option<String>, home: &Path) -> Duration {
+    let configured = || {
+        let config = std::fs::read(home.join("config.json")).ok()?;
+        let config: Value = serde_json::from_slice(&config).ok()?;
+        let ms = config
+            .pointer("/agents/catalogRefreshTimeoutMs")?
+            .as_u64()?;
+        parse_refresh_timeout(Some(ms.to_string()))
+    };
+    parse_refresh_timeout(env)
+        .or_else(configured)
+        .unwrap_or(Duration::from_secs(20))
+}
+
+fn parse_refresh_timeout(raw: Option<String>) -> Option<Duration> {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|ms| (1..=2_147_483_647).contains(ms))
         .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(20))
 }
 
 #[cfg(test)]
 #[test]
 fn provider_refresh_timeout_reads_node_env() {
-    assert_eq!(parse_refresh_timeout(None), Duration::from_secs(20));
-    assert_eq!(
-        parse_refresh_timeout(Some("90000".into())),
-        Duration::from_secs(90)
-    );
-    assert_eq!(
-        parse_refresh_timeout(Some("0".into())),
-        Duration::from_secs(20)
-    );
-    assert_eq!(
-        parse_refresh_timeout(Some("x".into())),
-        Duration::from_secs(20)
-    );
+    let home = std::env::temp_dir().join(format!("frogg-refresh-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let of = |env: Option<&str>| refresh_timeout(env.map(str::to_owned), &home).as_millis();
+    assert_eq!(of(None), 20_000);
+    assert_eq!(of(Some("90000")), 90_000);
+    assert_eq!((of(Some("0")), of(Some("x"))), (20_000, 20_000));
+    let set = |ms: Value| {
+        let config = json!({ "agents": { "catalogRefreshTimeoutMs": ms } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    };
+    set(json!(45_000));
+    assert_eq!((of(None), of(Some("90000"))), (45_000, 90_000));
+    set(json!(60_000));
+    assert_eq!(of(None), 60_000);
+    set(json!(0));
+    assert_eq!(of(None), 20_000);
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 const AUTO_ARCHIVE_GRACE: Duration = Duration::from_millis(1500);
@@ -349,6 +369,9 @@ struct Agent {
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
     turn_text: String,
+    /// The turn's latest unbroken run of assistant text, and whether it still goes on
+    /// (`lastReplyPreview`).
+    reply: (String, bool),
     /// Provider history loaded into the timeline (restored and resumed agents).
     hydrated: bool,
     /// A resume prompt queued for after a usage limit resets.
@@ -1403,7 +1426,7 @@ impl Hub {
             "persistence".into(),
             get("persistence").unwrap_or(Value::Null),
         );
-        for key in ["runtimeInfo", "lastUsage"] {
+        for key in ["runtimeInfo", "lastUsage", "lastReplyPreview"] {
             if let Some(v) = get(key).filter(|v| !v.is_null()) {
                 s.insert(key.into(), v);
             }
@@ -2482,6 +2505,7 @@ impl Hub {
                             return Err("Name cannot be empty".into());
                         }
                         agent.record.insert("title".into(), json!(name));
+                        agent.record.remove("provisionalTitle");
                     }
                     if let Some(labels) = &labels {
                         let merged = agent.record.entry("labels").or_insert_with(|| json!({}));
@@ -2830,14 +2854,16 @@ impl Hub {
         record.insert("updatedAt".into(), json!(at));
         record.insert("lastActivityAt".into(), json!(at));
         record.insert("lastUserMessageAt".into(), Value::Null);
-        record.insert(
-            "title".into(),
-            config
-                .get("title")
-                .cloned()
-                .filter(|t| !t.is_null())
-                .unwrap_or(Value::Null),
-        );
+        let title = config.get("title").cloned().unwrap_or(Value::Null);
+        record.insert("title".into(), title);
+        // Named by its prompt until the generated title arrives.
+        if resume.is_none() && auto_title::untitled(&record) {
+            let prompt = message.get("initialPrompt").and_then(Value::as_str);
+            if let Some(title) = prompt.and_then(auto_title::provisional_title) {
+                record.insert("title".into(), json!(title));
+                record.insert("provisionalTitle".into(), json!(title));
+            }
+        }
         record.insert(
             "labels".into(),
             message.get("labels").cloned().unwrap_or(json!({})),
@@ -3229,14 +3255,16 @@ impl Hub {
                 }
             }
             if let Some(features) = config.get("featureValues").and_then(Value::as_object) {
+                // All of them or none: one refused feature leaves the others as they were.
+                let mut next = stored.clone();
                 for (feature, value) in features {
                     if let Some(p) = &provider {
-                        if let Err(e) = p.check_feature(stored, feature, value) {
+                        if let Err(e) = p.check_feature(&next, feature, value) {
                             failure = Some(e);
-                            break;
+                            return Ok(());
                         }
                     }
-                    let values = stored
+                    let values = next
                         .as_object_mut()
                         .expect("checked above")
                         .entry("featureValues")
@@ -3246,6 +3274,7 @@ impl Hub {
                     }
                     values[feature.as_str()] = value.clone();
                 }
+                *stored = next;
             }
             Ok(())
         });
@@ -3586,7 +3615,7 @@ impl Hub {
             && sender_agent.is_none()
             && !beside
             && agent.record.get("internal") != Some(&json!(true))
-            && agent.str("title").is_none_or(|t| t.trim().is_empty())
+            && auto_title::untitled(&agent.record)
             && !text.trim().is_empty()
         {
             self.spawn_auto_title(
@@ -3818,6 +3847,7 @@ impl Hub {
             .record
             .insert("requiresAttention".into(), json!(false));
         agent.turn_text.clear();
+        agent.reply = Default::default();
         if let Some(pending) = agent.auto_resume.take() {
             pending.timer.abort();
         }
@@ -4026,7 +4056,13 @@ impl Hub {
                 if in_turn && item["type"] == "assistant_message" {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         agent.turn_text.push_str(t);
+                        if !std::mem::replace(&mut agent.reply.1, true) {
+                            agent.reply.0.clear();
+                        }
+                        agent.reply.0.push_str(t);
                     }
+                } else if in_turn {
+                    agent.reply.1 = false;
                 }
                 let turn = in_turn.then(|| turn_id.to_string());
                 let frame = self.append_row(agent, id, item, turn);
@@ -4725,6 +4761,7 @@ impl Hub {
                 agent.record.remove("archivedAt");
                 if let Some(title) = overrides.get("title").filter(|t| t.is_string()) {
                     agent.record.insert("title".into(), title.clone());
+                    agent.record.remove("provisionalTitle");
                 }
                 let moved = cwd.is_some() && cwd.as_deref() != agent.str("cwd");
                 if let Some(cwd) = cwd {
@@ -5233,7 +5270,7 @@ impl Hub {
         let listing = providers.iter().map(|(id, p)| {
             let list = p.importable_sessions(cwd.clone(), limit + imported);
             async move {
-                let list = tokio::time::timeout(provider_refresh_timeout(), list).await;
+                let list = tokio::time::timeout(provider_refresh_timeout(&self.home), list).await;
                 let list = list.unwrap_or_else(|_| Err("timed out".into()));
                 if let Err(error) = &list {
                     tracing::warn!(provider = %id, %error, "could not list the sessions to import");
@@ -5642,7 +5679,7 @@ impl Hub {
             return models.clone();
         }
         let discovered = match self.provider(provider) {
-            Some(p) => tokio::time::timeout(Duration::from_secs(20), p.models(cwd))
+            Some(p) => tokio::time::timeout(provider_refresh_timeout(&self.home), p.models(cwd))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -5746,6 +5783,7 @@ impl Hub {
             .get("providerAccountId")
             .map(|v| v.as_str().map(str::to_owned));
         let mut summary_model = None;
+        let mut summary_usage = Map::new();
         let (summary, reused) = match transcript {
             Some(transcript) => {
                 let prompt = clean_cut_prompt(&transcript, &cwd);
@@ -5764,7 +5802,7 @@ impl Hub {
                     } else {
                         None
                     };
-                    match one_shot(
+                    match one_shot_billed(
                         &self.home,
                         provider,
                         &cwd,
@@ -5772,6 +5810,7 @@ impl Hub {
                         thinking,
                         account,
                         prompt.clone(),
+                        &mut summary_usage,
                     )
                     .await
                     {
@@ -5841,6 +5880,18 @@ impl Hub {
             .and_then(|p| p.get("sessionId"))
             .cloned();
         let previous_provider = agent.str("provider").unwrap_or("").to_string();
+        // A carried-over summary still stands for the context the earlier cut replaced.
+        let previous_tokens = if reused {
+            previous
+                .as_ref()
+                .and_then(|p| p.get("previousContextTokens"))
+                .cloned()
+        } else {
+            let usage = agent.record.get("lastUsage");
+            usage
+                .and_then(|u| u.get("contextWindowUsedTokens"))
+                .cloned()
+        };
         let previous_account = agent
             .record
             .get("config")
@@ -5917,6 +5968,12 @@ impl Hub {
         }
         if let Some(model) = &summary_model {
             marker["summaryModel"] = json!(model);
+        }
+        if !summary_usage.is_empty() {
+            marker["summaryUsage"] = json!(summary_usage);
+        }
+        if let Some(tokens) = previous_tokens.filter(|t| t.as_f64().is_some_and(|t| t > 0.0)) {
+            marker["previousContextTokens"] = tokens;
         }
         if reused {
             marker["reusedSummary"] = json!(true);
@@ -6023,6 +6080,13 @@ impl Hub {
         agent.cancel = None;
         self.refresh_persistence(agent);
         agent.last_message = Some(std::mem::take(&mut agent.turn_text)).filter(|t| !t.is_empty());
+        let (reply, _) = std::mem::take(&mut agent.reply);
+        if let Some(preview) = reply_preview::of(&reply) {
+            // On the record: the preview outlives a restart.
+            agent
+                .record
+                .insert("lastReplyPreview".into(), json!(preview));
+        }
         let queued = !agent.queue.is_empty();
         let at = now();
         agent.record.insert("updatedAt".into(), json!(at));
@@ -6736,6 +6800,7 @@ impl Agent {
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
+            reply: Default::default(),
             hydrated: false,
             auto_resume: None,
             resume_attempts: 0,
@@ -6897,6 +6962,25 @@ async fn one_shot(
     account: Option<Option<String>>,
     prompt: String,
 ) -> Result<String, String> {
+    let mut usage = Map::new();
+    one_shot_billed(
+        home, provider, cwd, model, thinking, account, prompt, &mut usage,
+    )
+    .await
+}
+
+/// As [`one_shot`]; adds what the run used to `usage` (`addUsage`), however it ends.
+#[allow(clippy::too_many_arguments)]
+async fn one_shot_billed(
+    home: &std::path::Path,
+    provider: Arc<dyn Provider>,
+    cwd: &str,
+    model: Option<String>,
+    thinking: Option<String>,
+    account: Option<Option<String>>,
+    prompt: String,
+    usage: &mut Map<String, Value>,
+) -> Result<String, String> {
     let mut input = TurnInput {
         agent_id: format!("{}{}", provider::INTERNAL_PREFIX, uuid::Uuid::new_v4()),
         cwd: cwd.to_string(),
@@ -6939,6 +7023,7 @@ async fn one_shot(
                                 .unwrap_or(""),
                         );
                     }
+                    Some("turn_completed") => add_usage(usage, event.get("usage")),
                     Some("turn_failed") => {
                         failure = event
                             .get("error")
@@ -7100,6 +7185,28 @@ fn pending_clean_cut_summary(rows: &[timeline::Row]) -> Option<String> {
 }
 
 /// The timeline item of a clean cut.
+/// `addUsage`: the token counts and cost a clean cut's marker names.
+fn add_usage(total: &mut Map<String, Value>, usage: Option<&Value>) {
+    for key in [
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "totalCostUsd",
+    ] {
+        let Some(value) = usage.and_then(|u| u.get(key)).filter(|v| v.is_number()) else {
+            continue;
+        };
+        let sum = match total.get(key) {
+            None => value.clone(),
+            Some(old) => match (old.as_u64(), value.as_u64()) {
+                (Some(a), Some(b)) => json!(a + b),
+                _ => json!(old.as_f64().unwrap_or(0.0) + value.as_f64().unwrap_or(0.0)),
+            },
+        };
+        total.insert(key.into(), sum);
+    }
+}
+
 fn clean_cut_item(marker: Value) -> Value {
     json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker })
 }

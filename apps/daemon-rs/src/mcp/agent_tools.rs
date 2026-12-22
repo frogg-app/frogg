@@ -866,7 +866,8 @@ fn list_agents(hub: &Arc<Hub>, caller: Option<&str>, args: &Map<String, Value>) 
         .filter(|item| {
             statuses
                 .as_ref()
-                .is_none_or(|s| s.iter().any(|x| item["status"] == json!(x)))
+                // An empty list asks for every status.
+                .is_none_or(|s| s.is_empty() || s.iter().any(|x| item["status"] == json!(x)))
         })
         .filter(|item| item["archivedAt"].is_null() || activity_time(item) >= since)
         .collect();
@@ -939,6 +940,11 @@ async fn update_agent(hub: &Arc<Hub>, args: &Map<String, Value>) -> Option<Outco
         requests
             .push(json!({ "type": "set_agent_thinking_request", "thinkingOptionId": thinking }));
     }
+    // In one request: they are all checked before the first is applied.
+    if let Some(features) = features.filter(|f| !f.is_empty()) {
+        requests.push(json!({ "type": "agent.config.apply.request",
+                              "config": { "featureValues": features } }));
+    }
     for mut request in requests {
         request["requestId"] = json!("mcp-update_agent");
         request["agentId"] = json!(id);
@@ -949,11 +955,6 @@ async fn update_agent(hub: &Arc<Hub>, args: &Map<String, Value>) -> Option<Outco
             .and_then(Value::as_str)
         {
             return Some(Outcome::Err(e.to_string()));
-        }
-    }
-    if let Some(features) = features {
-        if let Err(e) = hub.set_features_for_mcp(&id, &features) {
-            return Some(Outcome::Err(e));
         }
     }
     if name.is_some() || labels.is_some() {

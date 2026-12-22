@@ -339,7 +339,8 @@ pub fn build(specs: &[ProviderSpec]) -> Vec<Arc<dyn Provider>> {
     out
 }
 
-/// The models a spec pins (`models`), else `discovered` plus `additionalModels`.
+/// The models a spec pins (`models`, an empty list pins none), else `discovered`; then
+/// `additionalModels` adds models and changes the ones there (`mergeModels`).
 pub fn effective_models(spec: Option<&ProviderSpec>, discovered: Value) -> Vec<Value> {
     let Some(spec) = spec else {
         return discovered.as_array().cloned().unwrap_or_default();
@@ -347,10 +348,32 @@ pub fn effective_models(spec: Option<&ProviderSpec>, discovered: Value) -> Vec<V
     let mut models = spec
         .models
         .clone()
+        .filter(|models| !models.is_empty())
         .unwrap_or_else(|| discovered.as_array().cloned().unwrap_or_default());
     for extra in &spec.additional_models {
-        if !models.iter().any(|m| m.get("id") == extra.get("id")) {
+        let known = models.iter_mut().find(|m| m.get("id") == extra.get("id"));
+        let Some(Value::Object(known)) = known else {
             models.push(extra.clone());
+            continue;
+        };
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            known.insert(key.clone(), value.clone());
+        }
+        // Naming a model that is only kept for old chats makes it selectable.
+        if extra.get("isSelectable").is_none() && known.contains_key("isSelectable") {
+            known.insert("isSelectable".into(), Value::Bool(true));
+        }
+    }
+    let is_default = |m: &Value| m.get("isDefault") == Some(&Value::Bool(true));
+    let added = &spec.additional_models;
+    if added.iter().any(is_default) {
+        for model in &mut models {
+            let named = added
+                .iter()
+                .any(|m| is_default(m) && m.get("id") == model.get("id"));
+            if let Some(model) = model.as_object_mut().filter(|_| !named) {
+                model.insert("isDefault".into(), Value::Bool(false));
+            }
         }
     }
     models
@@ -394,6 +417,24 @@ mod tests {
         assert_eq!(zai.extends, "claude");
         let models = effective_models(Some(zai), serde_json::json!([{ "id": "other" }]));
         assert_eq!(models.len(), 1);
+        let mut spec = zai.clone();
+        spec.models = Some(Vec::new());
+        spec.additional_models = vec![
+            serde_json::json!({ "id": "a", "label": "Mine", "isDefault": true }),
+            serde_json::json!({ "id": "c" }),
+        ];
+        let found = serde_json::json!([
+            { "id": "a", "label": "A", "contextWindow": 5, "isSelectable": false },
+            { "id": "b", "isDefault": true },
+        ]);
+        assert_eq!(
+            Value::Array(effective_models(Some(&spec), found)),
+            serde_json::json!([
+                { "id": "a", "label": "Mine", "contextWindow": 5, "isSelectable": true, "isDefault": true },
+                { "id": "b", "isDefault": false },
+                { "id": "c", "isDefault": false },
+            ])
+        );
         let listed = listing(home.as_path());
         let mode = |id: &str| listed.iter().find(|l| l.id == id).unwrap().default_mode;
         assert_eq!(mode("codex"), Some("auto-review"));

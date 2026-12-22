@@ -759,8 +759,8 @@ async fn server_with_modes(
 /// `DEFAULT_MODES`.
 fn default_modes() -> Value {
     json!([
-        { "id": "build", "label": "Build", "description": "The default agent with all tools enabled." },
-        { "id": "plan", "label": "Plan", "description": "Read-only agent for analysis and planning." },
+        { "id": "build", "label": "Build", "icon": "Shield", "colorTier": "moderate", "description": "The default agent with all tools enabled." },
+        { "id": "plan", "label": "Plan", "icon": "ShieldEllipsis", "colorTier": "planning", "description": "Read-only agent for analysis and planning." },
     ])
 }
 
@@ -802,6 +802,15 @@ pub fn server_modes(agents: &Value) -> Value {
             let mut mode = json!({ "id": name, "label": label, "icon": "Bot" });
             if let Some(d) = description {
                 mode["description"] = d;
+            }
+            // The agent's own colour, else the built-in mode's.
+            let own = a.get("color").and_then(Value::as_str).filter(|c| {
+                c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            let known = defaults.iter().find(|m| m["id"] == name);
+            let color = own.or_else(|| known.and_then(|m| m["colorTier"].as_str()));
+            if let Some(color) = color {
+                mode["colorTier"] = json!(color);
             }
             Some(mode)
         })

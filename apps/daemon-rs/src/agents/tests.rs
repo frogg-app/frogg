@@ -372,6 +372,8 @@ async fn clean_cut_summarises_and_primes_next_prompt() {
     let last = agent.timeline.rows.last().unwrap();
     assert_eq!(last.item["type"], "compaction");
     assert!(last.item["cleanCut"]["summary"].as_str().is_some());
+    let usage = &last.item["cleanCut"]["summaryUsage"];
+    assert!(usage["inputTokens"].is_number(), "{}", last.item);
     assert!(pending_clean_cut_summary(&agent.timeline.rows).is_some());
     drop(state);
     // A second cut with nothing new and no move is refused.
@@ -4194,4 +4196,142 @@ async fn a_new_chat_refuses_a_mode_that_does_not_exist() {
     let made = call(&hub, &conn(), create("auto")).await;
     assert_eq!(made["payload"]["status"], "agent_created");
     std::fs::remove_dir_all(home).ok();
+}
+
+/// Has the features "a" and "b"; what reached a live session is kept.
+#[derive(Default)]
+struct Picky(Arc<Mutex<Vec<Value>>>);
+
+impl Provider for Picky {
+    fn id(&self) -> &str {
+        "picky"
+    }
+    fn check_feature(&self, _config: &Value, id: &str, _value: &Value) -> Result<(), String> {
+        let known = ["a", "b"].contains(&id);
+        known.then_some(()).ok_or(format!("Unknown feature {id}"))
+    }
+    fn configure(&self, _agent_id: &str, changes: Value) -> provider::BoxValue {
+        self.0.lock().unwrap().push(changes);
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            let say = |text: &str| json!({ "type": "timeline", "item": { "type": "assistant_message", "text": text } });
+            let tool = json!({ "type": "timeline", "item": { "type": "reasoning", "text": "hm" } });
+            let done = json!({ "type": "turn_completed" });
+            for event in [say("Looking."), tool, say("**All** "), say("done"), done] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_agent_tools_apply_features_whole_and_hide_internal_agents() {
+    let home = temp_home();
+    let picky = Arc::new(Picky::default());
+    let hub = Hub::load_with(&home, vec![picky.clone()]);
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "initialPrompt": "\n  Fix   the bug\nin a.rs",
+        "config": { "provider": "picky", "cwd": home.to_str().unwrap() } });
+    let created = call(&hub, &conn(), create).await;
+    let agent = &created["payload"]["agent"];
+    assert_eq!(agent["title"], "Fix the bug", "named by its prompt at once");
+    let id = agent["id"].as_str().unwrap().to_string();
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    let finished = call(&hub, &conn(), wait).await;
+    assert_eq!(finished["payload"]["final"]["lastReplyPreview"], "All done");
+
+    let services = crate::mcp::Services {
+        agents: Some(hub.clone()),
+        ..Default::default()
+    };
+    let tool = |name: &'static str, args: Value| {
+        let services = services.clone();
+        async move {
+            let proxy = crate::http_proxy::HttpProxy::new();
+            let params = json!({ "name": name, "arguments": args });
+            crate::mcp::call_tool_without_caller(&services, &proxy, None, None, &params).await
+        }
+    };
+    let features = || {
+        let state = hub.state.lock().unwrap();
+        state.agents[&id].record["config"]["featureValues"].clone()
+    };
+    let update = |features: Value| json!({ "agentId": id, "settings": { "features": features } });
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .process_live = true;
+    picky.0.lock().unwrap().clear();
+    let refused = tool("update_agent", update(json!({ "a": true, "nope": true }))).await;
+    assert!(
+        format!("{refused:?}").contains("Unknown feature nope"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (features(), picky.0.lock().unwrap().len()),
+        (Value::Null, 0)
+    );
+    tool("update_agent", update(json!({ "a": true, "b": 1 }))).await;
+    assert_eq!(features(), json!({ "a": true, "b": 1 }));
+    assert_eq!(
+        *picky.0.lock().unwrap(),
+        [json!({ "featureValues": { "a": true, "b": 1 } })]
+    );
+
+    // The preview outlives a restart.
+    let again = Hub::load_with(&home, vec![picky.clone()]);
+    assert_eq!(
+        again.agent_snapshot(&id).unwrap()["lastReplyPreview"],
+        "All done"
+    );
+
+    let listed = tool("list_agents", json!({ "statuses": [] })).await;
+    assert!(format!("{listed:?}").contains(&id), "{listed:?}");
+    hub.mutate(&id, |agent| {
+        agent.record.insert("internal".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    assert!(hub.agent_snapshots().is_empty());
+}
+
+#[test]
+fn a_provisional_title_is_open_until_someone_names_the_chat() {
+    let open = |record: Value| auto_title::untitled(record.as_object().unwrap());
+    assert!(open(json!({ "title": null })));
+    assert!(open(
+        json!({ "title": "Fix it", "provisionalTitle": "Fix it" })
+    ));
+    assert!(!open(
+        json!({ "title": "Mine", "provisionalTitle": "Fix it" })
+    ));
+    assert!(!open(json!({ "title": "Mine" })));
+    let long = auto_title::provisional_title(&"é".repeat(80)).unwrap();
+    assert_eq!(long.chars().count(), 60);
+    assert_eq!(auto_title::provisional_title(" \n "), None);
+}
+
+#[test]
+fn summary_usage_adds_up_over_the_attempts() {
+    let mut total = Map::new();
+    add_usage(&mut total, None);
+    assert!(total.is_empty());
+    let usage = json!({ "inputTokens": 5, "totalCostUsd": 0.5, "contextWindowUsedTokens": 9 });
+    add_usage(&mut total, Some(&usage));
+    add_usage(&mut total, Some(&usage));
+    assert_eq!(
+        json!(total),
+        json!({ "inputTokens": 10, "totalCostUsd": 1.0 })
+    );
 }

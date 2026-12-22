@@ -234,11 +234,11 @@ impl AcpConfig {
             env: Vec::new(),
             frogg_home: crate::daemon_config::resolve_home(),
             modes: json!([
-                { "id": COPILOT_AGENT_MODE_ID, "label": "Agent",
+                { "id": COPILOT_AGENT_MODE_ID, "label": "Agent", "icon": "Shield", "colorTier": "moderate",
                   "description": "Default agent mode for conversational interactions" },
-                { "id": COPILOT_PLAN_MODE_ID, "label": "Plan",
+                { "id": COPILOT_PLAN_MODE_ID, "label": "Plan", "icon": "ShieldEllipsis", "colorTier": "planning",
                   "description": "Plan mode for creating and executing multi-step plans" },
-                { "id": COPILOT_ALLOW_ALL_MODE_ID, "label": "Allow All",
+                { "id": COPILOT_ALLOW_ALL_MODE_ID, "label": "Allow All", "icon": "ShieldOff", "colorTier": "dangerous",
                   "description": "Automatically approves all Copilot tool, path, and URL requests." },
             ]),
             capabilities: caps,
@@ -1327,6 +1327,23 @@ fn current_config_value(options: &[Value], category: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `decorateModes`: an agent reports no icon or colour for its modes; the provider's own
+/// definition has them.
+fn decorate_modes(mut modes: Value, defined: &Value) -> Value {
+    for mode in modes.as_array_mut().into_iter().flatten() {
+        let known = defined.as_array().into_iter().flatten();
+        let Some(known) = known.into_iter().find(|d| d["id"] == mode["id"]) else {
+            continue;
+        };
+        for key in ["icon", "colorTier"] {
+            if mode[key].is_null() {
+                mode[key] = known[key].clone();
+            }
+        }
+    }
+    modes
+}
+
 /// The mode list and current mode a `mode` select config option exposes.
 fn modes_from_config(options: &[Value]) -> (Option<Vec<Value>>, Option<String>) {
     let Some(option) = find_select_option(options, "mode") else {
@@ -2387,7 +2404,8 @@ impl Provider for AcpProvider {
 
     fn modes(&self) -> Value {
         let probed = self.inner.probed_modes.lock().unwrap().clone();
-        probed.unwrap_or_else(|| self.inner.cfg.modes.clone())
+        let defined = &self.inner.cfg.modes;
+        probed.map_or_else(|| defined.clone(), |modes| decorate_modes(modes, defined))
     }
 
     fn knows_modes(&self) -> bool {
@@ -2396,7 +2414,8 @@ impl Provider for AcpProvider {
 
     fn session_modes(&self, agent_id: &str) -> Option<Value> {
         let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
-        session.reported_modes()
+        let modes = session.reported_modes()?;
+        Some(decorate_modes(modes, &self.inner.cfg.modes))
     }
 
     fn features(&self, agent_id: &str, config: &Value) -> Option<Value> {

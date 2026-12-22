@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::structured::{structured_response, Schema};
 use super::{one_shot, Hub};
@@ -77,6 +77,20 @@ pub(super) fn fallback_title(prompt: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
+/// `deriveInitialAgentTitle`: the prompt's first line, at most 60 characters.
+pub(super) fn provisional_title(prompt: &str) -> Option<String> {
+    let line = prompt.lines().find(|l| !l.trim().is_empty())?;
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = line.chars().take(MAX_CHARS).collect();
+    Some(cut.trim_end().to_string())
+}
+
+/// True while an agent has no title, or still the one its prompt gave it: nobody has named it.
+pub(super) fn untitled(record: &Map<String, Value>) -> bool {
+    let title = record.get("title").and_then(Value::as_str).unwrap_or("");
+    title.trim().is_empty() || record.get("provisionalTitle").and_then(Value::as_str) == Some(title)
+}
+
 /// Also how title runs from before they were deleted are kept out of the import list.
 pub(super) const PROMPT_PREFIX: &str =
     "Write a short title (at most 6 words) for a coding session that starts with this request.";
@@ -117,9 +131,10 @@ impl Hub {
                 return;
             }
             let _ = hub.mutate_with(&id, false, |agent| {
-                if agent.str("title").is_some_and(|t| !t.trim().is_empty()) {
+                if !untitled(&agent.record) {
                     return Err("already titled".into());
                 }
+                agent.record.remove("provisionalTitle");
                 agent.record.insert("title".into(), json!(title));
                 Ok(())
             });

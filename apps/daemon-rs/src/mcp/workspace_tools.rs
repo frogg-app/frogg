@@ -49,17 +49,14 @@ pub(super) async fn call(
 /// `toWorkspaceAutomationSummary`.
 fn summary(workspace: &WorkspaceRecord) -> Value {
     let kind = serde_json::to_value(&workspace.kind).unwrap_or(Value::Null);
-    let mut out = json!({
+    json!({
         "workspaceId": workspace.workspace_id,
         "projectId": workspace.project_id,
         "cwd": workspace.cwd,
         "isolation": if workspace.kind == WorkspaceKind::Worktree { "worktree" } else { "local" },
         "kind": kind,
-    });
-    if let Some(title) = &workspace.title {
-        out["title"] = json!(title);
-    }
-    out
+        "title": workspace.title,
+    })
 }
 
 /// `requireActiveWorkspaceForArchive` then `archiveByScope` with the tool host's
@@ -331,7 +328,7 @@ mod tests {
         assert_eq!(
             summary(&record),
             json!({ "workspaceId": "w1", "projectId": "p1", "cwd": "/r",
-                "isolation": "worktree", "kind": "worktree" })
+                "isolation": "worktree", "kind": "worktree", "title": null })
         );
         let mut local = record.clone();
         local.kind = WorkspaceKind::LocalCheckout;

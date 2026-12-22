@@ -2916,11 +2916,11 @@ impl Provider for CodexProvider {
     /// `CODEX_MODES`.
     fn modes(&self) -> Value {
         json!([
-            { "id": "auto", "label": "Default Permissions",
+            { "id": "auto", "label": "Default Permissions", "icon": "Shield", "colorTier": "moderate",
               "description": "Edit files and run commands with Codex's default approval flow." },
-            { "id": "auto-review", "label": "Auto-review",
+            { "id": "auto-review", "label": "Auto-review", "icon": "ShieldCheck", "colorTier": "moderate",
               "description": "Same workspace-write permissions as Default, but eligible `on-request` approvals are routed through the auto-reviewer subagent." },
-            { "id": "full-access", "label": "Full Access",
+            { "id": "full-access", "label": "Full Access", "icon": "ShieldOff", "colorTier": "dangerous",
               "description": "Edit files, run commands, and access the network without additional prompts." },
         ])
     }

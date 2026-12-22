@@ -249,11 +249,11 @@ pub(super) fn claude_capabilities() -> Value {
 /// Claude's permission modes, shared with the native provider.
 pub(super) fn claude_modes() -> Value {
     json!([
-        { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits" },
-        { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used" },
-        { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting" },
-        { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically" },
-        { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)" },
+        { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits", "icon": "ShieldEllipsis", "colorTier": "planning" },
+        { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used", "icon": "Shield", "colorTier": "safe" },
+        { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting", "icon": "ShieldPlus", "colorTier": "moderate" },
+        { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically", "icon": "ShieldCheck", "colorTier": "moderate" },
+        { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)", "icon": "ShieldOff", "colorTier": "dangerous" },
     ])
 }
 
