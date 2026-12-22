@@ -708,6 +708,46 @@ async fn omp_commands_subagents_todos_and_notices() {
     provider.close("x1").await.unwrap();
 }
 
+#[tokio::test]
+async fn omp_starts_again_when_its_approval_mode_changes() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    let ids = |modes: Value| -> Vec<String> {
+        let modes = modes.as_array().unwrap().iter();
+        modes.map(|m| m["id"].as_str().unwrap().into()).collect()
+    };
+    assert_eq!(ids(provider.modes()), ["full", "write", "ask"]);
+    assert!(ids(PiProvider::new(PiFlavor::pi()).modes()).is_empty());
+    let mut files = Vec::new();
+    for (mode, flag) in [
+        (None, "yolo"),
+        (Some("full"), "yolo"),
+        (Some("ask"), "always-ask"),
+        (Some("write"), "write"),
+    ] {
+        let mut turn = input("mode", "launch");
+        turn.mode_id = mode.map(str::to_owned);
+        let reply = launch_reply(&collect(&provider, turn, Value::Null, None).await);
+        let argv = reply["argv"].as_array().unwrap();
+        let at = argv.iter().position(|a| a == "--approval-mode").unwrap();
+        assert_eq!(argv[at + 1], flag);
+        let handle = provider.persistence_handle("mode").unwrap();
+        assert_eq!(handle["metadata"]["modeId"], mode.unwrap_or("full"));
+        files.push(handle["nativeHandle"].clone());
+    }
+    files.dedup();
+    assert_eq!(files.len(), 1, "one conversation throughout: {files:?}");
+    // A mode it does not have is an error, never another mode.
+    let mut turn = input("mode", "launch");
+    turn.mode_id = Some("plan".into());
+    let events = collect(&provider, turn, Value::Null, None).await;
+    assert_eq!(types(&events), ["turn_failed"]);
+    let unknown = provider.configure("mode", json!({ "modeId": "plan" }));
+    assert!(unknown.await.is_err());
+    provider.close("mode").await.unwrap();
+}
+
 #[test]
 fn from_spec_merges_env() {
     let spec = crate::agents::provider::ProviderSpec {

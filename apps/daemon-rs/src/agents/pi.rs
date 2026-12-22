@@ -2212,6 +2212,8 @@ struct Session {
     turn_active: AtomicBool,
     /// The MCP config and Frogg extension written for this process.
     temp_dir: Option<PathBuf>,
+    /// The mode the process was started in ([`approval_mode`]).
+    mode: Option<&'static str>,
     /// The branch leaf after a rewind, until the next prompt appends to it
     /// (`currentLeafOverrideId`; Some(None) is the empty conversation).
     leaf: Mutex<Option<Option<String>>>,
@@ -2264,10 +2266,44 @@ struct Launch {
     mcp_config: Option<String>,
     extension: Option<String>,
     system_prompt: Option<String>,
+    /// `--approval-mode`.
+    approval: Option<&'static str>,
+}
+
+/// `resolveOmpLaunchMode`: the mode Oh My Pi runs in and its `--approval-mode`. It is fixed for
+/// the life of the process. None for Pi, which has no modes.
+fn approval_mode(
+    flavor: &PiFlavor,
+    mode: Option<&str>,
+) -> Result<Option<(&'static str, &'static str)>, String> {
+    if !flavor.is_omp() {
+        return Ok(None);
+    }
+    match mode.unwrap_or("full") {
+        "full" => Ok(Some(("full", "yolo"))),
+        "write" => Ok(Some(("write", "write"))),
+        "ask" => Ok(Some(("ask", "always-ask"))),
+        other => Err(format!("Unsupported {} mode '{other}'", flavor.label)),
+    }
+}
+
+/// `OMP_MODES`.
+fn omp_modes() -> Value {
+    json!([
+        { "id": "full", "label": "Full Access", "icon": "ShieldOff", "colorTier": "dangerous",
+          "description": "Launches OMP with yolo approval mode so tools run without prompts." },
+        { "id": "write", "label": "Write Approval", "icon": "ShieldAlert", "colorTier": "moderate",
+          "description": "Launches OMP with write approval mode — reads are free, writes require approval." },
+        { "id": "ask", "label": "Always Ask", "icon": "ShieldCheck", "colorTier": "safe",
+          "description": "Launches OMP with always-ask approval mode for write and exec tools." },
+    ])
 }
 
 fn launch_argv(flavor: &PiFlavor, input: &TurnInput, launch: &Launch) -> Vec<String> {
     let mut argv = flavor.probe_argv();
+    if let Some(approval) = launch.approval {
+        argv.extend(["--approval-mode".into(), approval.into()]);
+    }
     if let Some(model) = &input.model {
         argv.extend(["--model".into(), model.clone()]);
     }
@@ -2519,6 +2555,9 @@ fn handle_for(flavor: &PiFlavor, session: &Session, input: &TurnInput) -> Value 
     if let Some(thinking) = &input.thinking_option_id {
         metadata["thinkingOptionId"] = json!(thinking);
     }
+    if let Some(mode) = session.mode {
+        metadata["modeId"] = json!(mode);
+    }
     json!({
         "provider": flavor.id,
         "sessionId": *session.session_id.lock().unwrap(),
@@ -2551,10 +2590,28 @@ async fn open_session(
     input: &TurnInput,
 ) -> Result<Arc<Session>, String> {
     let existing = sessions.lock().unwrap().get(&input.agent_id).cloned();
-    if let Some(session) = existing.filter(|s| s.process.is_alive()) {
-        return Ok(session);
+    let approval = approval_mode(flavor, input.mode_id.as_deref())?;
+    let mode = approval.map(|(mode, _)| mode);
+    let existing = existing.filter(|s| s.process.is_alive());
+    let mut resumed = None;
+    if let Some(session) = existing {
+        if session.mode == mode {
+            return Ok(session);
+        }
+        // Another mode takes another process, which goes on with the same conversation.
+        if session.turn_active.load(Ordering::SeqCst) {
+            return Err(format!(
+                "{} is still working in the previous permission mode. Send this again once it is done.",
+                flavor.label
+            ));
+        }
+        resumed = session.session_file.lock().unwrap().clone();
+        sessions.lock().unwrap().remove(&input.agent_id);
+        session.process.kill().await;
     }
-    let (launch, temp_dir) = prepare_launch(flavor, input).await?;
+    let (mut launch, temp_dir) = prepare_launch(flavor, input).await?;
+    launch.approval = approval.map(|(_, flag)| flag);
+    launch.session_file = resumed.or(launch.session_file);
     let argv = launch_argv(flavor, input, &launch);
     let mut env = flavor.env.clone();
     env.extend(input.agent_env());
@@ -2587,6 +2644,7 @@ async fn open_session(
         compacting,
         turn_active: AtomicBool::new(false),
         temp_dir,
+        mode,
         leaf: Mutex::new(None),
     });
     if let Err(error) = refresh_state(&session).await {
@@ -3862,7 +3920,7 @@ impl Provider for PiProvider {
         json!({
             "supportsStreaming": true,
             "supportsSessionPersistence": true,
-            "supportsDynamicModes": false,
+            "supportsDynamicModes": self.flavor.is_omp(),
             "supportsMcpServers": false,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
@@ -3870,6 +3928,21 @@ impl Provider for PiProvider {
             "supportsRewindFiles": false,
             "supportsRewindBoth": false,
         })
+    }
+
+    fn modes(&self) -> Value {
+        if self.flavor.is_omp() {
+            omp_modes()
+        } else {
+            json!([])
+        }
+    }
+
+    /// Settings are read before each turn; only a mode that does not exist is refused at once.
+    fn configure(&self, _agent_id: &str, changes: Value) -> BoxValue {
+        let mode = changes.get("modeId").and_then(Value::as_str);
+        let known = approval_mode(&self.flavor, mode).map(|_| Value::Null);
+        Box::pin(async move { known })
     }
 
     fn assigns_session_id(&self) -> bool {
