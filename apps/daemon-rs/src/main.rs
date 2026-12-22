@@ -1107,10 +1107,7 @@ async fn claim_gate(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> 
     {
         return None;
     }
-    let use_tls = auth_config.trusted_proxies.trusts(&peer.ip().to_string())
-        && header(headers, "x-forwarded-proto")
-            .and_then(|v| v.split(',').next())
-            .is_some_and(|p| p.trim() == "https");
+    let use_tls = request_scheme(&auth_config, peer, headers) == "https";
     let store = device_store(state, &auth_config);
     let (outcome, offer) =
         device_access::issue_offer(store, header(headers, "host"), use_tls).await?;
@@ -1503,6 +1500,17 @@ async fn auth_login(
     }
 }
 
+/// express `req.protocol`: X-Forwarded-Proto only from a trusted proxy peer.
+fn request_scheme(auth: &auth::AuthConfig, peer: SocketAddr, headers: &HeaderMap) -> &'static str {
+    let forwarded = header(headers, "x-forwarded-proto").and_then(|v| v.split(',').next());
+    let https = forwarded.is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+    if https && auth.trusted_proxies.trusts(&peer.ip().to_string()) {
+        "https"
+    } else {
+        "http"
+    }
+}
+
 /// `POST /api/setup/offer`. Once claimed (a device or a password), minting an offer
 /// needs an owner credential (`hasRealCredential(..., "owner")`); before that it is
 /// how the first device pairs.
@@ -1543,11 +1551,7 @@ async fn setup_offer(
     let content_type = header(&parts.headers, "content-type").map(str::to_owned);
     let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
     let qr = device_access::parse_offer_qr(&parsed);
-    // express `req.protocol`: X-Forwarded-Proto only from a trusted proxy peer.
-    let use_tls = auth_config.trusted_proxies.trusts(&peer.0.ip().to_string())
-        && header(&parts.headers, "x-forwarded-proto")
-            .and_then(|v| v.split(',').next())
-            .is_some_and(|p| p.trim() == "https");
+    let use_tls = request_scheme(&auth_config, peer.0, &parts.headers) == "https";
     let host = header(&parts.headers, "host").map(str::to_owned);
     let claimed = http_native::daemon_claimed(&auth_config);
     let store = device_store(&state, &auth_config);
@@ -2128,7 +2132,8 @@ async fn serve_service_host(
     }
     match class {
         scripts::routes::HostClass::Registered { port, .. } => {
-            scripts::proxy::forward(request, port, &client.ip, "http", device).await
+            let scheme = request_scheme(&state.auth.current(), peer, request.headers());
+            scripts::proxy::forward(request, port, &client.ip, scheme, device).await
         }
         _ => scripts::proxy::not_found(),
     }
@@ -4492,6 +4497,24 @@ mod tests {
 
     use super::*;
     use tower::ServiceExt;
+
+    #[test]
+    fn only_a_trusted_proxy_says_a_request_came_over_https() {
+        let auth = auth::AuthConfig::default();
+        let scheme = |peer: &str, proto: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(proto) = proto {
+                headers.insert("x-forwarded-proto", proto.parse().unwrap());
+            }
+            request_scheme(&auth, peer.parse().unwrap(), &headers)
+        };
+        assert_eq!(scheme("127.0.0.1:1", Some("https")), "https");
+        assert_eq!(scheme("127.0.0.1:1", Some("HTTPS, http")), "https");
+        assert_eq!(scheme("127.0.0.1:1", Some("http, https")), "http");
+        assert_eq!(scheme("127.0.0.1:1", Some("javascript")), "http");
+        assert_eq!(scheme("127.0.0.1:1", None), "http");
+        assert_eq!(scheme("203.0.113.9:1", Some("https")), "http");
+    }
 
     #[test]
     fn api_status_body_matches_node() {
