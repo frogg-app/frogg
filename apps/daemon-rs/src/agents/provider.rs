@@ -88,19 +88,23 @@ pub struct TurnInput {
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
     pub mcp_servers: Option<Value>,
+    /// Variables given when the agent was created. They may hold secrets: never store them.
+    pub env: Vec<(String, String)>,
 }
 
 impl TurnInput {
-    /// What tells a command the agent runs whose it is (`buildLaunchContext`); the CLI links an
-    /// agent it starts to this one. Empty outside an agent.
+    /// What the agent was created with, and what tells a command it runs whose it is
+    /// (`buildLaunchContext`); the CLI links an agent it starts to this one. Empty outside an
+    /// agent.
     pub fn agent_env(&self) -> Vec<(String, String)> {
         if self.agent_id.is_empty() {
             return Vec::new();
         }
-        vec![
-            ("FROGG_AGENT_ID".into(), self.agent_id.clone()),
-            ("FROGG_AGENT_CWD".into(), self.cwd.clone()),
-        ]
+        let mut env = self.env.clone();
+        env.retain(|(k, _)| k != "FROGG_AGENT_ID" && k != "FROGG_AGENT_CWD");
+        env.push(("FROGG_AGENT_ID".into(), self.agent_id.clone()));
+        env.push(("FROGG_AGENT_CWD".into(), self.cwd.clone()));
+        env
     }
 
     /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id

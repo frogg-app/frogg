@@ -8,7 +8,7 @@
  * `apps/daemon-rs/src/agents/sidecar.rs`.
  *
  * Requests (all keyed by `agentId`):
- *   session.open    { agentId, config, handle?, accountId?, skills? } -> { persistence }
+ *   session.open    { agentId, config, handle?, accountId?, skills?, env? } -> { persistence }
  *   session.configure { agentId, changes }                    -> { notice }
  *   session.turn    { agentId, prompt }                       -> { turnId }
  *   session.permission { agentId, requestId, response }      -> {}
@@ -289,6 +289,7 @@ export async function runProviderSidecar(
       agentId,
       env: {
         ...accountEnv(params.accountId),
+        ...(params.env as Record<string, string> | undefined),
         FROGG_AGENT_ID: agentId,
         FROGG_AGENT_CWD: config.cwd,
       },

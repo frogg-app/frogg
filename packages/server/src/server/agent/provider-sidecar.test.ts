@@ -133,10 +133,16 @@ describe("provider sidecar", () => {
     const sidecar = startSidecar(client);
     const config = { provider: "claude", cwd: home, modeId: "default" };
     await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
-    await sidecar.request("session.open", { agentId: "a2", config });
+    const env = { PROBE_X: "1", FROGG_AGENT_ID: "other" };
+    await sidecar.request("session.open", { agentId: "a2", config, env });
     expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
       { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
-      { CLAUDE_CONFIG_DIR: "/acct/active", FROGG_AGENT_ID: "a2", FROGG_AGENT_CWD: home },
+      {
+        CLAUDE_CONFIG_DIR: "/acct/active",
+        PROBE_X: "1",
+        FROGG_AGENT_ID: "a2",
+        FROGG_AGENT_CWD: home,
+      },
     ]);
     sidecar.input.end();
   });

@@ -318,6 +318,9 @@ pub fn create_agent_message(input: &Value, owner: Value) -> Value {
     if let Some(worktree) = input.get("worktree").filter(|v| v.is_object()) {
         message["worktree"] = worktree.clone();
     }
+    if let Some(env) = input.get("env").filter(|v| v.is_object()) {
+        message["env"] = env.clone();
+    }
     message
 }
 

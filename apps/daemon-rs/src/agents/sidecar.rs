@@ -299,8 +299,13 @@ fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
     let account = input.provider_account_id.clone().map(|a| json!(a));
     // Chats load no skills.
     let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    let env: Map<String, Value> = input
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
     json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
-            "accountId": account, "skills": skills })
+            "accountId": account, "skills": skills, "env": env })
 }
 
 /// Stops the sidecar (and so every `claude` it held) when no agent has a session open. The

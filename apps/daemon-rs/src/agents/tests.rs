@@ -551,6 +551,27 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
 }
 
 #[tokio::test]
+async fn variables_given_at_creation_reach_the_provider_and_are_not_stored() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let env = json!({ "PROBE_X": "secret-1", "FROGG_AGENT_ID": "someone-else" });
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({ "env": env })).await;
+    for _ in 0..2 {
+        run(&hub, &id, json!({ "text": "hi" })).await;
+        let input = probe.inputs.lock().unwrap().pop().unwrap();
+        let env = input.agent_env();
+        assert!(env.contains(&("PROBE_X".into(), "secret-1".into())));
+        let ids: Vec<_> = env.iter().filter(|(k, _)| k == "FROGG_AGENT_ID").collect();
+        assert_eq!(ids, [&("FROGG_AGENT_ID".to_string(), id.clone())]);
+    }
+    let state = hub.state.lock().unwrap();
+    let agent = &state.agents[&id];
+    assert!(!json!(agent.record).to_string().contains("secret-1"));
+    assert!(!hub.snapshot(agent).to_string().contains("secret-1"));
+}
+
+#[tokio::test]
 async fn an_agent_in_a_chat_folder_gets_the_chat_profile() {
     let home = temp_home();
     let cwd = home.join("chats").join("one");

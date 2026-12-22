@@ -349,6 +349,9 @@ struct Agent {
     /// When the session went live, and when its last turn ended (unix ms).
     process_since_ms: Option<i64>,
     idle_since_ms: Option<i64>,
+    /// `create_agent_request.env`, for every launch until the daemon stops. Not stored, as it
+    /// may hold secrets.
+    env: Vec<(String, String)>,
 }
 
 /// A prompt waiting for its turn.
@@ -934,6 +937,7 @@ impl Hub {
             persistence: persistence.cloned(),
             config: config.cloned().unwrap_or(json!({})),
             mcp_servers: self.mcp_servers(id, config),
+            env: agent.env.clone(),
             ..TurnInput::default()
         }
     }
@@ -2861,6 +2865,13 @@ impl Hub {
             },
         );
         let mut agent = Agent::fresh(record);
+        agent.env = message
+            .get("env")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
         if message.get("autoArchive") == Some(&Value::Bool(true)) {
             agent.auto_archive = Some(
                 message
@@ -6392,6 +6403,7 @@ impl Agent {
             cancel_rx: None,
             queue: VecDeque::new(),
             attached_prompts: VecDeque::new(),
+            env: Vec::new(),
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
