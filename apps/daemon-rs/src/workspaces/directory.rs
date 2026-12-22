@@ -335,6 +335,9 @@ fn checkout_status_update_payload(cwd: &str, snap: &super::git_runtime::Snapshot
             "requestId": request_id })
     };
     let f = &snap.forge;
+    if !f.is_object() {
+        return status;
+    }
     let mut pr = json!({ "cwd": cwd,
         "status": f.get("pullRequest").cloned().unwrap_or(Value::Null),
         "githubFeaturesEnabled": f["featuresEnabled"] == true,
@@ -542,11 +545,13 @@ impl Directory {
                     }),
                 );
             }
-            d.insert(
-                "githubRuntime".into(),
-                json!({ "featuresEnabled": s.forge["featuresEnabled"],
-                    "pullRequest": s.forge["pullRequest"], "error": s.forge["error"] }),
-            );
+            if s.forge.is_object() {
+                d.insert(
+                    "githubRuntime".into(),
+                    json!({ "featuresEnabled": s.forge["featuresEnabled"],
+                        "pullRequest": s.forge["pullRequest"], "error": s.forge["error"] }),
+                );
+            }
             if let Some(forge) = s.forge["forge"].as_str() {
                 d.insert("forge".into(), json!(forge));
             }
