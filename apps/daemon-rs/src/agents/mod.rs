@@ -20,6 +20,7 @@ pub(crate) mod accounts;
 pub mod acp;
 pub mod agent_message;
 mod auto_title;
+pub mod chat;
 pub mod claude_history;
 pub mod claude_native;
 pub mod codex;
@@ -778,6 +779,28 @@ impl Hub {
         }
     }
 
+    /// What an agent's session is started with: the MCP servers and hidden system context, or
+    /// the chat profile when it runs in a chat's folder (`prepareSessionConfig`).
+    async fn prepare_launch(
+        &self,
+        provider: &dyn Provider,
+        input: &mut TurnInput,
+    ) -> Result<(), String> {
+        let is_chat = chat::is_chat(&self.home, &input.cwd);
+        // `connectorContext`: the running connectors go in the hidden system context
+        // whenever agents get the Frogg tools.
+        let connectors = !is_chat && self.mcp.lock().unwrap().is_some();
+        self.apply_daemon_append_system_prompt(provider.id(), input, connectors)
+            .await;
+        if is_chat {
+            if !chat::supported(provider) {
+                return Err(chat::unsupported(provider.id()));
+            }
+            chat::apply(input);
+        }
+        Ok(())
+    }
+
     /// `savePromptImages`: writes a prompt's images under
     /// `$FROGG_HOME/prompt-images`, content-addressed, so the timeline can show them.
     fn save_images(&self, images: Option<&Value>) -> Vec<ImageInput> {
@@ -945,18 +968,29 @@ impl Hub {
                 .map(|p| p.capabilities())
                 .unwrap_or_else(|| mock::MockProvider::new("").capabilities()),
         );
-        s.insert(
-            "currentModeId".into(),
-            config.get("modeId").cloned().unwrap_or(Value::Null),
-        );
+        // Chats have no permission modes to switch between.
+        let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
+        let mode = if is_chat {
+            json!("default")
+        } else {
+            config.get("modeId").cloned().unwrap_or(Value::Null)
+        };
+        s.insert("currentModeId".into(), mode.clone());
         s.insert(
             "availableModes".into(),
-            provider.as_ref().map(|p| p.modes()).unwrap_or(json!([])),
+            provider
+                .as_ref()
+                .filter(|_| !is_chat)
+                .map(|p| p.modes())
+                .unwrap_or(json!([])),
         );
-        if let Some(features) = provider
+        let mut features = provider
             .as_ref()
-            .and_then(|p| p.features(agent.str("id").unwrap_or(""), &config))
-        {
+            .and_then(|p| p.features(agent.str("id").unwrap_or(""), &config));
+        if is_chat {
+            features = Some(chat::features(&config, features));
+        }
+        if let Some(features) = features {
             s.insert("features".into(), features);
         }
         s.insert(
@@ -988,7 +1022,7 @@ impl Hub {
                         .and_then(|p| p.get("sessionId")).cloned().unwrap_or(Value::Null),
                     "model": config.get("model").cloned().unwrap_or(Value::Null),
                     "thinkingOptionId": config.get("thinkingOptionId").cloned().unwrap_or(Value::Null),
-                    "modeId": config.get("modeId").cloned().unwrap_or(Value::Null),
+                    "modeId": mode,
                 }),
             );
         }
@@ -1654,11 +1688,40 @@ impl Hub {
         frames(self.handle_now(message, conn))
     }
 
+    /// The reply to a request that would give a chat a permission mode (`setMode` throwing).
+    fn refuse_chat_mode(&self, message: &Value, key: &str) -> Option<Value> {
+        let changes = config_changes(message);
+        let mode = changes.get("modeId")?;
+        if mode.is_null() || mode == "default" {
+            return None;
+        }
+        let state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key).ok()?;
+        if !chat::is_chat(&self.home, state.agents[&id].str("cwd")?) {
+            return None;
+        }
+        let response = match message.get("type").and_then(Value::as_str) {
+            Some("agent.config.apply.request") => "agent.config.apply.response",
+            _ => "set_agent_mode_response",
+        };
+        let request_id = message.get("requestId").and_then(Value::as_str);
+        let error = "Chats do not have permission modes".to_string();
+        Some(action_response(
+            response,
+            request_id.unwrap_or(""),
+            key,
+            Err(error),
+        ))
+    }
+
     /// Stores changed settings, in order with the connection's other requests, then applies
     /// them to the agent's live session. The reply waits for the session: one that refuses a
     /// setting rejects the request and the stored settings go back.
     fn change_config(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
         let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        if let Some(refused) = self.refuse_chat_mode(message, key) {
+            return Dispatch::Now(vec![session_frame(refused)]);
+        }
         let live = {
             let state = self.state.lock().unwrap();
             Self::resolve(&state, key).ok().and_then(|id| {
@@ -2271,8 +2334,12 @@ impl Hub {
             ));
         }
         let cwd = cwd_path.to_string_lossy().into_owned();
-        if self.provider(provider_id).is_none() {
+        let Some(provider) = self.provider(provider_id) else {
             return failed(format!("Provider {provider_id} is not available"));
+        };
+        let is_chat = chat::is_chat(&self.home, &cwd);
+        if is_chat && !chat::supported(&*provider) {
+            return failed(chat::unsupported(provider_id));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let at = now();
@@ -2291,6 +2358,9 @@ impl Hub {
             if let Some(v) = config.get(key) {
                 stored_config.insert(key.into(), v.clone());
             }
+        }
+        if is_chat {
+            chat::sanitize(&mut stored_config);
         }
         let session_id = resume
             .and_then(|h| h.get("sessionId"))
@@ -3246,12 +3316,11 @@ impl Hub {
                 );
                 return;
             };
-            // `connectorContext`: the running connectors go in the hidden system context
-            // whenever agents get the Frogg tools.
-            let connectors = self.mcp.lock().unwrap().is_some();
-            let provider_id = provider.id().to_string();
-            self.apply_daemon_append_system_prompt(&provider_id, &mut input, connectors)
-                .await;
+            if let Err(error) = self.prepare_launch(&*provider, &mut input).await {
+                let failure = json!({ "type": "turn_failed", "error": error });
+                self.finish(&id, &turn_id, Some(failure));
+                continue;
+            }
             if went_live {
                 self.check_process_threshold();
             }
@@ -3375,7 +3444,10 @@ impl Hub {
                 }
                 if kind == "mode_changed" {
                     let mode = event.get("currentModeId").and_then(Value::as_str);
-                    if let Some(mode) = mode.filter(|m| agent.config_str("modeId") != Some(*m)) {
+                    let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
+                    if let Some(mode) =
+                        mode.filter(|m| !is_chat && agent.config_str("modeId") != Some(*m))
+                    {
                         let config = agent.record.entry("config").or_insert_with(|| json!({}));
                         if let Some(config) = config.as_object_mut() {
                             config.insert("modeId".into(), json!(mode));
@@ -4201,7 +4273,17 @@ impl Hub {
             if self.provider(&provider).is_none() {
                 payload["error"] = json!(format!("Unknown provider: {provider}"));
             } else {
-                match self.draft_features(&provider, &cwd, &draft).await {
+                let mut features = self.draft_features(&provider, &cwd, &draft).await;
+                let chat_capable = self
+                    .provider(&provider)
+                    .is_some_and(|p| chat::supported(&*p));
+                if chat_capable && chat::is_chat(&self.home, &cwd) {
+                    features = match features {
+                        Some(Err(e)) => Some(Err(e)),
+                        others => Some(Ok(chat::features(&draft, others.and_then(Result::ok)))),
+                    };
+                }
+                match features {
                     Some(Ok(features)) => {
                         payload["features"] = features;
                         payload["error"] = Value::Null;
@@ -4822,8 +4904,13 @@ impl Hub {
                 }
                 None => None,
             };
-            if self.provider(&provider).is_none() {
+            let Some(target) = self.provider(&provider) else {
                 return Err(format!("Provider {provider} is not available"));
+            };
+            if chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""))
+                && !chat::supported(&*target)
+            {
+                return Err(chat::unsupported(&provider));
             }
             let transcript = has_new.then(|| clean_cut_transcript(selected));
             let moves = message.get("provider").is_some()
@@ -4868,6 +4955,7 @@ impl Hub {
                         None
                     };
                     match one_shot(
+                        &self.home,
                         provider,
                         &cwd,
                         candidate_model.clone(),
@@ -5785,6 +5873,7 @@ impl Agent {
 /// Runs one hidden turn on a fresh session and returns the assistant's reply.
 /// Tools are denied on the spot; the attempt is abandoned after 150 s.
 async fn one_shot(
+    home: &std::path::Path,
     provider: Arc<dyn Provider>,
     cwd: &str,
     model: Option<String>,
@@ -5792,7 +5881,7 @@ async fn one_shot(
     account: Option<Option<String>>,
     prompt: String,
 ) -> Result<String, String> {
-    let input = TurnInput {
+    let mut input = TurnInput {
         agent_id: format!("internal-{}", uuid::Uuid::new_v4()),
         cwd: cwd.to_string(),
         prompt,
@@ -5806,6 +5895,9 @@ async fn one_shot(
         config: json!({}),
         ..Default::default()
     };
+    if chat::is_chat(home, cwd) && chat::supported(&*provider) {
+        chat::apply(&mut input);
+    }
     let agent_id = input.agent_id.clone();
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel_rx) = watch::channel(false);

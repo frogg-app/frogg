@@ -454,11 +454,15 @@ async fn account_transfer_and_unsupported_rewind() {
 struct Probe {
     inputs: Mutex<Vec<TurnInput>>,
     closed: Mutex<Vec<String>>,
+    chats: bool,
 }
 
 impl Provider for Probe {
     fn id(&self) -> &str {
         "probe"
+    }
+    fn capabilities(&self) -> Value {
+        json!({ "supportsChatProfile": self.chats })
     }
     fn close(&self, agent_id: &str) -> provider::BoxResult {
         self.closed.lock().unwrap().push(agent_id.to_string());
@@ -542,6 +546,63 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
     )
     .await;
     assert_eq!(done["payload"]["status"], "idle", "{done}");
+}
+
+#[tokio::test]
+async fn an_agent_in_a_chat_folder_gets_the_chat_profile() {
+    let home = temp_home();
+    let cwd = home.join("chats").join("one");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let probe = Arc::new(Probe {
+        chats: true,
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    hub.set_mcp("http://127.0.0.1:1/mcp/agents", "secret");
+    let config = json!({ "provider": "probe", "cwd": cwd, "modeId": "auto",
+        "providerOptions": { "allowedTools": ["Bash"] },
+        "mcpServers": { "x": { "type": "http", "url": "http://x" } } });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    run(&hub, &id, json!({ "text": "switch mode" })).await;
+    {
+        let state = hub.state.lock().unwrap();
+        let stored = &state.agents[&id].record["config"];
+        for key in ["modeId", "providerOptions", "mcpServers", "chat"] {
+            assert!(stored.get(key).is_none(), "{key}: {stored}");
+        }
+        let snapshot = hub.snapshot(&state.agents[&id]);
+        assert_eq!(snapshot["currentModeId"], "default");
+        assert_eq!(snapshot["availableModes"], json!([]));
+        assert_eq!(snapshot["features"][0]["id"], "web_access");
+        assert_eq!(snapshot["features"][0]["value"], true);
+    }
+    let input = probe.inputs.lock().unwrap()[0].clone();
+    assert_eq!(input.config["chat"], true);
+    assert_eq!(input.mcp_servers, None);
+    assert_eq!(input.provider_options, None);
+    assert_eq!(input.mode_id.as_deref(), Some("default"));
+    let append = input.config["daemonAppendSystemPrompt"].as_str().unwrap();
+    assert!(append.contains("standalone chat"), "{append}");
+
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": "bypassPermissions" }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["accepted"], false, "{reply}");
+    // A provider that cannot enforce the profile is refused.
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "mock", "cwd": cwd } }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["status"], "agent_create_failed", "{reply}");
+    std::fs::remove_dir_all(home).ok();
 }
 
 #[tokio::test]

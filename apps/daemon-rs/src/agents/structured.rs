@@ -372,6 +372,7 @@ impl Hub {
             };
             let caller = |p: String| {
                 one_shot(
+                    &self.home,
                     provider.clone(),
                     cwd,
                     c.model.clone(),

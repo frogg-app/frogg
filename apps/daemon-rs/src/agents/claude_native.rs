@@ -171,6 +171,7 @@ struct LaunchPlan {
     cwd: String,
     key: String,
     append_system_prompt: Option<String>,
+    chat: bool,
 }
 
 pub struct ClaudeNativeProvider {
@@ -308,11 +309,22 @@ impl ClaudeNativeProvider {
             "--include-partial-messages",
             "--permission-prompt-tool",
             "stdio",
-            "--setting-sources=user,project,local",
             "--allow-dangerously-skip-permissions",
         ]
         .map(str::to_owned)
         .to_vec();
+        // `buildClaudeChatOptions`: only these tools, and nothing loaded from disk.
+        let is_chat = super::chat::enforced(config);
+        if is_chat {
+            args.extend([
+                "--setting-sources=".into(),
+                "--strict-mcp-config".into(),
+                "--tools".into(),
+                super::chat::tools(config).join(","),
+            ]);
+        } else {
+            args.push("--setting-sources=user,project,local".into());
+        }
         if let Some(t) = thinking {
             args.extend(["--thinking".into(), t.into()]);
         }
@@ -338,7 +350,9 @@ impl ClaudeNativeProvider {
             args.extend(["--allowedTools".into(), allowed.join(",")]);
         }
         let mut disallowed = strings(options.get("disallowedTools"));
-        disallowed.extend(self.spec.disallowed_tools.iter().cloned());
+        if !is_chat {
+            disallowed.extend(self.spec.disallowed_tools.iter().cloned());
+        }
         if !disallowed.is_empty() {
             args.extend(["--disallowedTools".into(), disallowed.join(",")]);
         }
@@ -355,7 +369,7 @@ impl ClaudeNativeProvider {
         for dir in strings(options.get("additionalDirectories")) {
             args.extend(["--add-dir".into(), dir]);
         }
-        let skills = crate::skills::launch_policy();
+        let skills = crate::skills::launch_policy().filter(|_| !is_chat);
         if let Some(dir) = skills.as_ref().and_then(|s| str_of(s, "claudePluginDir")) {
             args.extend(["--plugin-dir".into(), dir.into()]);
         }
@@ -438,6 +452,7 @@ impl ClaudeNativeProvider {
             cwd: input.cwd.clone(),
             key,
             append_system_prompt: (!append.is_empty()).then_some(append),
+            chat: is_chat,
         }
     }
 }
@@ -643,7 +658,7 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
 }
 
 /// `initialize`: Frogg's hooks and appended system prompt; returns commands and models.
-async fn initialize(session: &Session, append: Option<&str>) -> Result<Value, String> {
+async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Result<Value, String> {
     let mut hooks = Map::new();
     for (i, event) in HOOK_EVENTS.iter().enumerate() {
         hooks.insert(
@@ -654,6 +669,9 @@ async fn initialize(session: &Session, append: Option<&str>) -> Result<Value, St
     let mut request = json!({ "subtype": "initialize", "hooks": hooks });
     if let Some(append) = append {
         request["appendSystemPrompt"] = json!(append);
+    }
+    if chat {
+        request["skills"] = json!([]);
     }
     let reply = session.control(request).await?;
     *session.init.lock().unwrap() = reply.clone();
@@ -1280,7 +1298,8 @@ impl ClaudeNativeProvider {
             model.as_deref(),
         )
         .map_err(|e| format!("could not start claude ({}): {e}", plan.command))?;
-        if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref()).await {
+        if let Err(e) = initialize(&session, plan.append_system_prompt.as_deref(), plan.chat).await
+        {
             session.kill().await;
             return Err(format!("claude did not initialize: {e}"));
         }
@@ -1461,7 +1480,7 @@ impl Provider for ClaudeNativeProvider {
             // A short-lived process just for `initialize`, as the SDK's catalog fetch does.
             let session = spawn_session(&plan, None, false, None, None)
                 .map_err(|e| format!("could not start claude: {e}"))?;
-            let reply = initialize(&session, None).await;
+            let reply = initialize(&session, None, false).await;
             session.kill().await;
             let list = models_of(&reply?["models"]);
             super::claude_history::record_model_labels(&list);
@@ -1532,7 +1551,9 @@ impl Provider for ClaudeNativeProvider {
                         }
                         let s = spawn_session(&plan, Some(&session_id), false, None, None)
                             .map_err(|e| format!("could not start claude: {e}"))?;
-                        if let Err(e) = initialize(&s, plan.append_system_prompt.as_deref()).await {
+                        if let Err(e) =
+                            initialize(&s, plan.append_system_prompt.as_deref(), plan.chat).await
+                        {
                             s.kill().await;
                             return Err(format!("claude did not initialize: {e}"));
                         }
@@ -1729,6 +1750,22 @@ impl Provider for ClaudeNativeProvider {
                         request,
                     } => {
                         let prompt = permission_request(&provider, &request);
+                        let decided = super::chat::enforced(&input.config)
+                            .then(|| {
+                                super::chat::decide(
+                                    str_of(&request, "tool_name").unwrap_or(""),
+                                    request.get("input").unwrap_or(&Value::Null),
+                                    &input.cwd,
+                                    super::chat::web_access(&input.config),
+                                )
+                            })
+                            .flatten();
+                        if let Some(decided) = decided {
+                            let call = str_of(&request, "tool_use_id");
+                            let result = permission_result(&prompt, &decided, call);
+                            session.respond(&request_id, Ok(result)).await;
+                            continue;
+                        }
                         let (reply_tx, reply_rx) = oneshot::channel::<Value>();
                         let (gone_tx, gone_rx) = oneshot::channel::<()>();
                         prompts.insert(request_id.clone(), gone_tx);
@@ -2033,6 +2070,32 @@ mod tests {
         assert!(!events
             .iter()
             .any(|e| e.pointer("/item/type") == Some(&json!("user_message"))));
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_launches_isolated_and_never_asks_for_a_shell() {
+        let Some(p) = fake("") else { return };
+        let mut turn = input("a1", "echo args");
+        turn.config = json!({ "featureValues": { "web_access": false } });
+        super::super::chat::apply(&mut turn);
+        let args = texts(&run(&p, turn.clone(), None, Value::Null).await);
+        for wanted in [
+            "--setting-sources= ",
+            "--strict-mcp-config",
+            "--tools Read,Glob,Grep,Write,Edit,AskUserQuestion ",
+            "--permission-mode default",
+        ] {
+            assert!(args.contains(wanted), "{wanted}: {args}");
+        }
+        assert!(!args.contains("user,project"), "{args}");
+        turn.prompt = "run tool".into();
+        let events = run(&p, turn, None, json!({ "behavior": "allow" })).await;
+        assert!(!events.iter().any(|e| e["type"] == "permission"));
+        assert_eq!(
+            texts(&events),
+            "deny:The Bash tool is not available in chats."
+        );
         p.close("a1").await.unwrap();
     }
 

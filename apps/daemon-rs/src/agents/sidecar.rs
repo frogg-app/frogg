@@ -636,7 +636,9 @@ impl Provider for SidecarProvider {
                 None => config.remove("mcpServers"),
             };
             let account = input.provider_account_id.clone().map(|a| json!(a));
-            let skills = crate::skills::launch_policy();
+            // Chats load no skills.
+            let skills =
+                crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
             {
                 let mut open = open.lock().unwrap();
                 open.insert(agent.clone());
