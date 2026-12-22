@@ -27,6 +27,7 @@ mod log_env;
 mod service_installer;
 mod standalone;
 use frogg_protocol as generated;
+mod bug_report;
 mod daemon_controls;
 mod daemon_update;
 mod dev_daemon;
@@ -3227,6 +3228,18 @@ async fn handle_text(
                         if let Some(reply) =
                             tokio::task::block_in_place(|| device_rpc::handle(&ctx, &message))
                         {
+                            let frame = json!({ "type": "session", "message": reply });
+                            return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
+                // daemon.bug_report.submit (bug_report.rs): the team "Report bug" button.
+                if raw.get().contains("daemon.bug_report.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if bug_report::claims(kind) {
+                            let reporter = session.device_id.as_deref().unwrap_or("owner");
+                            let reply = bug_report::handle(&message, reporter).await;
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }

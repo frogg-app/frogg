@@ -363,6 +363,11 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Developer,
     ),
     (
+        "daemon.bug_report.submit.request",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
+    (
         "daemon.config.reload.request",
         Permission::DaemonManage,
         Role::Owner,

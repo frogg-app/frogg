@@ -2155,6 +2155,18 @@ export const AuthDeviceSetRoleRequestSchema = z.object({
   role: DeviceRoleSchema,
 });
 
+// Team bug report (`daemon.bug_report.submit`): the daemon forwards it to the Discord
+// plugin configured under `teamBugReports` in config.json. Gated on `features.bugReport`.
+export const DaemonBugReportSubmitRequestSchema = z.object({
+  type: z.literal("daemon.bug_report.submit.request"),
+  requestId: z.string(),
+  kind: z.string(),
+  title: z.string(),
+  description: z.string(),
+  steps: z.string().optional(),
+  diagnostics: z.array(z.object({ label: z.string(), text: z.string() })).optional(),
+});
+
 export const DaemonConfigReloadRequestSchema = z.object({
   type: z.literal("daemon.config.reload.request"),
   requestId: z.string(),
@@ -4330,6 +4342,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonConnectorGetStatusRequestSchema,
   DaemonConnectorUpdateRequestSchema,
   AuthDeviceSetRoleRequestSchema,
+  DaemonBugReportSubmitRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonUpdateCheckRequestSchema,
   DaemonUpdateStartRequestSchema,
@@ -5076,6 +5089,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(devDaemonRebuild): added in v1.6.7, remove gate after 2027-09-29.
         // daemon.dev_daemon.rebuild and the rebuild fields on the development daemon status.
         devDaemonRebuild: z.boolean().optional(),
+        // COMPAT(bugReport): added in v1.8.0-next.19, remove gate after 2027-12-31.
+        bugReport: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
@@ -6971,6 +6986,15 @@ export const AuthDeviceSetRoleResponseSchema = z.object({
     requestId: z.string(),
     credentialId: z.string(),
     role: DeviceRoleSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DaemonBugReportSubmitResponseSchema = z.object({
+  type: z.literal("daemon.bug_report.submit.response"),
+  payload: z.object({
+    requestId: z.string(),
+    url: z.string().nullable().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -9539,6 +9563,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonConnectorGetStatusResponseSchema,
   DaemonConnectorUpdateResponseSchema,
   AuthDeviceSetRoleResponseSchema,
+  DaemonBugReportSubmitResponseSchema,
   DaemonConfigReloadResponseSchema,
   HubManagementDaemonConnectResponseSchema,
   HubManagementDaemonGetStatusResponseSchema,
@@ -9900,6 +9925,7 @@ export type DaemonSetSecurityFindingAcknowledgedResponse = z.infer<
 >;
 export type AuthDeviceSetRoleRequest = z.infer<typeof AuthDeviceSetRoleRequestSchema>;
 export type AuthDeviceSetRoleResponse = z.infer<typeof AuthDeviceSetRoleResponseSchema>;
+export type DaemonBugReportSubmitResponse = z.infer<typeof DaemonBugReportSubmitResponseSchema>;
 export type DaemonConfigReloadResponse = z.infer<typeof DaemonConfigReloadResponseSchema>;
 export type DiagnosticsResponse = z.infer<typeof DiagnosticsResponseSchema>;
 export type GetProvidersSnapshotResponseMessage = z.infer<
