@@ -169,6 +169,12 @@ impl Hub {
                     let session = link["previousSessionId"].as_str()?;
                     let handle = json!({ "provider": provider, "sessionId": session,
                         "metadata": { "cwd": agent.str("cwd") } });
+                    let current = agent
+                        .record
+                        .get("config")
+                        .and_then(|c| c.get("providerAccountId"));
+                    let account = link.get("previousProviderAccountId").or(current);
+                    let handle = super::provider::with_account(handle, account);
                     Some((provider.to_owned(), session.to_owned(), handle))
                 })
                 .collect()

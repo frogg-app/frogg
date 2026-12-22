@@ -2207,14 +2207,20 @@ impl Hub {
             return None;
         }
         let provider = self.provider_of(agent)?;
-        let persistence = agent
-            .record
-            .get("persistence")
-            .filter(|p| p.is_object())?
-            .clone();
+        let persistence = Self::history_handle(agent)?;
         provider
             .async_history()
             .then_some((id, provider, persistence))
+    }
+
+    /// The handle an agent's history is read by: the stored one, with the account it is under.
+    fn history_handle(agent: &Agent) -> Option<Value> {
+        let handle = agent.record.get("persistence").filter(|p| p.is_object())?;
+        let account = agent
+            .record
+            .get("config")
+            .and_then(|c| c.get("providerAccountId"));
+        Some(provider::with_account(handle.clone(), account))
     }
 
     fn handle_now(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
@@ -5605,6 +5611,11 @@ impl Hub {
             .and_then(|p| p.get("sessionId"))
             .cloned();
         let previous_provider = agent.str("provider").unwrap_or("").to_string();
+        let previous_account = agent
+            .record
+            .get("config")
+            .and_then(|c| c.get("providerAccountId"))
+            .cloned();
         let previous_model = agent.config_str("model").map(str::to_owned);
         let moved = provider_id != previous_provider;
         // What the old session ran with (records Node wrote keep it).
@@ -5684,6 +5695,9 @@ impl Hub {
         // an archived chat can walk back through every earlier provider session.
         let mut link = marker.clone();
         link["at"] = json!(now());
+        if let Some(account) = previous_account {
+            link["previousProviderAccountId"] = account;
+        }
         let chain = agent
             .record
             .entry("cleanCutChain")

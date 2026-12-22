@@ -2328,14 +2328,18 @@ async fn rewind_thread(
 }
 
 /// `thread/read` through a short-lived app-server, given up on when Codex does not answer.
-async fn read_history(launch: CodexLaunch, thread_id: String) -> Result<Vec<Value>, String> {
+async fn read_history(
+    launch: CodexLaunch,
+    thread_id: String,
+    account: Option<Option<String>>,
+) -> Result<Vec<Value>, String> {
     // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
     // thread ids are v7, so only those are worth an app-server round trip.
     let fresh = uuid::Uuid::parse_str(&thread_id).is_ok_and(|u| u.get_version_num() == 4);
     if thread_id.is_empty() || fresh {
         return Ok(Vec::new());
     }
-    let env = launch_env(&launch, &None);
+    let env = launch_env(&launch, &account);
     let session = tokio::time::timeout(HISTORY_TIMEOUT, connect(&launch, "", env, false))
         .await
         .map_err(|_| "Codex app-server did not start in time")??;
@@ -2631,12 +2635,13 @@ impl Provider for CodexProvider {
     fn stored_history(&self, persistence: Value) -> super::provider::BoxHistory {
         let launch = self.launch.clone();
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        let account = super::provider::handle_account(&persistence);
         Box::pin(async move {
             // v4 ids are the manager's own, for agents that never ran (see `read_history`).
             if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
                 return Ok(Vec::new());
             }
-            read_history(launch, thread).await
+            read_history(launch, thread, account).await
         })
     }
 
@@ -2646,7 +2651,8 @@ impl Provider for CodexProvider {
 
     fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
-        Box::pin(read_history(self.launch.clone(), thread))
+        let account = super::provider::handle_account(&persistence);
+        Box::pin(read_history(self.launch.clone(), thread, account))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {

@@ -185,6 +185,22 @@ pub enum Background {
     Event { agent_id: String, event: Value },
 }
 
+/// A persistence handle that also names the account its conversation is under, for
+/// [`Provider::load_history`]. `account` is a chat's `providerAccountId`: absent, null or an id.
+pub fn with_account(mut handle: Value, account: Option<&Value>) -> Value {
+    if let (Some(handle), Some(account)) = (handle.as_object_mut(), account) {
+        handle.insert("providerAccountId".into(), account.clone());
+    }
+    handle
+}
+
+/// The account [`with_account`] put on a handle, as [`TurnInput::provider_account_id`].
+pub fn handle_account(handle: &Value) -> Option<Option<String>> {
+    handle
+        .get("providerAccountId")
+        .map(|v| v.as_str().map(str::to_owned))
+}
+
 pub trait Provider: Send + Sync {
     #[allow(dead_code)]
     fn id(&self) -> &str;
@@ -248,7 +264,8 @@ pub trait Provider: Send + Sync {
     fn async_history(&self) -> bool {
         false
     }
-    /// Timeline items of a stored conversation, from its persistence handle.
+    /// Timeline items of a stored conversation, from its persistence handle, which also names
+    /// the chat's account ([`with_account`]).
     /// It may also yield `provider_subagent` stream events (OMP's sub-agent
     /// descriptors and transcripts): the manager applies those to its subagent
     /// store instead of the timeline. An error is retried the next time the history is

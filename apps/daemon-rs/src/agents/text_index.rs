@@ -288,12 +288,12 @@ impl Hub {
                 .iter()
                 .filter(|(_, a)| a.status == "closed")
                 .filter_map(|(id, a)| {
-                    let persistence = a.record.get("persistence").filter(|p| p.is_object())?;
+                    let persistence = Hub::history_handle(a)?;
                     let active = a.str("lastActivityAt").or_else(|| a.str("updatedAt"));
                     Some((
                         id.clone(),
                         a.str("provider")?.to_owned(),
-                        persistence.clone(),
+                        persistence,
                         active.unwrap_or("").to_owned(),
                     ))
                 })

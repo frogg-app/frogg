@@ -352,6 +352,32 @@ fn accounts_pick_codex_home() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+#[tokio::test]
+async fn history_is_read_on_the_chats_account() {
+    if !has_python() {
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("frogg-codex-acct-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let account = |id: &str| json!({ "id": id, "provider": "codex", "configDir": home.join(id) });
+    let config = json!({ "providerAccounts": { "codex": { "activeAccountId": "a1",
+        "accounts": [account("a1"), account("a2")] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let (mut provider, log) = logged("codex", &[]);
+    provider.launch.frogg_home = Some(home.clone());
+    let handle = json!({ "sessionId": "thread-known" });
+    for account in [Some(json!("a2")), None] {
+        let handle = crate::agents::provider::with_account(handle.clone(), account.as_ref());
+        assert_eq!(provider.load_history(handle).await.unwrap().len(), 2);
+        let read = frames(&log);
+        let env = read.iter().rev().find(|f| f.get("env").is_some()).unwrap();
+        let expected = home.join(if account.is_some() { "a2" } else { "a1" });
+        assert_eq!(env["env"]["CODEX_HOME"], json!(expected));
+    }
+    std::fs::remove_dir_all(home).ok();
+    std::fs::remove_file(log).ok();
+}
+
 /// A provider on the fixture that logs to its own file (through the launch
 /// env, so parallel tests do not share it), with a configured id and env.
 pub(crate) fn logged(id: &str, env: &[(&str, &str)]) -> (CodexProvider, std::path::PathBuf) {
