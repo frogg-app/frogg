@@ -1119,13 +1119,18 @@ pub fn account_env(
             .and_then(Value::as_str)
             .and_then(dir_of)
     };
+    let primary = || {
+        let dir = PathBuf::from(super::user_home()).join(".codex");
+        Some(dir.to_string_lossy().into_owned())
+    };
     let dir = match account {
         None => active(),
-        Some(None) => {
-            let dir = PathBuf::from(super::user_home()).join(".codex");
-            Some(dir.to_string_lossy().into_owned())
-        }
-        Some(Some(id)) => dir_of(id).or_else(active),
+        Some(None) => primary(),
+        // The default account is not stored; a deleted one falls back to the active account.
+        Some(Some(id)) => dir_of(id).or_else(|| match id == "default:codex" {
+            true => primary(),
+            false => active(),
+        }),
     };
     dir.map(|d| vec![("CODEX_HOME".to_string(), d)])
         .unwrap_or_default()

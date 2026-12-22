@@ -661,24 +661,40 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The config dir for the agent's sign-in account (`resolveAgentProviderAccountEnv`):
-/// None uses the active account, `Some(None)` the primary dir, `Some(Some(id))` that one.
+/// None uses the active account, `Some(None)` the primary dir, `Some(Some(id))` that one, or
+/// the active one once it is deleted.
 fn account_config_dir(account: &Option<Option<String>>) -> Option<String> {
     let config = crate::daemon_config::resolve_home()
         .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())?;
+    account_dir_in(&config, account)
+}
+
+fn account_dir_in(config: &Value, account: &Option<Option<String>>) -> Option<String> {
     let entry = config.pointer("/providerAccounts/claude")?;
-    let id = match account {
-        Some(None) => return None,
-        Some(Some(id)) => id.clone(),
-        None => entry.get("activeAccountId")?.as_str()?.to_string(),
+    if entry.get("enabled") == Some(&json!(false)) {
+        return None;
+    }
+    let accounts = entry.get("accounts").and_then(Value::as_array);
+    let dir_of = |id: &str| {
+        let mut accounts = accounts.into_iter().flatten();
+        accounts
+            .find(|a| str_of(a, "id") == Some(id))
+            .filter(|a| str_of(a, "provider").unwrap_or("claude") == "claude")
+            .and_then(|a| str_of(a, "configDir"))
+            .map(str::to_owned)
     };
-    entry
-        .get("accounts")?
-        .as_array()?
-        .iter()
-        .find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        .and_then(|a| str_of(a, "configDir"))
-        .map(str::to_owned)
+    let active = || dir_of(str_of(entry, "activeAccountId")?);
+    match account {
+        Some(None) => None,
+        None => active(),
+        Some(Some(id)) => match dir_of(id) {
+            // The default account, which is not stored, is the primary dir.
+            None if id == "default:claude" => None,
+            None => active(),
+            dir => dir,
+        },
+    }
 }
 
 /// `toClaudeSdkMcpConfig` over a `McpServerConfig` map.
@@ -4157,6 +4173,27 @@ mod tests {
         let models = p.models("/tmp").await.unwrap();
         assert_eq!(models[1]["contextWindowMaxTokens"], 200000.0);
         p.close("a1").await.unwrap();
+    }
+
+    #[test]
+    fn a_chat_whose_account_is_deleted_uses_the_active_one() {
+        let mut config = json!({ "providerAccounts": { "claude": { "activeAccountId": "a1",
+            "accounts": [{ "id": "a1", "provider": "claude", "configDir": "/acct/one" },
+                         { "id": "a2", "provider": "claude", "configDir": "/acct/two" }] } } });
+        let of = |config: &Value, id: Option<Option<&str>>| {
+            account_dir_in(config, &id.map(|id| id.map(str::to_owned)))
+        };
+        assert_eq!(of(&config, None).as_deref(), Some("/acct/one"));
+        assert_eq!(of(&config, Some(Some("a2"))).as_deref(), Some("/acct/two"));
+        assert_eq!(
+            of(&config, Some(Some("gone"))).as_deref(),
+            Some("/acct/one")
+        );
+        // The default account is still there.
+        assert_eq!(of(&config, Some(None)), None);
+        assert_eq!(of(&config, Some(Some("default:claude"))), None);
+        config["providerAccounts"]["claude"]["enabled"] = json!(false);
+        assert_eq!(of(&config, Some(Some("a2"))), None);
     }
 
     #[test]

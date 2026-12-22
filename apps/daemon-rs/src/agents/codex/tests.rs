@@ -404,6 +404,7 @@ fn accounts_pick_codex_home() {
         vec![("CODEX_HOME".into(), "/acct/one".into())]
     );
     assert!(env(Some(None))[0].1.ends_with(".codex"));
+    assert_eq!(env(Some(Some("default:codex"))), env(Some(None)));
     assert!(account_env(None, &None).is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
