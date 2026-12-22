@@ -180,6 +180,9 @@ impl TurnMapper {
                 };
                 if completed {
                     self.child_item_completed(call, thread, id.as_deref(), row, out);
+                    for image in mapper::tool_result_images(item) {
+                        out.push(self.subagent_timeline(thread, image));
+                    }
                 } else {
                     out.push(self.subagent_timeline(thread, row.clone()));
                     if let Some(id) = &id {

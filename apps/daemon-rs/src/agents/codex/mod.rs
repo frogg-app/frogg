@@ -836,6 +836,9 @@ impl TurnMapper {
             }
         }
         out.push(self.timeline(row));
+        for image in mapper::tool_result_images(item) {
+            out.push(self.timeline(image));
+        }
         if kind == "assistant_message" {
             self.boundary = true;
         }

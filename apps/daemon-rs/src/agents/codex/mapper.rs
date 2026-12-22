@@ -5,6 +5,8 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::agents::claude_history::image_item;
+
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
@@ -529,21 +531,22 @@ fn file_change(item: &Value, cwd: Option<&str>) -> Envelope {
     }
 }
 
+fn is_image_block(b: &Value) -> bool {
+    s(b, "type") == Some("image") && s(b, "data").is_some() && s(b, "mimeType").is_some()
+}
+
 /// `splitCodexMcpToolResultImages` (output side): image blocks become `[image]`.
 fn mcp_output(result: Value) -> Value {
     let Some(content) = result.get("content").and_then(Value::as_array) else {
         return result;
     };
-    let is_image = |b: &Value| {
-        s(b, "type") == Some("image") && s(b, "data").is_some() && s(b, "mimeType").is_some()
-    };
-    if !content.iter().any(is_image) {
+    if !content.iter().any(is_image_block) {
         return result;
     }
     let content: Vec<Value> = content
         .iter()
         .map(|b| {
-            if is_image(b) {
+            if is_image_block(b) {
                 json!({ "type": "text", "text": "[image]" })
             } else {
                 b.clone()
@@ -984,6 +987,49 @@ fn join_strings(v: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
+/// `mapCodexThreadImageItem`: an image Codex looked at or made, as Markdown.
+fn image(kind: &str, item: &Value) -> Option<Value> {
+    if kind == "imageView" {
+        return image_item(s(item, "path"), None, None);
+    }
+    let saved = s(item, "savedPath").or_else(|| s(item, "saved_path"));
+    match item.get("result") {
+        Some(Value::String(result)) => {
+            let result = result.trim();
+            // `codexImageOutputFromResult`: long base64 is the image, anything else its address.
+            let base64 = result.len() > 64
+                && result
+                    .trim_end_matches('=')
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+            let (url, data) = if base64 {
+                (None, Some(result))
+            } else {
+                (Some(result), None)
+            };
+            image_item(saved.or(url), data, None)
+        }
+        Some(result) => {
+            let of = |keys: &[&str]| keys.iter().find_map(|k| ne(result, k));
+            let source = saved.or_else(|| of(&["path", "savedPath", "saved_path", "url"]));
+            image_item(source, of(&["data"]), of(&["mimeType", "mime_type"]))
+        }
+        None => image_item(saved, None, None),
+    }
+}
+
+/// `mcpToolResultImagesToTimeline`: the images in an MCP tool's result, each as its own message.
+pub fn tool_result_images(item: &Value) -> Vec<Value> {
+    if normalize_item_type(s(item, "type").unwrap_or("")) != "mcpToolCall" {
+        return Vec::new();
+    }
+    let content = item.pointer("/result/content").and_then(Value::as_array);
+    let blocks = content.into_iter().flatten().filter(|b| is_image_block(b));
+    blocks
+        .filter_map(|b| image_item(None, s(b, "data"), s(b, "mimeType")))
+        .collect()
+}
+
 /// `threadItemToTimeline`.
 pub fn thread_item_to_timeline(
     item: &Value,
@@ -995,7 +1041,7 @@ pub fn thread_item_to_timeline(
     }
     let kind = normalize_item_type(s(item, "type").unwrap_or(""));
     match kind.as_str() {
-        "imageView" | "imageGeneration" => None,
+        "imageView" | "imageGeneration" => image(&kind, item),
         "commandExecution"
         | "fileChange"
         | "mcpToolCall"
@@ -1392,6 +1438,45 @@ mod tests {
             item["detail"]["unifiedDiff"],
             "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@\n-old\n+new"
         );
+    }
+
+    #[test]
+    fn images_show_as_markdown() {
+        let shown = |item: Value| {
+            let row = thread_item_to_timeline(&item, false, None)?;
+            assert_eq!(row["type"], "assistant_message");
+            Some(row["text"].as_str().unwrap().to_owned())
+        };
+        let made = |more: Value| {
+            let mut item = json!({ "type": "imageGeneration", "id": "g" });
+            item.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            shown(item)
+        };
+        let viewed = shown(json!({ "type": "imageView", "path": "/tmp/a b.png" }));
+        assert_eq!(viewed.unwrap(), "![Image](file:///tmp/a%20b.png)");
+        let saved = made(json!({ "savedPath": "/tmp/s.png", "result": "ignored" }));
+        assert_eq!(saved.unwrap(), "![Image](file:///tmp/s.png)");
+        let linked = made(json!({ "result": "https://example.com/i.png" }));
+        assert_eq!(linked.unwrap(), "![Image](https://example.com/i.png)");
+        assert_eq!(made(json!({})), None);
+        // Image data is written to a file, never put into the chat.
+        let data = "iVBORw0KGgo".repeat(8);
+        for result in [
+            json!(data),
+            json!({ "data": data, "mimeType": "image/png" }),
+        ] {
+            let inline = made(json!({ "result": result })).unwrap();
+            assert!(inline.starts_with("![Image](file:///"), "{inline}");
+            assert!(inline.ends_with(".png)"), "{inline}");
+        }
+        let tool = json!({ "type": "mcpToolCall", "id": "m", "result": { "content": [
+            { "type": "text", "text": "x" },
+            { "type": "image", "data": data, "mimeType": "image/jpeg" }] } });
+        let images = tool_result_images(&tool);
+        assert_eq!(images.len(), 1);
+        assert!(images[0]["text"].as_str().unwrap().ends_with(".jpg)"));
     }
 
     #[test]

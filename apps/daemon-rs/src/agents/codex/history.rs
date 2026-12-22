@@ -94,6 +94,12 @@ fn rows(response: &Value) -> (Vec<Value>, Vec<(String, usize)>) {
                 children.retain(|(t, _)| *t != thread);
                 children.push((thread, rows.len() - 1));
             }
+            for mut image in mapper::tool_result_images(item) {
+                if let Some(time) = item_time(turn, item, &image) {
+                    image["_ts"] = json!(time);
+                }
+                rows.push(image);
+            }
         }
     }
     children.retain(|(_, at)| rows[*at].pointer("/detail/type") == Some(&json!("sub_agent")));

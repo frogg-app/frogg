@@ -2359,7 +2359,28 @@ fn markdown_image_source(path: &str) -> String {
     file_uri(path).replace('\\', "\\\\").replace(')', "\\)")
 }
 
-/// `renderProviderImageOutputAsAssistantMarkdown` for a base64 image.
+/// `renderProviderImageOutputAsAssistantMarkdown`: an image a provider names by path or URL,
+/// else sends as data.
+pub(super) fn image_item(
+    source: Option<&str>,
+    data: Option<&str>,
+    mime: Option<&str>,
+) -> Option<Value> {
+    let source = source.and_then(trimmed_non_empty);
+    let inline = |s: &String| s.to_ascii_lowercase().starts_with("data:image/");
+    match source {
+        Some(source) if !inline(&source) => Some(json!({
+            "type": "assistant_message",
+            "text": format!("![Image]({})", markdown_image_source(&source)),
+        })),
+        source => {
+            let data = data.and_then(trimmed_non_empty).or(source)?;
+            render_image_item(&data, mime)
+        }
+    }
+}
+
+/// The same for a base64 image.
 fn render_image_item(data: &str, mime: Option<&str>) -> Option<Value> {
     let data = trimmed_non_empty(data)?;
     let mime = mime.and_then(trimmed_non_empty);
