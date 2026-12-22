@@ -946,3 +946,51 @@ fn prompt_expansion_and_slash_parsing() {
     );
     assert_eq!(commands::parse_slash("/a/b"), None);
 }
+
+#[tokio::test]
+async fn a_dead_app_server_is_replaced_and_the_thread_resumed() {
+    if !has_python() {
+        eprintln!("python3 missing; skipping");
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let last = |events: &[Value]| events.last().unwrap()["type"].clone();
+    let send = |prompt: &str| {
+        turn(&provider, input("a", "thread-known", prompt, None), |_| {
+            None
+        })
+    };
+    let resumes = || {
+        let all = frames(&log);
+        let count = |m: &str| all.iter().filter(|f| f["method"] == m).count();
+        assert_eq!(count("thread/start"), 0, "the conversation was lost");
+        assert_eq!(count("initialize"), count("thread/resume"));
+        count("thread/resume")
+    };
+
+    // It exits while the chat is idle: the next message works, on the same thread.
+    assert_eq!(last(&send("exit-idle").await), "turn_completed");
+    for _ in 0..250 {
+        if provider.process_id("a").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(provider.process_id("a"), None);
+    let events = send("hello").await;
+    assert_eq!(events[0]["sessionId"], "thread-known");
+    assert_eq!(last(&events), "turn_completed");
+    assert_eq!(resumes(), 2);
+
+    // A refused turn keeps the process.
+    let pid = provider.process_id("a");
+    assert!(pid.is_some());
+    assert_eq!(last(&send("refuse").await), "turn_failed");
+    assert_eq!(provider.process_id("a"), pid);
+
+    // It exits on turn/start: that turn fails, the next one works.
+    assert_eq!(last(&send("exit-start").await), "turn_failed");
+    assert_eq!(last(&send("hello").await), "turn_completed");
+    assert_eq!(resumes(), 3);
+    let _ = std::fs::remove_file(&log);
+}
