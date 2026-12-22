@@ -184,6 +184,12 @@ def handle_user(msg):
             lambda result: state.__setitem__("answer", result.get("behavior")))
     elif "echo answer" in prompt:
         text_turn(str(state.get("answer")))
+    elif "flood" in prompt:
+        def flood():
+            while True:
+                send({"type": "system", "subtype": "status", "status": None, "session_id": session})
+                time.sleep(0.05)
+        threading.Thread(target=flood, daemon=True).start()
     elif "hang" in prompt:
         state["hanging"] = True
     elif "crash" in prompt:

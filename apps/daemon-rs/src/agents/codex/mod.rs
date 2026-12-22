@@ -1823,6 +1823,26 @@ async fn until_wanted(turns: &mut Option<watch::Receiver<usize>>) {
     }
 }
 
+/// Answers what Codex asks during a turn, or asks the user.
+async fn answer_request(
+    session: &Session,
+    out: &mpsc::Sender<ProviderEvent>,
+    provider: &str,
+    id: Value,
+    method: &str,
+    params: &Value,
+    cwd: &str,
+) {
+    if let Some(result) = auto_response(method, params) {
+        let _ = session.rpc.respond(id, result).await;
+    } else if let Some(asked) = permission_request(provider, method, params, cwd) {
+        session.ask(provider.to_string(), out.clone(), id, params, asked);
+    } else {
+        let error = format!("Unsupported request: {method}");
+        let _ = session.rpc.respond_error(id, -32601, &error).await;
+    }
+}
+
 /// Reads one turn's notifications until it ends, answering server requests. With `turns`, stops
 /// as soon as one of the manager's turns wants to read instead.
 #[allow(clippy::too_many_arguments)]
@@ -1911,16 +1931,7 @@ async fn drive(
                 }
             }
             Some(Incoming::Request { id, method, params }) => {
-                if let Some(result) = auto_response(&method, &params) {
-                    let _ = session.rpc.respond(id, result).await;
-                } else if let Some(asked) = permission_request(&provider, &method, &params, cwd) {
-                    session.ask(provider.clone(), out.clone(), id, &params, asked);
-                } else {
-                    let _ = session
-                        .rpc
-                        .respond_error(id, -32601, &format!("Unsupported request: {method}"))
-                        .await;
-                }
+                answer_request(session, out, &provider, id, &method, &params, cwd).await;
             }
             Some(Incoming::Exit { status, stderr }) => {
                 drop_session();
@@ -1946,51 +1957,101 @@ async fn drive(
     }
 }
 
-/// `/compact`: `thread/compact/start`, then the compaction's own items.
+/// `/compact`: `thread/compact/start`, then the compaction's own items. Codex runs it as a turn,
+/// which a stop interrupts.
 async fn compact(
     session: &Session,
     mapper: &mut TurnMapper,
     out: &mpsc::Sender<ProviderEvent>,
+    cancel: &mut watch::Receiver<bool>,
+    cwd: &str,
     thread_id: &str,
 ) {
     let provider = mapper.provider.clone();
-    if let Err(e) = start_compact(&session.rpc, thread_id).await {
+    let canceled =
+        json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" });
+    let mut ended = event(&provider, "turn_completed");
+    let started = {
+        let mut cancel = cancel.clone();
+        tokio::select! {
+            started = start_compact(&session.rpc, thread_id) => started,
+            _ = async {
+                until_canceled(&mut cancel).await;
+                tokio::time::sleep(INTERRUPT_GRACE).await;
+            } => {
+                let _ = out.send(ProviderEvent::Stream(canceled)).await;
+                return;
+            }
+        }
+    };
+    if let Err(e) = started {
         let _ = out
             .send(ProviderEvent::Stream(status_line(&provider, &e)))
             .await;
     } else {
         let mut incoming = session.incoming.lock().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
-        while let Ok(Some(message)) = tokio::time::timeout_at(deadline, incoming.recv()).await {
+        let deadline = tokio::time::sleep(Duration::from_secs(300));
+        tokio::pin!(deadline);
+        let mut interrupted = false;
+        let mut told = false;
+        loop {
+            // Its turn may have no id yet when the stop comes.
+            if let Some(turn) = mapper.turn_id.clone().filter(|_| interrupted && !told) {
+                told = true;
+                let params = json!({ "threadId": thread_id, "turnId": turn });
+                let timeout = Some(INTERRUPT_TIMEOUT);
+                let _ = session.rpc.request("turn/interrupt", params, timeout).await;
+            }
+            let message = tokio::select! {
+                _ = until_canceled(cancel), if !interrupted => {
+                    interrupted = true;
+                    ended = canceled.clone();
+                    let grace = tokio::time::Instant::now() + INTERRUPT_GRACE;
+                    deadline.as_mut().reset(grace);
+                    continue;
+                }
+                _ = &mut deadline => break,
+                message = incoming.recv() => message,
+            };
+            let Some(message) = message else { break };
             match message {
                 Incoming::Notification { method, params } => {
                     session.note_resolved(&method, &params);
-                    let done = method == "thread/compacted"
-                        || method == "item/completed"
+                    // Stopped, it is over with its turn: a later end would be taken for the
+                    // next one's.
+                    let turn_over = method == "turn/completed"
+                        && params.get("threadId").and_then(Value::as_str) == Some(thread_id);
+                    let settles = !interrupted || mapper.turn_id.is_none();
+                    let done = turn_over
+                        || settles && method == "thread/compacted"
+                        || settles
+                            && method == "item/completed"
                             && params.pointer("/item/type").and_then(Value::as_str)
                                 == Some("contextCompaction");
                     let mut events = Vec::new();
                     mapper.on_notification(&method, &params, &mut events);
                     for e in events {
+                        if turn_over && crate::agents::provider::is_terminal(&e) {
+                            if !interrupted {
+                                ended = e;
+                            }
+                            continue;
+                        }
                         let _ = out.send(ProviderEvent::Stream(e)).await;
                     }
                     if done {
                         break;
                     }
                 }
-                Incoming::Request { id, method, .. } => {
-                    let _ = session
-                        .rpc
-                        .respond_error(id, -32601, &format!("Unsupported request: {method}"))
-                        .await;
+                Incoming::Request { id, method, params } => {
+                    answer_request(session, out, &provider, id, &method, &params, cwd).await;
                 }
                 Incoming::Exit { .. } => break,
             }
         }
     }
-    let _ = out
-        .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
-        .await;
+    session.end_questions(thread_id, false);
+    let _ = out.send(ProviderEvent::Stream(ended)).await;
 }
 
 /// The enabled skills `skills/list` reports for `cwd`, or None when it fails.
@@ -2110,7 +2171,7 @@ async fn run(
     {
         if name == "compact" {
             let mut mapper = new_mapper(false, std::mem::take(&mut *session.subs.lock().unwrap()));
-            compact(&session, &mut mapper, &out, &thread_id).await;
+            compact(&session, &mut mapper, &out, &mut cancel, &cwd, &thread_id).await;
             *session.subs.lock().unwrap() = mapper.subs;
             return;
         }

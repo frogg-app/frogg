@@ -41,7 +41,7 @@ use super::provider::{
 };
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
-const INTERRUPT_GRACE: Duration = Duration::from_secs(15);
+const INTERRUPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 /// Hook events Frogg registers at `initialize` (agent.ts `buildSubagentEffortHooks`).
 const HOOK_EVENTS: &[&str] = &["PreToolUse", "PostToolUse", "SubagentStop"];
 /// agent.ts `CLAUDE_RESERVED_EXTRA_ARGS`: flags the protocol sets itself.
@@ -2317,6 +2317,9 @@ impl Turn {
         // The mode Frogg holds; the CLI's own changes are reported against it.
         let mut announced_mode = session.mode.lock().unwrap().clone();
         let mut interrupted = false;
+        // When it is given up, counted from the interrupt: Claude may keep talking.
+        let grace = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(grace);
         // The manager dropped its end: no interrupt can come.
         let mut unwatched = false;
         let mut prompts: HashMap<String, oneshot::Sender<()>> = HashMap::new();
@@ -2331,7 +2334,13 @@ impl Turn {
                 break json!({ "type": "turn_completed", "provider": provider });
             }
             let frame = tokio::select! {
-                frame = rx.recv() => frame,
+                biased;
+                _ = &mut grace, if interrupted => {
+                    // The CLI did not settle after the interrupt: stop it; the next
+                    // turn resumes the session.
+                    session.kill().await;
+                    Some(Frame::Exit(String::new()))
+                }
                 Some(id) = answers.recv() => {
                     prompts.remove(&id);
                     continue;
@@ -2340,6 +2349,8 @@ impl Turn {
                     unwatched = changed.is_err();
                     if *cancel.borrow() {
                         interrupted = true;
+                        let deadline = tokio::time::Instant::now() + INTERRUPT_GRACE;
+                        grace.as_mut().reset(deadline);
                         prompts.clear();
                         let session = session.clone();
                         tokio::spawn(async move {
@@ -2348,12 +2359,7 @@ impl Turn {
                     }
                     continue;
                 }
-                _ = tokio::time::sleep(INTERRUPT_GRACE), if interrupted => {
-                    // The CLI did not settle after the interrupt: stop it; the next
-                    // turn resumes the session.
-                    session.kill().await;
-                    Some(Frame::Exit(String::new()))
-                }
+                frame = rx.recv() => frame,
             };
             let Some(frame) = frame else {
                 if background {
@@ -2790,6 +2796,19 @@ mod tests {
         // The session is free for the next prompt.
         let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
         assert_eq!(texts(&events), "Hello there");
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_a_turn_that_keeps_talking() {
+        let Some(p) = fake("") else { return };
+        let stop = Some(Duration::from_millis(300));
+        let turn = run(&p, input("a1", "flood"), stop, Value::Null);
+        let events = tokio::time::timeout(INTERRUPT_GRACE * 3, turn).await;
+        assert_eq!(
+            last_type(&events.expect("the turn goes on")),
+            "turn_canceled"
+        );
         p.close("a1").await.unwrap();
     }
 

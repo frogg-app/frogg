@@ -198,6 +198,21 @@ while True:
         send({"id": fid, "result": {"data": [{"cwd": "/", "skills": [
             {"name": "review", "description": "Review code", "path": "/skills/review/SKILL.md"},
             {"name": "off", "description": "Disabled", "path": "/x", "enabled": False}]}]}})
+    elif method == "thread/compact/start" and os.environ.get("FAKE_CODEX_COMPACT") == "slow":
+        # As the real one does it: a turn of its own, here until it is interrupted.
+        send({"id": fid, "result": {}})
+        thread = params.get("threadId")
+        note("turn/started", {"threadId": thread, "turn": {"id": "compact-1"}})
+        note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
+        ask(910, thread, "compact-1")
+        while True:
+            frame = read()
+            if frame.get("method") == "turn/interrupt":
+                assert frame["params"]["turnId"] == "compact-1"
+                send({"id": frame["id"], "result": {}})
+                time.sleep(0.3)
+                note("turn/completed", {"threadId": thread, "turn": {"id": "compact-1", "status": "interrupted"}})
+                break
     elif method == "thread/compact/start":
         send({"id": fid, "result": {}})
         thread = params.get("threadId")

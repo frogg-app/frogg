@@ -26,6 +26,8 @@ use super::provider::{
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an interrupted turn may take to end, counted from the interrupt.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
 #[derive(Debug, Clone)]
 pub struct SidecarLaunch {
@@ -111,6 +113,7 @@ impl Router {
                     background: true,
                     token,
                     rx,
+                    stopped: Arc::default(),
                 };
                 if let Some((_, route)) = map.get(agent) {
                     let _ = route.send(event);
@@ -826,6 +829,7 @@ impl Provider for SidecarProvider {
                     Some(RPC_TIMEOUT),
                 )
                 .await;
+            let stopped = Arc::new(OnceLock::new());
             let started = match opened {
                 Ok(opened) => {
                     if let Some(handle) = opened.get("persistence").filter(|p| p.is_object()) {
@@ -834,16 +838,20 @@ impl Provider for SidecarProvider {
                             .unwrap()
                             .insert(agent.clone(), handle.clone());
                     }
-                    process
-                        .request(
-                            "session.turn",
-                            json!({ "agentId": agent, "prompt": input.prompt,
-                                    "images": input.images.iter().map(|i| json!({
-                                        "data": i.data, "mimeType": i.mime_type,
-                                    })).collect::<Vec<_>>() }),
-                            Some(RPC_TIMEOUT),
-                        )
-                        .await
+                    let images = input.images.iter();
+                    let images = images.map(|i| json!({ "data": i.data, "mimeType": i.mime_type }));
+                    let params = json!({ "agentId": agent, "prompt": input.prompt,
+                        "images": images.collect::<Vec<_>>() });
+                    // It answers once the conversation is free: another daemon's turn in it may
+                    // take any time, so only a stop ends the wait.
+                    let turn = process.request("session.turn", params, None);
+                    tokio::pin!(turn);
+                    tokio::select! {
+                        started = &mut turn => started,
+                        by = interrupt(&process, &agent, cancel.clone(), &stopped) => {
+                            tokio::time::timeout_at(by, turn).await.unwrap_or(Ok(Value::Null))
+                        }
+                    }
                 }
                 Err(e) => Err(e),
             };
@@ -867,6 +875,7 @@ impl Provider for SidecarProvider {
                 background: false,
                 token,
                 rx,
+                stopped,
             };
             turn.run(out, cancel, Some(handles)).await;
         })
@@ -888,13 +897,41 @@ struct Turn {
     background: bool,
     token: u64,
     rx: mpsc::UnboundedReceiver<Value>,
+    /// When it is given up, set as it is interrupted.
+    stopped: Arc<OnceLock<tokio::time::Instant>>,
+}
+
+/// Waits for a cancel, then tells the session, once per `stopped`. Returns when the turn has to
+/// be over.
+async fn interrupt(
+    process: &Arc<RpcProcess>,
+    agent: &str,
+    mut cancel: watch::Receiver<bool>,
+    stopped: &OnceLock<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    if cancel.wait_for(|c| *c).await.is_err() {
+        // The manager dropped its end: no interrupt can come.
+        std::future::pending::<()>().await;
+    }
+    if let Some(deadline) = stopped.get() {
+        return *deadline;
+    }
+    let deadline = *stopped.get_or_init(|| tokio::time::Instant::now() + INTERRUPT_GRACE);
+    let (process, params) = (process.clone(), json!({ "agentId": agent }));
+    // A task of its own: the turn may end, and this wait with it, before the session answers.
+    let told = tokio::spawn(async move {
+        let timeout = Some(RPC_TIMEOUT);
+        let _ = process.request("session.interrupt", params, timeout).await;
+    });
+    let _ = tokio::time::timeout_at(deadline, told).await;
+    deadline
 }
 
 impl Turn {
     async fn run(
         self,
         out: mpsc::Sender<ProviderEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
         handles: Option<Arc<Mutex<HashMap<String, Value>>>>,
     ) {
         let Turn {
@@ -906,27 +943,24 @@ impl Turn {
             background,
             token,
             mut rx,
+            stopped,
         } = self;
-        let mut interrupted = false;
-        // The manager dropped its end: no interrupt can come.
-        let mut unwatched = false;
+        let stop = interrupt(&process, &agent, cancel, &stopped);
+        tokio::pin!(stop);
+        let mut told = false;
         loop {
             let event = tokio::select! {
-                event = rx.recv() => event,
-                changed = cancel.changed(), if !interrupted && !unwatched => {
-                    unwatched = changed.is_err();
-                    if *cancel.borrow() {
-                        interrupted = true;
-                        let _ = process
-                            .request("session.interrupt", json!({ "agentId": agent }), Some(RPC_TIMEOUT))
-                            .await;
-                    }
+                biased;
+                _ = &mut stop, if !told => {
+                    told = true;
                     continue;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(15)), if interrupted => {
+                // Before the events, which may go on.
+                _ = async { tokio::time::sleep_until(*stopped.get().unwrap()).await }, if told => {
                     // The session did not settle after an interrupt.
                     Some(json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" }))
                 }
+                event = rx.recv() => event,
             };
             let Some(mut event) = event else { break };
             let kind = event
@@ -977,7 +1011,7 @@ impl Turn {
                 continue;
             }
             // Interrupting its own turn, the session reports it completed.
-            if background && interrupted && kind == "turn_completed" {
+            if background && stopped.get().is_some() && kind == "turn_completed" {
                 event = json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" });
             }
             if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
@@ -1143,6 +1177,37 @@ mod tests {
         };
         assert_eq!(agent_id, "a1");
         assert_eq!(event["item"]["text"], "from a terminal");
+    }
+
+    /// Another daemon's turn holds the conversation, so the session does not answer yet.
+    #[tokio::test]
+    async fn a_prompt_waiting_for_the_conversation_can_be_stopped() {
+        let Some(provider) = fake() else { return };
+        let started = Instant::now();
+        let events = collect(
+            &provider,
+            input("a1", "lease"),
+            Some(Duration::from_millis(300)),
+        );
+        let events = events.await;
+        assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+        assert!(started.elapsed() < INTERRUPT_GRACE);
+        // The next one starts afresh.
+        let events = collect(&provider, input("a1", "hi"), None).await;
+        assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_a_turn_that_keeps_talking() {
+        let Some(provider) = fake() else { return };
+        let events = collect(
+            &provider,
+            input("a1", "flood"),
+            Some(Duration::from_millis(100)),
+        );
+        let events = tokio::time::timeout(INTERRUPT_GRACE * 3, events).await;
+        let events = events.expect("the turn goes on");
+        assert_eq!(events.last().unwrap()["type"], "turn_canceled");
     }
 
     #[tokio::test]

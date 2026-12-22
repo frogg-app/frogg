@@ -1274,3 +1274,35 @@ async fn a_dead_app_server_is_replaced_and_the_thread_resumed() {
     assert_eq!(resumes(), 3);
     let _ = std::fs::remove_file(&log);
 }
+
+#[tokio::test]
+async fn a_compaction_can_be_stopped() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[("FAKE_CODEX_COMPACT", "slow")]);
+    let (tx, mut rx) = mpsc::channel(64);
+    let (cancel_tx, cancel) = watch::channel(false);
+    let compaction = input("compact-a", "", "/compact", None);
+    let handle = tokio::spawn(provider.run_turn(compaction, tx, cancel));
+    let mut asked = 0;
+    let events = collect(&mut rx, |_| {
+        asked += 1;
+        let cancel_tx = cancel_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel_tx.send(true).unwrap();
+        });
+        Some(json!({ "behavior": "allow" }))
+    });
+    let events = events.await;
+    handle.await.unwrap();
+    assert_eq!(asked, 1);
+    assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+    assert!(frames(&log).iter().any(|f| f["method"] == "turn/interrupt"));
+    // Its end does not count for the next turn.
+    let events = turn(&provider, input("compact-a", "", "hello", None), |_| None).await;
+    let texts = items(&events);
+    assert!(texts.iter().any(|i| i["type"] == "assistant_message"));
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+}
