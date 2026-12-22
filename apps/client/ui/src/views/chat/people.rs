@@ -100,10 +100,14 @@ thread_local! {
 fn store() -> Store {
     STORE.with(|c| {
         c.get().unwrap_or_else(|| {
-            let st = Store {
+            // A root of its own, kept forever: the first caller is an effect, which disposes
+            // whatever it created when it re-runs.
+            let owner = crate::state::app_root();
+            let st = owner.with(|| Store {
                 people: RwSignal::new(Vec::new()),
                 me: RwSignal::new(None),
-            };
+            });
+            std::mem::forget(owner);
             c.set(Some(st));
             st
         })
@@ -284,6 +288,18 @@ mod tests {
     fn p(id: &str, name: &str) -> Person {
         Person::of(&json!({ "userId": id, "displayName": name, "verifiedKinds": ["discord"] }))
             .unwrap()
+    }
+
+    /// The app root's effect builds the store first; its re-run must not dispose the signals.
+    #[test]
+    fn store_outlives_its_first_caller() {
+        let _root = Owner::new();
+        let effect = Owner::new();
+        effect.with(|| {
+            store();
+        });
+        effect.cleanup();
+        assert!(store().me.try_get_untracked().is_some() && people().is_empty());
     }
 
     #[test]

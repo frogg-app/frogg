@@ -26,7 +26,10 @@ thread_local! {
 fn ask_signal() -> RwSignal<Option<ServiceUrlAsk>> {
     ASK.with(|a| {
         a.get().unwrap_or_else(|| {
-            let s = RwSignal::new(None);
+            // A root of its own, kept forever, so the signal outlives its first caller.
+            let owner = crate::state::app_root();
+            let s = owner.with(|| RwSignal::new(None));
+            std::mem::forget(owner);
             a.set(Some(s));
             s
         })

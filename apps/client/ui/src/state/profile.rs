@@ -29,10 +29,14 @@ thread_local! {
 pub fn get() -> Profile {
     STORE.with(|s| {
         s.get().unwrap_or_else(|| {
-            let p = Profile {
+            // A root of its own, kept forever: the first caller is an effect, which disposes
+            // whatever it created when it re-runs.
+            let owner = crate::state::app_root();
+            let p = owner.with(|| Profile {
                 data: RwSignal::new(None),
                 epoch: StoredValue::new(0),
-            };
+            });
+            std::mem::forget(owner);
             s.set(Some(p));
             p
         })
@@ -113,6 +117,18 @@ pub fn install(app: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app root's effect builds the store first; its re-run must not dispose the signals.
+    #[test]
+    fn store_outlives_its_first_caller() {
+        let _root = Owner::new();
+        let effect = Owner::new();
+        effect.with(|| {
+            get();
+        });
+        effect.cleanup();
+        assert!(get().data.try_get_untracked().is_some());
+    }
 
     #[test]
     fn reads_user_id() {
