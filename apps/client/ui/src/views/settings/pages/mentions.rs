@@ -134,7 +134,7 @@ pub fn Mentions() -> impl IntoView {
             <Note>"Set a name in Settings › Profile to get mentions. Everything else keeps working without one."</Note>
         })}
         <Section title="Mentions">
-            <Row label="Push to my devices" hint="Live Frogg apps signed in as you">{channel_toggle("mention", "push")}</Row>
+            <Row label="Push to my devices" hint="Open Frogg apps signed in as you, and phones registered for notifications while the app is closed">{channel_toggle("mention", "push")}</Row>
             <Row label="Tag me on Discord" hint="Only with a verified Discord account (Settings › Profile)">{channel_toggle("mention", "discord")}</Row>
         </Section>
         <Section title="Assignments">

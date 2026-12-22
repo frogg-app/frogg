@@ -499,6 +499,7 @@ async fn run() -> anyhow::Result<()> {
     // Native push (FROGG_RS_NATIVE_PUSH): tokens, presence, decision and delivery live here;
     // attention comes from the native hub or, for what Node runs, from Node's outbox.
     if let Some(service) = state.push.as_ref() {
+        service.watch_devices();
         if let Some(hub) = state.agents.as_ref() {
             service.watch_agents(hub);
         }
@@ -1344,12 +1345,12 @@ async fn native_cors(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let origin = header(request.headers(), "origin").map(str::to_owned);
     let path = request.uri().path();
     // Not HTTP answers a page reads, and the socket checks `Origin` itself.
     if path == "/ws" {
         return next.run(request).await;
     }
+    let origin = header(request.headers(), "origin").map(str::to_owned);
     let host = header(request.headers(), "host").map(str::to_owned);
     // Node answers every preflight with a bare 204. Discovery and the connector have their own.
     let own_preflight = path == "/api/identity"
@@ -2097,12 +2098,12 @@ fn build_router(state: Arc<AppState>) -> Router {
         // Any method: daemon paths are proxied whatever their verb, and the
         // SPA half answers 405 to anything but GET itself.
         .fallback(web_ui_handler)
-        // Host allowlist in front of every route, including /ws and the health
         // CORS on every route, inside the host check, as Node mounts it.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             native_cors,
         ))
+        // Host allowlist in front of every route, including /ws and the health
         // and identity routes that are otherwise unauthenticated. Mirrors where
         // the Node daemon mounts it.
         .layer(axum::middleware::from_fn_with_state(
@@ -3128,7 +3129,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
                         }
                         if let Some(reply) = push_conn
                             .as_ref()
-                            .and_then(|p| claim_push(p, &text, !state.expects_upstream)) {
+                            .and_then(|p| claim_push(p, &text, !state.expects_upstream, bound.as_deref())) {
                             if let Some(reply) = reply {
                                 if socket.send(Message::Text(reply.to_string())).await.is_err() {
                                     break;
@@ -3348,6 +3349,7 @@ fn claim_push(
     conn: &push::native::ConnPush,
     text: &str,
     workerless: bool,
+    device: Option<&str>,
 ) -> Option<Option<serde_json::Value>> {
     if !(text.contains("push") || text.contains("client_heartbeat")) {
         return None;
@@ -3357,7 +3359,7 @@ fn claim_push(
         return None;
     }
     let message = frame.get("message")?;
-    match conn.intercept(message) {
+    match conn.intercept(message, device) {
         push::native::Intercept::Forward
             if workerless
                 && message.get("type").and_then(|t| t.as_str()) == Some("client_heartbeat") =>

@@ -49,6 +49,13 @@ impl Hub {
         (agents, subagents)
     }
 
+    /// The workspace an agent runs in.
+    pub(crate) fn agent_workspace_id(&self, id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(id)?;
+        agent.str("workspaceId").map(str::to_owned)
+    }
+
     pub(crate) fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
         let state = self.state.lock().unwrap();
         state
