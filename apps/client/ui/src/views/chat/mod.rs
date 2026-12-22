@@ -16,7 +16,7 @@ mod item;
 mod lightbox;
 pub mod mentions;
 mod notices;
-mod origin;
+pub(crate) mod origin;
 pub mod people;
 mod permission;
 mod queued;

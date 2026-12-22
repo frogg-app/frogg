@@ -202,10 +202,10 @@ pub fn Connectors() -> impl IntoView {
     .into_any()
 }
 
-/// The server config for the custom form: a URL, or a command line split on spaces.
+/// The server config for the custom form: a URL, or a command line split as a shell would.
 pub fn custom_server(kind: &str, target: &str) -> Value {
     if kind == "stdio" {
-        let mut parts = target.split_whitespace().map(str::to_owned);
+        let mut parts = crate::views::chat::origin::shell_words(target).into_iter();
         let command = parts.next().unwrap_or_default();
         json!({ "type": "stdio", "command": command, "args": parts.collect::<Vec<_>>() })
     } else {
@@ -277,6 +277,10 @@ mod tests {
         assert_eq!(
             custom_server("stdio", "npx -y fs")["args"],
             json!(["-y", "fs"])
+        );
+        assert_eq!(
+            custom_server("stdio", r#"C:\tools\fs.exe --root "/my docs" 'a b'"#),
+            json!({ "type": "stdio", "command": r"C:\tools\fs.exe", "args": ["--root", "/my docs", "a b"] })
         );
         assert_eq!(
             custom_server("http", " https://x/mcp ")["url"],
