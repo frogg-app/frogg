@@ -35,6 +35,7 @@ pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
 mod name_search;
+mod omp_tools;
 pub mod opencode;
 mod owned;
 pub mod pi;

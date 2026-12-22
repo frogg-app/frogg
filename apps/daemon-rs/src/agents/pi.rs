@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::omp_tools;
 use super::pi_sessions;
 use super::provider::{
     Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
@@ -137,6 +138,8 @@ pub struct PiProcess {
     child: tokio::sync::Mutex<Child>,
     exited: Arc<AtomicBool>,
     pid: Option<u32>,
+    /// `host_tool_*` frames, until [`omp_tools::register`] takes them.
+    host_calls: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
 }
 
 impl PiProcess {
@@ -191,6 +194,8 @@ impl PiProcess {
         let pending: Pending = Arc::default();
         let exited = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::unbounded_channel();
+        // Apart from the rest: a call can come while nobody reads a turn.
+        let (host_tx, host_calls) = mpsc::unbounded_channel();
         {
             let (pending, exited) = (pending.clone(), exited.clone());
             tokio::spawn(async move {
@@ -217,8 +222,14 @@ impl PiProcess {
                         }
                         continue;
                     }
+                    let kind = message.get("type").and_then(Value::as_str);
+                    if kind.is_some_and(|k| k.starts_with("host_tool_")) {
+                        let _ = host_tx.send(message);
+                        continue;
+                    }
                     let _ = tx.send(message);
                 }
+                drop(host_tx);
                 exited.store(true, Ordering::SeqCst);
                 for (_, waiter) in pending.lock().unwrap().drain() {
                     let _ = waiter.send(Err("process exited".into()));
@@ -239,6 +250,7 @@ impl PiProcess {
             child: tokio::sync::Mutex::new(child),
             exited,
             pid,
+            host_calls: Mutex::new(Some(host_calls)),
         });
         Ok((process, rx))
     }
@@ -2653,6 +2665,13 @@ async fn open_session(
         return Err(format!("{} did not start: {error}", flavor.label));
     }
     if flavor.is_omp() {
+        let calls = session.process.host_calls.lock().unwrap().take();
+        if let Some(calls) = calls {
+            let servers = input.mcp_servers.as_ref();
+            if let Err(error) = omp_tools::register(&session.process, servers, calls).await {
+                tracing::warn!(agent = %input.agent_id, %error, "Oh My Pi runs without the Frogg tools");
+            }
+        }
         // Subagent transcripts and progress (`setSubagentSubscription`):
         // `events` where supported, else `progress` for the task cards.
         for level in ["events", "progress"] {

@@ -26,6 +26,8 @@ Prompts:
   confirm and starts a run of its own that reports the answer.
 - contains "steerable": streams one chunk, waits for a `steer`, then answers
   "steered <message> <image count>".
+- contains "hosttool": calls the first host tool and answers with the tools it was
+  given and the result.
 - "/hello": a slash command that prints output and runs no turn, without
   saying so in its ack.
 - anything else: reasoning, two text chunks, a bash tool call, then agent_end.
@@ -204,6 +206,12 @@ def run_prompt(cmd):
         send({"type": "agent_start"})
         send({"type": "turn_start"})
         finish(user, "confirmed " + str(answer.get("confirmed")))
+        return
+    if "hosttool" in prompt:
+        tools = state.get("host_tools", [])
+        send({"type": "host_tool_call", "id": "h1", "toolCallId": "t1",
+              "toolName": tools[0]["name"], "arguments": {"x": 1}})
+        finish(user, json.dumps({"tools": tools, "result": wait_for("host_tool_result")}))
         return
     if "launch" in prompt:
         mcp_path = flag("--mcp-config")
@@ -388,6 +396,9 @@ def handle(cmd):
     elif kind == "set_subagent_subscription":
         state.setdefault("subscriptions", []).append(cmd["level"])
         respond(cmd)
+    elif kind == "set_host_tools":
+        state["host_tools"] = cmd["tools"]
+        respond(cmd, {"toolNames": [t["name"] for t in cmd["tools"]]})
     elif kind in ("steer", "follow_up"):
         state["steers"].append(kind + ":" + cmd["message"])
         if mode == "rpc" and "id" in cmd:

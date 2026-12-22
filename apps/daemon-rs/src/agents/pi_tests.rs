@@ -748,6 +748,46 @@ async fn omp_starts_again_when_its_approval_mode_changes() {
     provider.close("mode").await.unwrap();
 }
 
+#[tokio::test]
+async fn omp_uses_the_frogg_tools_through_its_host() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    // The daemon's MCP endpoint, which answers as an event stream.
+    let answer = |headers: axum::http::HeaderMap, body: String| async move {
+        assert_eq!(headers["authorization"], "Bearer agent-token");
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let result = match request["method"].as_str() {
+            Some("tools/list") => json!({ "tools": [{ "name": "list_agents", "title": "Agents",
+                "description": "Lists agents", "inputSchema": { "type": "object" } }] }),
+            _ => json!({ "content": [{ "type": "text", "text": request["params"].to_string() }],
+                "structuredContent": { "n": 2 } }),
+        };
+        let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+        format!("event: message\ndata: {reply}\n\n")
+    };
+    let app = axum::Router::new().route("/mcp", axum::routing::post(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let mut turn = input("tools", "hosttool");
+    turn.mcp_servers = Some(json!({ "frogg": { "type": "http", "url": url,
+        "headers": { "Authorization": "Bearer agent-token" } } }));
+    let reply = launch_reply(&collect(&provider, turn, Value::Null, None).await);
+    let tool = &reply["tools"][0];
+    assert_eq!(tool["name"], "list_agents");
+    assert_eq!(tool["label"], "Agents");
+    assert_eq!(tool["parameters"], json!({ "type": "object" }));
+    let result = &reply["result"]["result"];
+    let called = result["content"][0]["text"].as_str().unwrap();
+    let called: Value = serde_json::from_str(called).unwrap();
+    let expected = json!({ "name": "list_agents", "arguments": { "x": 1 } });
+    assert_eq!(called, expected);
+    assert_eq!(result["details"], json!({ "n": 2 }));
+    provider.close("tools").await.unwrap();
+}
+
 #[test]
 fn from_spec_merges_env() {
     let spec = crate::agents::provider::ProviderSpec {
