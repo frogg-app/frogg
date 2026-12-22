@@ -74,7 +74,7 @@ pub fn set_front_addr(addr: std::net::SocketAddr) {
     let _ = FRONT_ADDR.set(addr);
 }
 
-fn front_ws_url() -> Option<String> {
+pub(crate) fn front_ws_url() -> Option<String> {
     let addr = *FRONT_ADDR.get()?;
     let ip = match addr.ip() {
         ip if ip.is_unspecified() && ip.is_ipv4() => "127.0.0.1".to_string(),

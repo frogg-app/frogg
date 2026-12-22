@@ -56,6 +56,7 @@ pub mod structured;
 mod text_index;
 pub mod usage;
 pub mod usage_limit;
+mod validation;
 pub mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

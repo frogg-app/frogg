@@ -1,12 +1,12 @@
 //! Hub relationships and executions (`server/hub/`), native with
 //! `FROGG_RS_NATIVE_AGENTS`: the agents a Hub creates are native agents, so the
 //! relationship (its file, enrollment, socket and permissions) and the
-//! executions it runs live here too. Node keeps provider validation and the
-//! Hub's session bootstrap, reached through the Hub session's upstream.
+//! executions it runs live here too. What else a Hub may ask goes to Node when
+//! one runs, else to this front's own `/ws`, over the Hub session's upstream.
 //!
 //! - `hub.management.daemon.{connect,get_status,disconnect,permissions.update}.request`
 //!   from a client: [`handle_management`].
-//! - `hub.execution.agent.create.request` and `hub.execution.control.request`
+//! - `hub.execution.agent.{create,validate}.request` and `hub.execution.control.request`
 //!   from the Hub: [`link`].
 
 pub mod executions;
@@ -129,6 +129,7 @@ pub fn install(
         node: node
             .as_ref()
             .map(|n| (n.secret.clone(), n.upstream.clone())),
+        front: Box::new(crate::relay::transport::front_ws_url),
     });
     let permissions_node = node.clone();
     let controller = Controller::new(relationship::Options {

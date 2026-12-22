@@ -2183,6 +2183,31 @@ async fn ws_upgrade(
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
+    // A Hub session this front dialled into itself (`hubexec::link`), with the grant its
+    // one-time ticket stands for.
+    if let Some(ticket) = header(&headers, proxy::HUB_TICKET_HEADER) {
+        let Some(grant) = hubexec::link::redeem(ticket) else {
+            return (StatusCode::FORBIDDEN, "Unknown ticket").into_response();
+        };
+        let client = Client {
+            role: Some(auth::Role::Owner),
+            via: None,
+            bearer: None,
+            addr: netclass::ClientAddr {
+                ip: "192.0.2.1".into(),
+                forwarded: true,
+                peer_trusted: false,
+            },
+            browser: false,
+            relayed: false,
+            hub: Some(grant),
+        };
+        return ws
+            .max_message_size(conn_socket::MAX_MESSAGE)
+            .max_frame_size(conn_socket::MAX_MESSAGE)
+            .on_upgrade(move |socket| handle_socket(socket, state, client));
+    }
+
     let protocol_header = header(&headers, "sec-websocket-protocol").map(str::to_owned);
     let token = auth::extract_ws_bearer_token(protocol_header.as_deref());
     let mut addr = state.client(peer, &headers);
@@ -2248,6 +2273,7 @@ async fn ws_upgrade(
         addr,
         browser: origin.is_some(),
         relayed: relay_session,
+        hub: None,
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
 }
@@ -2296,6 +2322,9 @@ struct Client {
     browser: bool,
     /// Comes through the relay session this front dialled into itself.
     relayed: bool,
+    /// A Hub's session: owner narrowed to this grant, which can change while connected.
+    /// Agent events and what may leave are `hubexec::link`'s part.
+    hub: Option<watch::Receiver<Vec<String>>>,
 }
 
 /// How long a client's frames wait for a supervised worker that is still starting before the
@@ -2358,7 +2387,7 @@ fn before_hello(text: &str) -> BeforeHello {
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) {
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Client) {
     let limits = conn_socket::Limits::default();
     let mut socket = conn_socket::Socket::new(socket, limits, client.relayed);
     let mut silence = tokio::time::interval(limits.check);
@@ -2373,6 +2402,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     session.workerless = !state.expects_upstream;
+    let mut hub_grant = client.hub.take();
+    let is_hub = hub_grant.is_some();
+    if let Some(grant) = hub_grant.as_mut() {
+        session.set_permissions(&grant.borrow_and_update());
+    }
     let mut presence = http_native::Presence::default();
     // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
     let mut presence_conn: Option<session_presence::Conn> = None;
@@ -2598,7 +2632,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
     let mut agent_events = state
         .agents
         .as_ref()
-        .filter(|_| native_tx.is_some())
+        .filter(|_| native_tx.is_some() && !is_hub)
         .map(|hub| hub.subscribe());
     let agents_native = native_tx
         .as_ref()
@@ -2650,6 +2684,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
             _ = silence.tick(), if greeted => {
                 if !socket.check().await {
                     break;
+                }
+            }
+            Ok(()) = async { hub_grant.as_mut().unwrap().changed().await }, if hub_grant.is_some() => {
+                if let Some(grant) = hub_grant.as_mut() {
+                    session.set_permissions(&grant.borrow_and_update());
+                }
+                if let Some(browser) = browser_conn.as_ref() {
+                    browser.sync(&session);
                 }
             }
             Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
@@ -2704,7 +2746,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
                             if let Some(d) = device.as_mut() {
                                 d.role = role.as_legacy().to_string();
                             }
-                            let frame = caller_server_info(&state, role, client_id, device.as_ref());
+                            let frame = caller_server_info(&state, role, client_id, device.as_ref(), None);
                             let frame = companion::runtime()
                                 .and_then(|rt| rt.patch_server_info(&frame))
                                 .unwrap_or(frame);
@@ -3081,7 +3123,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
                                     // cannot take a new entry: that is where it is repaired.
                                     let host_repair = client.via == Some(auth::Via::LocalToken)
                                         && state.devices.as_ref().is_some_and(|d| d.writable().is_err());
-                                    if device.is_none() && state.devices.is_some() && !host_repair {
+                                    if device.is_none() && state.devices.is_some() && !host_repair && !is_hub {
                                         let (code, reason) = match client.via {
                                             Some(auth::Via::Device) => (WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED),
                                             _ => (1011, "This device could not be registered"),
@@ -3126,7 +3168,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, client: Client) 
                                         },
                                     ));
                                     presence_rx = Some(session_presence::global().subscribe());
-                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref());
+                                    let grant = hub_grant.as_ref().map(|g| g.borrow().clone());
+                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref(), grant.as_deref());
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                                     presence.observe(session.client().map(|c| c.client_id.as_str()));
                                     if let Some(browser) = browser_conn.as_ref() {
@@ -3291,8 +3334,9 @@ fn caller_server_info(
     role: auth::Role,
     client_id: &str,
     device: Option<&device_store::DeviceRecord>,
+    grant: Option<&[String]>,
 ) -> String {
-    let security = (role == auth::Role::Owner).then(|| {
+    let security = (role == auth::Role::Owner && grant.is_none()).then(|| {
         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
     });
     hostsvc::hello::server_info(&hostsvc::hello::Facts {
@@ -3311,7 +3355,7 @@ fn caller_server_info(
             principal_id: &d.principal_id,
         }),
         security,
-        permissions: None,
+        permissions: grant,
         voice: Some(crate::voice::mode::capability(
             &crate::voice::service::shared(),
         )),

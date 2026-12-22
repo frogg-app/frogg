@@ -221,6 +221,15 @@ impl SessionAuthorization {
         }
     }
 
+    /// `allowsOutbound` for an owner session with a narrowed grant (a Hub). Types without a
+    /// row are not for it.
+    pub fn allows_outbound(&self, message_type: &str) -> bool {
+        let table = crate::authz_table::OUTBOUND;
+        table
+            .binary_search_by(|(op, _)| (*op).cmp(message_type))
+            .is_ok_and(|i| table[i].1.is_none_or(|p| self.permissions.contains(&p)))
+    }
+
     pub fn allows_permission(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission) && self.role >= permission.min_role()
     }
@@ -301,6 +310,8 @@ mod tests {
             let ops: Vec<_> = table.iter().map(|r| r.0).collect();
             assert!(ops.windows(2).all(|w| w[0] < w[1]));
         }
+        let outbound = crate::authz_table::OUTBOUND;
+        assert!(outbound.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     /// Every request the identity handlers claim has a row, so none is served unchecked.
@@ -345,6 +356,20 @@ mod tests {
             .iter()
             .map(|(op, _, r)| (op.to_string(), role_name(*r)))
             .collect();
+        let outbound = ts_table(
+            include_str!(
+                "../../../packages/server/src/server/authorization/operation-permissions.ts"
+            ),
+            "OUTBOUND_PERMISSION",
+        );
+        let rust_outbound: BTreeSet<_> = crate::authz_table::OUTBOUND
+            .iter()
+            .map(|(op, p)| (op.to_string(), p.map_or("null", |p| p.as_str()).to_string()))
+            .collect();
+        assert_eq!(
+            rust_outbound, outbound,
+            "run apps/daemon-rs/scripts/gen-authz-table.py"
+        );
         assert_eq!(
             rust_perms, perms,
             "run apps/daemon-rs/scripts/gen-authz-table.py"

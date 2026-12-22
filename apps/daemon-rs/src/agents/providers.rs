@@ -134,6 +134,8 @@ const META: &[(&str, &str, &str)] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
     pub id: String,
+    /// The implementation it runs on: its own id for a built-in one.
+    pub extends: String,
     pub label: String,
     pub description: String,
     pub enabled: bool,
@@ -193,6 +195,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
         let (_, label, description) = meta(id).unwrap_or((id, id, ""));
         out.push(Listed {
             id: (*id).into(),
+            extends: (*id).into(),
             label: text(entry, "label").unwrap_or_else(|| label.into()),
             description: text(entry, "description").unwrap_or_else(|| description.into()),
             enabled: entry
@@ -220,6 +223,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
         let base = overrides.get(extends);
         out.push(Listed {
             id: id.clone(),
+            extends: extends.into(),
             label,
             description: text(Some(entry), "description")
                 .or_else(|| text(base, "description"))

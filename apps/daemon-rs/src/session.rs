@@ -63,6 +63,11 @@ impl SessionState {
         }
     }
 
+    /// An owner session with only the named permissions (a Hub relationship's grant).
+    pub fn set_permissions(&mut self, permissions: &[String]) {
+        self.authorization = Some(crate::hubexec::link::authorization(permissions));
+    }
+
     /// `session.setRole`: a re-roled credential's live session takes the new role.
     pub fn set_role(&mut self, role: Role) {
         if self.authorization.is_some() {

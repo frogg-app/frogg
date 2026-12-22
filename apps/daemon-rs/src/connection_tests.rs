@@ -647,3 +647,149 @@ fn a_device_event_applies_before_a_frame_that_arrives_with_it() {
     let _ = (tx.send(1), tx.send(2));
     assert!(!rx.is_empty());
 }
+
+/// A Hub's end of a session with `served`, granted `permissions`.
+async fn hub_session(
+    served: &Served,
+    hub: Arc<agents::Hub>,
+    permissions: watch::Receiver<Vec<String>>,
+) -> (Ws, watch::Sender<bool>) {
+    use tokio_tungstenite::{tungstenite::protocol::Role, MaybeTlsStream, WebSocketStream};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let theirs = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await;
+    let ours = listener.accept().await.unwrap().0;
+    let side = |tcp, role| WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(tcp), role, None);
+    let (stop, stopped) = watch::channel(false);
+    let url = format!("ws://{}/ws", served.addr);
+    let archive: hubexec::executions::ArchiveWorkspace =
+        Arc::new(|_, _| Box::pin(async { Ok(()) }));
+    let ctx = hubexec::link::LinkCtx {
+        hub: hub.clone(),
+        node: None,
+        front: Box::new(move || Some(url.clone())),
+    };
+    hubexec::link::spawn(
+        Arc::new(ctx),
+        hubexec::relationship::Attach {
+            stream: side(ours, Role::Client).await,
+            session_v1: true,
+            daemon_id: "d1".into(),
+            principal_id: "p1".into(),
+            permissions,
+            executions: hubexec::executions::Executions::new("d1", hub, archive),
+            stop: stopped,
+            closed: Box::new(|_| {}),
+        },
+    );
+    (side(theirs.unwrap(), Role::Server).await, stop)
+}
+
+/// With no Node, a Hub is served what its grant covers and refused the rest, always with an
+/// answer (SVC-14).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_is_answered_within_its_grant() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let home = served.home.clone();
+    let project = std::env::temp_dir().join(format!("frogg-hub-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("note.txt"), "hi").unwrap();
+    let hub = agents::Hub::load(&home);
+    let served = serve_home_with(home.clone(), |app| {
+        app.terminal_registry = Some(terminals::Registry::new(Some(home.clone())));
+        app.native_workspaces = true;
+        app.files = Some(Arc::new(files::FilesCtx::for_test(&home)));
+    })
+    .await;
+    let grant = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    let (granted, permissions) = watch::channel(grant(&["hub.execute", "workspace.read"]));
+    let (mut ws, stop) = hub_session(&served, hub, permissions).await;
+    send(&mut ws, hello("hub:d1")).await;
+    let info = until(&mut ws, |v| {
+        v["message"]["payload"]["status"] == "server_info"
+    })
+    .await;
+    let info = info.unwrap()["message"]["payload"].clone();
+    assert_eq!(
+        info["permissions"],
+        json!(["hub.execute", "workspace.read"])
+    );
+    let before = served.devices.list_credentials().len();
+
+    let validate = json!({ "type": "hub.execution.agent.validate.request", "requestId": "v",
+        "provider": "nobody" });
+    let reply = ask(&mut ws, validate).await.unwrap();
+    assert_eq!(reply["type"], "hub.execution.agent.validate.response");
+    assert_eq!(
+        reply["payload"],
+        json!({ "requestId": "v", "valid": false, "error": null, "issues": [
+            { "path": ["provider"], "message": "Provider 'nobody' is not configured" }] })
+    );
+
+    let list = json!({ "type": "file_explorer_request", "requestId": "f", "cwd": project,
+        "path": ".", "mode": "list" });
+    let reply = ask(&mut ws, list).await.unwrap();
+    assert_eq!(reply["type"], "file_explorer_response", "{reply}");
+    assert!(reply.to_string().contains("note.txt"), "{reply}");
+
+    let create = json!({ "type": "create_terminal_request", "requestId": "t",
+        "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
+    for request in [
+        create.clone(),
+        json!({ "type": "device.list.request", "requestId": "d" }),
+        json!({ "type": "get_daemon_config_request", "requestId": "c" }),
+        json!({ "type": "hub.management.daemon.get_status.request", "requestId": "h" }),
+    ] {
+        let reply = ask(&mut ws, request).await.unwrap();
+        assert_eq!(reply["payload"]["code"], "access_denied", "{reply}");
+    }
+    let unknown = json!({ "type": "frobnicate.request", "requestId": "u" });
+    let reply = ask(&mut ws, unknown).await.unwrap();
+    assert_eq!(reply["payload"]["code"], "unsupported", "{reply}");
+
+    // More is granted while connected: a terminal, with its input and output.
+    granted
+        .send(grant(&["workspace.read", "workspace.write"]))
+        .unwrap();
+    let made = loop {
+        let made = ask(&mut ws, create.clone()).await.unwrap();
+        if made["type"] == "create_terminal_response" {
+            break made;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    let id = made["payload"]["terminal"]["id"].clone();
+    let open = json!({ "type": "subscribe_terminal_request", "requestId": "s", "terminalId": id });
+    let slot = ask(&mut ws, open).await.unwrap()["payload"]["slot"]
+        .as_u64()
+        .unwrap() as u8;
+    let mut input = vec![frames::TerminalOpcode::Input as u8, slot];
+    input.extend_from_slice(b"echo ab$((1+1))cd\n");
+    ws.send(Tung::Binary(input.into())).await.unwrap();
+    let mut shown = Vec::new();
+    let output = async {
+        while !String::from_utf8_lossy(&shown).contains("ab2cd") {
+            if let Some(Ok(Tung::Binary(bytes))) = ws.next().await {
+                shown.extend_from_slice(&bytes[2..]);
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), output)
+        .await
+        .expect("no terminal output");
+    // A Hub is not one of the paired devices.
+    assert_eq!(served.devices.list_credentials().len(), before);
+    drop(stop);
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[tokio::test]
+async fn a_hub_ticket_cannot_be_made_up() {
+    let served = serve_devices(&[]).await;
+    let mut request = format!("ws://{}/ws", served.addr)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert(proxy::HUB_TICKET_HEADER, "guess".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    assert!(refused.to_string().contains("403"), "{refused}");
+}

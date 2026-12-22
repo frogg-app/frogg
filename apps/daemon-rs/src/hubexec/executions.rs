@@ -375,6 +375,15 @@ pub async fn create_response(executions: Arc<Executions>, message: Value) -> Val
     }
 }
 
+/// `hub.execution.agent.validate.request` → its response message.
+pub async fn validate_response(hub: Arc<Hub>, message: Value) -> Value {
+    let issues = hub.validate_configuration(&message).await;
+    json!({ "type": "hub.execution.agent.validate.response", "payload": {
+        "requestId": message["requestId"], "valid": issues.is_empty(), "issues": issues,
+        "error": null,
+    }})
+}
+
 /// `hub.execution.control.request` → its response message.
 pub async fn control_response(executions: Arc<Executions>, message: Value) -> Value {
     let request_id = message["requestId"].as_str().unwrap_or("").to_string();
