@@ -4150,6 +4150,9 @@ async fn handle_text(
                         }
                         let node = !matches!(upstream, Link::Absent);
                         match terminals.request(&message, node) {
+                        terminals.wrap_flags = session.client().is_some_and(|client| {
+                            client.capabilities.terminal_reflowable_snapshot == Some(true)
+                        });
                             terminals::Action::Reply(reply) => {
                                 return socket.send(Message::Text(reply.to_string())).await.is_ok();
                             }

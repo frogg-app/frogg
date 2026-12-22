@@ -664,6 +664,12 @@ impl Registry {
         if !spec.cwd.starts_with('/') && !is_windows_absolute(spec.cwd) {
             anyhow::bail!("cwd must be absolute path");
         }
+        // Without this the shell would start in the home folder instead.
+        match std::fs::metadata(spec.cwd) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => anyhow::bail!("Not a folder: {}", spec.cwd),
+            Err(error) => anyhow::bail!("Cannot open the folder {}: {error}", spec.cwd),
+        }
         // Node's registerCwdEnv: terminals in a set-up worktree see its runtime env.
         let mut env = crate::workspaces::runtime_env::for_cwd(spec.cwd);
         env.push((
@@ -689,7 +695,9 @@ impl Registry {
             rows: spec.rows,
             cols: spec.cols,
             env: &env,
-        })?;
+        })
+        // The whole reason: callers show only the outermost message.
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let initial_title = spec.explicit_command.then(|| {
             let process = spec.launch.shown.clone().unwrap_or_else(|| {
                 std::iter::once(spec.launch.command.as_str())
@@ -1144,6 +1152,9 @@ pub struct Attachments {
     catch_up_gate: Arc<tokio::sync::Semaphore>,
     /// Identifies this connection as a terminal size owner.
     connection: u64,
+    /// The client rejoins wrapped lines (`terminal_reflowable_snapshot`), so it is told which
+    /// rows are.
+    pub wrap_flags: bool,
     streams: HashMap<u8, Stream>,
     by_id: HashMap<String, u8>,
     /// Slots Node assigned on this connection; ours never collide with them.
@@ -1172,24 +1183,21 @@ fn catch_up_frame(
     slot: u8,
     restore: Option<&Restore>,
     title: Option<&str>,
+    wrap_flags: bool,
 ) -> Option<Vec<u8>> {
-    fn snapshot(
-        screen: &mut crate::pty::Screen,
-        title: Option<&str>,
-        scrollback_lines: Option<usize>,
-    ) -> crate::term_state::Snapshot {
+    let snapshot = |screen: &mut crate::pty::Screen, scrollback_lines: Option<usize>| {
         crate::term_state::snapshot(
             &mut screen.parser,
             title,
             StateOptions {
                 scrollback_lines,
-                include_wrap_flags: false,
+                include_wrap_flags: wrap_flags,
             },
         )
-    }
+    };
     match restore {
         None => {
-            let state = snapshot(screen, title, None);
+            let state = snapshot(screen, None);
             Some(frames::encode_terminal(
                 TerminalOpcode::Snapshot,
                 slot,
@@ -1198,11 +1206,11 @@ fn catch_up_frame(
         }
         Some(Restore::Live) => None,
         Some(Restore::Visible(n)) => {
-            let state = snapshot(screen, title, Some(*n));
+            let state = snapshot(screen, Some(*n));
             Some(restore_frame(screen, slot, &state))
         }
         Some(Restore::Full) => {
-            let state = snapshot(screen, title, None);
+            let state = snapshot(screen, None);
             Some(restore_frame(screen, slot, &state))
         }
     }
@@ -1239,9 +1247,10 @@ fn take_catch_up(
     slot: u8,
     restore: Option<&Restore>,
     title: Option<&str>,
+    wrap_flags: bool,
 ) -> Taken {
     (
-        catch_up_frame(screen, slot, restore, title),
+        catch_up_frame(screen, slot, restore, title, wrap_flags),
         screen.modes.preamble(),
     )
 }
@@ -1256,6 +1265,7 @@ async fn pump(
     first: Subscription,
     queued: QueuedBytes,
     catch_up_gate: Arc<tokio::sync::Semaphore>,
+    wrap_flags: bool,
 ) {
     let mut next = Some(first);
     // Held from building a resnapshot until it is written (see `catch_up_gate`).
@@ -1273,7 +1283,7 @@ async fn pump(
                 let title = registry.title(&id);
                 session
                     .screen_at(at, |screen| {
-                        take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+                        take_catch_up(screen, slot, restore.as_ref(), title.as_deref(), wrap_flags)
                     })
                     .await
             }
@@ -1383,6 +1393,7 @@ impl Attachments {
             queued: QueuedBytes::default(),
             catch_up_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            wrap_flags: false,
             streams: HashMap::new(),
             by_id: HashMap::new(),
             node_slots: HashSet::new(),
@@ -1424,8 +1435,9 @@ impl Attachments {
         // The screen as of this request when the parser has caught up, which
         // it nearly always has; otherwise the pump waits for it.
         let title = self.registry.title(id);
+        let wrap_flags = self.wrap_flags;
         let taken = session.try_screen_at(at, |screen| {
-            take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+            take_catch_up(screen, slot, restore.as_ref(), title.as_deref(), wrap_flags)
         });
         let first = (at, rx, taken);
         let pump = tokio::spawn(pump(
@@ -1438,6 +1450,7 @@ impl Attachments {
             first,
             self.queued.clone(),
             self.catch_up_gate.clone(),
+            wrap_flags,
         ));
         self.streams.insert(
             slot,
@@ -2224,6 +2237,64 @@ mod tests {
             Action::Reply(v) => v["message"]["payload"].clone(),
             other => panic!("expected a reply, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_cannot_start_says_why() {
+        let r = registry();
+        let (tx, _rx) = mpsc::channel(8);
+        let mut a = Attachments::new(r.clone(), tx);
+        let mut error = |cwd: &str, command: &str| {
+            let create = json!({ "type": "create_terminal_request", "requestId": "c",
+                "cwd": cwd, "workspaceId": "w", "command": command });
+            let reply = reply(a.request(&create, false));
+            assert_eq!(reply["terminal"], Value::Null);
+            reply["error"].as_str().unwrap().to_string()
+        };
+        let missing = error("/tmp", "nope-cmd-for-sure");
+        assert!(missing.contains("nope-cmd-for-sure"), "{missing}");
+        assert!(missing.contains("not found"), "{missing}");
+        let gone = error("/tmp/no/such/folder", "/bin/sh");
+        assert!(gone.contains("/tmp/no/such/folder"), "{gone}");
+        assert!(error("/etc/hosts", "/bin/sh").starts_with("Not a folder"));
+        assert!(r.lock().is_empty());
+    }
+
+    /// TRM-09: only a client that asked for them gets wrap flags, in every kind of catch-up.
+    #[tokio::test]
+    async fn wrapped_lines_are_marked_for_clients_that_rejoin_them() {
+        let r = registry();
+        let info = create(&r, "/tmp");
+        let session = r.session(&info.id).unwrap();
+        session
+            .write_input(b"stty -echo; printf 'W%.0s' $(seq 100); echo; echo DO''NE\n")
+            .unwrap();
+        for _ in 0..200 {
+            if session.visible_text().contains("DONE") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for flags in [true, false] {
+            let (tx, mut rx) = mpsc::channel(64);
+            let mut a = Attachments::new(r.clone(), tx);
+            a.wrap_flags = flags;
+            let mut sub = json!({ "type": "subscribe_terminal_request",
+                "terminalId": info.id, "requestId": "s" });
+            reply(a.request(&sub, false));
+            let frame = next_frame(&mut rx).await.unwrap();
+            let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
+            let wrapped = state["gridWrapped"].as_array();
+            let count = wrapped.map(|rows| rows.iter().filter(|w| **w == true).count());
+            assert_eq!(count, flags.then_some(1), "{:?}", state["gridWrapped"]);
+            // Replayed as one line of 100 characters, or as two rows.
+            sub["restore"] = json!({ "mode": "visible-snapshot" });
+            reply(a.request(&sub, false));
+            let frame = next_frame(&mut rx).await.unwrap();
+            let text = String::from_utf8_lossy(&frame[2..]).into_owned();
+            assert_eq!(text.contains(&"W".repeat(100)), flags, "{text:?}");
+        }
+        r.kill_all();
     }
 
     #[tokio::test]
