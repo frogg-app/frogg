@@ -2715,6 +2715,20 @@ async fn account_transfer_relocates_the_claude_transcript() {
 }
 
 #[tokio::test]
+async fn an_unknown_agent_is_reported_the_way_clients_expect() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let ask = |kind: &str| json!({ "type": kind, "requestId": "r", "agentId": "gone" });
+    let archived = call(&hub, &conn(), ask("archive_agent_request")).await;
+    assert_eq!(archived["type"], "rpc_error", "{archived}");
+    assert_eq!(archived["payload"]["error"], "Agent not found: gone");
+    let deleted = call(&hub, &conn(), ask("delete_agent_request")).await;
+    assert_eq!(deleted["type"], "agent_deleted", "{deleted}");
+    assert_eq!(deleted["payload"]["agentId"], "gone");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn records_in_the_old_layout_move_and_stay_deleted() {
     let home = temp_home();
     let agents = home.join("agents");

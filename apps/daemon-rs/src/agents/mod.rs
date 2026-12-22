@@ -1798,7 +1798,8 @@ impl Hub {
         if by_prefix.len() > 1 || by_title.len() > 1 {
             return Err(format!("Agent id \"{key}\" is ambiguous"));
         }
-        Err(format!("Agent {key} not found"))
+        // `Agent not found: <id>`: clients drop the row of an agent on this text.
+        Err(format!("Agent not found: {key}"))
     }
 
     /// An agent's cwd and workspace id by exact id (the agent MCP caller).
@@ -2346,6 +2347,11 @@ impl Hub {
             "delete_agent_request" => match self.delete(&agent_key) {
                 Ok(id) => reply(json!({ "type": "agent_deleted", "payload": {
                     "agentId": id, "requestId": request_id }})),
+                // Already gone is what was asked for.
+                Err(e) if e.starts_with("Agent not found") => {
+                    reply(json!({ "type": "agent_deleted", "payload": {
+                        "agentId": agent_key, "requestId": request_id }}))
+                }
                 Err(e) => reply(rpc_error(&request_id, kind, &e)),
             },
             "archive_agent_request" => match self.archive(&agent_key) {
