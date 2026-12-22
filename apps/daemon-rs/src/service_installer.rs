@@ -126,7 +126,7 @@ impl Deps for SystemDeps {
         if cfg!(test) {
             panic!("tests must not call loginctl");
         }
-        let output = std::process::Command::new("loginctl")
+        let output = crate::command::hidden_std("loginctl")
             .args(["show-user", user, "--property=Linger"])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -142,7 +142,7 @@ impl Deps for SystemDeps {
         if cfg!(test) {
             panic!("tests must not hand off a real service install");
         }
-        let mut command = std::process::Command::new(program);
+        let mut command = crate::command::hidden_std(program);
         command
             .args(args)
             .env_clear()

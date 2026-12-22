@@ -1302,7 +1302,7 @@ impl Terminals {
             .unwrap_or_default();
         // `resolveTerminalCommand`: one string with whitespace runs in a shell.
         let mut cmd = if args.is_empty() && command.trim().contains(char::is_whitespace) {
-            let mut c = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+            let mut c = crate::command::hidden(if cfg!(windows) { "cmd" } else { "sh" });
             c.args(if cfg!(windows) {
                 ["/C", command]
             } else {

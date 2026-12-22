@@ -137,7 +137,7 @@ fn harden(command: &mut tokio::process::Command) {
 pub async fn kill(child: &mut tokio::process::Child) {
     #[cfg(windows)]
     if let Some(pid) = child.id() {
-        let mut taskkill = tokio::process::Command::new("taskkill");
+        let mut taskkill = crate::command::hidden("taskkill");
         taskkill
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(std::process::Stdio::null())
@@ -249,7 +249,7 @@ pub fn start_time(pid: u32) -> Option<String> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 pub fn start_time(pid: u32) -> Option<String> {
-    let out = std::process::Command::new("ps")
+    let out = crate::command::hidden_std("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;

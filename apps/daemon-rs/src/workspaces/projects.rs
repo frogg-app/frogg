@@ -648,7 +648,7 @@ async fn github_clone(deps: &Deps, message: &Value, request_id: &str) -> Outcome
         let staging = parent.join(format!(".frogg-clone-{}", uuid::Uuid::new_v4().simple()));
         let cloned = tokio::time::timeout(
             std::time::Duration::from_secs(300),
-            tokio::process::Command::new("git")
+            crate::command::hidden("git")
                 .arg("clone")
                 .arg(&url)
                 .arg(&staging)

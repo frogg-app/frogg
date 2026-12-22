@@ -211,7 +211,7 @@ pub(crate) fn reexec_command(
     exe: &std::path::Path,
     args: &[std::ffi::OsString],
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(exe);
+    let mut command = crate::command::hidden_std(exe);
     command.args(args);
     crate::sdnotify::restore_to(&mut command);
     command
@@ -230,7 +230,7 @@ fn reexec() {
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(&exe).args(&args).spawn() {
+        match crate::command::successor(&exe).args(&args).spawn() {
             Ok(_) => std::process::exit(0),
             Err(err) => eprintln!("restart: spawn {} failed: {err}", exe.display()),
         }

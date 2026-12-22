@@ -103,7 +103,7 @@ async fn du_bytes(target: &Path) -> Option<u64> {
     }
     let out = tokio::time::timeout(
         Duration::from_secs(300),
-        tokio::process::Command::new("du")
+        crate::command::hidden("du")
             .arg("-sk")
             .arg(target)
             .kill_on_drop(true)

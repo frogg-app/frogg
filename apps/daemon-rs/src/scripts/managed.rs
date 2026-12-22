@@ -71,7 +71,7 @@ pub async fn inspect_system(pid: u32) -> Inspection {
     if pid == 0 {
         return Inspection::NotFound;
     }
-    let output = tokio::process::Command::new("ps")
+    let output = crate::command::hidden("ps")
         .args([
             "-ww",
             "-p",

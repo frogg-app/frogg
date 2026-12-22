@@ -370,13 +370,13 @@ pub async fn run_teardown(
 #[cfg(unix)]
 fn shell(command: &str) -> tokio::process::Command {
     let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = tokio::process::Command::new(sh);
+    let mut cmd = crate::command::hidden(sh);
     cmd.args(["-c", command]);
     cmd
 }
 #[cfg(not(unix))]
 fn shell(command: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("cmd.exe");
+    let mut cmd = crate::command::hidden("cmd.exe");
     cmd.args(["/d", "/s", "/c", command]);
     cmd
 }

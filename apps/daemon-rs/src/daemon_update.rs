@@ -545,7 +545,7 @@ impl Service {
             .cli_launcher
             .clone()
             .ok_or_else(|| UNAVAILABLE.to_string())?;
-        let mut command = tokio::process::Command::new(&launcher);
+        let mut command = crate::command::hidden(&launcher);
         command
             .args(["daemon", "self-update", "--json", "--home"])
             .arg(&self.home)

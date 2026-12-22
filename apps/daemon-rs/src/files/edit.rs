@@ -5,7 +5,6 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -544,6 +543,7 @@ fn mode_of(_meta: &std::fs::Metadata) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn tree() -> PathBuf {
         let t = std::env::temp_dir().join(format!("frogg-edit-{}", uuid::Uuid::new_v4()));

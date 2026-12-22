@@ -132,7 +132,7 @@ struct Config {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::command::hidden_std("git");
     cmd.args([
         "-c",
         "core.fsmonitor=false",
@@ -439,7 +439,7 @@ impl Guard {
 
 /// `git <args>` in `cwd`. Blocking when not `by_user` (see [`guard`]).
 pub fn command(cwd: &Path, args: &[&str], by_user: bool) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::command::hidden_std("git");
     // Paths as they are, not octal-escaped: `é.txt` rather than `"\\303\\251.txt"`.
     cmd.args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false"])
         .current_dir(cwd);

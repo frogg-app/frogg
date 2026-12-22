@@ -115,7 +115,42 @@ pub fn tool(name: impl AsRef<OsStr>) -> Command {
 
 /// [`tool`], looked up on the PATH in `env` if it has one. The caller still sets `env`.
 pub fn tool_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
-    Command::new(program(name.as_ref(), env))
+    hidden(program(name.as_ref(), env))
+}
+
+/// `windowsHide`: a daemon started in the background has no console to share, so Windows
+/// would open a window for every console program it runs.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// A command that opens no console window on Windows. Nothing outside this file and tests
+/// makes a `Command` another way.
+pub fn hidden(program: impl AsRef<OsStr>) -> Command {
+    hidden_std(program).into()
+}
+
+/// [`hidden`] for a blocking caller.
+pub fn hidden_std(program: impl AsRef<OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// The daemon starting itself again: in the console it was started from, when there is one.
+#[cfg(windows)]
+pub fn successor(program: impl AsRef<OsStr>) -> std::process::Command {
+    // SAFETY: a plain query about this process.
+    let console = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+    if console.is_null() {
+        hidden_std(program)
+    } else {
+        std::process::Command::new(program)
+    }
 }
 
 /// cmd.exe ends its command line at a line break and has no escape for one.

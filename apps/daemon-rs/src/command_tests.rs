@@ -94,3 +94,36 @@ fn batch_arguments_are_escaped_like_node() {
         r#"C:\Program^ Files\x.cmd ^^^"-p^^^""#
     );
 }
+
+/// A plain `Command::new` flashes a console window on Windows, which no test here can see.
+#[test]
+fn every_command_is_made_here() {
+    fn visit(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, found);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") || name == "command.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Test modules close their files.
+            let code = ["mod ", "pub mod ", "pub(crate) mod "]
+                .iter()
+                .flat_map(|m| ["test", "all(test, unix)"].map(|c| format!("#[cfg({c})]\n{m}")))
+                .filter_map(|m| text.find(&m))
+                .min()
+                .map_or(&text[..], |at| &text[..at]);
+            if code.contains("Command::new(") {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    visit(&src, &mut found);
+    assert!(found.is_empty(), "use crate::command in: {found:#?}");
+}

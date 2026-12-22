@@ -3,7 +3,6 @@
 //! revision check, and report whether `worktree.setup` differs from the committed copy.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -274,6 +273,7 @@ pub fn handle(message: &Value, registry: &Registry) -> Value {
 mod tests {
     use super::*;
     use crate::workspaces::testutil::temp_dir;
+    use std::process::Command;
 
     fn seed(home: &Path, root: &Path) -> Registry {
         let path = crate::store::Layout::new(home).projects_file();

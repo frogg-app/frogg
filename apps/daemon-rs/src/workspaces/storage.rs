@@ -508,7 +508,7 @@ pub(super) async fn du_bytes(target: &Path) -> Option<u64> {
     if cfg!(windows) {
         return None;
     }
-    let mut cmd = tokio::process::Command::new("du");
+    let mut cmd = crate::command::hidden("du");
     cmd.arg("-sk")
         .arg(target)
         .stdin(std::process::Stdio::null())
@@ -1250,7 +1250,7 @@ async fn read_docker(deps: &Deps) -> Option<Value> {
     if !deps.docker {
         return None;
     }
-    let mut cmd = tokio::process::Command::new("docker");
+    let mut cmd = crate::command::hidden("docker");
     cmd.args(["system", "df", "--format", "{{json .}}"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1266,7 +1266,7 @@ async fn read_docker(deps: &Deps) -> Option<Value> {
 
 /// `docker builder prune -f`; images, containers and volumes are never touched.
 async fn prune_docker_build_cache() -> anyhow::Result<u64> {
-    let mut cmd = tokio::process::Command::new("docker");
+    let mut cmd = crate::command::hidden("docker");
     cmd.args(["builder", "prune", "-f"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -1739,7 +1739,7 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
 
 /// `du -a -d1 --time` over one directory: size and newest mtime of each direct child.
 async fn du_children(dir: &Path) -> anyhow::Result<Vec<(PathBuf, u64, i64, bool)>> {
-    let mut cmd = tokio::process::Command::new("du");
+    let mut cmd = crate::command::hidden("du");
     cmd.args(["-a", "-d", "1", "-B1", "--time", "--time-style=+%s", "-x"])
         .arg(dir)
         .stdin(std::process::Stdio::null())
