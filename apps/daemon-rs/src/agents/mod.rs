@@ -43,6 +43,7 @@ pub mod provider_rpc;
 pub mod providers;
 pub mod rpc;
 pub mod sender;
+mod session_usage;
 pub mod sidecar;
 pub mod structured;
 mod text_index;
@@ -1166,10 +1167,13 @@ impl Hub {
             "persistence".into(),
             get("persistence").unwrap_or(Value::Null),
         );
-        for key in ["runtimeInfo", "lastUsage", "sessionUsage"] {
+        for key in ["runtimeInfo", "lastUsage"] {
             if let Some(v) = get(key).filter(|v| !v.is_null()) {
                 s.insert(key.into(), v);
             }
+        }
+        if let Some(v) = get("sessionUsage").and_then(|v| session_usage::wire(&v)) {
+            s.insert("sessionUsage".into(), v);
         }
         // `getRuntimeInfo` of a live session: what it runs with now.
         if !s.contains_key("runtimeInfo") && agent.status != "closed" {
@@ -1491,8 +1495,17 @@ impl Hub {
         Ok(())
     }
 
-    /// Books a finished turn's usage to the session's current owner (phase 4).
-    fn book_usage(&self, agent: &Agent, usage: &Value) {
+    /// Adds a finished turn to the session's totals and books it to the session's current
+    /// owner (phase 4). The totals move without an owner too, so the first owned turn is
+    /// not charged for earlier spend.
+    fn book_usage(&self, agent: &mut Agent, usage: Option<&Value>) {
+        let spent = session_usage::add_turn(&mut agent.record, usage);
+        let Some(mut usage) = usage.cloned() else {
+            return;
+        };
+        if let Some(spent) = spent {
+            usage["totalCostUsd"] = json!(spent);
+        }
         let Some(owner) = agent.record.get("usageOwner").and_then(Value::as_str) else {
             return;
         };
@@ -1509,7 +1522,7 @@ impl Hub {
             shared,
             agent.str("provider").unwrap_or(""),
             agent.config_str("providerAccountId").unwrap_or("default"),
-            usage,
+            &usage,
             crate::identity::store::now_ms(),
         );
     }
@@ -3560,8 +3573,9 @@ impl Hub {
             }
             _ => {
                 if kind == "turn_completed" {
-                    if let Some(usage) = event.get("usage") {
-                        self.book_usage(agent, usage);
+                    let usage = event.get("usage").filter(|u| u.is_object());
+                    self.book_usage(agent, usage);
+                    if let Some(usage) = usage {
                         agent.record.insert("lastUsage".into(), usage.clone());
                         agent.record.insert("lastUsageAt".into(), json!(now()));
                     }
@@ -5979,6 +5993,7 @@ impl Agent {
     /// A stored agent the daemon has not resumed: closed until its next prompt.
     fn restored(record: Map<String, Value>, _archived: bool) -> Self {
         let mut agent = Self::fresh(record);
+        session_usage::restore(&mut agent.record);
         agent.status = "closed";
         // Open prompts do not survive a restart.
         agent.drop_permission_attention();

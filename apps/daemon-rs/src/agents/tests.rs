@@ -682,6 +682,44 @@ async fn provider_mode_and_usage_changes_become_agent_state() {
 }
 
 #[tokio::test]
+async fn a_running_cost_is_booked_once_per_owner() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let store = crate::identity::IdentityStore::shared(&home).unwrap();
+    let turn = |owner: Option<&str>, cost: f64| {
+        if let Some(owner) = owner {
+            let mut state = hub.state.lock().unwrap();
+            let record = &mut state.agents.get_mut(&id).unwrap().record;
+            record.insert("usageOwner".into(), json!(owner));
+        }
+        hub.apply_stream(
+            &id,
+            "t",
+            json!({ "type": "turn_completed", "usage": { "totalCostUsd": cost } }),
+        );
+    };
+    let now = crate::identity::store::now_ms();
+    // Spend from before the chat had an owner is nobody's.
+    turn(None, 4.0);
+    turn(Some("ada"), 5.0);
+    turn(Some("ada"), 5.5);
+    turn(Some("bob"), 6.0);
+    assert_eq!(store.month_spend("ada", now), 1.5);
+    assert_eq!(store.month_spend("bob", now), 0.5);
+    let snapshot = {
+        let state = hub.state.lock().unwrap();
+        hub.snapshot(&state.agents[&id])
+    };
+    assert_eq!(snapshot["sessionUsage"]["totalCostUsd"], 6.0);
+    assert_eq!(snapshot["sessionUsage"]["turns"], 4);
+    assert!(snapshot["sessionUsage"]
+        .get("lastReportedCostUsd")
+        .is_none());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn commands_list_and_delete_closes_the_provider_session() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
