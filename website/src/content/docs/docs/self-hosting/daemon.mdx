@@ -151,7 +151,7 @@ Removing a worktree keeps its branch unless that branch is merged; ignored files
 The daemon removes stale worktrees 5 minutes after start and every 6 hours. Set
 `daemon.worktreeRetentionDays` in `config.json` to change the retention period, or `0` to
 turn off the automatic sweep and the idle rule (merged worktrees can still be cleaned by hand).
-The setting is read at startup.
+The daemon reads the setting at each pass, and removes nothing while `config.json` cannot be read.
 
 ### Storage scan
 

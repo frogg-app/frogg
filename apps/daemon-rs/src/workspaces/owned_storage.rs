@@ -45,6 +45,8 @@ pub const MEASURE_MAX_ENTRIES: usize = 200_000;
 const DEBRIS_STALE_AFTER_MS: i64 = DAY_MS;
 const DEAD_OWNER_GRACE_MS: i64 = 10 * 60 * 1000;
 const CLASSIFY_HOME_MAX_ENTRIES: usize = 1000;
+const SWEEP_INITIAL_DELAY: Duration = Duration::from_secs(5 * 60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const ALERT_INITIAL_DELAY: Duration = Duration::from_secs(5 * 60);
 const ALERT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -420,11 +422,20 @@ pub struct StaleEntry {
 }
 
 pub(super) fn retention_days(home: &Path) -> f64 {
-    std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|c| c.pointer("/daemon/worktreeRetentionDays")?.as_f64())
-        .unwrap_or(DEFAULT_RETENTION_DAYS)
+    retention_setting(home).unwrap_or(DEFAULT_RETENTION_DAYS)
+}
+
+/// `daemon.worktreeRetentionDays`; None when it is not known what the owner set.
+fn retention_setting(home: &Path) -> Option<f64> {
+    let text = match std::fs::read_to_string(home.join("config.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(DEFAULT_RETENTION_DAYS),
+        other => other.ok()?,
+    };
+    let config: Value = serde_json::from_str(&text).ok()?;
+    match config.pointer("/daemon/worktreeRetentionDays") {
+        None => Some(DEFAULT_RETENTION_DAYS),
+        Some(days) => days.as_f64().filter(|d| (0.0..=3650.0).contains(d)),
+    }
 }
 
 /// Unknown state counts as dirty; untracked build output does not.
@@ -609,12 +620,64 @@ async fn delete_merged_branch(e: &StaleEntry) {
     }
 }
 
+/// Whether the periodic sweep may remove anything: not when the owner turned it off, and not
+/// while their setting cannot be read.
+fn sweep_enabled(home: &Path) -> bool {
+    retention_setting(home).is_some_and(|days| days > 0.0)
+}
+
+/// One pass of `startStaleWorktreeSweep`: the paths removed.
+async fn sweep_stale(deps: &Deps) -> Vec<PathBuf> {
+    if !sweep_enabled(&deps.home) {
+        return Vec::new();
+    }
+    let _guard = queue().lock().await;
+    let mut removed = Vec::new();
+    for owner in ["frogg", "external"] {
+        let (bytes_freed, paths) = remove_stale_if(deps, owner, || sweep_enabled(&deps.home)).await;
+        if !paths.is_empty() {
+            tracing::info!(owner, bytes_freed, ?paths, "Removed stale worktrees");
+        }
+        removed.extend(paths);
+    }
+    if !removed.is_empty() {
+        *cache().lock().unwrap() = None;
+    }
+    removed
+}
+
+/// Removes stale worktrees shortly after start, then every few hours (no Node worker: with one,
+/// Node does).
+pub fn start_stale_sweep() {
+    // Never against the home of whoever runs the tests.
+    if cfg!(test) {
+        return;
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(SWEEP_INITIAL_DELAY).await;
+        loop {
+            sweep_stale(&Deps::live()).await;
+            tokio::time::sleep(SWEEP_INTERVAL).await;
+        }
+    });
+}
+
 /// `removeStale(owner)`: (bytes freed, removed count).
 pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
-    let (mut freed, mut count) = (0, 0);
+    let (freed, removed) = remove_stale_if(deps, owner, || true).await;
+    (freed, removed.len() as u64)
+}
+
+/// [`remove_stale`] for as long as `allowed` says so: (bytes freed, the paths removed).
+async fn remove_stale_if(
+    deps: &Deps,
+    owner: &str,
+    allowed: impl Fn() -> bool,
+) -> (u64, Vec<PathBuf>) {
+    let (mut freed, mut removed) = (0, Vec::new());
     if let Err(error) = deps.ensure_known() {
         tracing::warn!(%error, "stale worktrees stay: what is in use is unknown");
-        return (freed, count);
+        return (freed, removed);
     }
     for e in inventory(deps, false).await {
         if !e.stale || e.owner != owner {
@@ -624,6 +687,9 @@ pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
         let Some(e) = still_stale(deps, &e).await else {
             continue;
         };
+        if !allowed() {
+            break;
+        }
         let repo = s(&e.repo_root);
         let res = if !e.missing && e.owner == "frogg" {
             super::archive_disk::delete_worktree(Some(&repo), &s(&e.path), None, &deps.ctx, &[])
@@ -641,14 +707,14 @@ pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
                     delete_merged_branch(&e).await;
                 }
                 freed += e.bytes;
-                count += 1;
+                removed.push(e.path);
             }
             Err(err) => {
                 tracing::warn!(error = %err, path = %e.path.display(), "Failed to remove stale worktree")
             }
         }
     }
-    (freed, count)
+    (freed, removed)
 }
 
 // ---- categories --------------------------------------------------------------
@@ -1122,7 +1188,7 @@ pub async fn sample_metrics(home: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspaces::testutil::{sh, temp_dir, temp_repo};
+    use crate::workspaces::testutil::{sh, sh_out, temp_dir, temp_repo};
 
     #[test]
     fn temp_names_match_the_ts_patterns() {
@@ -1466,5 +1532,56 @@ mod tests {
         let left = list_linked(&o.repo).await;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].path, other);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_follows_the_retention_setting() {
+        let mut o = old_worktree();
+        let outside = o.repo.parent().unwrap().join("outside");
+        sh(
+            &o.repo,
+            &["worktree", "add", "-q", "-b", "outside", &s(&outside)],
+        );
+        old_commit(&outside, "o.txt");
+        sh(&outside, &["push", "-q", "origin", "outside"]);
+        age(&outside);
+        let config = o.home.join("config.json");
+        // Off, unreadable or senseless: nothing goes. Neither does what is younger than the setting.
+        for text in [
+            r#"{"daemon":{"worktreeRetentionDays":0}}"#,
+            "{",
+            r#"{"daemon":{"worktreeRetentionDays":"7"}}"#,
+            r#"{"daemon":{"worktreeRetentionDays":-1}}"#,
+            r#"{"daemon":{"worktreeRetentionDays":60}}"#,
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert!(sweep_stale(&o.deps).await.is_empty(), "{text}");
+        }
+        // The default applies when nothing is set, to worktrees of every origin but those in use.
+        std::fs::write(&config, "{}").unwrap();
+        o.deps.workspaces.push(workspace(&o.wt, true, false));
+        assert_eq!(sweep_stale(&o.deps).await, [outside.clone()]);
+        assert!(o.wt.exists() && !outside.exists());
+        o.deps.workspaces.clear();
+        assert_eq!(sweep_stale(&o.deps).await, [o.wt.clone()]);
+        assert!(!o.wt.exists() && o.repo.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_merged_worktree_goes_after_a_day_with_its_branch() {
+        let o = old_worktree();
+        sh(&o.repo, &["merge", "-q", "feat"]);
+        let hours = |h: u64| {
+            let at = std::time::SystemTime::now() - Duration::from_secs(h * 3600);
+            std::fs::File::open(&o.wt)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        hours(23);
+        assert!(sweep_stale(&o.deps).await.is_empty());
+        hours(25);
+        assert_eq!(sweep_stale(&o.deps).await, [o.wt.clone()]);
+        assert_eq!(sh_out(&o.repo, &["branch", "--list", "feat"]), "");
     }
 }
