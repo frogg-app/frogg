@@ -79,7 +79,7 @@ pub fn specs(home: &Path) -> Vec<ProviderSpec> {
             extends: extends.into(),
             ..Default::default()
         };
-        apply(&mut spec, entry);
+        apply(&mut spec, &inherit(entry, overrides.get(extends)));
         if extends == "acp" && spec.command.is_none() {
             tracing::warn!(provider = %id, "ACP provider without a command skipped");
             continue;
@@ -217,12 +217,15 @@ pub fn listing(home: &Path) -> Vec<Listed> {
         let Some(label) = text(Some(entry), "label") else {
             continue;
         };
+        let base = overrides.get(extends);
         out.push(Listed {
             id: id.clone(),
             label,
-            description: text(Some(entry), "description").unwrap_or_else(|| description.into()),
+            description: text(Some(entry), "description")
+                .or_else(|| text(base, "description"))
+                .unwrap_or_else(|| description.into()),
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),
-            default_mode: default_mode(extends, Some(entry)),
+            default_mode: default_mode(extends, Some(&inherit(entry, base))),
         });
     }
     out
@@ -232,6 +235,34 @@ fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// `entry` with what it takes over from the entry of the provider it extends
+/// (`mergeRuntimeSettings`): the command and params it does not set, the environment under its
+/// own, and the disallowed tools. Its models, label and state stay its own.
+fn inherit(entry: &Value, base: Option<&Value>) -> Value {
+    let mut out = entry.clone();
+    let (Some(base), Some(own)) = (base, out.as_object_mut()) else {
+        return out;
+    };
+    for key in ["command", "params"] {
+        if let Some(value) = base.get(key).filter(|_| own.get(key).is_none()) {
+            own.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(env) = base.get("env").and_then(Value::as_object) {
+        let mut env = env.clone();
+        let set = own.get("env").and_then(Value::as_object);
+        env.extend(set.cloned().unwrap_or_default());
+        own.insert("env".into(), Value::Object(env));
+    }
+    if let Some(tools) = base.get("disallowedTools").and_then(Value::as_array) {
+        let mut tools = tools.clone();
+        let more = own.get("disallowedTools").and_then(Value::as_array);
+        tools.extend(more.cloned().unwrap_or_default());
+        own.insert("disallowedTools".into(), Value::Array(tools));
+    }
+    out
 }
 
 fn apply(spec: &mut ProviderSpec, entry: &Value) {
@@ -364,5 +395,41 @@ mod tests {
         let bedrock = |on: &str| serde_json::json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": on } });
         assert_eq!(default_mode("claude", Some(&bedrock("1"))), Some("default"));
         assert_eq!(default_mode("claude", Some(&bedrock("0"))), Some("auto"));
+    }
+
+    #[test]
+    fn a_derived_provider_inherits_the_launch_settings_of_its_base() {
+        let home = std::env::temp_dir().join(format!("frogg-specs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            serde_json::json!({ "agents": { "providers": {
+                "claude": { "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } },
+                "codex": { "enabled": false, "label": "Base", "command": ["/opt/codex", "-x"],
+                    "env": { "A": "1", "B": "1" }, "params": { "p": 1 },
+                    "models": [{ "id": "m" }], "disallowedTools": ["Bash"] },
+                "zwork": { "extends": "codex", "label": "Work", "env": { "B": "2" },
+                    "disallowedTools": ["Edit"] },
+                "zown": { "extends": "codex", "label": "Own", "command": ["own"] },
+                "zclaude": { "extends": "claude", "label": "C" },
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let specs = specs(&home);
+        let spec = |id: &str| specs.iter().find(|s| s.id == id).unwrap();
+        let work = spec("zwork");
+        assert_eq!(work.command.as_deref().unwrap(), ["/opt/codex", "-x"]);
+        assert_eq!(work.env["A"], "1");
+        assert_eq!(work.env["B"], "2");
+        assert_eq!(work.params["p"], 1);
+        assert_eq!(work.disallowed_tools, ["Bash", "Edit"]);
+        assert_eq!(work.label.as_deref(), Some("Work"));
+        assert_eq!(work.models, None);
+        assert_eq!(spec("zown").command.as_deref().unwrap(), ["own"]);
+        let listed = listing(&home);
+        let derived = listed.iter().find(|l| l.id == "zclaude").unwrap();
+        assert_eq!(derived.default_mode, Some("default"));
+        let _ = std::fs::remove_dir_all(home);
     }
 }
