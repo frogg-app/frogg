@@ -324,6 +324,8 @@ impl Inner {
             .pointer("/voiceTransport/sdp")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // The native voice talks for itself.
+        let fillers = sdp.is_none() && self.conversation().acknowledge_tasks;
         self.start_session(request_id, sdp).await;
         let started = {
             let mut st = self.st.lock().unwrap();
@@ -337,6 +339,12 @@ impl Inner {
             }
             drop(st);
             self.release();
+        } else if fillers {
+            let rt = self.rt.clone();
+            tokio::spawn(async move {
+                let speech = crate::voice::service::shared();
+                rt.fillers.prewarm(&speech).await;
+            });
         }
     }
 
