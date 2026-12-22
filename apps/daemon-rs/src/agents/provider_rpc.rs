@@ -403,6 +403,21 @@ pub fn transfer_config_dirs(
     Ok((resolve(from), resolve(Some(to))))
 }
 
+/// The account a session of `provider` without one runs on: the active one, Some(None) for the
+/// primary dir. None when the provider has no accounts, or config.json cannot be read.
+pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<Option<String>> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    store.read_for_change().ok()?;
+    if store.capability(provider)?["enabled"] != true {
+        return None;
+    }
+    let active = store.active_ids().remove(provider);
+    Some(active.and_then(|id| id.as_str().map(str::to_owned)))
+}
+
 /// `ProviderAccountStore.systemPromptFor`: the account's `preferences.systemPrompt`.
 /// `account_id` None = the provider's active account, Some(None) = its implicit default.
 pub fn account_system_prompt(

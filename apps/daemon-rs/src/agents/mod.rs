@@ -860,6 +860,29 @@ impl Hub {
         }
     }
 
+    /// `pinProviderAccount`: a session without an account keeps the one it resolves to now, or
+    /// null for the provider's own folder, so switching the active account later does not move
+    /// it. True when `config` changed.
+    fn pin_account(&self, provider: &str, config: &mut Map<String, Value>) -> bool {
+        if config.contains_key("providerAccountId") {
+            return false;
+        }
+        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let Some(account) = provider_rpc::active_account(&self.home, &user_home, provider) else {
+            return false;
+        };
+        config.insert("providerAccountId".into(), json!(account));
+        true
+    }
+
+    fn pin_agent_account(&self, agent: &mut Agent) -> bool {
+        let provider = agent.str("provider").unwrap_or("").to_string();
+        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+        config
+            .as_object_mut()
+            .is_some_and(|config| self.pin_account(&provider, config))
+    }
+
     /// What an agent's session is started with: the MCP servers and hidden system context, or
     /// the chat profile when it runs in a chat's folder (`prepareSessionConfig`).
     async fn prepare_launch(
@@ -2550,6 +2573,7 @@ impl Hub {
         if is_chat {
             chat::sanitize(&mut stored_config);
         }
+        self.pin_account(provider_id, &mut stored_config);
         let session_id = resume
             .and_then(|h| h.get("sessionId"))
             .and_then(Value::as_str)
@@ -3470,6 +3494,10 @@ impl Hub {
                     Self::arm_cancel(agent);
                 }
                 let cancel_rx = agent.cancel_rx.take().unwrap();
+                // Sessions from before accounts were pinned.
+                if self.pin_agent_account(agent) {
+                    self.persist(agent);
+                }
                 let provider = self.provider_of(agent);
                 let input = TurnInput {
                     prompt,
@@ -3965,6 +3993,9 @@ impl Hub {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            if self.pin_agent_account(agent) {
+                self.persist(agent);
+            }
             let target = TurnInput {
                 session_id: session.clone(),
                 ..self.launch_input(agent, &id)
@@ -5236,6 +5267,7 @@ impl Hub {
             }
         }
         agent.record.insert("provider".into(), json!(provider_id));
+        self.pin_agent_account(agent);
         let session_id = uuid::Uuid::new_v4().to_string();
         let assigns = self
             .provider(&provider_id)

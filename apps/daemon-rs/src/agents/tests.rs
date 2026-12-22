@@ -455,11 +455,13 @@ struct Probe {
     inputs: Mutex<Vec<TurnInput>>,
     closed: Mutex<Vec<String>>,
     chats: bool,
+    /// Its id when not "probe".
+    named: Option<&'static str>,
 }
 
 impl Provider for Probe {
     fn id(&self) -> &str {
-        "probe"
+        self.named.unwrap_or("probe")
     }
     fn capabilities(&self) -> Value {
         json!({ "supportsChatProfile": self.chats })
@@ -2811,6 +2813,73 @@ impl Provider for Rewinder {
             }
         })
     }
+}
+
+#[tokio::test]
+async fn a_session_keeps_its_account_when_the_active_one_changes() {
+    let home = temp_home();
+    let active = |id: Value| {
+        let account = |id: &str| {
+            json!({ "id": id, "name": id, "provider": "codex",
+            "configDir": home.join(id), "createdAt": "2026-01-01T00:00:00.000Z" })
+        };
+        let config = json!({ "providerAccounts": { "codex": { "enabled": true,
+            "accounts": [account("work"), account("home")], "activeAccountId": id } } });
+        crate::daemon_config::save_config(&home, &config).unwrap();
+    };
+    active(json!("work"));
+    let probe = Arc::new(Probe {
+        named: Some("codex"),
+        ..Probe::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let new = |account: Option<Value>| {
+        let mut config = json!({ "provider": "codex", "cwd": cwd });
+        if let Some(account) = account {
+            config["providerAccountId"] = account;
+        }
+        probe_agent(&hub, cwd, json!({ "config": config }))
+    };
+    let stored = |id: &str| {
+        hub.state.lock().unwrap().agents[id].record["config"]
+            .get("providerAccountId")
+            .cloned()
+    };
+    let pinned = new(None).await;
+    let named = new(Some(json!("home"))).await;
+    let primary = new(Some(Value::Null)).await;
+    // From before accounts were pinned: keeps the one active at its next turn.
+    let older = new(None).await;
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&older)
+        .unwrap()
+        .record["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("providerAccountId");
+    active(json!("home"));
+    for (id, account) in [
+        (&pinned, json!("work")),
+        (&named, json!("home")),
+        (&primary, Value::Null),
+        (&older, json!("home")),
+    ] {
+        run(&hub, id, json!({ "text": "hello" })).await;
+        let launched = probe.inputs.lock().unwrap().last().unwrap().clone();
+        assert_eq!(json!(launched.provider_account_id.unwrap()), account);
+        assert_eq!(stored(id), Some(account));
+    }
+    // No active account: the primary folder, for good.
+    active(Value::Null);
+    assert_eq!(stored(&new(None).await), Some(Value::Null));
+    // Unreadable settings do not decide it.
+    std::fs::write(home.join("config.json"), "{ broken").unwrap();
+    assert_eq!(stored(&new(None).await), None);
+    std::fs::remove_dir_all(home).ok();
 }
 
 /// A daemon with one agent whose rewinds leave `rows` messages.
