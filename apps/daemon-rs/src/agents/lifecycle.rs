@@ -499,6 +499,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attachments_reach_the_provider_on_create_and_send() {
+        let home = home();
+        let provider = Arc::new(Lc::default());
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        let file = json!([{ "type": "uploaded_file", "id": "u", "fileName": "a.txt",
+            "mimeType": "text/plain", "size": 1, "path": "/p/a.txt" }]);
+        // No typed text: the attachment alone starts the turn.
+        let reply = call(
+            &hub,
+            json!({ "type": "create_agent_request", "requestId": "c", "attachments": file,
+                "config": { "provider": "lc", "cwd": home.to_str().unwrap() } }),
+        )
+        .await;
+        let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+        settle(&hub, &id).await;
+        call(
+            &hub,
+            json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+                "text": "read it", "attachments": file }),
+        )
+        .await;
+        settle(&hub, &id).await;
+        let rendered = "Uploaded file: a.txt\nPath: /p/a.txt\nMIME: text/plain\nSize: 1 bytes";
+        let sent: Vec<String> = provider
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.0.clone())
+            .collect();
+        assert_eq!(
+            sent,
+            [rendered.to_string(), format!("read it\n\n{rendered}")]
+        );
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
     async fn idle_unload_closes_the_session_and_the_next_prompt_resumes_it() {
         let home = home();
         let lc = Arc::new(Lc::default());

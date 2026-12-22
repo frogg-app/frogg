@@ -299,6 +299,9 @@ struct Agent {
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
     queue: VecDeque<Queued>,
+    /// Full prompts of recent messages with attachments, by client message id, for matching
+    /// a provider's echo to its row (`sender::reconcile_echo`).
+    attached_prompts: VecDeque<(String, String)>,
     waiters: Vec<oneshot::Sender<()>>,
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
@@ -2256,15 +2259,24 @@ impl Hub {
             state.agents.insert(id.clone(), agent);
             self.publish(&mut state, &id);
         }
-        if let Some(prompt) = message
+        let prompt = message
             .get("initialPrompt")
             .and_then(Value::as_str)
-            .filter(|p| !p.trim().is_empty())
-        {
+            .unwrap_or("");
+        let has = |key: &str| {
+            message
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        };
+        if !prompt.trim().is_empty() || has("images") || has("attachments") {
             let client_message_id = message.get("clientMessageId").cloned();
             let mut send = json!({ "text": prompt });
             if let Some(images) = message.get("images") {
                 send["images"] = images.clone();
+            }
+            if let Some(attachments) = message.get("attachments") {
+                send["attachments"] = attachments.clone();
             }
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
@@ -2851,10 +2863,23 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
+        let prompt = crate::workspaces::auto_name::prompt_with_attachments(
+            &text,
+            message.get("attachments"),
+        );
+        if prompt != text {
+            agent
+                .attached_prompts
+                .push_back((message_id.clone(), prompt.clone()));
+            // Not every provider echoes prompts.
+            if agent.attached_prompts.len() > 8 {
+                agent.attached_prompts.pop_front();
+            }
+        }
         agent.queue.push_back(Queued {
             text: match summary {
-                Some(summary) => prepend_clean_cut_summary(&text, &summary),
-                None => text,
+                Some(summary) => prepend_clean_cut_summary(&prompt, &summary),
+                None => prompt,
             },
             images,
             message_id: Some(message_id),
@@ -3174,7 +3199,11 @@ impl Hub {
         match kind.as_str() {
             "timeline" => {
                 let item = event.get("item").cloned().unwrap_or(Value::Null);
-                if sender::reconcile_echo(&mut agent.timeline.rows, &item) {
+                if sender::reconcile_echo(
+                    &mut agent.timeline.rows,
+                    &item,
+                    &mut agent.attached_prompts,
+                ) {
                     return;
                 }
                 if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
@@ -5491,6 +5520,7 @@ impl Agent {
             cancel: None,
             cancel_rx: None,
             queue: VecDeque::new(),
+            attached_prompts: VecDeque::new(),
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),

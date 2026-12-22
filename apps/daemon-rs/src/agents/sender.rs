@@ -2,6 +2,8 @@
 //! (`messageSender` in `server/session.ts`), and the provider's echo of a submitted
 //! prompt (`reconcileSubmittedPromptEcho` in `agent-manager.ts`).
 
+use std::collections::VecDeque;
+
 use serde_json::{json, Map, Value};
 
 use super::timeline::Row;
@@ -196,8 +198,13 @@ fn relayed_fields(value: &Value) -> Option<Map<String, Value>> {
 }
 
 /// Folds a provider's echo of a submitted prompt into that prompt's row, keeping the
-/// provider's id for rewind. False when the item is not such an echo.
-pub fn reconcile_echo(rows: &mut [Row], item: &Value) -> bool {
+/// provider's id for rewind. False when the item is not such an echo. `prompts` holds the
+/// full prompt of the messages whose row shows less than was sent (attachments), by client id.
+pub fn reconcile_echo(
+    rows: &mut [Row],
+    item: &Value,
+    prompts: &mut VecDeque<(String, String)>,
+) -> bool {
     let text_of = |item: &Value, key: &str| {
         item.get(key)
             .and_then(Value::as_str)
@@ -219,8 +226,11 @@ pub fn reconcile_echo(rows: &mut [Row], item: &Value) -> bool {
             // A turn's echo has no client id. The prompt may carry a clean-cut summary
             // ahead of the text the user sent.
             None => {
+                let full = prompts.iter().find(|(id, _)| *id == submitted);
                 row.provider_message_id.is_none()
-                    && text_of(&row.item, "text")
+                    && full
+                        .map(|(_, prompt)| prompt.trim().to_string())
+                        .or_else(|| text_of(&row.item, "text"))
                         .zip(text.as_ref())
                         .is_some_and(|(sent, echo)| echo.ends_with(&sent))
             }
@@ -229,6 +239,9 @@ pub fn reconcile_echo(rows: &mut [Row], item: &Value) -> bool {
     let Some(row) = row else { return false };
     if let Some(id) = text_of(item, "messageId") {
         row.provider_message_id = Some(id);
+    }
+    if let Some(submitted) = text_of(&row.item, "clientMessageId") {
+        prompts.retain(|(id, _)| *id != submitted);
     }
     true
 }
@@ -311,15 +324,27 @@ mod tests {
             ),
         ];
         let echo = json!({ "type": "user_message", "text": "test", "messageId": "uuid" });
-        assert!(reconcile_echo(&mut rows, &echo));
+        let mut none = VecDeque::new();
+        assert!(reconcile_echo(&mut rows, &echo, &mut none));
         assert_eq!(rows[0].provider_message_id, None);
         assert_eq!(provider_message_id(&rows, "m1").as_deref(), Some("uuid"));
         // Already acknowledged: a second message is a row of its own.
-        assert!(!reconcile_echo(&mut rows, &echo));
+        assert!(!reconcile_echo(&mut rows, &echo, &mut none));
         assert!(!reconcile_echo(
             &mut rows,
-            &json!({ "type": "assistant_message", "text": "test" })
+            &json!({ "type": "assistant_message", "text": "test" }),
+            &mut none
         ));
+        // The echo of a prompt with an attachment holds more than its row shows.
+        rows.push(row(
+            3,
+            json!({ "type": "user_message", "text": "", "messageId": "m2", "clientMessageId": "m2" }),
+        ));
+        let mut prompts = VecDeque::from([("m2".to_string(), "Uploaded file: a".to_string())]);
+        let echo = json!({ "type": "user_message", "text": "Uploaded file: a", "messageId": "u2" });
+        assert!(reconcile_echo(&mut rows, &echo, &mut prompts));
+        assert_eq!(provider_message_id(&rows, "m2").as_deref(), Some("u2"));
+        assert!(prompts.is_empty());
     }
 
     #[test]
