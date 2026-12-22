@@ -267,6 +267,9 @@ impl Toasts {
     }
 
     pub fn push(&self, mut t: Toast) -> u64 {
+        if t.kind == ToastKind::Error {
+            remember_error(&t);
+        }
         self.seq.update_value(|s| *s += 1);
         t.id = self.seq.get_value();
         let ms = crate::state::get().prefs.toast_ms();
@@ -822,4 +825,33 @@ mod tests {
         let many: Vec<_> = (0..250).map(|i| rec(now - i as f64)).collect();
         assert_eq!(prune(many, "forever", now).len(), HISTORY_CAP);
     }
+}
+
+thread_local! {
+    /// The last few error toasts, newest last, for the bug report's "Recent errors" block.
+    static RECENT_ERRORS: std::cell::RefCell<std::collections::VecDeque<String>> =
+        Default::default();
+}
+
+fn remember_error(t: &Toast) {
+    let at = js_sys::Date::new_0()
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default();
+    let line = match &t.detail {
+        Some(d) => format!("{at} {}: {d}", t.title),
+        None => format!("{at} {}", t.title),
+    };
+    RECENT_ERRORS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.push_back(line);
+        while r.len() > 20 {
+            r.pop_front();
+        }
+    });
+}
+
+/// Error toasts this app showed recently, oldest first.
+pub fn recent_errors() -> Vec<String> {
+    RECENT_ERRORS.with(|r| r.borrow().iter().cloned().collect())
 }
