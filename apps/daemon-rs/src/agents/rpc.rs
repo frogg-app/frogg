@@ -27,6 +27,8 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     /// Send `"jsonrpc": "2.0"` on every frame.
     pub tagged: bool,
+    /// One of the daemon's own helpers, which gets its settings; any other program does not.
+    pub own: bool,
 }
 
 #[derive(Debug)]
@@ -97,6 +99,9 @@ impl RpcProcess {
             .kill_on_drop(true);
         for (k, v) in &launch.env {
             command.env(k, v);
+        }
+        if !launch.own {
+            crate::command::without_daemon_env(&mut command);
         }
         let mut child = super::procs::spawn(command)?;
         let pid = child.id();
@@ -276,6 +281,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             env: Vec::new(),
             tagged: true,
+            own: false,
         };
         let (process, mut incoming) = RpcProcess::spawn(&launch).unwrap();
         let result = process

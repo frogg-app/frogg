@@ -277,6 +277,7 @@ impl PluginHost {
                 self.frogg_home.to_string_lossy().into_owned(),
             )],
             tagged: false,
+            own: true,
         };
         let (process, mut incoming) = RpcProcess::spawn(&spec)
             .map_err(|e| format!("Failed to start the plugin host: {e}"))?;

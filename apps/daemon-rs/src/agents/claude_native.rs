@@ -693,6 +693,7 @@ fn spawn_session(
     for (k, v) in &plan.env {
         command.env(k, v);
     }
+    crate::command::without_daemon_env(&mut command);
     let mut child = super::procs::spawn(command)?;
     let pid = child.id();
     super::procs::track(pid, "claude");

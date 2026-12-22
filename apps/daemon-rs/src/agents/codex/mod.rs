@@ -1064,6 +1064,7 @@ async fn probe_version(launch: &CodexLaunch, env: &[(String, String)]) -> Option
         .envs(env.iter().cloned())
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    crate::command::without_daemon_env(&mut command);
     let output = tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .ok()?
@@ -1125,6 +1126,7 @@ async fn connect(
         },
         env: env.clone(),
         tagged: false,
+        own: false,
     };
     let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {

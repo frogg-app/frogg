@@ -23,15 +23,6 @@ pub type Push = Option<mpsc::Sender<Value>>;
 
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const TRUNCATION_MARKER: &str = "\n...<output truncated in the middle>...\n";
-const RUNTIME_CONTROL_ENV: &[&str] = &[
-    "FROGG_NODE_ENV",
-    "FROGG_DESKTOP_MANAGED",
-    "FROGG_SUPERVISED",
-    "ELECTRON_RUN_AS_NODE",
-    "ELECTRON_NO_ATTACH_CONSOLE",
-    "ESBUILD_BINARY_PATH",
-    "BASH_ENV",
-];
 
 // ---------------------------------------------------------------------------
 // Snapshots and runs (`workspaceSetupSnapshots`, `WorkspaceSetupRuntime`)
@@ -335,12 +326,11 @@ async fn run_command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    for key in RUNTIME_CONTROL_ENV {
-        cmd.env_remove(key);
-    }
+    cmd.env_remove("BASH_ENV");
     for (k, v) in env {
         cmd.env(k, v);
     }
+    crate::command::without_daemon_env(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {

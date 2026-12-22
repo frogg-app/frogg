@@ -339,6 +339,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
             tracing::warn!(%error, "commands OpenCode runs will not know which agent they belong to")
         }
     }
+    crate::command::without_daemon_env(&mut command);
     let mut child = super::procs::spawn(command)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);

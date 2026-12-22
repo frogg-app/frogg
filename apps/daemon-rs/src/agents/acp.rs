@@ -1569,6 +1569,7 @@ impl Inner {
             cwd: cwd.into(),
             env: [self.cfg.env.clone(), agent_env].concat(),
             tagged: true,
+            own: false,
         };
         let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
             if !std::path::Path::new(cwd).is_dir() {

@@ -153,6 +153,52 @@ pub fn successor(program: impl AsRef<OsStr>) -> std::process::Command {
     }
 }
 
+/// Variables that belong to this process: how it runs, and the Claude Code session it may have
+/// been started from, which would stop another from starting.
+const OWN_ENV: &[&str] = &[
+    "FROGG_NODE_ENV",
+    "FROGG_DESKTOP_MANAGED",
+    "FROGG_SUPERVISED",
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ATTACH_CONSOLE",
+    "ESBUILD_BINARY_PATH",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_AGENT_SDK_VERSION",
+];
+
+/// Whether a program that is not the daemon's own must not inherit `key`. A fork's daemon maps
+/// its `<PREFIX>_*` settings onto `FROGG_*`; stock Frogg started below it would read those and
+/// talk to the wrong daemon (`withoutInternalBrandEnv`).
+fn is_daemon_env(key: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches('_');
+    OWN_ENV.contains(&key)
+        || key.starts_with("FROGG_RS_")
+        || (!prefix.is_empty()
+            && prefix != "FROGG"
+            && key.starts_with("FROGG_")
+            && !key.starts_with(&format!("{prefix}_")))
+}
+
+/// Keeps the daemon's private variables from `command` (`createExternalProcessEnv`). Call it
+/// after setting the command's own, which stay.
+pub fn without_daemon_env(command: &mut Command) {
+    let set: Vec<OsString> = command
+        .as_std()
+        .get_envs()
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    for (key, _) in std::env::vars_os() {
+        let private = key
+            .to_str()
+            .is_some_and(|k| is_daemon_env(k, crate::branding::ENV_PREFIX));
+        if private && !set.contains(&key) {
+            command.env_remove(&key);
+        }
+    }
+}
+
 /// cmd.exe ends its command line at a line break and has no escape for one.
 fn one_line(arg: &str) -> String {
     arg.replace("\r\n", " ").replace(['\r', '\n'], " ")

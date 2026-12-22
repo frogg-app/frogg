@@ -127,3 +127,31 @@ fn every_command_is_made_here() {
     visit(&src, &mut found);
     assert!(found.is_empty(), "use crate::command in: {found:#?}");
 }
+
+#[test]
+fn other_programs_do_not_get_the_daemons_private_variables() {
+    for key in ["FROGG_RS_NATIVE_AGENTS", "CLAUDECODE", "FROGG_SUPERVISED"] {
+        assert!(is_daemon_env(key, "FROGG"), "{key}");
+    }
+    // Stock Frogg's own CLI finds its daemon through these; a fork's must not.
+    for key in ["FROGG_HOME", "FROGG_LISTEN"] {
+        assert!(!is_daemon_env(key, "FROGG"), "{key}");
+        assert!(is_daemon_env(key, "ACME"), "{key}");
+    }
+    assert!(!is_daemon_env("ACME_HOME", "ACME"));
+    assert!(!is_daemon_env("FROGG_NEXT_HOME", "FROGG_NEXT"));
+    assert!(!is_daemon_env("PATH", "ACME"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn variables_set_on_purpose_are_kept() {
+    std::env::set_var("FROGG_RS_ENV_TEST_A", "daemon");
+    std::env::set_var("FROGG_RS_ENV_TEST_B", "daemon");
+    let mut command = hidden("env");
+    command.env("FROGG_RS_ENV_TEST_B", "asked");
+    without_daemon_env(&mut command);
+    let out = String::from_utf8(command.output().await.unwrap().stdout).unwrap();
+    assert!(!out.contains("FROGG_RS_ENV_TEST_A"), "{out}");
+    assert!(out.contains("FROGG_RS_ENV_TEST_B=asked"), "{out}");
+}

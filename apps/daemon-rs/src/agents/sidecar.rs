@@ -344,6 +344,7 @@ async fn ensure_process(
         cwd: std::env::temp_dir(),
         env: Vec::new(),
         tagged: true,
+        own: true,
     };
     let (process, mut incoming) = RpcProcess::spawn(&spec)
         .map_err(|e| format!("could not start the {provider} sidecar: {e}"))?;
