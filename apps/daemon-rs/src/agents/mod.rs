@@ -386,6 +386,9 @@ struct Agent {
     /// `autoArchive`: archive after the first turn ends, with the worktree made
     /// for the agent (archived by Node, which owns workspaces).
     auto_archive: Option<Option<Value>>,
+    /// While its session has not confirmed a new mode: the one it is known to run in, which is
+    /// what clients see, and how many changes are open.
+    unconfirmed_mode: Option<(Value, u32)>,
     /// The mode it was in when it last entered plan mode.
     mode_before_plan: Option<String>,
     /// The provider holds a session (process) for this agent ([`lifecycle`]).
@@ -1397,6 +1400,8 @@ impl Hub {
         let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
         let mode = if is_chat {
             json!("default")
+        } else if let Some((mode, _)) = &agent.unconfirmed_mode {
+            mode.clone()
         } else {
             config.get("modeId").cloned().unwrap_or(Value::Null)
         };
@@ -2201,43 +2206,94 @@ impl Hub {
         if let Some(refused) = self.refuse_chat_mode(message, key) {
             return Dispatch::Now(vec![session_frame(refused)]);
         }
+        let mut changes = config_changes(message);
         let live = {
-            let state = self.state.lock().unwrap();
-            Self::resolve(&state, key).ok().and_then(|id| {
-                let agent = &state.agents[&id];
+            let mut state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key).ok();
+            id.and_then(|id| {
+                let agent = state.agents.get_mut(&id)?;
                 let provider = self.provider_of(agent)?;
                 let before = agent.record.get("config").cloned().unwrap_or(json!({}));
-                agent.process_live.then_some((id, provider, before))
+                if !agent.process_live {
+                    return None;
+                }
+                if changes.contains_key("modeId") {
+                    let mode = before.get("modeId").cloned().unwrap_or(Value::Null);
+                    agent.unconfirmed_mode.get_or_insert((mode, 0)).1 += 1;
+                }
+                Some((id, provider, before))
             })
         };
         let mut reply = self.handle_now(message, conn);
-        let mut changes = config_changes(message);
-        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
-            // Only a feature is refused here; what else a bundle holds is already stored.
-            changes.remove("featureValues");
-        }
-        let Some((id, provider, before)) = live.filter(|_| !changes.is_empty()) else {
+        let Some((id, provider, before)) = live else {
             return Dispatch::Now(reply);
         };
-        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
+            // A refused feature leaves the rest of its bundle stored, a refused model nothing.
+            changes.remove("featureValues");
+            let state = self.state.lock().unwrap();
+            let config = state.agents.get(&id).and_then(|a| a.record.get("config"));
+            changes.retain(|key, value| {
+                let stored = config.and_then(|c| c.get(key));
+                stored.unwrap_or(&Value::Null) == value
+            });
+        }
+        let asked_mode = config_changes(message).contains_key("modeId");
         let hub = self.clone();
-        Dispatch::Later(Box::pin(async move {
+        if changes.is_empty() {
+            if asked_mode {
+                hub.settle_mode(&id, None);
+            }
+            return Dispatch::Now(reply);
+        }
+        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        // On its own: a client that leaves meanwhile must not leave the change half made.
+        let change = tokio::spawn(async move {
             let payload = &mut reply[0]["message"]["payload"];
-            match applied.await {
+            let applied = applied.await;
+            if applied.is_err() {
+                let _ = hub.mutate(&id, |agent| {
+                    let mut before = before;
+                    // An earlier change still open when this one came may have failed too.
+                    if let Some((mode, _)) = &agent.unconfirmed_mode {
+                        before["modeId"] = mode.clone();
+                    }
+                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                    restore_config(config, &before, &changes);
+                    Ok(())
+                });
+            }
+            if asked_mode {
+                let confirmed = applied.as_ref().ok().and_then(|_| changes.get("modeId"));
+                hub.settle_mode(&id, confirmed);
+            }
+            match applied {
                 Ok(notice) if !notice.is_null() => payload["notice"] = notice,
                 Ok(_) => {}
                 Err(error) => {
-                    let _ = hub.mutate(&id, |agent| {
-                        let config = agent.record.entry("config").or_insert_with(|| json!({}));
-                        restore_config(config, &before, &changes);
-                        Ok(())
-                    });
                     payload["accepted"] = json!(false);
                     payload["error"] = json!(err_text(error));
                 }
             }
             reply
-        }))
+        });
+        Dispatch::Later(Box::pin(async move { change.await.unwrap_or_default() }))
+    }
+
+    /// A mode change is over: `confirmed` when the session took it.
+    fn settle_mode(&self, id: &str, confirmed: Option<&Value>) {
+        let _ = self.mutate_with(id, false, |agent| {
+            if let Some((mode, open)) = &mut agent.unconfirmed_mode {
+                if let Some(confirmed) = confirmed {
+                    *mode = confirmed.clone();
+                }
+                *open -= 1;
+                if *open == 0 {
+                    agent.unconfirmed_mode = None;
+                }
+            }
+            Ok(())
+        });
     }
 
     /// An agent whose provider loads history asynchronously and has not yet.
@@ -3995,11 +4051,65 @@ impl Hub {
                 self.check_process_threshold();
             }
             let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
-            let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
+            let mut start = Some((tx, cancel_rx));
+            let task = loop {
+                if let Some(task) = self.start_turn(&id, &*provider, &mut input, &mut start) {
+                    break Ok(task);
+                }
+                if let Err(error) = self.check_launch_model(provider.id(), &input).await {
+                    break Err(error);
+                }
+            };
+            let task = match task {
+                Ok(task) => task,
+                Err(error) => {
+                    self.fail_turn(&id, &turn_id, &error);
+                    continue;
+                }
+            };
             let terminal = self.relay_turn(&id, &turn_id, &mut rx).await;
             let _ = task.await;
             self.finish(&id, &turn_id, terminal);
         }
+    }
+
+    /// Starts a prepared turn, with the settings as they are now: they may have changed while it
+    /// was prepared. The lock orders that with [`Provider::configure`], which comes after a
+    /// change is stored. None when the model changed, which has to be checked again.
+    fn start_turn(
+        &self,
+        id: &str,
+        provider: &dyn Provider,
+        input: &mut TurnInput,
+        start: &mut Option<(mpsc::Sender<ProviderEvent>, watch::Receiver<bool>)>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get(id) {
+            let stored = agent.record.get("config");
+            let keep = |input: &mut TurnInput, key: &str| {
+                let value = stored.and_then(|c| c.get(key)).cloned();
+                if let Some(config) = input.config.as_object_mut() {
+                    match value {
+                        Some(value) => config.insert(key.into(), value),
+                        None => config.remove(key),
+                    };
+                }
+            };
+            if agent.config_str("model") != input.model.as_deref() {
+                input.model = agent.config_str("model").map(str::to_owned);
+                keep(input, "model");
+                return None;
+            }
+            input.thinking_option_id = agent.config_str("thinkingOptionId").map(str::to_owned);
+            keep(input, "thinkingOptionId");
+            if !chat::is_chat(&self.home, &input.cwd) {
+                input.mode_id = agent.config_str("modeId").map(str::to_owned);
+                input.mode_before_plan = agent.mode_before_plan.clone();
+                keep(input, "modeId");
+            }
+        }
+        let (tx, cancel) = start.take()?;
+        Some(tokio::spawn(provider.run_turn(input.clone(), tx, cancel)))
     }
 
     /// Ends a turn that could not start.
@@ -4163,6 +4273,9 @@ impl Hub {
                 if kind == "mode_changed" {
                     let mode = event.get("currentModeId").and_then(Value::as_str);
                     let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
+                    if let (Some(mode), Some(known)) = (mode, &mut agent.unconfirmed_mode) {
+                        known.0 = json!(mode);
+                    }
                     if let Some(mode) =
                         mode.filter(|m| !is_chat && agent.config_str("modeId") != Some(*m))
                     {
@@ -6879,6 +6992,7 @@ impl Agent {
             auto_resume: None,
             resume_attempts: 0,
             auto_archive: None,
+            unconfirmed_mode: None,
             mode_before_plan: None,
             process_live: false,
             held_provider: None,

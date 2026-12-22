@@ -461,6 +461,10 @@ mod tests {
                 if changes["modeId"] == "nope" {
                     return Err("Invalid mode".into());
                 }
+                if changes["modeId"] == "slow" {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    return Err("No answer".into());
+                }
                 Ok(Value::Null)
             })
         }
@@ -645,6 +649,44 @@ mod tests {
         let config = hub.state.lock().unwrap().agents[&id].record["config"].clone();
         assert_eq!(config["modeId"], "plan");
         assert_eq!(config["model"], "m2");
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_mode_is_not_shown() {
+        let home = home();
+        let lc = Arc::new(Lc::default());
+        let hub = Hub::load_with(&home, vec![lc.clone()]);
+        let id = agent(&hub, &home).await;
+        let set = |mode: &str| {
+            json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": mode })
+        };
+        let shown = || {
+            let state = hub.state.lock().unwrap();
+            hub.snapshot(&state.agents[&id])["currentModeId"].clone()
+        };
+        call(&hub, set("ask")).await;
+        send(&hub, &id, "block").await;
+        until(|| !lc.prompts.lock().unwrap().is_empty()).await;
+        // Two changes the session refuses, one on top of the other.
+        let (a, b) = (set("slow"), set("nope"));
+        let first = call(&hub, a);
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(shown(), "ask");
+            let refused = call(&hub, b).await;
+            assert_eq!(shown(), "ask");
+            refused
+        };
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first["payload"]["accepted"], false);
+        assert_eq!(second["payload"]["accepted"], false);
+        let stored = |hub: &Hub| hub.state.lock().unwrap().agents[&id].record["config"].clone();
+        assert_eq!(stored(&hub)["modeId"], "ask");
+        assert_eq!(shown(), "ask");
+        call(&hub, set("plan")).await;
+        assert_eq!(shown(), "plan");
         std::fs::remove_dir_all(home).ok();
     }
 

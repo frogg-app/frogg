@@ -18,7 +18,8 @@ import threading
 import time
 
 argv = sys.argv[1:]
-# How it behaves whatever the prompt: "refuse mode", "ignore mode" or "no take back".
+# How it behaves whatever the prompt: "refuse mode", "ignore mode", "forbid bypass"
+# or "no take back".
 scenario = os.environ.get("FAKE_CLAUDE_SCENARIO", "")
 state = {"mode": None, "model": None, "resume": None}
 for i, a in enumerate(argv):
@@ -30,6 +31,8 @@ for i, a in enumerate(argv):
         state["resume"] = a.split("=", 1)[1]
     elif a.startswith("--session-id="):
         state["session_id"] = a.split("=", 1)[1]
+if "forbid bypass" in scenario and state["mode"] == "bypassPermissions":
+    state["mode"] = "default"
 session = state["resume"] or state.get("session_id") or "sess-1"
 lock = threading.Lock()
 pending = {}
