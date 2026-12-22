@@ -201,7 +201,7 @@ pub async fn handle(
     let mut changes = watch.as_ref().map(|w| w.changes());
     let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
     let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
-    let mut last = initial.clone();
+    let mut last = digest(&initial);
     let (task_id, task_cwd, task_ctx) = (id.clone(), cwd.clone(), ctx.clone());
     let task = tokio::spawn(async move {
         let _watch = watch;
@@ -221,13 +221,14 @@ pub async fn handle(
             }
             fingerprint = next_fp;
             let next = snapshot(&task_cwd, &diff_cwd, &compare, &task_ctx).await;
-            if next == last {
+            let now = digest(&next);
+            if now == last {
                 continue;
             }
-            last = next.clone();
-            let mut payload = next;
-            payload["subscriptionId"] = json!(task_id);
-            let update = super::envelope("checkout_diff_update", payload);
+            last = now;
+            let update = next.frame("checkout_diff_update", json!({ "subscriptionId": task_id }));
+            // The frame is its own copy; do not hold two while the client reads.
+            drop(next);
             if push.send(update).await.is_err() {
                 return;
             }
@@ -237,10 +238,61 @@ pub async fn handle(
         return None;
     }
 
-    let mut payload = initial;
-    payload["subscriptionId"] = json!(id);
-    payload["requestId"] = json!(request_id);
-    Some(Outcome::reply("subscribe_checkout_diff_response", payload))
+    let ids = json!({ "subscriptionId": id, "requestId": request_id });
+    let reply = initial.frame("subscribe_checkout_diff_response", ids);
+    Some(Outcome {
+        reply,
+        ..Outcome::reply("subscribe_checkout_diff_response", Value::Null)
+    })
+}
+
+/// Tells payloads apart without keeping one.
+fn digest(snapshot: &Snapshot) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(snapshot.0.as_bytes()).into()
+}
+
+/// A payload without its ids, as JSON text. The coloured diff of a big branch is some 20 MB
+/// written out and close to 1 GB as a tree of values.
+pub struct Snapshot(String);
+
+impl Snapshot {
+    /// `files` are JSON objects.
+    fn new(cwd: &str, files: &[String], rest: Value) -> Self {
+        let size = files.iter().map(|f| f.len() + 1).sum::<usize>();
+        let mut text = String::with_capacity(size + cwd.len() + 256);
+        text.push_str(&format!("{{\"cwd\":{},\"files\":[", json!(cwd)));
+        for (i, file) in files.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            text.push_str(file);
+        }
+        text.push(']');
+        push_fields(&mut text, &rest);
+        text.push('}');
+        Self(text)
+    }
+
+    /// The envelope around it, with `ids` in the payload, written out ([`super::written`]).
+    fn frame(&self, kind: &str, ids: Value) -> Value {
+        let mut text = String::with_capacity(self.0.len() + 512);
+        text.push_str(&format!(
+            "{{\"type\":\"session\",\"message\":{{\"type\":{},\"payload\":",
+            json!(kind)
+        ));
+        text.push_str(&self.0[..self.0.len() - 1]);
+        push_fields(&mut text, &ids);
+        text.push_str("}}}");
+        Value::String(text)
+    }
+}
+
+/// Adds the fields of `object` to the JSON object that `text` is in the middle of.
+fn push_fields(text: &mut String, object: &Value) {
+    for (key, value) in object.as_object().into_iter().flatten() {
+        text.push_str(&format!(",{}:{value}", json!(key)));
+    }
 }
 
 /// What must move for the diff to have changed.
@@ -270,6 +322,10 @@ async fn change_fingerprint(diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> Str
             }
         }
     }
+    if compare.base {
+        // It shows committed work only (`resolve_refs`), so an edit changes nothing in it.
+        return fp;
+    }
     let Ok(status) = git::run(
         diff_cwd,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -296,17 +352,21 @@ async fn change_fingerprint(diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> Str
 }
 
 /// `computeCheckoutDiffSnapshot`: the payload without subscriptionId/requestId.
-pub async fn snapshot(cwd: &str, diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> Value {
+pub async fn snapshot(cwd: &str, diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> Snapshot {
+    /// Several big ones at once would add up; the others wait their turn.
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _turn = TURNS.acquire().await;
     match checkout_diff(diff_cwd, compare, ctx).await {
-        Ok(None) => json!({
-            "cwd": cwd, "files": [], "diffTooLarge": true,
-            "error": { "code": "UNKNOWN", "message": "Diff too large to display" },
-        }),
-        Ok(Some(mut files)) => {
-            files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
-            json!({ "cwd": cwd, "files": files, "error": null })
+        Ok(None) => {
+            let error = json!({ "code": "UNKNOWN", "message": "Diff too large to display" });
+            Snapshot::new(cwd, &[], json!({ "diffTooLarge": true, "error": error }))
         }
-        Err(err) => json!({ "cwd": cwd, "files": [], "error": checkout_error(&err) }),
+        Ok(Some(mut files)) => {
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            let files: Vec<String> = files.into_iter().map(|(_, json)| json).collect();
+            Snapshot::new(cwd, &files, json!({ "error": null }))
+        }
+        Err(err) => Snapshot::new(cwd, &[], json!({ "error": checkout_error(&err) })),
     }
 }
 
@@ -509,8 +569,9 @@ async fn numstat(
     Ok(stats)
 }
 
+/// Each file's path and its JSON.
 struct Structured {
-    files: Vec<Value>,
+    files: Vec<(String, String)>,
     bytes: usize,
 }
 
@@ -518,11 +579,13 @@ impl Structured {
     /// `appendStructuredFile`: false once the payload would exceed the relay limit.
     fn push(&mut self, file: Value) -> bool {
         let sep = usize::from(!self.files.is_empty());
-        let next = self.bytes + sep + file.to_string().len();
+        let text = file.to_string();
+        let next = self.bytes + sep + text.len();
         if next > MAX_STRUCTURED_BYTES {
             return false;
         }
-        self.files.push(file);
+        let path = file["path"].as_str().unwrap_or_default().to_string();
+        self.files.push((path, text));
         self.bytes = next;
         true
     }
@@ -553,7 +616,7 @@ async fn checkout_diff(
     cwd: &str,
     compare: &Compare,
     ctx: &Ctx,
-) -> anyhow::Result<Option<Vec<Value>>> {
+) -> anyhow::Result<Option<Vec<(String, String)>>> {
     checkout_diff_with_text(cwd, compare, ctx, &mut DiffText::default()).await
 }
 
@@ -591,7 +654,7 @@ impl DiffText {
 }
 
 /// `getCheckoutDiff(cwd, { ...compare, includeStructured: true })`: the files
-/// and the unified text; `(vec![], "")` when the diff is too large.
+/// without their hunks, and the unified text; `(vec![], "")` when the diff is too large.
 pub async fn diff_with_text(
     cwd: &str,
     compare: &Compare,
@@ -600,10 +663,24 @@ pub async fn diff_with_text(
     let mut text = DiffText::default();
     Ok(
         match checkout_diff_with_text(cwd, compare, ctx, &mut text).await? {
-            Some(files) => (files, text.text),
+            Some(files) => (
+                files.iter().map(|(_, json)| without_hunks(json)).collect(),
+                text.text,
+            ),
             None => (Vec::new(), String::new()),
         },
     )
+}
+
+fn without_hunks(json: &str) -> Value {
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(rename = "hunks")]
+        _hunks: Option<serde::de::IgnoredAny>,
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    }
+    serde_json::from_str::<File>(json).map_or(Value::Null, |f| Value::Object(f.rest))
 }
 
 async fn checkout_diff_with_text(
@@ -611,7 +688,7 @@ async fn checkout_diff_with_text(
     compare: &Compare,
     ctx: &Ctx,
     out: &mut DiffText,
-) -> anyhow::Result<Option<Vec<Value>>> {
+) -> anyhow::Result<Option<Vec<(String, String)>>> {
     git::require_git_repo(cwd).await?;
     let Some(mut refs) = resolve_refs(cwd, compare, ctx).await? else {
         return Ok(Some(Vec::new()));
@@ -684,7 +761,7 @@ async fn checkout_diff_with_text(
         files: Vec::new(),
         bytes: 2,
     };
-    let parsed: HashMap<String, Value> = parse_diff(&tracked_text)
+    let mut parsed: HashMap<String, Value> = parse_diff(&tracked_text)
         .into_iter()
         .map(|f| (f["path"].as_str().unwrap_or_default().to_string(), f))
         .collect();
@@ -697,19 +774,20 @@ async fn checkout_diff_with_text(
             continue;
         }
         let stat = stats.get(&c.path).copied().flatten();
-        if let Some(file) = parsed.get(&c.path) {
-            let old_content = if c.is_new {
+        if let Some(file) = parsed.remove(&c.path) {
+            let coloured = highlight::Lang::detect(&c.path).is_some();
+            let old_content = if c.is_new || !coloured {
                 None
             } else {
                 show_at(cwd, &refs.base, c.old_path.as_deref().unwrap_or(&c.path)).await
             };
             let new_content = match &refs.target {
+                _ if !coloured => None,
                 Some(t) => show_at(cwd, t, &c.path).await,
                 // Working tree: TS reads the file (falls back to reconstruction).
                 None => std::fs::read_to_string(Path::new(cwd).join(&c.path)).ok(),
             };
-            let mut f =
-                highlight_file(file.clone(), old_content.as_deref(), new_content.as_deref());
+            let mut f = highlight_file(file, old_content.as_deref(), new_content.as_deref());
             let obj = f.as_object_mut().unwrap();
             obj.extend(file_head(c));
             obj.insert("status".into(), json!("ok"));
@@ -1047,39 +1125,46 @@ fn reconstruct(hunks: &[Value], old_side: bool) -> BTreeMap<u64, String> {
     map
 }
 
-fn lookup_from_reconstruction(map: &BTreeMap<u64, String>, path: &str) -> HashMap<u64, Value> {
+/// The coloured lines of one side, by line number.
+#[derive(Default)]
+struct Lines {
+    first: u64,
+    lines: Vec<Vec<highlight::Token>>,
+}
+
+impl Lines {
+    fn get(&self, n: u64) -> Option<Value> {
+        let i = usize::try_from(n.checked_sub(self.first)?).ok()?;
+        Some(tokens_json(self.lines.get(i)?))
+    }
+}
+
+fn lookup_from_reconstruction(map: &BTreeMap<u64, String>, path: &str) -> Lines {
     let Some((&min, _)) = map.iter().next() else {
-        return HashMap::new();
+        return Lines::default();
     };
     let max = *map.keys().last().unwrap();
     let content = (min..=max)
         .map(|i| map.get(&i).cloned().unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n");
-    highlight::highlight(&content, path)
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| {
-            let n = min + i as u64;
-            map.contains_key(&n).then(|| (n, tokens_json(line)))
-        })
-        .collect()
+    Lines {
+        first: min,
+        lines: highlight::highlight(&content, path),
+    }
 }
 
-fn lookup_full(content: &str, path: &str) -> Option<HashMap<u64, Value>> {
+fn lookup_full(content: &str, path: &str) -> Option<Lines> {
     if content
         .split('\n')
         .any(|l| l.encode_utf16().count() > MAX_HIGHLIGHT_LINE_CHARS)
     {
         return None;
     }
-    Some(
-        highlight::highlight(content, path)
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (i as u64 + 1, tokens_json(l)))
-            .collect(),
-    )
+    Some(Lines {
+        first: 1,
+        lines: highlight::highlight(content, path),
+    })
 }
 
 /// `highlightDiffWithFileContent` (content already loaded by the caller).
@@ -1102,15 +1187,15 @@ pub(super) fn highlight_file(
     if oversized {
         return file;
     }
-    let hunks = file["hunks"].as_array().cloned().unwrap_or_default();
-    let mut new_tokens = lookup_from_reconstruction(&reconstruct(&hunks, false), &path);
-    let mut old_tokens = lookup_from_reconstruction(&reconstruct(&hunks, true), &path);
-    if let Some(full) = old_content.and_then(|c| lookup_full(c, &path)) {
-        old_tokens = full;
-    }
-    if let Some(full) = new_content.and_then(|c| lookup_full(c, &path)) {
-        new_tokens = full;
-    }
+    let side = |content: Option<&str>, old: bool| {
+        content
+            .and_then(|c| lookup_full(c, &path))
+            .unwrap_or_else(|| {
+                let hunks = file["hunks"].as_array().map_or(&[][..], Vec::as_slice);
+                lookup_from_reconstruction(&reconstruct(hunks, old), &path)
+            })
+    };
+    let (old_tokens, new_tokens) = (side(old_content, true), side(new_content, false));
     for h in file["hunks"].as_array_mut().into_iter().flatten() {
         let mut old_n = h["oldStart"].as_u64().unwrap_or(1);
         let mut new_n = h["newStart"].as_u64().unwrap_or(1);
@@ -1118,21 +1203,21 @@ pub(super) fn highlight_file(
             let tokens = match l["type"].as_str() {
                 Some("add") => {
                     new_n += 1;
-                    new_tokens.get(&(new_n - 1))
+                    new_tokens.get(new_n - 1)
                 }
                 Some("remove") => {
                     old_n += 1;
-                    old_tokens.get(&(old_n - 1))
+                    old_tokens.get(old_n - 1)
                 }
                 Some("context") => {
                     old_n += 1;
                     new_n += 1;
-                    new_tokens.get(&(new_n - 1))
+                    new_tokens.get(new_n - 1)
                 }
                 _ => None,
             };
             if let Some(t) = tokens {
-                l["tokens"] = t.clone();
+                l["tokens"] = t;
             }
         }
     }
@@ -1146,6 +1231,11 @@ mod tests {
 
     fn ctx() -> Ctx {
         Ctx::for_home(temp_dir())
+    }
+
+    async fn shown(cwd: &str, compare: &Compare) -> Value {
+        let snap = snapshot(cwd, cwd, compare, &ctx()).await;
+        serde_json::from_str(&snap.0).unwrap()
     }
 
     #[test]
@@ -1183,7 +1273,7 @@ mod tests {
         std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
         let compare = Compare::parse(&json!({"mode":"uncommitted"})).unwrap();
-        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        let snap = shown(cwd, &compare).await;
         assert_eq!(snap["error"], Value::Null, "{snap}");
         let files = snap["files"].as_array().unwrap();
         let paths: Vec<_> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
@@ -1210,7 +1300,7 @@ mod tests {
         std::fs::write(repo.join("новый.txt"), "new\n").unwrap();
         sh(&repo, &["mv", "old 測試.txt", "🐸 測試.txt"]);
         let compare = Compare::parse(&json!({"mode":"uncommitted"})).unwrap();
-        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        let snap = shown(cwd, &compare).await;
         assert_eq!(snap["error"], Value::Null, "{snap}");
         let file = |path: &str| {
             let files = snap["files"].as_array().unwrap();
@@ -1235,10 +1325,45 @@ mod tests {
         sh(&repo, &["commit", "-qm", "f"]);
         std::fs::write(repo.join("dirty.txt"), "not committed\n").unwrap();
         let compare = Compare::parse(&json!({"mode":"base","baseRef":"main"})).unwrap();
-        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        let snap = shown(cwd, &compare).await;
         let files = snap["files"].as_array().unwrap();
         assert_eq!(files.len(), 1, "{snap}");
         assert_eq!(files[0]["path"], "f.txt");
+    }
+
+    /// Regression: an edit rebuilt the whole diff, 20 MB of it, only to find it the same.
+    #[tokio::test]
+    async fn an_edit_does_not_rebuild_the_diff_of_committed_work() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        sh(&repo, &["checkout", "-qb", "feat"]);
+        let print = |mode: &'static str| async move {
+            let compare = Compare::parse(&json!({"mode":mode,"baseRef":"main"})).unwrap();
+            change_fingerprint(cwd, &compare, &ctx()).await
+        };
+        let (base, dirty) = (print("base").await, print("uncommitted").await);
+        std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
+        assert_eq!(print("base").await, base);
+        assert_ne!(print("uncommitted").await, dirty);
+        sh(&repo, &["commit", "-qam", "edit"]);
+        assert_ne!(print("base").await, base);
+    }
+
+    #[test]
+    fn a_payload_is_written_as_the_values_would_be() {
+        let snap = Snapshot::new(
+            "/a \"b\"",
+            &["{\"path\":\"x\"}".into(), "{}".into()],
+            json!({"error":null}),
+        );
+        let frame =
+            super::super::written(snap.frame("k", json!({"subscriptionId":"s","requestId":"r"})));
+        let payload = json!({"cwd":"/a \"b\"","files":[{"path":"x"},{}],"error":null,"subscriptionId":"s","requestId":"r"});
+        assert_eq!(frame, super::super::envelope("k", payload).to_string());
+        assert_eq!(
+            without_hunks("{\"path\":\"x\",\"hunks\":[{\"lines\":[1]}],\"status\":\"ok\"}"),
+            json!({"path":"x","status":"ok"})
+        );
     }
 
     /// Regression (WSP-27): content that reads like a header is shown and counted.
@@ -1293,13 +1418,16 @@ mod tests {
         let out = handle(&msg, &ctx(), &subs.arrived(&msg), tx).await.unwrap();
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         let expected = 300 + writer.await.unwrap();
-        let mut seen = payload(&out)["files"].as_array().unwrap().len();
+        let mut seen = read(&out.reply)["message"]["payload"]["files"]
+            .as_array()
+            .unwrap()
+            .len();
         while seen < expected {
             let update = tokio::time::timeout(Duration::from_secs(60), rx.recv())
                 .await
                 .expect("the late files arrive")
                 .unwrap();
-            seen = update["message"]["payload"]["files"]
+            seen = read(&update)["message"]["payload"]["files"]
                 .as_array()
                 .unwrap()
                 .len();
@@ -1351,11 +1479,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            out.reply["message"]["type"],
+            read(&out.reply)["message"]["type"],
             "subscribe_checkout_diff_response"
         );
-        assert_eq!(payload(&out)["files"], json!([]));
-        assert_eq!(payload(&out)["subscriptionId"], "s1");
+        assert_eq!(read(&out.reply)["message"]["payload"]["files"], json!([]));
+        assert_eq!(
+            read(&out.reply)["message"]["payload"]["subscriptionId"],
+            "s1"
+        );
         assert_eq!(subs.len(), 1);
 
         std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
@@ -1364,6 +1495,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let update = read(&update);
         assert_eq!(update["message"]["type"], "checkout_diff_update");
         assert_eq!(update["message"]["payload"]["subscriptionId"], "s1");
         assert_eq!(update["message"]["payload"]["files"][0]["path"], "a.txt");
@@ -1374,6 +1506,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let update = read(&update);
         assert_eq!(
             update["message"]["payload"]["files"][0]["hunks"][0]["lines"][2]["content"],
             "edited twice, longer"

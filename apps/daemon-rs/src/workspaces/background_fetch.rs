@@ -47,6 +47,8 @@ async fn fetch(cwd: &str) -> anyhow::Result<()> {
     cmd.envs(NO_PROMPTS.iter().copied())
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    // Forks anyway, and may repack a big repository.
+    crate::oom_score::raise(cmd.as_std_mut());
     detach(&mut cmd);
     let out = tokio::time::timeout(TIMEOUT, cmd.output())
         .await

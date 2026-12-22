@@ -99,7 +99,8 @@ mod tests {
         let expected = target().map(|t| String::from_utf8(t.to_vec()).unwrap());
         let expected = expected.unwrap_or_else(|| own.to_string());
         assert_eq!(read(crate::command::hidden_std("cat")), expected);
-        // The daemon starting itself again keeps its own.
+        // Quick questions are not worth the fork; the daemon starting itself again keeps its own.
+        assert_eq!(read(crate::command::quick_std("cat")), own);
         assert_eq!(read(crate::command::daemon_std("cat")), own);
     }
 }

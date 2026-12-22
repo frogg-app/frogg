@@ -53,6 +53,7 @@ mod live;
 mod local_time;
 mod local_token;
 mod mcp;
+mod memory_trim;
 mod netclass;
 mod oom_score;
 mod pager;
@@ -482,6 +483,8 @@ async fn run() -> anyhow::Result<()> {
             }
         }
     }
+
+    memory_trim::spawn();
 
     // Native relay (FROGG_RS_NATIVE_RELAY): this front resolves relay config, owns the keypair,
     // sockets and E2EE, and runs with or without Node behind it.
@@ -2502,7 +2505,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
         let tx = tx.clone();
         tokio::spawn(async move {
             while let Some(frame) = push_rx.recv().await {
-                if tx.send(NativeOut::Client(frame.to_string())).await.is_err() {
+                let text = workspaces::written(frame);
+                if tx.send(NativeOut::Client(text)).await.is_err() {
                     break;
                 }
             }
@@ -4354,7 +4358,7 @@ fn spawn_native_workspace(
             }
         }
         let _ = native
-            .send(NativeOut::Client(outcome.reply.to_string()))
+            .send(NativeOut::Client(workspaces::written(outcome.reply)))
             .await;
         for frame in outcome.after {
             let _ = native.send(NativeOut::Client(frame.to_string())).await;

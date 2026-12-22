@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The daemon no longer slows down as it runs.** Every background git command copied the memory
+  map of the whole daemon first, 50 ms for each GB it held, which kept a processor core busy for
+  good. They now start in under 1 ms at any size. An open changes view takes about a tenth of the
+  memory, one that shows committed work is no longer rebuilt on every edit, and memory freed after
+  a big answer goes back to the system.
+
 - **Accounts other programs manage stay out of the way.** A program that keeps its own provider
   accounts on a host can mark them hidden: they leave the account lists, pickers and terminal
   commands, and are never the default. A session running on one shows **Unknown account** in Frogg

@@ -137,6 +137,15 @@ pub fn hidden_std(program: impl AsRef<OsStr>) -> std::process::Command {
     command
 }
 
+/// [`hidden_std`] for the daemon's own short, frequent questions (`git status`, `ps`). Raising the
+/// OOM score needs code between fork and exec, and that makes the kernel copy the page tables of
+/// the whole daemon for every start: 50 ms per GB it holds, and page faults in every thread
+/// after. Without it the child borrows the daemon's memory until it execs, in under 1 ms at any
+/// size. So set nothing on it that needs a fork: no `pre_exec`, and no `PATH`.
+pub fn quick_std(program: impl AsRef<OsStr>) -> std::process::Command {
+    daemon_std(program)
+}
+
 /// [`hidden_std`] for what is a daemon or starts one (a restart, an update): it is not marked to
 /// be killed first when memory runs out.
 pub fn daemon_std(program: impl AsRef<OsStr>) -> std::process::Command {

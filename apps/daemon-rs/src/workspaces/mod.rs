@@ -166,7 +166,7 @@ pub const INTERNAL_REQUEST_PREFIX: &str = "rs-native:";
 
 #[derive(Debug)]
 pub struct Outcome {
-    /// The full `session` envelope for the client.
+    /// The full `session` envelope for the client, or its text (see [`written`]).
     pub reply: Value,
     /// Cwds whose git state changed; Node must refresh them.
     pub refresh: Vec<String>,
@@ -193,6 +193,15 @@ impl Outcome {
     pub fn refreshing(mut self, cwd: impl Into<String>) -> Self {
         self.refresh.push(cwd.into());
         self
+    }
+}
+
+/// The text of a frame for the client. A big one comes already written out, as a string: as a
+/// tree of values it takes many times the memory.
+pub fn written(frame: Value) -> String {
+    match frame {
+        Value::String(text) => text,
+        frame => frame.to_string(),
     }
 }
 
@@ -447,6 +456,11 @@ pub(crate) mod testutil {
 
     pub fn payload(outcome: &Outcome) -> &Value {
         &outcome.reply["message"]["payload"]
+    }
+
+    /// A frame as the client reads it.
+    pub fn read(frame: &Value) -> Value {
+        serde_json::from_str(&super::written(frame.clone())).unwrap()
     }
 }
 

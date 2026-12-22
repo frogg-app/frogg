@@ -272,7 +272,7 @@ pub fn start_time(pid: u32) -> Option<String> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 pub fn start_time(pid: u32) -> Option<String> {
-    let out = crate::command::hidden_std("ps")
+    let out = crate::command::quick_std("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;
