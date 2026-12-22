@@ -592,6 +592,13 @@ pub async fn handle(message: &Value, deps: Deps) -> Option<Outcome> {
 }
 
 async fn archive_workspace(deps: &Deps, workspace_id: &str, request_id: &str) -> Outcome {
+    if let Err(error) = crate::store::registry::ensure_readable(deps.registry.home()) {
+        return Outcome::reply(
+            "archive_workspace_response",
+            json!({ "requestId": request_id, "workspaceId": workspace_id, "archivedAt": null,
+                "error": error.to_string() }),
+        );
+    }
     let exists = deps
         .registry
         .workspaces()

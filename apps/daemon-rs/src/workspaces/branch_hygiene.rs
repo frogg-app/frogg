@@ -872,6 +872,8 @@ pub async fn delete(
     confirm_remote: bool,
     deps: &Deps,
 ) -> anyhow::Result<Vec<Value>> {
+    // Which worktrees are in use comes from the registry.
+    crate::store::registry::ensure_readable(&deps.home)?;
     let rep = report(cwd, false, deps).await?;
     let root = rep["repoRoot"].as_str().unwrap_or_default().to_string();
     let remote = rep["remote"].as_str().map(str::to_owned);

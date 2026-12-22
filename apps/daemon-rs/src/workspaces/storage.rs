@@ -2081,6 +2081,8 @@ pub async fn preview_cleanup(
 }
 
 async fn remove(deps: &Deps, removal: Removal, bytes: u64) -> anyhow::Result<u64> {
+    // Whether anything still uses it was read from the registry.
+    crate::store::registry::ensure_readable(&deps.home)?;
     match removal {
         Removal::Docker => prune_docker_build_cache().await,
         Removal::Worktree(w) => {
