@@ -63,7 +63,7 @@ pub fn Plugins() -> impl IntoView {
                 </RpcStatus>
             }.into_any()
         }}
-        <Section title="Frogg Development (mock)">
+        <Section title="Frogg Development">
             <Row
                 label="Live dev servers"
                 hint="Adds a Dev server button to each session to boot this checkout's live stack on the session's branch, and shows servers agents started."
