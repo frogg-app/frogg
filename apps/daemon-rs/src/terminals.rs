@@ -41,7 +41,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+    pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
             args,
@@ -506,6 +506,8 @@ pub struct Registry {
     home: Option<PathBuf>,
     archive_sweep: std::sync::Once,
     attention: broadcast::Sender<TerminalAttention>,
+    /// Workspaces whose terminal activity changed.
+    activity: broadcast::Sender<String>,
     /// `/api/terminal-activity` on this daemon, once it listens.
     activity_url: Mutex<Option<String>>,
 }
@@ -528,6 +530,7 @@ impl Registry {
             home,
             archive_sweep: std::sync::Once::new(),
             attention,
+            activity: broadcast::channel(256).0,
             activity_url: Mutex::new(None),
         })
     }
@@ -535,6 +538,16 @@ impl Registry {
     /// Terminals that now need the user.
     pub fn attention(&self) -> broadcast::Receiver<TerminalAttention> {
         self.attention.subscribe()
+    }
+
+    /// The workspace of each terminal whose activity changed, or that closed with one.
+    pub fn activity_changes(&self) -> broadcast::Receiver<String> {
+        self.activity.subscribe()
+    }
+
+    #[cfg(test)]
+    pub fn set_activity(&self, id: &str, state: ActivityState) {
+        self.update_activity(id, |a| a.set(state));
     }
 
     /// `getTerminalActivityUrl`: where terminals report activity from now on.
@@ -567,7 +580,7 @@ impl Registry {
     }
 
     fn update_activity(&self, id: &str, apply: impl FnOnce(&mut Activity) -> bool) -> bool {
-        let (cwd, attention) = {
+        let (cwd, workspace, attention) = {
             let mut entries = self.lock();
             let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) else {
                 return false;
@@ -582,9 +595,14 @@ impl Registry {
                 name: entry.info.name.clone(),
                 reason,
             });
-            (entry.info.cwd.clone(), attention)
+            (
+                entry.info.cwd.clone(),
+                entry.info.workspace_id.clone(),
+                attention,
+            )
         };
         self.notify(Change::Listed { cwd });
+        let _ = self.activity.send(workspace);
         if let Some(attention) = attention {
             let _ = self.attention.send(attention);
         }
@@ -820,6 +838,9 @@ impl Registry {
         self.notify(Change::Listed {
             cwd: entry.info.cwd.clone(),
         });
+        if entry.info.activity.state.is_some() {
+            let _ = self.activity.send(entry.info.workspace_id.clone());
+        }
         Some(entry)
     }
 

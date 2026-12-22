@@ -58,6 +58,8 @@ pub struct Directory {
     wake: tokio::sync::Notify,
     /// Serializes passes so each sub sees updates in order.
     pass: tokio::sync::Mutex<()>,
+    /// This front's terminals, when it owns them (else Node's are asked).
+    terminals: OnceLock<Arc<crate::terminals::Registry>>,
 }
 
 static DIRECTORY: OnceLock<Arc<Directory>> = OnceLock::new();
@@ -68,20 +70,7 @@ pub fn global() -> Option<Arc<Directory>> {
 
 /// Turns the native directory on and starts its passes and the git poller.
 pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Registry>) {
-    let dir = Arc::new(Directory {
-        hub: hub.clone(),
-        registry: registry.clone(),
-        archiving: Mutex::default(),
-        history: Mutex::default(),
-        optimistic: Mutex::default(),
-        scripts: Mutex::default(),
-        generation: uuid::Uuid::new_v4().to_string(),
-        sync: Mutex::new(Collection::new("id")),
-        subs: Mutex::default(),
-        dirty: Mutex::default(),
-        wake: tokio::sync::Notify::new(),
-        pass: tokio::sync::Mutex::new(()),
-    });
+    let dir = Arc::new(Directory::new(hub.clone(), registry.clone()));
     if DIRECTORY.set(dir.clone()).is_err() {
         return;
     }
@@ -149,6 +138,13 @@ pub fn claims(message: &Value) -> Option<Arc<Directory>> {
     (message["type"] == "fetch_workspaces_request")
         .then(global)
         .flatten()
+}
+
+/// Counts these terminals' activity in the workspace status.
+pub fn follow_terminals(terminals: &Arc<crate::terminals::Registry>) {
+    if let Some(d) = global() {
+        d.follow_terminals(terminals);
+    }
 }
 
 /// Marks workspaces dirty (no-op without the native directory).
@@ -385,6 +381,24 @@ impl Directory {
         });
     }
 
+    fn new(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Registry>) -> Self {
+        Self {
+            hub,
+            registry,
+            archiving: Mutex::default(),
+            history: Mutex::default(),
+            optimistic: Mutex::default(),
+            scripts: Mutex::default(),
+            generation: uuid::Uuid::new_v4().to_string(),
+            sync: Mutex::new(Collection::new("id")),
+            subs: Mutex::default(),
+            dirty: Mutex::default(),
+            wake: tokio::sync::Notify::new(),
+            pass: tokio::sync::Mutex::new(()),
+            terminals: OnceLock::new(),
+        }
+    }
+
     fn mark<I: IntoIterator<Item = String>>(&self, ids: I) {
         self.dirty.lock().unwrap().ids.extend(ids);
         self.wake.notify_one();
@@ -570,9 +584,35 @@ impl Directory {
         Value::Object(d)
     }
 
-    /// Node's terminal activity, when Node owns terminals.
-    async fn node_terminal_activity(&self) -> Vec<Value> {
-        if super::archive::terminals_native() || !self.registry.has_node() {
+    fn follow_terminals(self: &Arc<Self>, terminals: &Arc<crate::terminals::Registry>) {
+        if self.terminals.set(terminals.clone()).is_err() {
+            return;
+        }
+        let mut changes = terminals.activity_changes();
+        let d = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let change = changes.recv().await;
+                let Some(d) = d.upgrade() else { return };
+                match change {
+                    Ok(workspace) => d.mark([workspace]),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => d.mark_all(),
+                    Err(_) => return,
+                }
+            }
+        });
+    }
+
+    /// `listTerminalActivityContributions`: every terminal's workspace and activity.
+    async fn terminal_activity(&self) -> Vec<Value> {
+        if let Some(terminals) = self.terminals.get() {
+            return terminals
+                .list(None, None)
+                .iter()
+                .map(|t| json!({ "workspaceId": t.workspace_id, "activity": t.activity.to_json() }))
+                .collect();
+        }
+        if !self.registry.has_node() {
             return Vec::new();
         }
         self.registry
@@ -645,7 +685,7 @@ impl Directory {
         }
         // Terminal activity, then running provider subagents.
         let mut activity: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        for c in self.node_terminal_activity().await {
+        for c in self.terminal_activity().await {
             let (Some(ws), Some(bucket)) =
                 (c["workspaceId"].as_str(), terminal_bucket(&c["activity"]))
             else {
@@ -1172,6 +1212,70 @@ mod tests {
             terminal_bucket(&json!({ "state": "working" })),
             Some("running")
         );
+    }
+
+    /// Regression (WSP-18): a working terminal shows on its workspace, and only there.
+    #[tokio::test]
+    async fn terminal_activity_shows_on_the_workspace() {
+        use crate::terminals::ActivityState;
+        let home = std::env::temp_dir().join(format!("frogg-dir-{}", uuid::Uuid::new_v4()));
+        let cwd = home.join("w");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let layout = crate::store::Layout::new(&home);
+        std::fs::create_dir_all(layout.workspaces_file().parent().unwrap()).unwrap();
+        let record = |id: &str| {
+            json!({ "workspaceId": id, "projectId": "p", "cwd": cwd, "kind": "directory",
+                "displayName": "w", "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z", "archivedAt": null })
+        };
+        std::fs::write(
+            layout.workspaces_file(),
+            json!([record("w1"), record("w2")]).to_string(),
+        )
+        .unwrap();
+        let dir = Arc::new(Directory::new(
+            crate::agents::Hub::load(&home),
+            Arc::new(super::super::registry::Registry::new(&home, None)),
+        ));
+        let terminals = crate::terminals::Registry::new(None);
+        dir.follow_terminals(&terminals);
+        let launch = crate::terminals::Launch::new("/bin/sh", vec!["-c".into(), "sleep 30".into()]);
+        let info = terminals
+            .create(crate::terminals::Create {
+                cwd: cwd.to_str().unwrap(),
+                workspace_id: "w1",
+                name: None,
+                launch: &launch,
+                explicit_command: true,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap();
+        let statuses = || async {
+            let all = dir.build(None).await;
+            let status = |id: &str| all[id]["status"].as_str().unwrap().to_string();
+            (status("w1"), status("w2"))
+        };
+        let marked = || async {
+            tokio::time::timeout(std::time::Duration::from_secs(20), dir.wake.notified())
+                .await
+                .unwrap();
+            std::mem::take(&mut *dir.dirty.lock().unwrap()).ids
+        };
+        assert_eq!(statuses().await, ("done".into(), "done".into()));
+        for (state, status) in [
+            (ActivityState::Working, "running"),
+            (ActivityState::Attention, "needs_input"),
+        ] {
+            terminals.set_activity(&info.id, state);
+            assert_eq!(marked().await, HashSet::from(["w1".to_string()]));
+            assert_eq!(statuses().await, (status.into(), "done".into()));
+        }
+        // Closing it takes the status away again.
+        terminals.kill(&info.id);
+        assert_eq!(marked().await, HashSet::from(["w1".to_string()]));
+        assert_eq!(statuses().await, ("done".into(), "done".into()));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
