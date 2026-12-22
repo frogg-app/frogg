@@ -257,7 +257,8 @@ mod tests {
         owner.workerless = true;
         match owner.admit(r#"{"type":"brand_new_request","requestId":"r"}"#) {
             Admission::Denied(Some(err)) => {
-                assert_eq!(err["message"]["payload"]["code"], "unsupported")
+                // The code 1.7 sends for a type outside its schema.
+                assert_eq!(err["message"]["payload"]["code"], "unknown_schema")
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
