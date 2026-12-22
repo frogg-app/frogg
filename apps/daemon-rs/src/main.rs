@@ -1705,12 +1705,35 @@ pub(crate) fn hostname() -> String {
     if let Some(name) = http_native::hostname_override() {
         return name;
     }
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
+    system_hostname()
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// `os.hostname()`.
+#[cfg(unix)]
+fn system_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer outlives the call, and one byte is kept back for the final zero.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let end = buf.iter().position(|b| *b == 0)?;
+    (rc == 0).then(|| String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+/// `os.hostname()`.
+#[cfg(windows)]
+fn system_hostname() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` is the buffer's size in characters; it becomes the name's length.
+    let ok =
+        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, buf.as_mut_ptr(), &mut len) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// `/api/status`: the worker's route behind the same gate as every proxied route.
@@ -4497,6 +4520,13 @@ mod tests {
 
     use super::*;
     use tower::ServiceExt;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_system_call_gives_the_kernels_host_name() {
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        assert_eq!(system_hostname().unwrap(), kernel.trim());
+    }
 
     #[test]
     fn only_a_trusted_proxy_says_a_request_came_over_https() {
