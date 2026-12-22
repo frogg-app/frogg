@@ -1488,7 +1488,7 @@ fn has_tool_like_block(block: &Value) -> bool {
     str_field(block, "type").is_some_and(|t| t.to_lowercase().contains("tool"))
 }
 
-fn compaction_item(entry: &Value) -> Value {
+pub(super) fn compaction_item(entry: &Value) -> Value {
     let metadata = ["compact_metadata", "compactMetadata", "compactionMetadata"]
         .iter()
         .find_map(|k| entry.get(*k).filter(|v| v.is_object()));

@@ -842,8 +842,8 @@ fn context_window_of(model_usage: Option<&Value>) -> Option<f64> {
 }
 
 /// `buildResultUsage` for a `result` frame: token totals, cost and the context meter.
-/// `stream_used` is the last request's input plus output, from the partials.
-fn usage(result: &Value, session: &Session, stream_used: Option<f64>) -> Option<Value> {
+/// `mapper` knows the last request's input plus output, from the partials.
+fn usage(result: &Value, session: &Session, mapper: &TurnMapper) -> Option<Value> {
     let u = result.get("usage")?;
     let first = session.results.fetch_add(1, Ordering::SeqCst) == 0;
     let n = |k: &str| num(u.get(k)).unwrap_or(0.0);
@@ -871,9 +871,11 @@ fn usage(result: &Value, session: &Session, stream_used: Option<f64>) -> Option<
         .and_then(Value::as_array)
         .and_then(|i| i.iter().rev().find(|v| v.is_object()))
         .and_then(usage_total);
-    let used = stream_used
+    let used = mapper
+        .stream_used()
         .or(last_iteration)
-        .or_else(|| first.then(|| usage_total(u)).flatten());
+        .or_else(|| first.then(|| usage_total(u)).flatten())
+        .or(mapper.compacted);
     if let Some(used) = used {
         out["contextWindowUsedTokens"] = json!(used);
     }
@@ -891,6 +893,8 @@ struct TurnMapper {
     stream_in: Option<f64>,
     stream_out: Option<f64>,
     context_window: Option<f64>,
+    /// What the context holds after a compaction, until the next request says.
+    compacted: Option<f64>,
     /// Task tool calls' (sub-agent type, description), for their `sub_agent` cards.
     subagents: HashMap<String, (Option<String>, Option<String>)>,
 }
@@ -915,6 +919,35 @@ impl TurnMapper {
             usage["contextWindowMaxTokens"] = json!(w);
         }
         vec![json!({ "type": "usage_updated", "provider": self.provider, "usage": usage })]
+    }
+
+    /// The compaction markers (`appendSystemMessageEvents`) and the context left after one.
+    fn system(&mut self, frame: &Value) -> Vec<Value> {
+        match str_of(frame, "subtype") {
+            Some("status") if str_of(frame, "status") == Some("compacting") => {
+                vec![self.timeline(json!({ "type": "compaction", "status": "loading" }))]
+            }
+            Some("compact_boundary") => {
+                let after = ["compact_metadata", "compactMetadata", "compactionMetadata"]
+                    .iter()
+                    .find_map(|k| frame.get(*k).filter(|m| m.is_object()))
+                    .and_then(|m| num(m.get("postTokens").or_else(|| m.get("post_tokens"))));
+                (self.stream_in, self.stream_out) = (None, None);
+                self.compacted = after;
+                let mut usage = json!({});
+                if let Some(window) = self.context_window {
+                    usage["contextWindowMaxTokens"] = json!(window);
+                }
+                if let Some(after) = after {
+                    usage["contextWindowUsedTokens"] = json!(after);
+                }
+                vec![
+                    self.timeline(super::claude_history::compaction_item(frame)),
+                    json!({ "type": "usage_updated", "provider": self.provider, "usage": usage }),
+                ]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// `buildSubagentToolCallCard`: a Task (or Agent) call shows as a `sub_agent` card, not an
@@ -1022,6 +1055,7 @@ impl TurnMapper {
                     _ => Vec::new(),
                 }
             }
+            "system" => self.system(frame),
             "assistant" | "user" => {
                 let streamed = frame
                     .pointer("/message/id")
@@ -1841,6 +1875,7 @@ impl Provider for ClaudeNativeProvider {
                 current: None,
                 stream_in: None,
                 stream_out: None,
+                compacted: None,
                 context_window: *session.context_window.lock().unwrap(),
                 subagents: HashMap::new(),
             };
@@ -1976,7 +2011,7 @@ impl Provider for ClaudeNativeProvider {
                             } else if ok {
                                 let mut e =
                                     json!({ "type": "turn_completed", "provider": provider });
-                                if let Some(u) = usage(&frame, &session, mapper.stream_used()) {
+                                if let Some(u) = usage(&frame, &session, &mapper) {
                                     e["usage"] = u;
                                 }
                                 let window = *session.context_window.lock().unwrap();
@@ -2159,6 +2194,36 @@ mod tests {
             .find(|e| e["type"] == "usage_updated")
             .unwrap();
         assert_eq!(first["usage"]["contextWindowMaxTokens"], 200000.0);
+        p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_shows_and_lowers_the_context_meter() {
+        let Some(p) = fake("") else { return };
+        run(&p, input("a1", "say hi"), None, Value::Null).await;
+        let events = run(&p, input("a1", "/compact"), None, Value::Null).await;
+        let markers: Vec<_> = events
+            .iter()
+            .filter(|e| e.pointer("/item/type") == Some(&json!("compaction")))
+            .map(|e| e["item"].clone())
+            .collect();
+        assert_eq!(markers.len(), 2, "{events:?}");
+        assert_eq!(markers[0]["status"], "loading");
+        assert_eq!(markers[1]["status"], "completed");
+        assert_eq!(markers[1]["trigger"], "manual");
+        assert_eq!(markers[1]["preTokens"].as_f64(), Some(1107.0));
+        // The summary the CLI hands itself is not a message.
+        assert!(!events
+            .iter()
+            .any(|e| e.pointer("/item/type") == Some(&json!("user_message"))));
+        let after = json!({ "contextWindowMaxTokens": 200000.0, "contextWindowUsedTokens": 300.0 });
+        let live = events
+            .iter()
+            .find(|e| e["type"] == "usage_updated")
+            .unwrap();
+        assert_eq!(live["usage"], after);
+        let usage = &events.last().unwrap()["usage"];
+        assert_eq!(usage["contextWindowUsedTokens"], 300.0);
         p.close("a1").await.unwrap();
     }
 

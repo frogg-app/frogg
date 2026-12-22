@@ -3,7 +3,7 @@
 
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
-Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash",
+Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
 "echo state", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
@@ -154,6 +154,15 @@ def handle_user(msg):
         sys.stderr.write("boom\n")
         sys.stderr.flush()
         sys.exit(3)
+    elif "/compact" in prompt:
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session})
+        send({"type": "system", "subtype": "compact_boundary", "session_id": session,
+              "compact_metadata": {"trigger": "manual", "pre_tokens": 1107, "post_tokens": 300}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+              "message": {"role": "user", "content": "Summary of the conversation"}})
+        send({"type": "result", "subtype": "success", "is_error": False, "session_id": session,
+              "result": "", "total_cost_usd": 0.01,
+              "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}})
     elif "echo state" in prompt:
         text_turn("resume=%s mode=%s model=%s" % (state["resume"], state["mode"], state["model"]))
     elif "echo args" in prompt:
