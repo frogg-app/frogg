@@ -8,8 +8,9 @@ use super::{ci, GH_HOST, GITHUB_HOSTS};
 use crate::workspaces::{diff::Subscriptions, envelope, git, has_str, Outcome};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
-use tokio::sync::mpsc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc};
 
 /// Poll interval while any of the checkout's runs is queued or running.
 pub const ACTIVE: Duration = Duration::from_secs(10);
@@ -68,8 +69,32 @@ async fn rev_parse(cwd: &str, rev: &str) -> Option<String> {
     Some(out.stdout.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+fn pokes() -> &'static broadcast::Sender<String> {
+    static POKES: OnceLock<broadcast::Sender<String>> = OnceLock::new();
+    POKES.get_or_init(|| broadcast::channel(64).0)
+}
+
+/// The checkout at `cwd` was pushed, committed to or switched: its watchers look for runs now
+/// and start their backoff over.
+pub fn poke(cwd: &str) {
+    let _ = pokes().send(cwd.to_string());
+}
+
+/// Returns when `cwd` is poked.
+async fn poked(pokes: &mut broadcast::Receiver<String>, cwd: &str) {
+    loop {
+        match pokes.recv().await {
+            Ok(other) if other != cwd => {}
+            // Lagged: `cwd` may have been among those missed.
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => return,
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
 /// One poll. `Ok(None)`: nothing to watch here. `Err`: gh failed; keep the last set.
-async fn poll(gh: &str, cwd: &str) -> Result<Option<Vec<Value>>, String> {
+/// `poked`: when the checkout last was, if that is why it is polled.
+async fn poll(gh: &str, cwd: &str, poked: Option<Instant>) -> Result<Option<Vec<Value>>, String> {
     let host = match resolve::resolve_sync(Path::new(cwd)) {
         Resolution::Known(r) if r.forge == ForgeId::GitHub => {
             (!GITHUB_HOSTS.contains(&r.host.as_str())).then_some(r.host)
@@ -93,7 +118,7 @@ async fn poll(gh: &str, cwd: &str) -> Result<Option<Vec<Value>>, String> {
         .scope(host, async {
             let mut runs = Vec::new();
             for sha in &shas {
-                runs.extend(ci::list_actions_runs(gh, cwd, Some(sha)).await?);
+                runs.extend(ci::list_actions_runs(gh, cwd, Some(sha), poked).await?);
             }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -135,8 +160,10 @@ pub async fn handle(
     let task = tokio::spawn(async move {
         let mut last: Vec<Value> = Vec::new();
         let mut idle: u32 = 0;
+        let mut pokes = pokes().subscribe();
+        let mut since = None;
         loop {
-            let delay = match poll(&gh, &cwd).await {
+            let delay = match poll(&gh, &cwd, since).await {
                 Ok(found) => {
                     let unavailable = found.is_none();
                     let runs = found.unwrap_or_default();
@@ -164,7 +191,13 @@ pub async fn handle(
                     next_poll_delay(false, idle)
                 }
             };
-            tokio::time::sleep(delay).await;
+            since = tokio::select! {
+                () = tokio::time::sleep(delay) => None,
+                () = poked(&mut pokes, &cwd) => {
+                    idle = 0;
+                    Some(Instant::now())
+                }
+            };
         }
     });
     subs.insert(&key, task.abort_handle());
@@ -200,6 +233,50 @@ mod tests {
         assert_eq!(next_poll_delay(false, 1), IDLE_BASE);
         assert_eq!(next_poll_delay(false, 2), IDLE_BASE * 2);
         assert_eq!(next_poll_delay(false, 30), IDLE_CAP);
+    }
+
+    /// FRG-10: runs of a push show up at once, not when the idle backoff ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poke_finds_new_runs_past_a_cached_empty_answer() {
+        use crate::workspaces::testutil::{sh, temp_dir, temp_repo};
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, dir) = (temp_repo(), temp_dir());
+        sh(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        let (gh, runs) = (dir.join("gh"), dir.join("runs.json"));
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *actions/runs\\?*) cat '{}';; *jobs*) echo '{{\"jobs\":[]}}';; *) exit 1;; esac\n",
+            runs.display()
+        );
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&runs, r#"{"workflow_runs":[]}"#).unwrap();
+
+        let cwd = repo.to_string_lossy().to_string();
+        let subs = Subscriptions::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let watch = json!({ "type": WATCH, "cwd": cwd, "requestId": "r" });
+        let gh_path = gh.to_string_lossy().to_string();
+        handle(&watch, &subs, tx, gh_path).await.unwrap();
+        // The first poll finds nothing.
+        let wait = Duration::from_secs(2);
+        assert!(tokio::time::timeout(wait, rx.recv()).await.is_err());
+        let run = json!({ "id": 1, "workflow_id": 1, "run_number": 1, "status": "in_progress",
+            "name": "CI", "created_at": "2026-01-01T00:00:00Z" });
+        std::fs::write(&runs, json!({ "workflow_runs": [run] }).to_string()).unwrap();
+        poke("/another/checkout");
+        poke(&cwd);
+        let update = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        let update = update.expect("polled at once").unwrap();
+        assert_eq!(
+            update.to_string().matches("\"running\"").count(),
+            1,
+            "{update}"
+        );
+        subs.close_all();
     }
 
     #[tokio::test]

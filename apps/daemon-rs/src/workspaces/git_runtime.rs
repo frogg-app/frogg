@@ -338,12 +338,12 @@ impl ForgeKey {
 fn on_grid(at: Instant) -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
     let start = *START.get_or_init(Instant::now);
-    let grid = PR_GRID.as_millis();
+    let grid = PR_GRID.as_nanos();
     let steps = at
         .saturating_duration_since(start)
-        .as_millis()
+        .as_nanos()
         .div_ceil(grid);
-    start + Duration::from_millis((steps * grid) as u64)
+    start + PR_GRID * steps as u32
 }
 
 impl Entry {
@@ -389,6 +389,13 @@ impl Entry {
             forge["error"] = Value::Null;
         }
         self.set(Snapshot { git, forge })
+    }
+
+    /// What a push, a commit or a checkout changes, after which there may be new CI runs.
+    fn ci_facts(&self) -> Option<(ForgeKey, [Value; 3])> {
+        let git = &self.snap.as_ref()?.git;
+        let facts = ["upstreamRef", "aheadOfOrigin", "aheadBehind"];
+        Some((self.key.clone()?, facts.map(|k| git[k].clone())))
     }
 
     /// Stores the answer to a forge poll about `key`. A failed one says nothing about the
@@ -449,7 +456,15 @@ async fn read_checkout(cwd: &str, watched: bool, ctx: &Ctx) -> bool {
     }
     let git = read_git(cwd, ctx).await;
     let mut st = state().lock().unwrap();
-    st.entries.get_mut(cwd).is_some_and(|e| e.set_git(git))
+    let Some(e) = st.entries.get_mut(cwd) else {
+        return false;
+    };
+    let before = e.ci_facts();
+    let changed = e.set_git(git);
+    if before.is_some() && before != e.ci_facts() {
+        super::forge::ci_watch::poke(cwd);
+    }
+    changed
 }
 
 /// What to ask the forge about `cwd`, when that is due. The caller must poll it.
