@@ -69,6 +69,7 @@ mod skills;
 mod store;
 mod suggestions;
 mod supervisor;
+mod term_filter;
 mod term_reflow;
 mod term_state;
 mod terminals;

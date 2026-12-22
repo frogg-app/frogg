@@ -5,6 +5,7 @@
 //! terminal stream frames, and keeps a headless screen so a late subscriber can
 //! be sent a snapshot instead of replaying the whole scrollback.
 
+use crate::term_filter::Filter;
 use crate::term_reflow;
 use crate::term_state::{self, Events, InputModes, Parser, StateOptions};
 use anyhow::{anyhow, Context, Result};
@@ -29,6 +30,7 @@ pub struct Spawn<'a> {
 pub struct Screen {
     pub parser: Parser,
     pub modes: InputModes,
+    filter: Filter,
     /// Sequence number of the last output chunk parsed into this screen.
     pub parsed: u64,
 }
@@ -282,6 +284,7 @@ impl PtySession {
                 Events::default(),
             ),
             modes: InputModes::default(),
+            filter: Filter::default(),
             parsed: 0,
         }));
         let (title_tx, titles) = watch::channel(None);
@@ -304,8 +307,13 @@ impl PtySession {
         std::thread::spawn(move || {
             while let Ok((seq, chunk)) = parse_rx.recv() {
                 let mut screen = lock(&screen);
-                let replies = screen.modes.feed(&chunk);
-                screen.parser.process(&chunk);
+                let Screen {
+                    parser,
+                    modes,
+                    filter,
+                    ..
+                } = &mut *screen;
+                let replies = filter.feed(parser, modes, &chunk);
                 screen.parsed = seq;
                 let title = screen.parser.callbacks_mut().take_title();
                 drop(screen);
@@ -612,6 +620,20 @@ mod tests {
         assert!(
             wait_for(&session, "GOT:typed"),
             "got: {:?}",
+            session.visible_text()
+        );
+    }
+
+    #[test]
+    fn a_question_is_answered_once_with_nobody_attached() {
+        // Reads until the terminal has been quiet for half a second.
+        let session = sh(
+            "stty raw -echo min 0 time 5; printf 'ab\\033[6n'; a=$(cat | od -An -tx1 | tr -d ' \\n'); \
+             printf \"\\r\\n[$a]\"; sleep 5",
+        );
+        assert!(
+            wait_for(&session, "[1b5b313b3352]"),
+            "{}",
             session.visible_text()
         );
     }
