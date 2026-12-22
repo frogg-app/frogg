@@ -546,6 +546,51 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn what_the_agent_does_between_turns_reaches_the_chat() {
+        let provider = provider();
+        let (sink, mut idle) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        turn(&provider, input("a", "", "later"), None, false).await;
+        // Listing commands does not swallow anything.
+        let commands = provider.list_commands(Some("a"), &cwd(), json!({}));
+        assert_eq!(commands.await.unwrap()[0]["name"], "compact");
+        let mut said = Vec::new();
+        while !said.contains(&json!("chose allow-once")) {
+            let next = tokio::time::timeout(Duration::from_secs(20), idle.recv());
+            match next.await.expect("nothing came").unwrap() {
+                Background::Event { agent_id, event } => {
+                    assert_eq!(agent_id, "a");
+                    said.push(event["item"]["text"].clone());
+                }
+                Background::Turn { mut events, .. } => {
+                    let Some(ProviderEvent::Permission { reply, .. }) = events.recv().await else {
+                        panic!("no question");
+                    };
+                    reply.send(json!({ "behavior": "allow" })).unwrap();
+                    let Some(ProviderEvent::Stream(end)) = events.recv().await else {
+                        panic!("no end");
+                    };
+                    assert_eq!(end["type"], "turn_completed");
+                }
+            }
+        }
+        assert_eq!(said, [json!("still here"), json!("chose allow-once")]);
+        // The next turn starts with its own reply, and still reads the session.
+        let events = turn(&provider, input("a", "acp-1", "whoami"), None, false).await;
+        assert_eq!(texts(&events).len(), 1, "{events:?}");
+
+        // One that dies is started again by the next message.
+        turn(&provider, input("a", "acp-1", "die"), None, false).await;
+        for _ in 0..200 {
+            if provider.inner.sessions.lock().unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the dead session is kept");
+    }
+
+    #[tokio::test]
     async fn a_session_that_cannot_be_reopened_fails_the_turn() {
         let failure = |events: Vec<Value>| {
             assert_eq!(types(&events), ["turn_failed"], "{events:?}");

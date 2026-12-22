@@ -26,10 +26,13 @@ use serde_json::{json, Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
-use super::provider::{BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput};
+use super::provider::{
+    Background, BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+};
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const PROTOCOL_VERSION: u64 = 1;
+const PERMISSION_METHOD: &str = "session/request_permission";
 /// How long a canceled prompt may take to answer `stopReason: cancelled`.
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -388,6 +391,8 @@ struct Inner {
     titles: Mutex<HashMap<String, String>>,
     /// The modes the last catalog probe reported.
     probed_modes: Mutex<Option<Value>>,
+    /// Where what happens between turns goes ([`Provider::watch_background`]).
+    background: Mutex<Option<mpsc::UnboundedSender<Background>>>,
 }
 
 impl AcpProvider {
@@ -398,6 +403,7 @@ impl AcpProvider {
                 sessions: Mutex::default(),
                 titles: Mutex::default(),
                 probed_modes: Mutex::default(),
+                background: Mutex::default(),
             }),
         }
     }
@@ -405,7 +411,12 @@ impl AcpProvider {
 
 struct Session {
     rpc: Arc<RpcProcess>,
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    /// Read by the turn that runs, else by [`Inner::between_turns`].
+    incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+    /// The turns that run or wait for `incoming`.
+    turns: watch::Sender<usize>,
+    /// [`Inner::between_turns`] reads for this session.
+    watched: AtomicBool,
     acp_id: String,
     cwd: String,
     state: Mutex<Translator>,
@@ -414,6 +425,22 @@ struct Session {
     caps: Value,
     /// The agent's `featureValues.auto_accept`, refreshed each turn.
     auto_accept: AtomicBool,
+}
+
+/// Counts one turn in [`Session::turns`].
+struct TurnGuard(Arc<Session>);
+
+impl TurnGuard {
+    fn new(session: &Arc<Session>) -> Self {
+        session.turns.send_modify(|n| *n += 1);
+        Self(session.clone())
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.0.turns.send_modify(|n| *n -= 1);
+    }
 }
 
 impl Session {
@@ -447,6 +474,11 @@ impl Session {
         }
         self.rpc.kill().await;
     }
+}
+
+fn permission_options(params: &Value) -> Vec<Value> {
+    let options = params.get("options").and_then(Value::as_array);
+    options.cloned().unwrap_or_default()
 }
 
 /// `isACPAutoAcceptEnabled`.
@@ -1656,7 +1688,9 @@ impl Inner {
         translator.apply_session_state(&response);
         let session = Arc::new(Session {
             rpc,
-            incoming: tokio::sync::Mutex::new(incoming),
+            incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+            turns: watch::channel(0).0,
+            watched: AtomicBool::new(false),
             acp_id: acp_id.clone(),
             cwd: cwd.to_string(),
             state: Mutex::new(translator),
@@ -1699,7 +1733,16 @@ impl Inner {
     /// The commands a session published; waits for the first batch when the
     /// agent publishes it late (`listCommands`).
     async fn session_commands(&self, session: &Session) -> Value {
-        if let Ok(mut incoming) = session.incoming.try_lock() {
+        if session.watched.load(Ordering::Relaxed) {
+            let deadline =
+                tokio::time::Instant::now() + self.cfg.wait_for_commands.unwrap_or_default();
+            while !session.state.lock().unwrap().commands_ready
+                && !session.rpc.exited()
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } else if let Ok(mut incoming) = session.incoming.try_lock() {
             while let Ok(message) = incoming.try_recv() {
                 self.idle_message(session, message).await;
             }
@@ -2090,6 +2133,10 @@ impl Provider for AcpProvider {
         Box::pin(self.inner.clone().models(cwd.to_string()))
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.inner.background.lock().unwrap() = Some(sink);
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -2121,6 +2168,9 @@ impl Inner {
                         .lock()
                         .unwrap()
                         .insert(input.agent_id.clone(), session.clone());
+                    if !input.is_internal() {
+                        self.watch(&input.agent_id, &session);
+                    }
                     (session, announce)
                 }
                 Err(error) => {
@@ -2130,6 +2180,7 @@ impl Inner {
                 }
             },
         };
+        let _reading = TurnGuard::new(&session);
         session
             .auto_accept
             .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
@@ -2199,10 +2250,16 @@ impl Inner {
                 result = &mut prompt => {
                     // Updates sent before the response are already queued.
                     while let Ok(message) = incoming.try_recv() {
-                        if let Incoming::Notification { method, params } = message {
-                            for event in self.on_notification(&session, &method, &params, &lookup) {
-                                send(event).await;
+                        match message {
+                            Incoming::Notification { method, params } => {
+                                for event in self.on_notification(&session, &method, &params, &lookup) {
+                                    send(event).await;
+                                }
                             }
+                            Incoming::Request { id, method, params } => {
+                                self.on_request(&session, &out, id, &method, params).await;
+                            }
+                            Incoming::Exit { .. } => self.forget(&input.agent_id, &session),
                         }
                     }
                     break match result {
@@ -2238,6 +2295,89 @@ impl Inner {
             }
         };
         send(terminal).await;
+    }
+
+    /// Starts [`Self::between_turns`] when someone listens.
+    fn watch(self: &Arc<Self>, agent_id: &str, session: &Arc<Session>) {
+        let Some(sink) = self.background.lock().unwrap().clone() else {
+            return;
+        };
+        session.watched.store(true, Ordering::Relaxed);
+        tokio::spawn(self.clone().between_turns(
+            agent_id.to_string(),
+            sink,
+            Arc::downgrade(session),
+            session.incoming.clone(),
+            session.turns.subscribe(),
+        ));
+    }
+
+    /// Reads a session while no turn does: what the agent still says reaches the chat, and what
+    /// it asks gets an answer. `session` is weak, so one nobody keeps still goes away.
+    async fn between_turns(
+        self: Arc<Self>,
+        agent_id: String,
+        sink: mpsc::UnboundedSender<Background>,
+        session: std::sync::Weak<Session>,
+        incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+        mut turns: watch::Receiver<usize>,
+    ) {
+        loop {
+            if turns.wait_for(|n| *n == 0).await.map(|_| ()).is_err() {
+                return;
+            }
+            let mut incoming = incoming.lock().await;
+            let message = tokio::select! {
+                biased;
+                wanted = async { turns.wait_for(|n| *n > 0).await.map(|_| ()) } => match wanted {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                },
+                message = incoming.recv() => message,
+            };
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            match message {
+                // The next message starts the agent again and reopens the session.
+                None | Some(Incoming::Exit { .. }) => return self.forget(&agent_id, &session),
+                Some(Incoming::Notification { method, params }) => {
+                    let terminals = session.terminals.clone();
+                    let lookup = move |id: &str| terminals.lookup(id);
+                    for event in self.on_notification(&session, &method, &params, &lookup) {
+                        let agent_id = agent_id.clone();
+                        let _ = sink.send(Background::Event { agent_id, event });
+                    }
+                }
+                Some(Incoming::Request { id, method, params }) => {
+                    if method != PERMISSION_METHOD || self.auto_answer(&session, &params).is_some()
+                    {
+                        let (out, _) = mpsc::channel(1);
+                        self.on_request(&session, &out, id, &method, params).await;
+                        continue;
+                    }
+                    // Asking the user is a turn of its own, so the chat shows it is waiting.
+                    let (out, events) = mpsc::channel(64);
+                    let (cancel, canceled) = watch::channel(false);
+                    let _ = sink.send(Background::Turn {
+                        agent_id: agent_id.clone(),
+                        events,
+                        cancel,
+                    });
+                    let answered = self.ask(&session, &out, id, params).await;
+                    let provider = self.cfg.id.clone();
+                    tokio::spawn(async move {
+                        let _ = answered.await;
+                        let end = if *canceled.borrow() {
+                            json!({ "type": "turn_canceled", "provider": provider, "reason": "Interrupted" })
+                        } else {
+                            json!({ "type": "turn_completed", "provider": provider })
+                        };
+                        let _ = out.send(ProviderEvent::Stream(end)).await;
+                    });
+                }
+            }
+        }
     }
 
     fn forget(&self, agent_id: &str, session: &Arc<Session>) {
@@ -2323,6 +2463,56 @@ impl Inner {
         events
     }
 
+    /// The answer the auto-accept setting gives a permission request.
+    fn auto_answer(&self, session: &Session, params: &Value) -> Option<Value> {
+        let options = permission_options(params);
+        if !session.auto_accept.load(Ordering::Relaxed) || is_chooser(&options) {
+            return None;
+        }
+        let allow = permission_outcome(&options, &json!({ "behavior": "allow" }));
+        (allow["outcome"]["outcome"] == "selected").then_some(allow)
+    }
+
+    /// Puts a permission request to the user; the task passes the answer on.
+    async fn ask(
+        &self,
+        session: &Session,
+        out: &mpsc::Sender<ProviderEvent>,
+        id: Value,
+        params: Value,
+    ) -> tokio::task::JoinHandle<()> {
+        let options = permission_options(&params);
+        let snapshot = session
+            .state
+            .lock()
+            .unwrap()
+            .permission_snapshot(params.get("toolCall").unwrap_or(&Value::Null));
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let request = permission_request(&self.cfg.id, &request_id, &params, &snapshot);
+        let (reply, answer) = oneshot::channel();
+        // Not sent, it is dropped, which reads as a canceled turn.
+        let _ = out.send(ProviderEvent::Permission { request, reply }).await;
+        let (rpc, acp_id) = (session.rpc.clone(), session.acp_id.clone());
+        tokio::spawn(async move {
+            // Dropped by the manager when the turn is canceled.
+            let response = answer.await.ok();
+            let outcome = response
+                .as_ref()
+                .map(|r| permission_outcome(&options, r))
+                .unwrap_or_else(cancelled_outcome);
+            let _ = rpc.respond(id, outcome).await;
+            let interrupt = response.as_ref().is_some_and(|r| {
+                str_at(r, "behavior") == Some("deny")
+                    && r.get("interrupt").and_then(Value::as_bool) == Some(true)
+            });
+            if interrupt {
+                let _ = rpc
+                    .notify("session/cancel", json!({ "sessionId": acp_id }))
+                    .await;
+            }
+        })
+    }
+
     async fn on_request(
         &self,
         session: &Session,
@@ -2332,54 +2522,15 @@ impl Inner {
         params: Value,
     ) {
         let rpc = session.rpc.clone();
-        if method == "session/request_permission" {
-            let options: Vec<Value> = params
-                .get("options")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if session.auto_accept.load(Ordering::Relaxed) && !is_chooser(&options) {
-                let allow = permission_outcome(&options, &json!({ "behavior": "allow" }));
-                if allow["outcome"]["outcome"] == "selected" {
+        if method == PERMISSION_METHOD {
+            match self.auto_answer(session, &params) {
+                Some(allow) => {
                     let _ = rpc.respond(id, allow).await;
-                    return;
+                }
+                None => {
+                    self.ask(session, out, id, params).await;
                 }
             }
-            let snapshot = session
-                .state
-                .lock()
-                .unwrap()
-                .permission_snapshot(params.get("toolCall").unwrap_or(&Value::Null));
-            let request_id = uuid::Uuid::new_v4().to_string();
-            let request = permission_request(&self.cfg.id, &request_id, &params, &snapshot);
-            let (reply, answer) = oneshot::channel();
-            if out
-                .send(ProviderEvent::Permission { request, reply })
-                .await
-                .is_err()
-            {
-                let _ = rpc.respond(id, cancelled_outcome()).await;
-                return;
-            }
-            let acp_id = session.acp_id.clone();
-            tokio::spawn(async move {
-                // Dropped by the manager when the turn is canceled.
-                let response = answer.await.ok();
-                let outcome = response
-                    .as_ref()
-                    .map(|r| permission_outcome(&options, r))
-                    .unwrap_or_else(cancelled_outcome);
-                let _ = rpc.respond(id, outcome).await;
-                let interrupt = response.as_ref().is_some_and(|r| {
-                    str_at(r, "behavior") == Some("deny")
-                        && r.get("interrupt").and_then(Value::as_bool) == Some(true)
-                });
-                if interrupt {
-                    let _ = rpc
-                        .notify("session/cancel", json!({ "sessionId": acp_id }))
-                        .await;
-                }
-            });
             return;
         }
         let terminals = session.terminals.clone();

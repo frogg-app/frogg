@@ -10,6 +10,9 @@ Prompts:
   and reports the output.
 - anything else: a reasoning chunk, two assistant chunks, a tool call with an
   update, a plan, then end_turn with usage.
+- contains "later": ends the turn, then says "still here" and asks a permission,
+  whose answer it reports as "permission" does.
+- contains "die": ends the turn, then exits.
 - contains "whoami": reports FROGG_AGENT_ID and FROGG_AGENT_CWD.
 - contains "options": reports each config option's value and how often it was set.
 - contains "echo": reports the prompt block types and the session's MCP
@@ -22,6 +25,7 @@ advertise models and a thought_level config option; session/close is supported.
 import json
 import os
 import sys
+import time
 
 mcp_by_session = {}
 OPTIONS = [{"id": "effort", "type": "select", "category": "thought_level",
@@ -96,6 +100,22 @@ def prompt(rid, params):
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-perm",
                      "content": {"type": "text", "text": "chose " + str(chosen)}})
         send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    if "die" in text:
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        time.sleep(0.3)
+        sys.exit(1)
+    if "later" in text:
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        time.sleep(0.3)
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-late",
+                     "content": {"type": "text", "text": "still here"}})
+        resp = call("session/request_permission", {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "t-late", "title": "Edit file", "kind": "edit", "status": "pending"},
+            "options": [{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}]})
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-late-2",
+                     "content": {"type": "text", "text": "chose " + str(resp["result"]["outcome"].get("optionId"))}})
         return
     if "whoami" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-who",

@@ -879,9 +879,9 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
-    /// `applyDaemonAppendSystemPrompt`: a worktree setup that still runs, the daemon's `appendSystemPrompt` setting, the
-    /// agent's provider-account system prompt and (when the agent gets the Frogg tools) the
-    /// running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
+    /// `applyDaemonAppendSystemPrompt`: a worktree setup that still runs, the daemon's
+    /// `appendSystemPrompt` setting, the agent's provider-account system prompt and (when the
+    /// agent gets the Frogg tools) the running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
     /// is dropped.
     async fn apply_daemon_append_system_prompt(
         &self,
