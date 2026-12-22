@@ -122,6 +122,7 @@ impl Hub {
     pub(super) fn note_process_live(&self, agent: &mut Agent) {
         agent.idle_since_ms = None;
         if !agent.process_live {
+            agent.held_provider = None;
             agent.process_live = true;
             agent.process_since_ms = Some(now_ms());
         }
@@ -205,6 +206,7 @@ impl Hub {
                 }
                 self.release(agent);
                 agent.process_live = false;
+                agent.held_provider = None;
                 agent.process_since_ms = None;
                 agent.idle_since_ms = None;
                 self.publish(&mut state, &id);
@@ -227,7 +229,7 @@ impl Hub {
             .filter(|(_, a)| a.process_live)
             .map(|(id, a)| {
                 let provider = a.str("provider").unwrap_or("");
-                let pid = self.provider(provider).and_then(|p| p.process_id(id));
+                let pid = self.provider_of(a).and_then(|p| p.process_id(id));
                 json!({
                     "agentId": id,
                     "provider": provider,

@@ -35,7 +35,7 @@ pub struct ImageInput {
 /// A provider as configured: a built-in, or a `config.json` `agents.providers`
 /// entry (custom-providers.mdx) that overrides one or derives a new id from an
 /// implementation (`extends`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderSpec {
     /// The provider id agents carry.
     pub id: String,

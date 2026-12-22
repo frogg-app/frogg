@@ -2758,3 +2758,64 @@ async fn a_rewind_shows_and_stores_the_conversation_it_moved_to() {
     assert_eq!(input.provider_options, Some(json!({ "x": 1 })));
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn a_provider_config_change_applies_without_a_restart_and_keeps_live_sessions() {
+    let home = std::env::temp_dir().join(format!("frogg-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let write = |providers: Value| {
+        let config = json!({ "agents": { "providers": providers } });
+        crate::daemon_config::save_config(&home, &config).unwrap();
+    };
+    let acp = |command: &str| json!({ "extends": "acp", "label": "Mine", "command": [command] });
+    write(json!({}));
+    let hub = Hub::load(&home);
+    let same = |a: &Arc<dyn Provider>, b: &Arc<dyn Provider>| Arc::ptr_eq(a, b);
+    assert!(!hub.sync_providers(), "nothing changed");
+    assert!(hub.provider("mine").is_none() && hub.provider("omp").is_none());
+    let pi = hub.provider("pi").unwrap();
+
+    write(json!({ "mine": acp("sh"), "omp": { "enabled": true } }));
+    let mut events = hub.subscribe();
+    hub.apply_provider_config();
+    assert!(hub.provider("mine").unwrap().available());
+    assert!(hub.provider("omp").is_some());
+    assert!(
+        same(&pi, &hub.provider("pi").unwrap()),
+        "an unchanged one stays"
+    );
+    let pushed = events.recv().await.unwrap();
+    assert_eq!(pushed.kind, EventKind::Providers { custom_icons: true });
+    assert!(
+        pushed.frame.contains("providers_snapshot_update") && pushed.frame.contains("\"mine\"")
+    );
+
+    // One agent has a live session with it, the other has none.
+    let first = hub.provider("mine").unwrap();
+    for (id, live) in [("live", true), ("idle", false)] {
+        let record = json!({ "id": id, "provider": "mine", "cwd": "/tmp" });
+        let mut agent = Agent::fresh(record.as_object().unwrap().clone());
+        agent.process_live = live;
+        hub.state.lock().unwrap().agents.insert(id.into(), agent);
+    }
+    let serves = |id: &str| hub.provider_of(&hub.state.lock().unwrap().agents[id]);
+    write(json!({ "mine": acp("no-such-command-here") }));
+    assert!(hub.sync_providers());
+    assert!(hub.provider("omp").is_none());
+    let second = hub.provider("mine").unwrap();
+    assert!(!same(&first, &second) && !second.available());
+    assert!(same(&first, &serves("live").unwrap()));
+    assert!(same(&second, &serves("idle").unwrap()));
+
+    // Removed altogether: the live session goes on, and a damaged file changes nothing.
+    write(json!({}));
+    assert!(hub.sync_providers());
+    assert!(hub.provider("mine").is_none() && serves("idle").is_none());
+    std::fs::write(home.join("config.json"), "{,").unwrap();
+    assert!(!hub.sync_providers());
+    assert!(same(&first, &serves("live").unwrap()));
+    // Once its session is closed it is bound to what is configured.
+    hub.unload_idle(Some(&["live".into()]), None, 0);
+    assert!(serves("live").is_none());
+    std::fs::remove_dir_all(&home).ok();
+}

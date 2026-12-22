@@ -33,10 +33,7 @@ const IMPLEMENTATIONS: &[&str] = &[
 /// override applied), then derived ids. Disabled ones and invalid entries are
 /// left out, as `buildProviderRegistry` drops them.
 pub fn specs(home: &Path) -> Vec<ProviderSpec> {
-    let config = std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null);
+    let config = crate::daemon_config::config_value(home);
     let overrides = config
         .pointer("/agents/providers")
         .and_then(Value::as_object)
@@ -146,10 +143,7 @@ pub struct Listed {
 /// disabled ones included, with the label and description the snapshot shows
 /// (`applyOverrideToDefinition` / `createDerivedDefinition`).
 pub fn listing(home: &Path) -> Vec<Listed> {
-    let config = std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null);
+    let config = crate::daemon_config::config_value(home);
     let overrides = config
         .pointer("/agents/providers")
         .and_then(Value::as_object)

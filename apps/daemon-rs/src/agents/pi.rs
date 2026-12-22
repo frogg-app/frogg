@@ -2435,7 +2435,7 @@ impl PiProvider {
             PiFlavor::pi()
         };
         if spec.id != flavor.id {
-            // Configured once at startup; the strings live for the daemon.
+            // Leaked once per change of the provider's config; the strings live for the daemon.
             flavor.id = Box::leak(spec.id.clone().into_boxed_str());
             if let Some(label) = &spec.label {
                 flavor.label = Box::leak(label.clone().into_boxed_str());

@@ -3331,6 +3331,10 @@ async fn handle_text(
                         let reply = daemon_config::resolve_home()
                             .and_then(|home| daemon_config_store::handle(&home, &message));
                         if let Some(reply) = reply {
+                            // Before the reply: the client may use the new provider at once.
+                            if let Some(hub) = app.agents.as_ref() {
+                                hub.apply_provider_config();
+                            }
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }

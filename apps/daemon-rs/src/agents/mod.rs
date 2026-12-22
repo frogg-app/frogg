@@ -199,6 +199,9 @@ pub enum EventKind {
     Stream,
     /// Everyone (permission prompts and resolutions).
     All,
+    /// `providers_snapshot_update`, in the variant for clients with or without
+    /// `custom_mode_icons`.
+    Providers { custom_icons: bool },
     /// `agent.provider_subagents.update`: clients with the capability.
     Subagents,
     /// `agent.timeline.replacement` (`deliverTimelineReplacement`): capable
@@ -238,6 +241,7 @@ impl Conn {
             EventKind::Update => self.subscribed,
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
+            EventKind::Providers { custom_icons } => self.custom_mode_icons == custom_icons,
             EventKind::Subagents => self.provider_subagents,
             EventKind::Replacement => {
                 self.timeline_replacement
@@ -321,6 +325,8 @@ struct Agent {
     auto_archive: Option<Option<Value>>,
     /// The provider holds a session (process) for this agent ([`lifecycle`]).
     process_live: bool,
+    /// The provider holding that session, when configuration has replaced it since.
+    held_provider: Option<Arc<dyn Provider>>,
     /// When the session went live, and when its last turn ended (unix ms).
     process_since_ms: Option<i64>,
     idle_since_ms: Option<i64>,
@@ -425,6 +431,36 @@ pub async fn next_user_attention(rx: &mut broadcast::Receiver<Attention>) -> Opt
     }
 }
 
+/// The provider registry, rebuilt by [`Hub::sync_providers`] when config.json changes it.
+struct Providers {
+    by_id: HashMap<String, Arc<dyn Provider>>,
+    /// The configured providers (`agents.providers` applied).
+    specs: Vec<provider::ProviderSpec>,
+    /// Those no configuration changes: the mock, and the ones tests add.
+    fixed: Vec<Arc<dyn Provider>>,
+}
+
+impl Providers {
+    /// The registry for `specs`; a provider whose spec did not change stays the same one.
+    fn rebuilt(&self, specs: Vec<provider::ProviderSpec>) -> Self {
+        let (kept, new): (Vec<_>, Vec<_>) =
+            specs.iter().cloned().partition(|s| self.specs.contains(s));
+        let mut by_id: HashMap<_, _> = kept
+            .into_iter()
+            .filter_map(|s| Some((s.id.clone(), self.by_id.get(&s.id)?.clone())))
+            .collect();
+        let built = providers::build(&new).into_iter();
+        for provider in built.chain(self.fixed.iter().cloned()) {
+            by_id.insert(provider.id().to_string(), provider);
+        }
+        Self {
+            by_id,
+            specs,
+            fixed: self.fixed.clone(),
+        }
+    }
+}
+
 /// Events a connection may fall behind by before it is closed to refetch.
 const EVENT_BACKLOG: usize = 4096;
 
@@ -434,9 +470,9 @@ pub struct Hub {
     attention: broadcast::Sender<Attention>,
     home: PathBuf,
     agents_dir: PathBuf,
-    providers: HashMap<String, Arc<dyn Provider>>,
-    /// The configured providers (`agents.providers` applied), for model lists.
-    specs: HashMap<String, provider::ProviderSpec>,
+    providers: std::sync::RwLock<Providers>,
+    /// Where providers report turns their sessions start by themselves.
+    background: mpsc::UnboundedSender<provider::Background>,
     generation: String,
     /// The worker's session channel, for what Node still owns (workspaces, MCP config).
     node: std::sync::OnceLock<Arc<crate::live::LiveCtx>>,
@@ -568,24 +604,23 @@ impl Hub {
             let archived = record.archived_at().is_some();
             agents.insert(id, Agent::restored(record.fields, archived));
         }
-        let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
-        providers.insert("mock".into(), Arc::new(mock::MockProvider::new("mock")));
-        let specs = providers::specs(home);
-        for provider in providers::build(&specs) {
-            providers.insert(provider.id().to_string(), provider);
-        }
-        for provider in extra {
-            providers.insert(provider.id().to_string(), provider);
-        }
+        let mut fixed: Vec<Arc<dyn Provider>> = vec![Arc::new(mock::MockProvider::new("mock"))];
+        fixed.extend(extra);
         if flag("FROGG_RS_FAKE_PROVIDERS") {
             for id in ["claude", "codex", "opencode"] {
-                providers.insert(id.into(), Arc::new(mock::MockProvider::new(id)));
+                fixed.push(Arc::new(mock::MockProvider::new(id)));
             }
         }
+        let none = Providers {
+            by_id: HashMap::new(),
+            specs: Vec::new(),
+            fixed,
+        };
+        let providers = none.rebuilt(providers::specs(home));
         tracing::info!(agents = agents.len(), "native agent manager loaded");
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (background, background_rx) = mpsc::unbounded_channel();
-        for provider in providers.values() {
+        for provider in providers.by_id.values() {
             provider.watch_background(background.clone());
         }
         let hub = Arc::new(Self {
@@ -598,8 +633,8 @@ impl Hub {
             attention: broadcast::channel(256).0,
             home: home.to_path_buf(),
             agents_dir: layout.agents_dir(),
-            providers,
-            specs: specs.into_iter().map(|s| (s.id.clone(), s)).collect(),
+            providers: std::sync::RwLock::new(providers),
+            background,
             generation: uuid::Uuid::new_v4().to_string(),
             node: std::sync::OnceLock::new(),
             mcp: Mutex::new(None),
@@ -964,14 +999,85 @@ impl Hub {
     }
 
     fn provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
-        self.providers.get(id).cloned()
+        self.providers.read().unwrap().by_id.get(id).cloned()
+    }
+
+    /// The provider that serves `agent`: the one holding its live session, else the
+    /// configured one.
+    fn provider_of(&self, agent: &Agent) -> Option<Arc<dyn Provider>> {
+        let held = agent.held_provider.as_ref().filter(|_| agent.process_live);
+        held.cloned()
+            .or_else(|| self.provider(agent.str("provider").unwrap_or("")))
+    }
+
+    fn effective_models(&self, provider: &str, discovered: Value) -> Vec<Value> {
+        let registry = self.providers.read().unwrap();
+        let spec = registry.specs.iter().find(|s| s.id == provider);
+        providers::effective_models(spec, discovered)
+    }
+
+    /// Brings the providers in line with config.json (`stageMutableProviderConfig`). An agent
+    /// with a live session keeps the provider that holds it until the session closes; true
+    /// when anything changed.
+    pub fn sync_providers(&self) -> bool {
+        let specs = providers::specs(&self.home);
+        if self.providers.read().unwrap().specs == specs {
+            return false;
+        }
+        // Agents before the registry, the order of every other caller holding both.
+        let mut state = self.state.lock().unwrap();
+        let mut registry = self.providers.write().unwrap();
+        let next = registry.rebuilt(specs);
+        let stays = |id: &str, provider: &Arc<dyn Provider>| {
+            next.by_id.get(id).is_some_and(|p| Arc::ptr_eq(p, provider))
+        };
+        for agent in state.agents.values_mut() {
+            let id = agent.str("provider").unwrap_or("").to_string();
+            if !agent.process_live || agent.held_provider.is_some() {
+                continue;
+            }
+            agent.held_provider = registry.by_id.get(&id).filter(|p| !stays(&id, p)).cloned();
+        }
+        for (id, provider) in &next.by_id {
+            if !registry
+                .by_id
+                .get(id)
+                .is_some_and(|p| Arc::ptr_eq(p, provider))
+            {
+                provider.watch_background(self.background.clone());
+            }
+        }
+        *registry = next;
+        tracing::info!("providers rebuilt from config.json");
+        true
+    }
+
+    /// [`Self::sync_providers`] after a config change, telling every client what is offered
+    /// now (`providers_snapshot_update`).
+    pub fn apply_provider_config(self: &Arc<Self>) {
+        if !self.sync_providers() {
+            return;
+        }
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let entries = hub.provider_snapshot("", None).await;
+            for custom_icons in [true, false] {
+                let entries = hub.client_entries(entries.clone(), custom_icons);
+                hub.emit(
+                    "",
+                    EventKind::Providers { custom_icons },
+                    json!({ "type": "providers_snapshot_update",
+                            "payload": { "entries": entries, "generatedAt": now() } }),
+                );
+            }
+        });
     }
 
     // ---- snapshots ----------------------------------------------------------
 
     fn snapshot(&self, agent: &Agent) -> Value {
         let provider_id = agent.str("provider").unwrap_or("");
-        let provider = self.provider(provider_id);
+        let provider = self.provider_of(agent);
         let config = agent.record.get("config").cloned().unwrap_or(json!({}));
         let mut s = Map::new();
         let get = |k: &str| agent.record.get(k).cloned();
@@ -1227,7 +1333,7 @@ impl Hub {
         if agent.hydrated {
             return;
         }
-        let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
+        let Some(provider) = self.provider_of(agent) else {
             agent.hydrated = true;
             return;
         };
@@ -1457,7 +1563,14 @@ impl Hub {
     }
 
     pub fn provider_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.providers.keys().cloned().collect();
+        let mut ids: Vec<String> = self
+            .providers
+            .read()
+            .unwrap()
+            .by_id
+            .keys()
+            .cloned()
+            .collect();
         ids.sort();
         ids
     }
@@ -1779,7 +1892,7 @@ impl Hub {
             let state = self.state.lock().unwrap();
             Self::resolve(&state, key).ok().and_then(|id| {
                 let agent = &state.agents[&id];
-                let provider = self.provider(agent.str("provider")?)?;
+                let provider = self.provider_of(agent)?;
                 let before = agent.record.get("config").cloned().unwrap_or(json!({}));
                 agent.process_live.then_some((id, provider, before))
             })
@@ -1823,7 +1936,7 @@ impl Hub {
         if agent.hydrated || (!agent.timeline.rows.is_empty() && agent.status == "running") {
             return None;
         }
-        let provider = self.provider(agent.str("provider")?)?;
+        let provider = self.provider_of(agent)?;
         let persistence = agent
             .record
             .get("persistence")
@@ -2056,7 +2169,7 @@ impl Hub {
                     if feature.is_empty() {
                         return Err("featureId is required".into());
                     }
-                    let provider = self.provider(agent.str("provider").unwrap_or(""));
+                    let provider = self.provider_of(agent);
                     let config = agent.record.entry("config").or_insert_with(|| json!({}));
                     if let Some(p) = provider {
                         p.check_feature(config, &feature, &value)?;
@@ -2303,6 +2416,7 @@ impl Hub {
             if agent.process_live {
                 self.release(agent);
                 agent.process_live = false;
+                agent.held_provider = None;
                 agent.process_since_ms = None;
                 agent.idle_since_ms = None;
             }
@@ -2700,7 +2814,7 @@ impl Hub {
         let config = message.get("config").cloned().unwrap_or_else(|| json!({}));
         let mut failure: Option<String> = None;
         let result = self.mutate(key, |agent| {
-            let provider = self.provider(agent.str("provider").unwrap_or(""));
+            let provider = self.provider_of(agent);
             let stored = agent.record.entry("config").or_insert_with(|| json!({}));
             if !stored.is_object() {
                 *stored = json!({});
@@ -3007,14 +3121,14 @@ impl Hub {
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
         }
-        if self.provider(agent.str("provider").unwrap_or("")).is_none() {
+        if self.provider_of(agent).is_none() {
             return Err(format!(
                 "Provider {} is not available",
                 agent.str("provider").unwrap_or("")
             ));
         }
         if let Some(error) = self
-            .provider(agent.str("provider").unwrap_or(""))
+            .provider_of(agent)
             .and_then(|p| p.start_error(&agent.record))
         {
             return Err(error);
@@ -3184,10 +3298,7 @@ impl Hub {
     async fn steer(self: &Arc<Self>, id: &str, queued: Queued, answers: bool, interrupt: bool) {
         let provider = {
             let state = self.state.lock().unwrap();
-            state
-                .agents
-                .get(id)
-                .and_then(|a| self.provider(a.str("provider").unwrap_or("")))
+            state.agents.get(id).and_then(|a| self.provider_of(a))
         };
         let Some(provider) = provider else { return };
         let accepted = provider
@@ -3231,7 +3342,7 @@ impl Hub {
 
     /// False when the agent's provider refuses to interrupt its running turn.
     fn acknowledges_interrupt(&self, agent: &Agent, id: &str) -> bool {
-        self.provider(agent.str("provider").unwrap_or(""))
+        self.provider_of(agent)
             .is_none_or(|p| p.acknowledges_interrupt(id))
     }
 
@@ -3317,7 +3428,7 @@ impl Hub {
                     Self::arm_cancel(agent);
                 }
                 let cancel_rx = agent.cancel_rx.take().unwrap();
-                let provider = self.provider(agent.str("provider").unwrap_or(""));
+                let provider = self.provider_of(agent);
                 let input = TurnInput {
                     prompt,
                     images,
@@ -4079,6 +4190,7 @@ impl Hub {
     /// `daemon.get_status` providers (`daemon-session.ts`): each configured provider and
     /// whether it can launch here, without fetching models.
     pub fn provider_availability(&self) -> Vec<Value> {
+        self.sync_providers();
         providers::listing(&self.home)
             .into_iter()
             .map(|l| {
@@ -4100,6 +4212,7 @@ impl Hub {
     /// `ready` with models and modes, `unavailable` when disabled, not built or not
     /// installed, `error` when the model fetch failed.
     pub async fn provider_snapshot(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
+        self.sync_providers();
         let listed: Vec<_> = providers::listing(&self.home)
             .into_iter()
             .filter(|l| only.is_none_or(|id| id == l.id))
@@ -4119,10 +4232,7 @@ impl Hub {
             match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
                 Ok(Ok(discovered)) => {
                     entry["status"] = json!("ready");
-                    entry["models"] = json!(providers::effective_models(
-                        self.specs.get(&l.id),
-                        discovered
-                    ));
+                    entry["models"] = json!(self.effective_models(&l.id, discovered));
                     entry["modes"] = provider.modes();
                 }
                 Ok(Err(error)) => {
@@ -4471,6 +4581,9 @@ impl Hub {
             .collect();
         let mut providers: Vec<_> = self
             .providers
+            .read()
+            .unwrap()
+            .by_id
             .iter()
             .filter(|(id, _)| filter.as_ref().is_none_or(|f| f.contains(*id)))
             .map(|(id, p)| (id.clone(), p.clone()))
@@ -4872,7 +4985,7 @@ impl Hub {
                 return Vec::new();
             }
         };
-        let models = providers::effective_models(self.specs.get(provider), discovered);
+        let models = self.effective_models(provider, discovered);
         cache.insert(provider.to_string(), models.clone());
         models
     }
@@ -5023,12 +5136,12 @@ impl Hub {
                 "The agent started another turn before the clean cut was made. Try again when it is done."
                     .to_string(),
             ),
-            Some(a) => Ok(a.str("provider").unwrap_or("").to_string()),
+            Some(a) => Ok(self.provider_of(a)),
         }
         };
         let old_provider = idle(self.state.lock().unwrap().agents.get(&id));
         let old_provider = match old_provider {
-            Ok(provider) => self.provider(&provider),
+            Ok(provider) => provider,
             Err(e) => return respond(&id, Some(e)),
         };
         // The open session holds the old conversation: closed before the next turn can reach it.
@@ -5043,6 +5156,7 @@ impl Hub {
         }
         let agent = state.agents.get_mut(&id).unwrap();
         agent.process_live = false;
+        agent.held_provider = None;
         agent.process_since_ms = None;
         agent.idle_since_ms = None;
         let previous_session = agent
@@ -5143,10 +5257,7 @@ impl Hub {
         // The provider's own handle when it is already this session's (Pi's names a file).
         let own = agent
             .str("id")
-            .and_then(|id| {
-                self.provider(agent.str("provider")?)?
-                    .persistence_handle(id)
-            })
+            .and_then(|id| self.provider_of(agent)?.persistence_handle(id))
             .filter(|h| h.get("sessionId").and_then(Value::as_str) == Some(session));
         let handle = match (own, before.clone()) {
             (Some(own), _) => own,
@@ -5167,7 +5278,7 @@ impl Hub {
 
     /// Merges what the provider reports about its conversation into the handle.
     fn refresh_persistence(&self, agent: &mut Agent) {
-        let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
+        let Some(provider) = self.provider_of(agent) else {
             return;
         };
         if let Some(handle) = agent
@@ -5592,6 +5703,7 @@ impl Hub {
             agent.record.insert("archivedAt".into(), json!(at));
             self.release(agent);
             agent.process_live = false;
+            agent.held_provider = None;
             agent.process_since_ms = None;
             agent.idle_since_ms = None;
             Ok(())
@@ -5754,10 +5866,9 @@ impl Hub {
     /// Stops what the agent's provider holds for it (process, session).
     fn release(&self, agent: &Agent) {
         // Callers that keep the agent clear `process_live` themselves.
-        let (Some(provider), Some(id)) = (
-            self.provider(agent.str("provider").unwrap_or("")),
-            agent.str("id").map(str::to_owned),
-        ) else {
+        let (Some(provider), Some(id)) =
+            (self.provider_of(agent), agent.str("id").map(str::to_owned))
+        else {
             return;
         };
         if tokio::runtime::Handle::try_current().is_err() {
@@ -5814,7 +5925,11 @@ impl Hub {
         let Some((agent_id, provider_id, cwd, config)) = target else {
             return reply(key, json!([]), Some(format!("Agent not found: {key}")));
         };
-        let Some(provider) = self.provider(&provider_id) else {
+        let live = agent_id.as_ref().and_then(|id| {
+            let state = self.state.lock().unwrap();
+            self.provider_of(state.agents.get(id)?)
+        });
+        let Some(provider) = live.or_else(|| self.provider(&provider_id)) else {
             return reply(
                 key,
                 json!([]),
@@ -5855,6 +5970,7 @@ impl Agent {
             resume_attempts: 0,
             auto_archive: None,
             process_live: false,
+            held_provider: None,
             process_since_ms: None,
             idle_since_ms: None,
         }
