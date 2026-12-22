@@ -140,6 +140,7 @@ async fn fetch_streams(repo_root: &str, config: &Config) -> anyhow::Result<()> {
     let opts = Opts {
         timeout: Duration::from_millis(90_000),
         read_only: false,
+        by_user: true,
         accept: &[0],
     };
     git::run(repo_root, &["fetch", "--quiet", "--tags", "origin"], opts).await?;

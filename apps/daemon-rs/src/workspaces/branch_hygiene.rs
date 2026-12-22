@@ -21,11 +21,13 @@ use std::time::Duration;
 const GIT_OPTS: Opts<'static> = Opts {
     timeout: Duration::from_secs(60),
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 const GIT_WRITE: Opts<'static> = Opts {
     timeout: Duration::from_secs(60),
     read_only: false,
+    by_user: false,
     accept: &[0],
 };
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -517,12 +519,24 @@ impl Merged<'_> {
 }
 
 pub async fn report(cwd: &str, refresh: bool, deps: &Deps) -> anyhow::Result<Value> {
-    report_with_progress(cwd, refresh, deps, None).await
+    build_report(cwd, refresh, false, deps, None).await
 }
+
+/// The report the user asked for.
 
 pub async fn report_with_progress(
     cwd: &str,
     refresh: bool,
+    deps: &Deps,
+    progress: Progress<'_>,
+) -> anyhow::Result<Value> {
+    build_report(cwd, refresh, true, deps, progress).await
+}
+
+async fn build_report(
+    cwd: &str,
+    refresh: bool,
+    by_user: bool,
     deps: &Deps,
     progress: Progress<'_>,
 ) -> anyhow::Result<Value> {
@@ -554,7 +568,11 @@ pub async fn report_with_progress(
     };
     let fetch_task = async {
         if let (Some(r), true, true) = (&remote, refresh, deps.fetch) {
-            if let Err(e) = git::run(root, &["fetch", "--prune", "--quiet", r], GIT_WRITE).await {
+            let opts = Opts {
+                by_user,
+                ..GIT_WRITE
+            };
+            if let Err(e) = git::run(root, &["fetch", "--prune", "--quiet", r], opts).await {
                 tracing::debug!(error = %e, repo_root = root, "branch hygiene fetch failed");
             }
         }

@@ -30,11 +30,13 @@ const GIB: u64 = 1024 * 1024 * 1024;
 const GIT: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 const GIT_PROBE: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0, 1],
 };
 const SIZE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -794,18 +796,19 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
     let work = async {
         let mut full = vec!["--no-pager"];
         full.extend_from_slice(args);
-        let produced = tokio::process::Command::new("git")
-            .args(&full)
-            .current_dir(cwd)
+        let produced = super::git_guard::command_async(Path::new(cwd), &full, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .output()
             .await
             .ok()?;
-        let mut child = tokio::process::Command::new("git")
-            .args(["patch-id", "--stable"])
-            .current_dir(cwd)
+        let args = ["patch-id", "--stable"];
+        let mut child = super::git_guard::command_async(Path::new(cwd), &args, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1783,10 +1786,10 @@ async fn git_ignored(tree: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
         input.push(0);
     }
     let work = async {
-        let mut child = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(tree)
-            .args(["check-ignore", "--stdin", "-z"])
+        let args = ["check-ignore", "--stdin", "-z"];
+        let mut child = super::git_guard::command_async(tree, &args, false)
+            .await
+            .ok()?
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())

@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::process::Command;
+
+use super::git_guard;
 
 pub const MUTATION_TIMEOUT: Duration = Duration::from_millis(120_000);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(30_000);
@@ -15,23 +16,28 @@ pub struct Opts<'a> {
     pub timeout: Duration,
     /// `READ_ONLY_GIT_ENV`: `GIT_OPTIONAL_LOCKS=0`.
     pub read_only: bool,
+    /// The user asked for this, so the repository's own config applies in full (`git_guard`).
+    pub by_user: bool,
     pub accept: &'a [i32],
 }
 
 pub const READ: Opts<'static> = Opts {
     timeout: READ_TIMEOUT,
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 pub const WRITE: Opts<'static> = Opts {
     timeout: MUTATION_TIMEOUT,
     read_only: false,
+    by_user: true,
     accept: &[0],
 };
 /// Exit 1 means "no" for show-ref/rev-parse --verify/check-ref-format.
 pub const PROBE: Opts<'static> = Opts {
     timeout: READ_TIMEOUT,
     read_only: true,
+    by_user: false,
     accept: &[0, 1],
 };
 
@@ -98,11 +104,8 @@ pub async fn run_env(
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join(" ");
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+    let mut cmd = git_guard::command_async(Path::new(cwd), args, opts.by_user).await?;
+    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     if opts.read_only {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }

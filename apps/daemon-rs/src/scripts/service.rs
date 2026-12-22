@@ -1072,9 +1072,10 @@ pub fn project_service_slug(project_id: &str, root_path: &str) -> String {
 }
 
 async fn current_branch(cwd: &str) -> Option<String> {
-    let out = tokio::process::Command::new("git")
-        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .current_dir(cwd)
+    let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+    let out = crate::workspaces::git_guard::command_async(Path::new(cwd), &args, false)
+        .await
+        .ok()?
         .output()
         .await
         .ok()?;

@@ -183,6 +183,7 @@ async fn git_facts(w: &WorkspaceRecord) -> (u64, bool, bool) {
     let probe = |accept: &'static [i32]| Opts {
         timeout: Duration::from_secs(15),
         read_only: true,
+        by_user: false,
         accept,
     };
     let snapshot_ref = archive_disk::snapshot_ref(&w.workspace_id);
@@ -344,6 +345,7 @@ pub(super) async fn act(
                 let accept = Opts {
                     timeout: Duration::from_secs(30),
                     read_only: false,
+                    by_user: false,
                     accept: &[0, 1],
                 };
                 let r = archive_disk::snapshot_ref(&w.workspace_id);
@@ -370,6 +372,7 @@ async fn has_unsaved_work(root: &str) -> bool {
     let opts = Opts {
         timeout: Duration::from_secs(60),
         read_only: true,
+        by_user: false,
         accept: &[0],
     };
     match git::run(

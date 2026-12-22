@@ -22,6 +22,7 @@ pub mod diff;
 pub mod directory;
 pub mod forge;
 pub mod git;
+pub mod git_guard;
 pub mod git_metadata;
 pub mod git_runtime;
 pub mod https;

@@ -339,13 +339,8 @@ pub(crate) fn rename_entry(root: &str, relative_path: &str, name: &str) -> Mutat
     if source_rel == renamed {
         return Ok(renamed);
     }
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .args(args)
-            .current_dir(&real)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-    };
+    let git =
+        |args: &[&str]| crate::workspaces::git_guard::read_command(Path::new(&real), args).output();
     let tracked = git(&["rev-parse", "--is-inside-work-tree"])
         .ok()
         .filter(|o| o.status.success())

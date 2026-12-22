@@ -343,6 +343,23 @@ If you publish services through your own reverse proxy with
 `daemon.serviceProxy.listen`, that separate listener is not gated by the daemon's
 credentials — your proxy owns access control for it.
 
+## Repositories from someone else
+
+A folder that arrives with its own `.git` directory (an unpacked archive, a shared drive) can name
+programs in its git config and hooks. The daemon reads repositories by itself, for status, diffs
+and branch lists, so in those calls it does not run commands that only the repository names:
+
+- `core.fsmonitor` is off, and hooks do not run.
+- Filters, diff and merge drivers, credential helpers, `core.sshCommand` and similar settings in
+  the repository's own config (or a submodule's) are ignored in favor of your global git config, or
+  git's default. The setups written by Git LFS and git-crypt, named credential helpers such as
+  `store`, and an `ssh -i <key>` deploy key keep working from the repository's config.
+- Another tool set up per repository (such as nbstripout) applies to these calls once it is in your
+  global git config, for example with `nbstripout --install --global`.
+
+Actions you ask for, such as commit, push, pull and checkout, use the repository's full config,
+including its hooks. So do agents and terminals. Do not run them in a repository you do not trust.
+
 ## TLS and reverse proxies
 
 The daemon serves plain HTTP and WebSocket. For TLS, terminate it in a proxy:

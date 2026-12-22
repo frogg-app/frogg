@@ -701,12 +701,13 @@ fn read_branch(dir: &Path) -> (bool, Option<String>) {
 }
 
 async fn count_changed(dir: &Path) -> Option<usize> {
+    let args = ["status", "--porcelain", "--untracked-files=normal"];
+    let mut git = crate::workspaces::git_guard::command_async(dir, &args, false)
+        .await
+        .ok()?;
     let output = tokio::time::timeout(
         GIT_STATUS_TIMEOUT,
-        tokio::process::Command::new("git")
-            .args(["status", "--porcelain", "--untracked-files=normal"])
-            .current_dir(dir)
-            .env("GIT_OPTIONAL_LOCKS", "0")
+        git.env("GIT_OPTIONAL_LOCKS", "0")
             .kill_on_drop(true)
             .output(),
     )

@@ -27,11 +27,13 @@ use std::time::{Duration, Instant};
 const GIT: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0],
 };
 const GIT_PROBE: Opts<'static> = Opts {
     timeout: Duration::from_secs(30),
     read_only: true,
+    by_user: false,
     accept: &[0, 1],
 };
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

@@ -26,6 +26,8 @@ fn opts(secs: u64) -> Opts<'static> {
     Opts {
         timeout: Duration::from_secs(secs),
         read_only: false,
+        // A snapshot must hold what the repository's own filters make of the files.
+        by_user: true,
         accept: &[0],
     }
 }
@@ -202,6 +204,7 @@ pub async fn prune_build_output(worktree: &str) -> Vec<PathBuf> {
         Opts {
             timeout: Duration::from_secs(30),
             read_only: true,
+            by_user: false,
             accept: &[0, 1],
         },
     )

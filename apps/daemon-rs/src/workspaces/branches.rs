@@ -398,6 +398,7 @@ pub async fn discard(cwd: &str, paths: &[String]) -> anyhow::Result<()> {
     let opts = Opts {
         timeout: DISCARD_TIMEOUT,
         read_only: false,
+        by_user: true,
         accept: &[0],
     };
     let with = |head: &[&'static str]| -> Vec<String> {
