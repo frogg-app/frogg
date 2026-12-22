@@ -162,7 +162,8 @@ pub(crate) fn parse(config: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-fn lifecycle(v: Option<&Value>) -> Vec<String> {
+/// `normalizeLifecycleCommands`: one command or a list of them, without the blank ones.
+pub(super) fn lifecycle(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
         Some(Value::Array(a)) => a

@@ -147,14 +147,27 @@ pub async fn kill(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
-/// Stops a process and everything it started.
+/// Stops a process and everything it started, and returns once they are gone.
 pub async fn kill_tree(child: &mut tokio::process::Child) {
     #[cfg(unix)]
-    if let Some(pid) = child.id() {
+    let pid = child.id();
+    #[cfg(unix)]
+    if let Some(pid) = pid {
         let _ = tokio::task::spawn_blocking(move || kill_group(pid)).await;
     }
     kill(child).await;
     let _ = child.wait().await;
+    // A killed process still holds its files for a moment.
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        for _ in 0..100 {
+            // SAFETY: signal 0 only asks whether the group has members.
+            if unsafe { libc::kill(-(pid as libc::pid_t), 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
 
 /// Records a spawned child (and on Windows, ties it to the daemon's job).

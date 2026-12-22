@@ -193,6 +193,29 @@ fn is_daemon_env(key: &str, prefix: &str) -> bool {
             && !key.starts_with(&format!("{prefix}_")))
 }
 
+/// A project's own command line (`buildStringCommandShellInvocation`): bash, or PowerShell on
+/// Windows, without the startup files that could rewrite its environment.
+pub fn project_shell(script: &str) -> Command {
+    let (shell, args) = project_shell_args(cfg!(windows));
+    let mut command = hidden(shell);
+    command.args(args).arg(script).env_remove("BASH_ENV");
+    command
+}
+
+fn project_shell_args(windows: bool) -> (&'static str, &'static [&'static str]) {
+    if windows {
+        let args = &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+        ];
+        return ("powershell", args);
+    }
+    ("bash", &["-c"])
+}
+
 /// Keeps the daemon's private variables from `command` (`createExternalProcessEnv`). Call it
 /// after setting the command's own, which stay.
 pub fn without_daemon_env(command: &mut Command) {

@@ -84,19 +84,9 @@ async fn read(mut from: impl AsyncRead + Unpin, into: &std::sync::Mutex<Vec<u8>>
 }
 
 async fn run(command: &str, cwd: &str, timeout: Duration) -> Output {
-    let mut shell = if cfg!(windows) {
-        let mut shell = crate::command::hidden("powershell");
-        shell.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy"]);
-        shell.args(["Bypass", "-Command", command]);
-        shell
-    } else {
-        let mut shell = crate::command::hidden("bash");
-        shell.args(["-c", command]);
-        shell
-    };
+    let mut shell = crate::command::project_shell(command);
     shell
         .current_dir(cwd)
-        .env_remove("BASH_ENV")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

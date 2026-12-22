@@ -281,7 +281,7 @@ pub async fn archive_by_scope(deps: &Deps, request: Request) -> ArchiveResult {
     if request.full {
         for id in &target.setup_ids {
             // A setup the front runs (`setup.rs`) stops here; Node stops its own.
-            super::setup::stop(id);
+            super::setup::stop(id).await;
             deps.runtime(json!({ "op": "teardown", "workspaceId": id, "stopSetup": true }))
                 .await;
         }

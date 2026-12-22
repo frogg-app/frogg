@@ -16,11 +16,15 @@ use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
+use super::project_config::lifecycle;
 use super::{envelope, git, worktree_create};
+use crate::agents::procs;
 
 /// Where progress for one setup run goes: the creating client's connection.
 pub type Push = Option<mpsc::Sender<Value>>;
 
+/// More than stopping a process tree takes.
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const TRUNCATION_MARKER: &str = "\n...<output truncated in the middle>...\n";
 
@@ -74,10 +78,17 @@ pub fn snapshot(workspace_id: &str) -> Option<Value> {
     runs().lock().unwrap().snapshots.get(workspace_id).cloned()
 }
 
-/// `WorkspaceSetupRuntime.stop`: aborts a running setup.
-pub fn stop(workspace_id: &str) {
-    if let Some(cancel) = runs().lock().unwrap().cancels.remove(workspace_id) {
-        let _ = cancel.send(true);
+/// `WorkspaceSetupRuntime.stop`: aborts a running setup, and returns once its processes are gone.
+pub async fn stop(workspace_id: &str) {
+    let cancel = runs().lock().unwrap().cancels.remove(workspace_id);
+    let Some(cancel) = cancel else { return };
+    let _ = cancel.send(true);
+    // The run holds the other end until it has ended.
+    if tokio::time::timeout(STOP_TIMEOUT, cancel.closed())
+        .await
+        .is_err()
+    {
+        tracing::warn!(workspace = workspace_id, "the setup did not stop");
     }
 }
 
@@ -98,12 +109,8 @@ fn read_config(cwd: &str) -> Result<Option<Value>, String> {
 /// `getWorktreeSetupCommands`.
 pub fn setup_commands(cwd: &str) -> Result<Vec<String>, String> {
     Ok(read_config(cwd)?
-        .and_then(|c| c.pointer("/worktree/setup").cloned())
-        .and_then(|s| s.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|c| c.as_str().map(str::to_string))
-        .collect())
+        .map(|c| lifecycle(c.pointer("/worktree/setup")))
+        .unwrap_or_default())
 }
 
 /// `getWorktreeTerminalSpecs`: (trimmed name, trimmed command) of each entry with a command.
@@ -332,7 +339,8 @@ pub fn setup_detail(worktree_path: &str, branch_name: &str, results: &[CommandRe
     detail
 }
 
-/// `execSetupCommandStreamed` with `bash -c` (`buildStringCommandShellInvocation`).
+/// `execSetupCommandStreamed`. Done when its output is, as in Node: what it left in the
+/// background may still be writing, and a cancel must reach that too.
 async fn run_command(
     command: &str,
     cwd: &str,
@@ -346,19 +354,21 @@ async fn run_command(
         cwd: cwd.into(),
         ..Default::default()
     };
-    let mut cmd = crate::command::hidden("bash");
-    cmd.args(["-c", command])
-        .current_dir(cwd)
+    if cancel.has_changed().unwrap_or(true) {
+        result.exit_code = Some(1);
+        return result;
+    }
+    let mut cmd = crate::command::project_shell(command);
+    cmd.current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    cmd.env_remove("BASH_ENV");
     for (k, v) in env {
         cmd.env(k, v);
     }
     crate::command::without_daemon_env(&mut cmd);
-    let mut child = match cmd.spawn() {
+    let mut child = match procs::spawn(cmd) {
         Ok(child) => child,
         Err(e) => {
             result.stderr = e.to_string();
@@ -367,6 +377,7 @@ async fn run_command(
             return result;
         }
     };
+    procs::track(child.id(), "worktree setup");
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (mut ob, mut eb) = ([0u8; 8192], [0u8; 8192]);
     let (mut out_open, mut err_open) = (true, true);
@@ -390,7 +401,7 @@ async fn run_command(
                 }
             },
             _ = cancel.changed() => {
-                let _ = child.kill().await;
+                procs::kill_tree(&mut child).await;
                 break;
             }
         }
@@ -545,41 +556,92 @@ mod tests {
         assert!(r.rendered().contains("output truncated"));
     }
 
-    #[tokio::test]
-    async fn setup_runs_commands_and_records_failure() {
-        let repo = temp_repo();
-        let cwd = repo.display().to_string();
+    /// A setup in a fresh worktree whose `frogg.json` is `config`, and its source repository.
+    async fn job(id: &str, config: Value) -> (Job, String) {
+        let cwd = temp_repo().display().to_string();
         let ctx = git::Ctx::for_home(temp_dir());
-        let created = worktree_create::create(
-            &worktree_create::Request {
-                cwd: cwd.clone(),
-                worktree_slug: Some("setup-test".into()),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-        std::fs::write(
-            Path::new(&created.worktree_path).join("frogg.json"),
-            r#"{"worktree":{"setup":["echo hi $FROGG_BRANCH_NAME > out.txt; echo done","exit 3"]}}"#,
-        )
-        .unwrap();
+        let request = worktree_create::Request {
+            cwd: cwd.clone(),
+            worktree_slug: Some("setup-test".into()),
+            ..Default::default()
+        };
+        let created = worktree_create::create(&request, &ctx).await.unwrap();
+        let file = Path::new(&created.worktree_path).join("frogg.json");
+        std::fs::write(file, config.to_string()).unwrap();
         let job = Job {
-            workspace_id: "wks_setup".into(),
+            workspace_id: id.into(),
             repo_root: created.repo_root.clone(),
             worktree_path: created.worktree_path.clone(),
             branch_name: created.branch_name.clone(),
             workspace_cwd: created.worktree_path.clone(),
             should_bootstrap: true,
         };
+        (job, cwd)
+    }
+
+    /// Regression (WSP-02): a setup or teardown may be one string, which is one command.
+    #[tokio::test]
+    async fn a_setup_and_teardown_written_as_one_string_run() {
+        let config = json!({ "worktree": {
+            "setup": "x=one\necho $x two > setup.txt", "teardown": "echo down > teardown.txt" } });
+        let (job, _) = job("wks_string", config).await;
+        assert_eq!(run_setup(&job, &None).await.unwrap().len(), 1);
+        let root = Path::new(&job.worktree_path);
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(read("setup.txt"), "one two\n");
+        super::super::archive_disk::run_teardown(&job.worktree_path, &job.worktree_path, None)
+            .await
+            .unwrap();
+        assert_eq!(read("teardown.txt"), "down\n");
+        std::fs::write(
+            root.join("frogg.json"),
+            r#"{"worktree":{"setup":["", " ", " true"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(setup_commands(&job.worktree_path).unwrap(), [" true"]);
+    }
+
+    /// Regression (WSP-21): a stopped setup leaves nothing writing into its folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_setup_ends_everything_it_started() {
+        // The writer ignores the polite signal, and outlives the shell that started it.
+        let writer = "bash -c 'trap \"\" TERM; while :; do echo x >> beat; sleep 0.02; done' & echo up; wait";
+        let config = json!({ "worktree": { "setup": [writer, "touch second"] } });
+        let (job, _) = job("wks_stop", config).await;
+        let beat = Path::new(&job.worktree_path).join("beat");
+        let run = tokio::spawn({
+            let job = job.clone();
+            async move { run_setup(&job, &None).await }
+        });
+        for _ in 0..500 {
+            if beat.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(beat.exists());
+        stop("wks_stop").await;
+        let size = || std::fs::metadata(&beat).unwrap().len();
+        let before = size();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(size(), before);
+        assert!(!beat.with_file_name("second").exists());
+        assert!(run.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn setup_runs_commands_and_records_failure() {
+        let config = json!({ "worktree": { "setup":
+            ["echo hi $FROGG_BRANCH_NAME > out.txt; echo done", "exit 3"] } });
+        let (job, cwd) = job("wks_setup", config).await;
         // Agents that start meanwhile are told, wherever in the worktree they start.
         super::super::setup_status::begin(&job);
-        let status_file = git::worktree_metadata_path(Path::new(&created.worktree_path))
+        let status_file = git::worktree_metadata_path(Path::new(&job.worktree_path))
             .with_file_name("setup-status.json");
         let status = || std::fs::read_to_string(&status_file).unwrap();
         assert_eq!(status(), "{\"status\":\"running\"}\n");
-        let inside = Path::new(&created.worktree_path).join("sub");
+        let inside = Path::new(&job.worktree_path).join("sub");
         std::fs::create_dir(&inside).unwrap();
         let prompt = super::super::setup_status::prompt_for(inside.to_str().unwrap()).unwrap();
         assert!(prompt.contains("- `exit 3`"), "{prompt}");
@@ -591,14 +653,13 @@ mod tests {
         assert!(err.1);
         assert_eq!(status(), "{\"status\":\"failed\"}\n");
         assert!(super::super::setup_status::prompt_for(inside.to_str().unwrap()).is_none());
-        let out =
-            std::fs::read_to_string(Path::new(&created.worktree_path).join("out.txt")).unwrap();
+        let out = std::fs::read_to_string(Path::new(&job.worktree_path).join("out.txt")).unwrap();
         assert_eq!(out.trim(), "hi setup-test");
         let snap = snapshot("wks_setup").unwrap();
         assert_eq!(snap["status"], "failed");
         assert_eq!(snap["detail"]["commands"][0]["status"], "completed");
         assert_eq!(snap["detail"]["commands"][1]["exitCode"], 3);
-        let meta = git::read_worktree_metadata(Path::new(&created.worktree_path)).unwrap();
+        let meta = git::read_worktree_metadata(Path::new(&job.worktree_path)).unwrap();
         assert!(meta["runtime"]["worktreePort"].as_u64().is_some());
         let mut last = None;
         while let Ok(frame) = rx.try_recv() {

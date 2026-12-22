@@ -166,3 +166,14 @@ fn the_client_is_the_launcher_beside_the_daemon() {
     assert_eq!(cli_in(&dir), Some(dir.join("frogg")));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn project_commands_run_in_powershell_on_windows() {
+    assert_eq!(project_shell_args(false), ("bash", &["-c"][..]));
+    let (shell, args) = project_shell_args(true);
+    assert_eq!((shell, args.last()), ("powershell", Some(&"-Command")));
+    let command = project_shell("npm ci");
+    let mut envs = command.as_std().get_envs();
+    assert!(envs.any(|(key, value)| key == "BASH_ENV" && value.is_none()));
+    assert_eq!(command.as_std().get_args().last(), Some("npm ci".as_ref()));
+}

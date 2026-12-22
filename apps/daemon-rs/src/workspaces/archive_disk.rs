@@ -289,15 +289,9 @@ fn teardown_commands(dir: &str) -> anyhow::Result<Vec<String>> {
     };
     let json: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| anyhow::anyhow!("Failed to parse frogg.json at {}: {e}", path.display()))?;
-    Ok(json
-        .pointer("/worktree/teardown")
-        .and_then(serde_json::Value::as_array)
-        .map(|cmds| {
-            cmds.iter()
-                .filter_map(|c| c.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(super::project_config::lifecycle(
+        json.pointer("/worktree/teardown"),
+    ))
 }
 
 /// A teardown command failed (`WorktreeTeardownError`).
@@ -354,13 +348,14 @@ pub async fn run_teardown(
         env.push(("FROGG_WORKTREE_PORT".into(), port));
     }
     for command in commands {
-        let mut cmd = shell(&command);
+        let mut cmd = crate::command::project_shell(&command);
         cmd.current_dir(teardown_cwd)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         for (k, v) in &env {
             cmd.env(k, v);
         }
+        crate::command::without_daemon_env(&mut cmd);
         let out = cmd.output().await?;
         if !out.status.success() {
             return Err(TeardownFailed(
@@ -375,20 +370,6 @@ pub async fn run_teardown(
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn shell(command: &str) -> tokio::process::Command {
-    let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = crate::command::hidden(sh);
-    cmd.args(["-c", command]);
-    cmd
-}
-#[cfg(not(unix))]
-fn shell(command: &str) -> tokio::process::Command {
-    let mut cmd = crate::command::hidden("cmd.exe");
-    cmd.args(["/d", "/s", "/c", command]);
-    cmd
 }
 
 async fn remove_with_retries(path: &Path) -> std::io::Result<()> {
