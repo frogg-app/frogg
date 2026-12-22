@@ -2,7 +2,7 @@
 //! No settings, no mail: email then simply stays unverified.
 //!
 //! A small SMTP client (implicit TLS, STARTTLS or plain on loopback-style relays),
-//! AUTH PLAIN, rustls with the bundled web roots. The password lives in identity.db
+//! AUTH PLAIN or LOGIN, rustls with the bundled web roots. The password lives in identity.db
 //! (0600) and never goes back out over the wire.
 
 use std::sync::{Arc, OnceLock};
@@ -172,6 +172,62 @@ impl Session {
     }
 }
 
+/// The sign-in methods an EHLO reply offers, upper case. Older servers write `AUTH=`.
+fn auth_methods(ehlo: &str) -> Vec<String> {
+    ehlo.lines()
+        .filter_map(|line| line.get(4..))
+        .map(str::to_ascii_uppercase)
+        .filter_map(|line| {
+            let rest = line.strip_prefix("AUTH")?;
+            rest.starts_with([' ', '=']).then(|| rest.to_string())
+        })
+        .flat_map(|rest| {
+            rest.split([' ', '=', '\t'])
+                .filter(|m| !m.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Signs in with PLAIN, else LOGIN, whichever `ehlo` (the reply on the connection as it
+/// is now, so after STARTTLS) offers.
+async fn sign_in(s: &mut Session, ehlo: &str, config: &SmtpConfig) -> Result<(), String> {
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let methods = auth_methods(ehlo);
+    let offers = |name: &str| methods.iter().any(|m| m == name);
+    let (user, password) = (encode(&config.username), encode(&config.password));
+    let plain = encode(&format!("\0{}\0{}", config.username, config.password));
+    let result = if offers("PLAIN") {
+        s.cmd(&format!("AUTH PLAIN {plain}"), &[235]).await
+    } else if offers("LOGIN") {
+        match s.cmd("AUTH LOGIN", &[334]).await {
+            Ok(_) => match s.cmd(&user, &[334]).await {
+                Ok(_) => s.cmd(&password, &[235]).await,
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    } else if methods.is_empty() {
+        return Err("The mail server does not offer a sign-in on this connection".into());
+    } else {
+        return Err(format!(
+            "The mail server offers no password sign-in Frogg supports (PLAIN or LOGIN), only {}. \
+             Signing in with OAuth is not supported",
+            methods.join(", ")
+        ));
+    };
+    result.map(|_| ()).map_err(|error| {
+        // The error quotes the server, and a server may quote what it was sent.
+        let secrets = [&config.password, &password, &plain];
+        if secrets.iter().any(|x| !x.is_empty() && error.contains(*x)) {
+            "Mail server refused the sign-in".into()
+        } else {
+            error
+        }
+    })
+}
+
 /// The message as sent after DATA: headers, dot-stuffed body, terminator.
 pub fn compose(from: &str, to: &str, subject: &str, body: &str) -> String {
     let date = rfc5322_now();
@@ -253,19 +309,17 @@ pub async fn send(config: &SmtpConfig, to: &str, subject: &str, body: &str) -> R
             io: BufReader::new(stream),
         };
         s.expect(&[220]).await?;
-        s.cmd("EHLO frogg", &[250]).await?;
+        let mut ehlo = s.cmd("EHLO frogg", &[250]).await?;
         if config.security == "starttls" {
             s.cmd("STARTTLS", &[220]).await?;
             let plain = s.io.into_inner();
             s = Session {
                 io: BufReader::new(upgrade(plain, host).await?),
             };
-            s.cmd("EHLO frogg", &[250]).await?;
+            ehlo = s.cmd("EHLO frogg", &[250]).await?;
         }
         if !config.username.is_empty() {
-            let token = base64::engine::general_purpose::STANDARD
-                .encode(format!("\0{}\0{}", config.username, config.password));
-            s.cmd(&format!("AUTH PLAIN {token}"), &[235]).await?;
+            sign_in(&mut s, &ehlo, config).await?;
         }
         s.cmd(&format!("MAIL FROM:<{}>", config.from.trim()), &[250])
             .await?;
@@ -404,5 +458,71 @@ mod tests {
         assert!(seen.contains(&"MAIL FROM:<frogg@example.com>".to_string()));
         assert!(seen.contains(&"RCPT TO:<ada@example.dev>".to_string()));
         assert!(seen.iter().any(|l| l.contains("123456")));
+    }
+
+    #[test]
+    fn reads_the_offered_sign_in_methods() {
+        let ehlo =
+            "250-mx.example.com\r\n250-AUTHORS x\r\n250-auth login XOAUTH2\r\n250 SIZE 1\r\n";
+        assert_eq!(auth_methods(ehlo), ["LOGIN", "XOAUTH2"]);
+        assert_eq!(auth_methods("250 AUTH=PLAIN LOGIN\r\n"), ["PLAIN", "LOGIN"]);
+        assert!(auth_methods("250 hello\r\n").is_empty());
+    }
+
+    /// Signs in to a fake server that offers `offer` and answers with `replies`;
+    /// returns the result and what the server was sent.
+    async fn fake_sign_in(offer: &str, replies: &[&str]) -> (Result<(), String>, Vec<String>) {
+        let (client, server) = tokio::io::duplex(4096);
+        let replies: Vec<String> = replies.iter().map(|r| format!("{r}\r\n")).collect();
+        let server = tokio::spawn(async move {
+            let mut io = BufReader::new(server);
+            let mut seen = Vec::new();
+            let mut replies = replies.into_iter();
+            let mut line = String::new();
+            while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                seen.push(std::mem::take(&mut line).trim_end().to_string());
+                let Some(reply) = replies.next() else { break };
+                io.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        let mut session = Session {
+            io: BufReader::new(Box::new(client)),
+        };
+        let config = SmtpConfig {
+            username: "user".into(),
+            password: "secret".into(),
+            ..Default::default()
+        };
+        let result = sign_in(&mut session, &format!("250 AUTH {offer}\r\n"), &config).await;
+        drop(session);
+        (result, server.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn signs_in_the_way_the_server_offers() {
+        let (result, seen) = fake_sign_in("LOGIN PLAIN", &["235 ok"]).await;
+        result.unwrap();
+        assert_eq!(seen, ["AUTH PLAIN AHVzZXIAc2VjcmV0"]);
+
+        let prompts = ["334 VXNlcm5hbWU6", "334 UGFzc3dvcmQ6", "235 ok"];
+        let (result, seen) = fake_sign_in("LOGIN XOAUTH2", &prompts).await;
+        result.unwrap();
+        assert_eq!(seen, ["AUTH LOGIN", "dXNlcg==", "c2VjcmV0"]);
+
+        let (result, seen) = fake_sign_in("XOAUTH2", &[]).await;
+        assert!(result.unwrap_err().contains("OAuth is not supported"));
+        assert!(seen.is_empty(), "no password is sent: {seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_never_shows_the_password() {
+        let (result, _) = fake_sign_in("PLAIN", &["535 bad login"]).await;
+        assert_eq!(result.unwrap_err(), "Mail server refused: 535 bad login");
+        let (result, _) = fake_sign_in("PLAIN", &["500 what is AHVzZXIAc2VjcmV0"]).await;
+        assert_eq!(result.unwrap_err(), "Mail server refused the sign-in");
+        let echo = ["334 a", "334 b", "535 c2VjcmV0 is wrong"];
+        let (result, _) = fake_sign_in("LOGIN", &echo).await;
+        assert_eq!(result.unwrap_err(), "Mail server refused the sign-in");
     }
 }
