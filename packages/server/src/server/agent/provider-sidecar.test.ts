@@ -280,6 +280,52 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("a conversation rewind reports the session it moved to", async () => {
+    const client = createTestAgentClient("claude");
+    const resume = client.resumeSession.bind(client);
+    vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await resume(...args);
+      let current = "s1";
+      return Object.assign(session, {
+        capabilities: {
+          ...session.capabilities,
+          supportsRewindConversation: true,
+          supportsRewindFiles: true,
+        },
+        revertFiles: async () => undefined,
+        revertConversation: async ({ messageId }: { messageId: string }) => {
+          current = messageId === "first" ? "fresh" : "fork";
+        },
+        describePersistence: () => ({ provider: "claude", sessionId: current }),
+        streamHistory: async function* (): AsyncGenerator<AgentStreamEvent> {
+          if (current !== "fork") return;
+          yield {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", text: "kept" },
+          };
+        },
+      });
+    });
+    const sidecar = startSidecar(client);
+    const rewind = async (messageId: string, mode: string) =>
+      await sidecar.request("session.rewind", {
+        agentId: "a1",
+        config: { provider: "claude", cwd: home },
+        handle: { provider: "claude", sessionId: "s1" },
+        messageId,
+        mode,
+      });
+    expect(await rewind("second", "conversation")).toEqual({
+      persistence: { provider: "claude", sessionId: "fork" },
+    });
+    expect(await rewind("first", "conversation")).toEqual({ persistence: null });
+    expect(await rewind("first", "files")).toEqual({
+      persistence: { provider: "claude", sessionId: "s1" },
+    });
+    sidecar.input.end();
+  });
+
   test("answers unknown methods with an error", async () => {
     const sidecar = startSidecar();
     await expect(sidecar.request("nope", {})).rejects.toThrow("Unknown nope");

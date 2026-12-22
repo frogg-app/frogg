@@ -14,7 +14,7 @@
  *   session.permission { agentId, requestId, response }      -> {}
  *   session.interrupt  { agentId }                            -> {}
  *   session.persistence { agentId }                           -> { persistence }
- *   session.rewind  { ...session.open, messageId, mode }      -> {}
+ *   session.rewind  { ...session.open, messageId, mode }      -> { persistence }
  *   session.close   { agentId }                               -> {}
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
@@ -177,6 +177,11 @@ function promptInput(params: Params): AgentPromptInput {
     }
   }
   return blocks;
+}
+
+async function hasHistory(session: AgentSession): Promise<boolean> {
+  for await (const _event of session.streamHistory()) return true;
+  return false;
 }
 
 export interface ProviderSidecarOptions {
@@ -353,7 +358,10 @@ export async function runProviderSidecar(
           messageId: String(params.messageId),
           mode: params.mode as RewindMode,
         });
-        return {};
+        const persistence = session.describePersistence();
+        // Rewound to its first message, the session has an id but no transcript to resume.
+        const empty = params.mode !== "files" && !(await hasHistory(session));
+        return { persistence: empty ? null : persistence };
       } finally {
         const open = sessions.get(agentId);
         if (open?.session === session && open.temporary) {

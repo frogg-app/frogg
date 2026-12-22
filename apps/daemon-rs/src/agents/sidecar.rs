@@ -139,6 +139,8 @@ pub struct SidecarProvider {
     routes: Routes,
     /// Persistence handles reported by the sidecar, by agent id.
     handles: Arc<Mutex<HashMap<String, Value>>>,
+    /// Rewound session id -> the one that replaces it, empty for none (`session_after_rewind`).
+    rewound: Arc<Mutex<HashMap<String, String>>>,
     /// Agents with a session open in the sidecar; the sidecar stops when the last closes.
     open: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Settings changed while an agent's session was still opening, applied as it opens.
@@ -169,6 +171,7 @@ impl SidecarProvider {
             process: Arc::default(),
             routes: Arc::default(),
             handles: Arc::default(),
+            rewound: Arc::default(),
             open: Arc::default(),
             early: Arc::default(),
             commands: Arc::default(),
@@ -590,7 +593,7 @@ impl Provider for SidecarProvider {
     }
     fn rewind(
         &self,
-        _session_id: &str,
+        session_id: &str,
         message_id: &str,
         mode: &str,
         agent: &TurnInput,
@@ -607,14 +610,34 @@ impl Provider for SidecarProvider {
         let mut params = open_params(agent, session_config(&id, agent));
         params["messageId"] = json!(message_id);
         params["mode"] = json!(mode);
+        let (handles, rewound) = (self.handles.clone(), self.rewound.clone());
+        let (agent, session_id) = (agent.agent_id.clone(), session_id.to_string());
         Box::pin(async move {
             let process = ensure_process(&slot, &launch, &id, &routes).await?;
             let result = process
                 .request("session.rewind", params, Some(RPC_TIMEOUT))
                 .await;
             stop_if_unused(&slot, &open, &process).await;
-            result.map(|_| ())
+            // Rewinding the conversation moves it to a fork, or to nothing at its first message.
+            let reply = result?;
+            let handle = reply.get("persistence").filter(|p| p.is_object());
+            let next = handle
+                .and_then(|h| h.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if next != session_id {
+                rewound.lock().unwrap().insert(session_id, next.into());
+            }
+            let mut handles = handles.lock().unwrap();
+            match handle {
+                Some(handle) => handles.insert(agent, handle.clone()),
+                None => handles.remove(&agent),
+            };
+            Ok(())
         })
+    }
+    fn session_after_rewind(&self, session_id: &str) -> Option<String> {
+        self.rewound.lock().unwrap().remove(session_id)
     }
 
     fn run_turn(
@@ -988,6 +1011,30 @@ mod tests {
         agent.persistence = None;
         let refused = provider.rewind("real-1", "m2", "files", &agent).await;
         assert!(refused.is_err());
+    }
+
+    /// The manager must reload, and later resume, the shorter conversation.
+    #[tokio::test]
+    async fn a_conversation_rewind_reports_the_session_it_moved_to() {
+        let Some(provider) = fake() else { return };
+        let mut agent = input("a1", "");
+        agent.persistence = Some(json!({ "provider": "claude", "sessionId": "real-1" }));
+        agent.mcp_servers = Some(json!({ "frogg": {} }));
+        let rewind = |target, mode| provider.rewind("real-1", target, mode, &agent);
+        rewind("m2", "files").await.unwrap();
+        assert_eq!(provider.session_after_rewind("real-1"), None);
+        rewind("m2", "both").await.unwrap();
+        assert_eq!(
+            provider.session_after_rewind("real-1").as_deref(),
+            Some("fork-1")
+        );
+        assert_eq!(
+            provider.persistence_handle("a1").unwrap()["sessionId"],
+            "fork-1"
+        );
+        rewind("first", "conversation").await.unwrap();
+        assert_eq!(provider.session_after_rewind("real-1").as_deref(), Some(""));
+        assert_eq!(provider.persistence_handle("a1"), None);
     }
 
     #[tokio::test]

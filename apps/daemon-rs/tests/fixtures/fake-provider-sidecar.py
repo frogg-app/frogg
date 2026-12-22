@@ -63,7 +63,10 @@ for line in sys.stdin:
                                                     "metadata": {"cwd": "/tmp"}}}})
     elif method == "session.rewind":
         if params.get("handle") and params["config"].get("mcpServers") and params["messageId"]:
-            send({"id": rid, "result": {}})
+            session = "real-1" if params["mode"] == "files" else "fork-1"
+            fresh = params["mode"] != "files" and params["messageId"] == "first"
+            send({"id": rid, "result": {"persistence": None if fresh else {
+                "provider": "claude", "sessionId": session, "metadata": {"cwd": "/tmp"}}}})
         else:
             send({"id": rid, "error": {"code": -32000, "message": "Cannot open the session"}})
     elif method == "history.load":

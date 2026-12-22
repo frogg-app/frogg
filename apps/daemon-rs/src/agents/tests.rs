@@ -2672,3 +2672,87 @@ async fn a_history_that_could_not_be_read_is_read_again() {
     assert_eq!(shown_prompts(&hub, &id).await, (reloaded, prompts));
     std::fs::remove_dir_all(home).ok();
 }
+
+/// A provider whose rewinds move the conversation: to a fork, or to nothing at "first".
+#[derive(Default)]
+struct Rewinder {
+    opened_with: Mutex<Option<TurnInput>>,
+    moved: Mutex<Option<String>>,
+}
+
+impl Provider for Rewinder {
+    fn id(&self) -> &str {
+        "probe"
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, persistence: Value) -> provider::BoxHistory {
+        let text = persistence["sessionId"].clone();
+        Box::pin(async move { Ok(vec![json!({ "type": "assistant_message", "text": text })]) })
+    }
+    fn rewind(
+        &self,
+        _session_id: &str,
+        message_id: &str,
+        _mode: &str,
+        agent: &TurnInput,
+    ) -> provider::BoxResult {
+        *self.opened_with.lock().unwrap() = Some(agent.clone());
+        let next = if message_id == "first" { "" } else { "fork" };
+        *self.moved.lock().unwrap() = Some(next.into());
+        Box::pin(async { Ok(()) })
+    }
+    fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
+        self.moved.lock().unwrap().take()
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            for event in [
+                json!({ "type": "thread_started", "provider": "probe", "sessionId": "s1" }),
+                json!({ "type": "turn_completed", "provider": "probe" }),
+            ] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_rewind_shows_and_stores_the_conversation_it_moved_to() {
+    let home = temp_home();
+    let rewinder = Arc::new(Rewinder::default());
+    let hub = Hub::load_with(&home, vec![rewinder.clone()]);
+    let cwd = home.to_str().unwrap();
+    let config = json!({ "provider": "probe", "cwd": cwd, "providerOptions": { "x": 1 } });
+    let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+    run(&hub, &id, json!({ "text": "hello" })).await;
+    let c = conn();
+    for (target, session, rows) in [("second", json!("fork"), 1), ("first", Value::Null, 0)] {
+        let reply = call(
+            &hub,
+            &c,
+            json!({ "type": "agent.rewind.request", "requestId": "r",
+            "agentId": id, "messageId": target, "mode": "conversation" }),
+        )
+        .await;
+        assert_eq!(reply["payload"]["ok"], true, "{reply}");
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert_eq!(agent.record["persistence"]["sessionId"], session);
+        assert_eq!(agent.timeline.rows.len(), rows);
+    }
+    // The session can be opened from what the rewind is given.
+    let input = rewinder.opened_with.lock().unwrap().take().unwrap();
+    assert_eq!(input.persistence.unwrap()["sessionId"], "fork");
+    assert_eq!(input.provider_options, Some(json!({ "x": 1 })));
+    std::fs::remove_dir_all(home).ok();
+}

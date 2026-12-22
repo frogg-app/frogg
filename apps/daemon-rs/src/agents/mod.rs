@@ -3820,7 +3820,9 @@ impl Hub {
         }
         let moved = provider.session_after_rewind(&session);
         if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
-            if let Some(Value::Object(persistence)) = moved
+            if moved.as_deref() == Some("") {
+                agent.record.insert("persistence".into(), Value::Null);
+            } else if let Some(Value::Object(persistence)) = moved
                 .as_ref()
                 .and_then(|_| agent.record.get_mut("persistence"))
             {

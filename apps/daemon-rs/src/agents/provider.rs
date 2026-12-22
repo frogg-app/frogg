@@ -218,7 +218,8 @@ pub trait Provider: Send + Sync {
     }
     /// The conversation id a successful [`Provider::rewind`] of `session_id` moved
     /// the agent to, when the rewind forked a new one (Codex): the manager stores
-    /// it as the agent's `persistence.sessionId` before reloading history.
+    /// it as the agent's `persistence.sessionId` before reloading history. Empty when the
+    /// conversation starts over with nothing to resume (Claude): the handle is dropped.
     fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
         None
     }
