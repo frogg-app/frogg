@@ -249,7 +249,7 @@ impl PtySession {
         if let Some(cwd) = spawn.cwd {
             command.cwd(cwd);
         }
-        for key in crate::startup_env::private_keys() {
+        for key in crate::command::daemon_env() {
             command.env_remove(key);
         }
         // Without TERM, curses programs refuse to draw.

@@ -155,3 +155,14 @@ async fn variables_set_on_purpose_are_kept() {
     assert!(!out.contains("FROGG_RS_ENV_TEST_A"), "{out}");
     assert!(out.contains("FROGG_RS_ENV_TEST_B=asked"), "{out}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_client_is_the_launcher_beside_the_daemon() {
+    let dir = std::env::temp_dir().join(format!("frogg-cli-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(cli_in(&dir), None);
+    std::fs::write(dir.join("frogg"), "").unwrap();
+    assert_eq!(cli_in(&dir), Some(dir.join("frogg")));
+    std::fs::remove_dir_all(dir).unwrap();
+}

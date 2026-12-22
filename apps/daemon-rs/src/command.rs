@@ -201,14 +201,45 @@ pub fn without_daemon_env(command: &mut Command) {
         .get_envs()
         .map(|(key, _)| key.to_owned())
         .collect();
-    for (key, _) in std::env::vars_os() {
-        let private = key
-            .to_str()
-            .is_some_and(|k| is_daemon_env(k, crate::branding::ENV_PREFIX));
-        if private && !set.contains(&key) {
+    for key in daemon_env() {
+        if !set.contains(&key) {
             command.env_remove(&key);
         }
     }
+}
+
+/// The variables [`without_daemon_env`] keeps back, for programs started another way.
+pub fn daemon_env() -> Vec<OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            key.to_str()
+                .is_some_and(|k| is_daemon_env(k, crate::branding::ENV_PREFIX))
+        })
+        .collect()
+}
+
+/// This install's command line client (`resolveFroggCliExecutablePath`): the one it was told to
+/// use, else the launcher beside the daemon.
+pub fn own_cli() -> Option<PathBuf> {
+    let configured = std::env::var("FROGG_CLI").unwrap_or_default();
+    if !configured.trim().is_empty() {
+        return std::path::absolute(configured.trim()).ok();
+    }
+    cli_in(std::env::current_exe().ok()?.parent()?)
+}
+
+fn cli_in(dir: &Path) -> Option<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".cmd", ".exe"]
+    } else {
+        &[""]
+    };
+    [crate::branding::CLI_NAME, "frogg"]
+        .iter()
+        .flat_map(|name| suffixes.iter().map(move |ext| format!("{name}{ext}")))
+        .map(|file| dir.join(file))
+        .find(|path| path.is_file())
 }
 
 /// cmd.exe ends its command line at a line break and has no escape for one.

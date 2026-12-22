@@ -321,6 +321,30 @@ fn activity_env(id: &str, token: &str, url: Option<&str>) -> Vec<(String, String
     env
 }
 
+/// `prependFroggCliToPath` and `injectFroggHookCli`: `frogg` typed in a terminal is this
+/// install's, and so is what agent hooks report through. `set` is what the terminal gets
+/// already, which may have a PATH of its own.
+fn cli_env(cli: Option<PathBuf>, set: &[(String, String)]) -> Vec<(String, String)> {
+    let Some((cli, dir)) = cli.as_ref().and_then(|c| Some((c, c.parent()?))) else {
+        return Vec::new();
+    };
+    let own = set.iter().rfind(|(k, _)| {
+        // Windows keeps one variable whatever its case, and usually calls it Path.
+        k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("PATH"))
+    });
+    let current = own
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let rest = std::env::split_paths(&current).filter(|p| !p.as_os_str().is_empty() && p != dir);
+    let path = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest));
+    let mut env = vec![("FROGG_HOOK_CLI".to_string(), cli.display().to_string())];
+    if let Some(path) = path.ok().and_then(|p| p.into_string().ok()) {
+        env.push((own.map_or("PATH", |(k, _)| k).to_string(), path));
+    }
+    env
+}
+
 /// zsh shell integration (`prepareZshShellIntegrationRuntimeDir`): command
 /// marks (OSC 633) and titles, then the user's own ZDOTDIR.
 fn zsh_env(home: Option<&std::path::Path>, command: &str) -> Vec<(String, String)> {
@@ -634,6 +658,7 @@ impl Registry {
         env.extend(zsh_env(self.home.as_deref(), &spec.launch.command));
         env.extend(extra_env.iter().cloned());
         env.extend(spec.launch.env.iter().cloned());
+        env.extend(cli_env(crate::command::own_cli(), &env));
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
             args: &spec.launch.args,
@@ -2000,6 +2025,68 @@ mod tests {
             std::fs::read_to_string(format!("{dir}frogg-integration.zsh")).unwrap(),
             ZSH_INTEGRATION
         );
+    }
+
+    #[test]
+    fn the_terminal_finds_this_installs_client_first() {
+        let cli = Some(PathBuf::from("/opt/x/bin/frogg"));
+        let set = |v: &str| vec![("PATH".to_string(), v.to_string())];
+        let env = cli_env(cli.clone(), &set("/usr/bin:/opt/x/bin:/bin"));
+        assert_eq!(
+            env,
+            [
+                ("FROGG_HOOK_CLI".to_string(), "/opt/x/bin/frogg".to_string()),
+                ("PATH".to_string(), "/opt/x/bin:/usr/bin:/bin".to_string()),
+            ]
+        );
+        let inherited = cli_env(cli, &[]);
+        let path = std::env::var("PATH").unwrap();
+        let first = path.split(':').next().unwrap();
+        assert!(inherited[1].1.starts_with(&format!("/opt/x/bin:{first}")));
+        assert!(cli_env(None, &[]).is_empty());
+    }
+
+    /// The daemon's own switches and what a session it was started from set for itself.
+    #[tokio::test]
+    async fn a_shell_does_not_see_the_daemons_private_variables() {
+        // Read when a terminal starts, so other tests are not affected by an extra name.
+        std::env::set_var("FROGG_RS_TEST_PRIVATE", "secret");
+        let r = registry();
+        let dir = std::env::temp_dir().join(format!("frogg-env-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("env");
+        let launch = Launch::new(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!("env > {0}.tmp; mv {0}.tmp {0}; sleep 5", out.display()),
+            ],
+        );
+        r.create_with_env(
+            Create {
+                cwd: "/tmp",
+                workspace_id: "w1",
+                name: None,
+                launch: &launch,
+                explicit_command: true,
+                rows: 24,
+                cols: 80,
+            },
+            &[("FROGG_RS_SET_FOR_IT".into(), "kept".into())],
+        )
+        .unwrap();
+        let mut text = String::new();
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(read) = std::fs::read_to_string(&out) {
+                text = read;
+                break;
+            }
+        }
+        assert!(text.contains("FROGG_TERMINAL_ID="), "{text}");
+        assert!(text.contains("FROGG_RS_SET_FOR_IT=kept"));
+        assert!(!text.contains("FROGG_RS_TEST_PRIVATE"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
