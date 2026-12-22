@@ -276,6 +276,7 @@ async fn missing_binary_fails_the_turn() {
 fn a_prompt_carries_every_part_of_the_system_prompt() {
     let input = TurnInput {
         prompt: "hi".into(),
+        output_schema: Some(json!({ "type": "object" })),
         config: json!({ "systemPrompt": " Be brief. ", "daemonAppendSystemPrompt": "House rules." }),
         ..Default::default()
     };
@@ -285,6 +286,8 @@ fn a_prompt_carries_every_part_of_the_system_prompt() {
         system.starts_with("Be brief.\n\nHouse rules.\n\n"),
         "{system}"
     );
+    let format = json!({ "type": "json_schema", "schema": { "type": "object" } });
+    assert_eq!(body["format"], format);
 }
 
 #[test]

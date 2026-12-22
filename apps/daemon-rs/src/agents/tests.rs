@@ -3158,6 +3158,28 @@ impl Provider for SlowHistory {
     }
 }
 
+#[tokio::test]
+async fn an_output_schema_binds_the_first_turn_only() {
+    let home = std::env::temp_dir().join(format!("frogg-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let schema = json!({ "type": "object" });
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "initialPrompt": "first", "outputSchema": schema,
+        "config": { "provider": "probe", "cwd": home.to_str().unwrap(), "title": "T" } });
+    let reply = call(&hub, &conn(), create).await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    finished(&hub, &id).await;
+    run(&hub, &id, json!({ "text": "second" })).await;
+    let inputs = probe.inputs.lock().unwrap();
+    let mut turns = inputs.iter().filter(|i| i.agent_id == id);
+    assert_eq!(turns.next().unwrap().output_schema, Some(schema));
+    assert_eq!(turns.next().unwrap().output_schema, None);
+    drop(inputs);
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// An agent with one finished turn, its provider, and a hub restarted since.
 pub(crate) async fn restarted_slow_agent(
     home: &std::path::Path,

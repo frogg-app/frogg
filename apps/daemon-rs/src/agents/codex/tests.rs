@@ -173,6 +173,25 @@ fn mode_table_drives_turn_params() {
     assert_eq!(params["config"], json!({ "approval_policy": "untrusted" }));
 }
 
+#[test]
+fn an_output_schema_is_made_strict() {
+    let schema = json!({ "type": "object", "required": ["b"], "properties": {
+        "a": { "type": "array", "items": { "properties": { "c": { "type": "string" } } } },
+        "b": { "type": "string" } } });
+    let strict = strict_schema(&schema).unwrap();
+    assert_eq!(strict["additionalProperties"], false);
+    assert_eq!(strict["required"], json!(["b", "a"]));
+    let nested = &strict["properties"]["a"]["items"];
+    assert_eq!(nested["additionalProperties"], false);
+    assert_eq!(nested["required"], json!(["c"]));
+
+    assert!(strict_schema(&json!({ "type": "string" })).is_err());
+    let open = json!({ "type": "object", "additionalProperties": true });
+    assert!(strict_schema(&open)
+        .unwrap_err()
+        .contains("require $ to set"));
+}
+
 async fn collect(
     rx: &mut mpsc::Receiver<ProviderEvent>,
     mut on_permission: impl FnMut(Value) -> Option<Value>,
@@ -224,11 +243,9 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
     // Full turn: unknown session -> thread/start, real id reported.
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel) = watch::channel(false);
-    let turn = provider.run_turn(
-        input("agent-1", &session, "hello", Some("auto")),
-        tx,
-        cancel,
-    );
+    let mut first = input("agent-1", &session, "hello", Some("auto"));
+    first.output_schema = Some(json!({ "type": "object" }));
+    let turn = provider.run_turn(first, tx, cancel);
     let handle = tokio::spawn(turn);
     let events = collect(&mut rx, |_| None).await;
     handle.await.unwrap();
@@ -318,6 +335,8 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
     );
     assert!(init.get("jsonrpc").is_none());
     let start = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+    let schema = json!({ "type": "object", "additionalProperties": false });
+    assert_eq!(start["params"]["outputSchema"], schema);
     assert_eq!(start["params"]["model"], "gpt-test");
     assert_eq!(start["params"]["approvalPolicy"], "on-request");
     assert_eq!(start["params"]["threadId"], "thread-new");

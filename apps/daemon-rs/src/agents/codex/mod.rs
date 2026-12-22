@@ -434,6 +434,65 @@ fn thread_start_params(input: &TurnInput, policy: &Policy) -> Value {
     Value::Object(p)
 }
 
+/// `normalizeCodexOutputSchema`: Codex wants every object closed and all its properties required.
+fn strict_schema(schema: &Value) -> Result<Value, String> {
+    let schema = strict_node(schema, "$")?;
+    if !is_object_schema(&schema) {
+        return Err("Codex structured outputs require a root object schema.".into());
+    }
+    Ok(schema)
+}
+
+fn is_object_schema(node: &Value) -> bool {
+    let named = match &node["type"] {
+        Value::Array(types) => types.iter().any(|t| t == "object"),
+        kind => kind == "object",
+    };
+    named || node["properties"].is_object()
+}
+
+fn strict_node(node: &Value, path: &str) -> Result<Value, String> {
+    let fields = match node {
+        Value::Array(items) => {
+            let items = items.iter().enumerate();
+            let items = items.map(|(i, item)| strict_node(item, &format!("{path}[{i}]")));
+            return items.collect::<Result<_, _>>().map(Value::Array);
+        }
+        Value::Object(fields) => fields,
+        _ => return Ok(node.clone()),
+    };
+    let mut strict = json!({});
+    for (key, value) in fields {
+        strict[key] = strict_node(value, &format!("{path}.{key}"))?;
+    }
+    if !is_object_schema(&strict) {
+        return Ok(strict);
+    }
+    match strict.get("additionalProperties") {
+        None => strict["additionalProperties"] = json!(false),
+        Some(Value::Bool(false)) => {}
+        Some(_) => {
+            return Err(format!(
+                "Codex structured outputs require {path} to set additionalProperties to false for object schemas."
+            ))
+        }
+    }
+    if let Some(properties) = strict["properties"].as_object() {
+        let listed = strict["required"].as_array().into_iter().flatten();
+        let mut required: Vec<String> = Vec::new();
+        for name in listed
+            .filter_map(Value::as_str)
+            .chain(properties.keys().map(String::as_str))
+        {
+            if !required.iter().any(|r| r == name) {
+                required.push(name.into());
+            }
+        }
+        strict["required"] = json!(required);
+    }
+    Ok(strict)
+}
+
 fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Value {
     let mut p = Map::new();
     p.insert("threadId".into(), json!(thread_id));
@@ -2098,14 +2157,19 @@ async fn run(
         plan_mode,
         std::mem::take(&mut *session.subs.lock().unwrap()),
     );
-    let response = session
-        .rpc
-        .request(
-            "turn/start",
-            turn_start_params(&input, &policy, &thread_id),
-            Some(TURN_START_TIMEOUT),
-        )
-        .await;
+    let mut params = turn_start_params(&input, &policy, &thread_id);
+    let response = match input.output_schema.as_ref().map(strict_schema).transpose() {
+        Ok(schema) => {
+            if let Some(schema) = schema {
+                params["outputSchema"] = schema;
+            }
+            let start = session
+                .rpc
+                .request("turn/start", params, Some(TURN_START_TIMEOUT));
+            start.await
+        }
+        Err(refused) => Err(refused),
+    };
     match response {
         Ok(r) => {
             if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {

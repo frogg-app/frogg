@@ -1059,6 +1059,10 @@ fn prompt_body(input: &TurnInput) -> Value {
         parts.push(file_part(i + 1, &image.mime_type, &image.data));
     }
     body.insert("parts".into(), Value::Array(parts));
+    if let Some(schema) = &input.output_schema {
+        let format = json!({ "type": "json_schema", "schema": schema });
+        body.insert("format".into(), format);
+    }
     if let Some(m) = input.model.as_deref().filter(|m| !m.trim().is_empty()) {
         body.insert("model".into(), parse_model(m));
     }
@@ -1464,7 +1468,11 @@ async fn run_inner(
                 Running {
                     http: http.clone(),
                     session: session.clone(),
-                    input: input.clone(),
+                    // A steered prompt is not bound to this one's schema.
+                    input: TurnInput {
+                        output_schema: None,
+                        ..input.clone()
+                    },
                 },
             );
         }

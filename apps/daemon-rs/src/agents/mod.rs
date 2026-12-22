@@ -382,6 +382,7 @@ struct Queued {
     text: String,
     images: Vec<provider::ImageInput>,
     message_id: Option<String>,
+    output_schema: Option<Value>,
 }
 
 struct AutoResume {
@@ -2927,6 +2928,10 @@ impl Hub {
             if let Some(attachments) = message.get("attachments") {
                 send["attachments"] = attachments.clone();
             }
+            // For this first turn only.
+            if let Some(schema) = message.get("outputSchema").filter(|s| s.is_object()) {
+                send["outputSchema"] = schema.clone();
+            }
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
             }
@@ -3687,6 +3692,7 @@ impl Hub {
             },
             images,
             message_id: Some(message_id),
+            output_schema: message.get("outputSchema").cloned(),
         });
         let running = agent.status == "running";
         // Steer by default, as Node does: an interrupt cancels the turn and its
@@ -3862,6 +3868,7 @@ impl Hub {
                     text: prompt,
                     images,
                     message_id,
+                    output_schema,
                 }) = agent.queue.pop_front()
                 else {
                     // Canceled before the provider started: settle the turn.
@@ -3889,6 +3896,7 @@ impl Hub {
                     prompt,
                     images,
                     message_id,
+                    output_schema,
                     ..self.launch_input(agent, &id)
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();

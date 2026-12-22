@@ -84,6 +84,8 @@ pub struct TurnInput {
     pub images: Vec<ImageInput>,
     /// The client's `messageId` of the prompt, when it sent one (rewind targets).
     pub message_id: Option<String>,
+    /// The JSON schema this turn's answer must follow (`outputSchema`): Codex and OpenCode.
+    pub output_schema: Option<Value>,
     /// The MCP servers for this agent (`McpServerConfig` map): the stored
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
