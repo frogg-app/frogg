@@ -2554,10 +2554,7 @@ impl Hub {
             }
             if agent.process_live {
                 self.release(agent);
-                agent.process_live = false;
-                agent.held_provider = None;
-                agent.process_since_ms = None;
-                agent.idle_since_ms = None;
+                agent.process_closed();
             }
             Ok(())
         })
@@ -5137,12 +5134,22 @@ impl Hub {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // `reloadAgentSession`: the next turn starts the provider afresh, with the settings,
+        // tools and sign-in there are then.
+        let provider = {
+            let state = self.state.lock().unwrap();
+            state.agents.get(&id).and_then(|a| self.provider_of(a))
+        };
+        if let Some(provider) = provider.filter(|p| p.can_reopen(&id)) {
+            if let Err(error) = provider.close(&id).await {
+                tracing::warn!(agent = %id, %error, "could not close the session a reload replaces");
+            }
+        }
         if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
-            agent.timeline = timeline::Timeline {
-                epoch: uuid::Uuid::new_v4().to_string(),
-                rows: Vec::new(),
-                next_seq: 1,
-            };
+            if agent.status != "running" {
+                agent.process_closed();
+            }
+            agent.timeline = new_timeline();
             agent.hydrated = false;
         }
         self.ensure_history(&id).await;
@@ -5379,10 +5386,7 @@ impl Hub {
             return respond(&id, Some(e));
         }
         let agent = state.agents.get_mut(&id).unwrap();
-        agent.process_live = false;
-        agent.held_provider = None;
-        agent.process_since_ms = None;
-        agent.idle_since_ms = None;
+        agent.process_closed();
         let previous_session = agent
             .record
             .get("persistence")
@@ -5939,10 +5943,7 @@ impl Hub {
             agent.queue.clear();
             agent.record.insert("archivedAt".into(), json!(at));
             self.release(agent);
-            agent.process_live = false;
-            agent.held_provider = None;
-            agent.process_since_ms = None;
-            agent.idle_since_ms = None;
+            agent.process_closed();
             Ok(())
         })?;
         self.release_todo_claims(&id);
@@ -6222,6 +6223,14 @@ impl Agent {
         // Open prompts do not survive a restart.
         agent.drop_permission_attention();
         agent
+    }
+
+    /// The provider holds no session for this agent any more.
+    fn process_closed(&mut self) {
+        self.process_live = false;
+        self.held_provider = None;
+        self.process_since_ms = None;
+        self.idle_since_ms = None;
     }
 
     /// Stops asking for attention for a permission prompt that is gone.

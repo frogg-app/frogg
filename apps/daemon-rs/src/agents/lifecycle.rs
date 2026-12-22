@@ -221,10 +221,7 @@ impl Hub {
                     }
                 }
                 self.release(agent);
-                agent.process_live = false;
-                agent.held_provider = None;
-                agent.process_since_ms = None;
-                agent.idle_since_ms = None;
+                agent.process_closed();
                 self.publish(&mut state, &id);
                 unloaded.push(id);
             }

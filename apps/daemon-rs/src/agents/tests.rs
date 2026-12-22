@@ -946,6 +946,29 @@ async fn a_clean_cut_leaves_the_old_conversation_behind() {
 }
 
 #[tokio::test]
+async fn reloading_a_chat_closes_its_session_and_goes_on_with_it() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": "keeper", "cwd": home.to_str().unwrap() } });
+    let reply = call(&hub, &conn(), create).await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let session = || keeper.open.lock().unwrap().get(&id).cloned();
+    run(&hub, &id, json!({ "text": "one" })).await;
+    let first = session();
+    assert!(first.is_some());
+    let reload = json!({ "type": "refresh_agent_request", "requestId": "r", "agentId": id });
+    let reply = call(&hub, &conn(), reload).await;
+    assert_eq!(reply["payload"]["status"], "agent_refreshed", "{reply}");
+    assert_eq!(session(), None);
+    assert!(!hub.state.lock().unwrap().agents[&id].process_live);
+    run(&hub, &id, json!({ "text": "two" })).await;
+    assert_eq!(session(), first);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn auto_archive_after_the_first_turn() {
     let home = temp_home();
     let probe = Arc::new(Probe::default());
