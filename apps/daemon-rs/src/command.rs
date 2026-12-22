@@ -123,7 +123,8 @@ pub fn tool_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// A command that opens no console window on Windows. Nothing outside this file and tests
+/// A command that opens no console window on Windows and does not inherit this install's
+/// internal settings (`startup_env::private_keys`). Nothing outside this file and tests
 /// makes a `Command` another way.
 pub fn hidden(program: impl AsRef<OsStr>) -> Command {
     hidden_std(program).into()
@@ -137,6 +138,9 @@ pub fn hidden_std(program: impl AsRef<OsStr>) -> std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    for key in crate::startup_env::private_keys() {
+        command.env_remove(key);
     }
     command
 }

@@ -28,6 +28,7 @@ mod frames;
 mod log_env;
 mod service_installer;
 mod standalone;
+mod startup_env;
 use frogg_protocol as generated;
 mod daemon_controls;
 mod daemon_update;
@@ -155,8 +156,13 @@ impl AppState {
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    startup_env::prepare();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let boot = Instant::now();
     // Before any thread or child can see NOTIFY_SOCKET.
     let notifier = sdnotify::Notifier::from_env();
@@ -216,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
             .with_env_filter(filter())
             .init(),
     }
+    startup_env::log_ignored();
     if cli.pair_page {
         // The stateless pairing-page service: no home, no config, no worker.
         return pair_page::run_standalone().await;
