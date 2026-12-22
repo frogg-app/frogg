@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use super::provider_rpc::claude_account_dirs;
-use crate::store::atomic::write_json_atomic;
+use crate::store::atomic::{to_json_pretty, write_private_atomic};
 
 pub const TYPES: &[&str] = &[
     "provider.mcp.list.request",
@@ -167,7 +167,9 @@ fn mutate(
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    write_json_atomic(&file, &Value::Object(root)).map_err(|e| e.to_string())
+    // It holds API keys (`env`, `headers`) and account details.
+    let text = to_json_pretty(&Value::Object(root));
+    write_private_atomic(&file, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn handle(home: &Path, user_home: &Path, message: &Value) -> Value {
@@ -236,6 +238,12 @@ mod tests {
         assert_eq!(servers[0]["status"], "configured");
         assert_eq!(servers[1]["status"], "needs_auth");
         let stored = read(&user.join(".claude.json"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(user.join(".claude.json")).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(stored["mcpServers"]["fs"]["command"], "npx");
         assert!(
             add("fs", json!({ "type": "stdio", "command": "x" }))["payload"]["error"].is_string()
