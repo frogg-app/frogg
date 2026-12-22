@@ -7,6 +7,7 @@
 #[path = "../../../packages/branding/native/runtime.rs"]
 pub mod branding;
 
+mod agent_hooks;
 mod agents;
 mod auth;
 mod auth_rate_limit;
@@ -467,6 +468,9 @@ async fn run() -> anyhow::Result<()> {
             }
             if let Some(terminals) = state.terminal_registry.as_ref() {
                 workspaces::archive::install_terminals(terminals.clone());
+                if let Some(home) = Some(home.clone()).filter(|_| !state.expects_upstream) {
+                    agent_hooks::start(home);
+                }
             }
         }
     }
