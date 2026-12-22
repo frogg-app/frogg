@@ -12,6 +12,7 @@
 //! turn events, and a remove when it is deleted.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
@@ -516,6 +517,8 @@ struct Materialized {
     message_id: String,
     emitted: String,
     closed: bool,
+    /// Some of it was missed: its deltas wait for the finished text.
+    held: bool,
 }
 
 /// What a translated event asks the turn runner to do besides streaming.
@@ -526,15 +529,23 @@ pub enum Action {
     Permission(Value),
 }
 
+/// The context window of each model the server lists, by `provider/model`.
+pub(super) type ContextWindows = Arc<Mutex<HashMap<String, f64>>>;
+
 /// `OpenCodeEventTranslationState`, for one session.
 pub struct Translator {
     pub session_id: String,
+    /// The model that answers, as a key of `windows`.
+    pub model: Option<String>,
+    pub windows: ContextWindows,
     message_roles: HashMap<String, String>,
     part_types: HashMap<String, String>,
     materialized: HashMap<String, Materialized>,
     compaction_messages: HashSet<String>,
     compaction_parts: HashSet<String>,
     structured_messages: HashSet<String>,
+    /// `step-finish` parts whose usage was counted.
+    finished_steps: HashSet<String>,
     usage: Map<String, Value>,
     session_cost: Option<f64>,
     /// `suppressAssistantMessagesUntilIdle`: set while `/compact` runs.
@@ -759,12 +770,15 @@ impl Translator {
     pub fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.into(),
+            model: None,
+            windows: ContextWindows::default(),
             message_roles: HashMap::new(),
             part_types: HashMap::new(),
             materialized: HashMap::new(),
             compaction_messages: HashSet::new(),
             compaction_parts: HashSet::new(),
             structured_messages: HashSet::new(),
+            finished_steps: HashSet::new(),
             usage: Map::new(),
             session_cost: None,
             suppress_assistant: false,
@@ -797,6 +811,56 @@ impl Translator {
             .entry(child.to_string())
             .or_insert_with(|| Translator::new(child));
         self.presentation.insert(child.to_string(), presentation);
+    }
+
+    /// Starts a turn of the same session. What was already said stays known, so an event that
+    /// comes late or again does not repeat it.
+    pub fn next_turn(&mut self) {
+        self.reset();
+        self.usage.clear();
+        self.session_cost = None;
+        self.tasks.clear();
+        self.pending_user_text = None;
+        for part in self.materialized.values_mut() {
+            part.closed = true;
+            part.emitted = String::new();
+        }
+    }
+
+    /// True when an event of the child session `child` named `message`.
+    pub fn child_saw(&self, child: &str, message: &str) -> bool {
+        self.children
+            .get(child)
+            .is_some_and(|c| c.message_roles.contains_key(message))
+    }
+
+    /// Text that was missed while the event stream was down: an unfinished part shows nothing
+    /// more until it is complete, as its next deltas do not follow what was shown.
+    pub fn hold(&mut self, part: &Value) {
+        let state = match s(part, "sessionID").filter(|c| *c != self.session_id) {
+            Some(child) => match self.children.get_mut(child) {
+                Some(state) => state,
+                None => return,
+            },
+            None => self,
+        };
+        let text = matches!(s(part, "type"), Some("text" | "reasoning"));
+        let (Some(id), true) = (s(part, "id"), text) else {
+            return;
+        };
+        if part.pointer("/time/end").is_some() {
+            return;
+        }
+        state
+            .materialized
+            .entry(id.to_string())
+            .or_insert_with(|| Materialized {
+                message_id: s(part, "messageID").unwrap_or("").into(),
+                emitted: String::new(),
+                closed: false,
+                held: false,
+            })
+            .held = true;
     }
 
     fn reset(&mut self) {
@@ -948,10 +1012,10 @@ impl Translator {
         }
         let id = s(info, "id").unwrap_or("").to_string();
         let role = s(info, "role").unwrap_or("").to_string();
-        self.message_roles.insert(id.clone(), role.clone());
+        let seen = self.message_roles.insert(id.clone(), role.clone());
         if role == "user" {
-            // `appendOpenCodeUserMessageUpdated`.
-            if !self.echoed_users.contains(&id) {
+            // `appendOpenCodeUserMessageUpdated`. One seen before is not this turn's prompt.
+            if seen.is_none() && !self.echoed_users.contains(&id) {
                 if let Some(text) = self
                     .pending_user_text
                     .take()
@@ -971,6 +1035,9 @@ impl Translator {
         if is_compaction_summary(info) {
             self.compaction_messages.insert(id);
             return;
+        }
+        if let (Some(provider), Some(model)) = (s(info, "providerID"), s(info, "modelID")) {
+            self.model = Some(format!("{provider}/{model}"));
         }
         if self.structured_messages.contains(&id) || info.pointer("/time/completed").is_none() {
             return;
@@ -1016,8 +1083,9 @@ impl Translator {
                     id,
                     Materialized {
                         message_id: message.clone(),
-                        emitted: text.into(),
+                        emitted: String::new(),
                         closed: true,
+                        held: false,
                     },
                 );
                 if kind == "text" && self.suppress_assistant {
@@ -1054,6 +1122,10 @@ impl Translator {
                 }
             }
             "step-finish" => {
+                // Read again after a gap in the events: counted already.
+                if !self.finished_steps.insert(id) {
+                    return;
+                }
                 if let Some(cost) = positive(part.get("cost")) {
                     self.session_cost = Some(self.session_cost.unwrap_or(0.0) + cost);
                 }
@@ -1093,6 +1165,17 @@ impl Translator {
             self.usage
                 .insert("contextWindowUsedTokens".into(), json!(total));
         }
+        let windows = self.windows.lock().unwrap();
+        match self.model.as_ref().and_then(|m| windows.get(m)) {
+            Some(max) => {
+                self.usage
+                    .insert("contextWindowMaxTokens".into(), json!(max));
+            }
+            None => {
+                self.usage.remove("contextWindowMaxTokens");
+            }
+        }
+        drop(windows);
         if let Some(cost) = positive(part.get("cost")) {
             let previous = self
                 .usage
@@ -1309,7 +1392,7 @@ impl Translator {
     fn materialize(&mut self, part: Option<&str>, message: &str, delta: &str) -> bool {
         let Some(part) = part else { return true };
         let previous = self.materialized.get(part);
-        if previous.is_some_and(|m| m.closed) {
+        if previous.is_some_and(|m| m.closed || m.held) {
             return false;
         }
         let emitted = format!("{}{delta}", previous.map_or("", |m| m.emitted.as_str()));
@@ -1319,6 +1402,7 @@ impl Translator {
                 message_id: message.into(),
                 emitted,
                 closed: false,
+                held: false,
             },
         );
         true

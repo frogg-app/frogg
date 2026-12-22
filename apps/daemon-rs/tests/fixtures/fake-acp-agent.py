@@ -10,6 +10,9 @@ Prompts:
   and reports the output.
 - anything else: a reasoning chunk, two assistant chunks, a tool call with an
   update, a plan, then end_turn with usage.
+- contains "later": ends the turn, then says "still here" and asks a permission,
+  whose answer it reports as "permission" does.
+- contains "die": ends the turn, then exits.
 - contains "whoami": reports FROGG_AGENT_ID and FROGG_AGENT_CWD.
 - contains "options": reports each config option's value and how often it was set.
 - contains "echo": reports the prompt block types and the session's MCP
@@ -22,6 +25,7 @@ advertise models and a thought_level config option; session/close is supported.
 import json
 import os
 import sys
+import time
 
 mcp_by_session = {}
 OPTIONS = [{"id": "effort", "type": "select", "category": "thought_level",
@@ -32,7 +36,17 @@ if os.environ.get("FAKE_ACP_FAST") == "1":
     OPTIONS.append({"id": "fast", "type": "select", "name": "Fast", "currentValue": "off",
                     "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]})
 
-sessions = set()
+# With FAKE_ACP_LEVELS=1 the models are a config option and each has its own effort levels, as
+# Kimi's do; "gone" cannot be chosen.
+LEVELS = {"fast": ["low", "high"], "smart": ["low", "high", "max"], "plain": []}
+if os.environ.get("FAKE_ACP_LEVELS") == "1":
+    OPTIONS.append({"id": "model", "type": "select", "category": "model", "name": "Model",
+                    "currentValue": "fast",
+                    "options": [{"value": m, "name": m} for m in [*LEVELS, "gone"]]})
+
+# With FAKE_ACP_HISTORY=1 it lists two past sessions, on two pages, and replays "old-1".
+HISTORY = os.environ.get("FAKE_ACP_HISTORY") == "1"
+sessions = {"old-1"} if HISTORY else set()
 next_id = [1000]
 queued = []
 
@@ -97,6 +111,27 @@ def prompt(rid, params):
                      "content": {"type": "text", "text": "chose " + str(chosen)}})
         send({"id": rid, "result": {"stopReason": "end_turn"}})
         return
+    if "die" in text:
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        time.sleep(0.3)
+        sys.exit(1)
+    if "later" in text:
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        time.sleep(0.3)
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-late",
+                     "content": {"type": "text", "text": "still here"}})
+        resp = call("session/request_permission", {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "t-late", "title": "Edit file", "kind": "edit", "status": "pending"},
+            "options": [{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}]})
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-late-2",
+                     "content": {"type": "text", "text": "chose " + str(resp["result"]["outcome"].get("optionId"))}})
+        return
+    if "account" in text:
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-account",
+                     "content": {"type": "text", "text": str(os.environ.get("COPILOT_CONFIG_DIR"))}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "whoami" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-who",
                      "content": {"type": "text", "text": "%s in %s" % (
@@ -153,6 +188,8 @@ def prompt(rid, params):
 
 
 def session_state():
+    if os.environ.get("FAKE_ACP_LEVELS") == "1":
+        return {"configOptions": OPTIONS}
     return {
         "modes": {"currentModeId": "default", "availableModes": [
             {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
@@ -176,6 +213,16 @@ def publish_commands(sid):
             {"name": "compact", "description": "Compact the conversation"}]})
 
 
+def replay(sid):
+    for kind, text in [("user_message_chunk", "What is "), ("user_message_chunk", "this?"),
+                       ("agent_thought_chunk", "hm"), ("agent_message_chunk", "A "),
+                       ("agent_message_chunk", "test.")]:
+        update(sid, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+    call = {"toolCallId": "old-t", "title": "ls", "kind": "execute"}
+    update(sid, dict(call, sessionUpdate="tool_call", status="in_progress"))
+    update(sid, dict(call, sessionUpdate="tool_call_update", status="completed"))
+
+
 def main():
     while True:
         msg = read()
@@ -185,7 +232,14 @@ def main():
         if method == "initialize":
             send({"id": rid, "result": {"protocolVersion": 1,
                                         "agentCapabilities": {"loadSession": os.environ.get("FAKE_ACP_NO_LOAD") != "1",
-                                                              "sessionCapabilities": {"close": {}}}}})
+                                                              "sessionCapabilities": dict(
+                                                                  {"close": {}}, **({"list": {}} if HISTORY else {}))}}})
+        elif method == "session/list":
+            first = params.get("cursor") is None
+            send({"id": rid, "result": {
+                "sessions": [{"sessionId": "old-1" if first else "old-2", "cwd": params.get("cwd", "/tmp"),
+                              "title": "Past chat", "updatedAt": "2026-01-02T00:00:00Z"}],
+                "nextCursor": "p2" if first else None}})
         elif method == "session/new":
             sid = "acp-%d" % (len(sessions) + 1)
             sessions.add(sid)
@@ -194,6 +248,8 @@ def main():
             publish_commands(sid)
         elif method == "session/load":
             if params.get("sessionId") in sessions:
+                if params["sessionId"] == "old-1":
+                    replay("old-1")
                 send({"id": rid, "result": session_state()})
             else:
                 send({"id": rid, "error": {"code": -32002, "message": "Resource not found"}})
@@ -205,7 +261,9 @@ def main():
                 send({"id": rid, "result": {}})
         elif method == "session/set_config_option":
             option = next(o for o in OPTIONS if o["id"] == params["configId"])
-            if params["value"] in [c["value"] for c in option["options"]]:
+            if params["value"] in [c["value"] for c in option["options"]] and params["value"] != "gone":
+                if option["id"] == "model":
+                    OPTIONS[0]["options"] = [{"value": v, "name": v} for v in LEVELS[params["value"]]]
                 option["currentValue"] = params["value"]
                 option["writes"] = option.get("writes", 0) + 1
                 send({"id": rid, "result": {"configOptions": OPTIONS}})

@@ -4,6 +4,8 @@
 //! Codex launches apply. The templates come from `built-in.json`, generated from built-in.ts and
 //! checked by `skills/built-in-json.test.ts`. Served when native agents own launches.
 
+pub mod retired;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

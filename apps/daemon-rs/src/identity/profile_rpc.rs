@@ -57,11 +57,14 @@ fn identifier_wire(store: &IdentityStore, i: &Identifier) -> Value {
 fn profile(ctx: &Ctx, store: &IdentityStore, caller: &Caller) -> Value {
     let device = caller.device_id.as_deref().and_then(|d| store.device(d));
     let user = caller.user_id.as_deref().and_then(|u| store.user(u));
-    let identifiers: Vec<Value> = caller
+    let mut identifiers = caller
         .user_id
         .as_deref()
         .map(|u| store.identifiers(u))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Clients show and confirm the first address: the one still to be confirmed.
+    identifiers.sort_by_key(|i| i.kind == "email" && i.verified());
+    let identifiers: Vec<Value> = identifiers
         .iter()
         .map(|i| identifier_wire(store, i))
         .collect();
@@ -167,27 +170,33 @@ fn clean_name(v: &str) -> Result<String, String> {
     Ok(v.to_string())
 }
 
-/// Replaces the user's email with `value` (empty clears it). Returns the send outcome.
+/// Changes the user's email to `value` (empty clears it). A verified address stays until the
+/// new one is confirmed (`mark_verified`). Returns the send outcome.
 fn set_email(
     store: &IdentityStore,
     user_id: &str,
     value: &str,
 ) -> Result<Option<&'static str>, String> {
-    let current = store.email_of(user_id);
-    if value.trim().is_empty() {
-        if let Some(c) = current {
-            store.remove_identifier(&c.id);
+    let current = store.emails_of(user_id);
+    let norm = if value.trim().is_empty() {
+        None
+    } else {
+        Some(normalize("email", value).ok_or("Enter a valid email address")?)
+    };
+    let known = current.iter().any(|c| Some(&c.value_norm) == norm.as_ref());
+    let mut removed = false;
+    for c in &current {
+        let same = Some(&c.value_norm) == norm.as_ref();
+        if !same && (norm.is_none() || !c.verified()) {
+            removed |= store.remove_identifier(&c.id);
+        }
+    }
+    let Some(norm) = norm.filter(|_| !known) else {
+        if removed {
             store.bump_rev(user_id);
         }
         return Ok(None);
-    }
-    let norm = normalize("email", value).ok_or("Enter a valid email address")?;
-    if current.as_ref().is_some_and(|c| c.value_norm == norm) {
-        return Ok(None);
-    }
-    if let Some(c) = current {
-        store.remove_identifier(&c.id);
-    }
+    };
     let added = store
         .add_identifier(user_id, "email", &norm, None, None)
         .map_err(|e| e.to_string())?;
@@ -268,9 +277,13 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             let user = caller.ensure_user(store, None)?;
             if id_kind == "email" {
                 // An empty value here must not fall through to set_email's "clear" path.
-                normalize("email", raw).ok_or("Enter a valid email address")?;
+                let norm = normalize("email", raw).ok_or("Enter a valid email address")?;
                 let sent = set_email(store, &user, raw)?;
-                let identifier = store.email_of(&user).ok_or("Enter a valid email address")?;
+                let identifier = store
+                    .emails_of(&user)
+                    .into_iter()
+                    .find(|i| i.value_norm == norm)
+                    .ok_or("Enter a valid email address")?;
                 changed(&user);
                 return Ok(json!({ "identifier": identifier_wire(store, &identifier),
                     "method": "otp", "sent": sent, "instruction": Value::Null }));
@@ -376,7 +389,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                 return Ok(SmtpConfig::to_wire(None));
             }
             let previous = SmtpConfig::load(store).unwrap_or_default();
-            let config = SmtpConfig {
+            let mut config = SmtpConfig {
                 host: field("host").unwrap_or("").trim().to_string(),
                 port: message
                     .get("port")
@@ -385,11 +398,17 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                     .unwrap_or(587),
                 security: field("security").unwrap_or("starttls").to_string(),
                 username: field("username").unwrap_or("").trim().to_string(),
-                password: field("password")
-                    .map(str::to_string)
-                    .unwrap_or(previous.password),
+                password: field("password").unwrap_or("").to_string(),
                 from: field("from").unwrap_or("").trim().to_string(),
             };
+            if field("password").is_none() && !previous.password.is_empty() {
+                // The saved password goes only where it was saved for: the caller may not know it.
+                if config.same_sign_in(&previous) {
+                    config.password = previous.password;
+                } else if !config.username.is_empty() {
+                    return Err("Enter the password again: the saved one is only for the server, port, security and username it was saved with".into());
+                }
+            }
             config.validate()?;
             config.save(store);
             store.audit(
@@ -541,6 +560,68 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_email_stays_until_the_new_one_is_confirmed() {
+        let home = home(&[("crd_a", "operator")]);
+        let store = IdentityStore::open(&home).unwrap();
+        let set = |email: &str| {
+            run(
+                &home,
+                &store,
+                "crd_a",
+                json!({ "type": "profile.update.request", "email": email }),
+            )
+        };
+        let emails = |p: &Value| -> Vec<(String, bool)> {
+            let list = p["identifiers"].as_array().unwrap().iter();
+            list.map(|i| {
+                let value = i["value"].as_str().unwrap().to_string();
+                (value, i["state"] == "verified")
+            })
+            .collect()
+        };
+        let verify = |id: &str| {
+            let code = store.issue_otp(&store.identifier(id).unwrap()).unwrap();
+            run(
+                &home,
+                &store,
+                "crd_a",
+                json!({ "type": "identifier.verify_otp.request", "identifierId": id, "code": code }),
+            )
+        };
+        let p = set("ada@example.dev");
+        verify(p["identifiers"][0]["id"].as_str().unwrap());
+
+        let p = set("typo@example.dev");
+        let old = ("ada@example.dev".to_string(), true);
+        assert_eq!(
+            emails(&p),
+            [("typo@example.dev".to_string(), false), old.clone()]
+        );
+        // Another change replaces the unconfirmed one.
+        let p = set("new@example.dev");
+        assert_eq!(
+            emails(&p),
+            [("new@example.dev".to_string(), false), old.clone()]
+        );
+        // Going back to the verified one drops the change.
+        assert_eq!(emails(&set("ada@example.dev")), [old]);
+        let p = set("new@example.dev");
+        assert_eq!(
+            verify(p["identifiers"][0]["id"].as_str().unwrap())["verified"],
+            true
+        );
+        let p = run(
+            &home,
+            &store,
+            "crd_a",
+            json!({ "type": "profile.get.request" }),
+        );
+        assert_eq!(emails(&p), [("new@example.dev".to_string(), true)]);
+        assert!(emails(&set("")).is_empty());
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn discord_link_needs_a_verifier() {
         let home = home(&[("crd_a", "operator")]);
         let store = IdentityStore::open(&home).unwrap();
@@ -587,6 +668,30 @@ mod tests {
             "host": "smtp.example.com", "port": 465, "security": "tls", "username": "u", "from": "frogg@example.com" }),
         );
         assert_eq!(p["hasPassword"], true, "omitted password keeps the old one");
+        for (key, value) in [
+            ("host", json!("mail.example.org")),
+            ("port", json!(587)),
+            ("security", json!("starttls")),
+            ("username", json!("other")),
+        ] {
+            let mut moved = json!({ "type": "email.config.set.request", "host": "smtp.example.com",
+                "port": 465, "security": "tls", "username": "u", "from": "frogg@example.com" });
+            moved[key] = value;
+            let p = run(&home, &store, "crd_o", moved.clone());
+            assert!(
+                p["error"].as_str().unwrap().contains("password again"),
+                "{key}: {p}"
+            );
+            let kept = SmtpConfig::load(&store).unwrap();
+            assert_eq!((kept.host.as_str(), kept.port), ("smtp.example.com", 465));
+            // Without a sign-in there is nothing to send, and nothing is kept.
+            if key == "host" {
+                moved["username"] = json!("");
+                let p = run(&home, &store, "crd_o", moved);
+                assert_eq!(p["hasPassword"], false, "{p}");
+                kept.save(&store);
+            }
+        }
         let p = run(
             &home,
             &store,

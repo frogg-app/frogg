@@ -15,6 +15,10 @@ use super::provider::{Provider, ProviderSpec};
 /// Built-in ids, their implementation, and whether they are on without config
 /// (`enabledByDefault` in provider-manifest.ts). Cursor is an ACP agent Rust
 /// ships as a built-in.
+pub fn is_builtin(id: &str) -> bool {
+    BUILTINS.iter().any(|(builtin, _)| *builtin == id)
+}
+
 const BUILTINS: &[(&str, bool)] = &[
     ("claude", true),
     ("codex", true),
@@ -79,7 +83,7 @@ pub fn specs(home: &Path) -> Vec<ProviderSpec> {
             extends: extends.into(),
             ..Default::default()
         };
-        apply(&mut spec, entry);
+        apply(&mut spec, &inherit(entry, overrides.get(extends)));
         if extends == "acp" && spec.command.is_none() {
             tracing::warn!(provider = %id, "ACP provider without a command skipped");
             continue;
@@ -134,6 +138,8 @@ const META: &[(&str, &str, &str)] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
     pub id: String,
+    /// The implementation it runs on: its own id for a built-in one.
+    pub extends: String,
     pub label: String,
     pub description: String,
     pub enabled: bool,
@@ -193,6 +199,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
         let (_, label, description) = meta(id).unwrap_or((id, id, ""));
         out.push(Listed {
             id: (*id).into(),
+            extends: (*id).into(),
             label: text(entry, "label").unwrap_or_else(|| label.into()),
             description: text(entry, "description").unwrap_or_else(|| description.into()),
             enabled: entry
@@ -217,12 +224,16 @@ pub fn listing(home: &Path) -> Vec<Listed> {
         let Some(label) = text(Some(entry), "label") else {
             continue;
         };
+        let base = overrides.get(extends);
         out.push(Listed {
             id: id.clone(),
+            extends: extends.into(),
             label,
-            description: text(Some(entry), "description").unwrap_or_else(|| description.into()),
+            description: text(Some(entry), "description")
+                .or_else(|| text(base, "description"))
+                .unwrap_or_else(|| description.into()),
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),
-            default_mode: default_mode(extends, Some(entry)),
+            default_mode: default_mode(extends, Some(&inherit(entry, base))),
         });
     }
     out
@@ -232,6 +243,34 @@ fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// `entry` with what it takes over from the entry of the provider it extends
+/// (`mergeRuntimeSettings`): the command and params it does not set, the environment under its
+/// own, and the disallowed tools. Its models, label and state stay its own.
+fn inherit(entry: &Value, base: Option<&Value>) -> Value {
+    let mut out = entry.clone();
+    let (Some(base), Some(own)) = (base, out.as_object_mut()) else {
+        return out;
+    };
+    for key in ["command", "params"] {
+        if let Some(value) = base.get(key).filter(|_| own.get(key).is_none()) {
+            own.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(env) = base.get("env").and_then(Value::as_object) {
+        let mut env = env.clone();
+        let set = own.get("env").and_then(Value::as_object);
+        env.extend(set.cloned().unwrap_or_default());
+        own.insert("env".into(), Value::Object(env));
+    }
+    if let Some(tools) = base.get("disallowedTools").and_then(Value::as_array) {
+        let mut tools = tools.clone();
+        let more = own.get("disallowedTools").and_then(Value::as_array);
+        tools.extend(more.cloned().unwrap_or_default());
+        own.insert("disallowedTools".into(), Value::Array(tools));
+    }
+    out
 }
 
 fn apply(spec: &mut ProviderSpec, entry: &Value) {
@@ -300,7 +339,8 @@ pub fn build(specs: &[ProviderSpec]) -> Vec<Arc<dyn Provider>> {
     out
 }
 
-/// The models a spec pins (`models`), else `discovered` plus `additionalModels`.
+/// The models a spec pins (`models`, an empty list pins none), else `discovered`; then
+/// `additionalModels` adds models and changes the ones there (`mergeModels`).
 pub fn effective_models(spec: Option<&ProviderSpec>, discovered: Value) -> Vec<Value> {
     let Some(spec) = spec else {
         return discovered.as_array().cloned().unwrap_or_default();
@@ -308,10 +348,32 @@ pub fn effective_models(spec: Option<&ProviderSpec>, discovered: Value) -> Vec<V
     let mut models = spec
         .models
         .clone()
+        .filter(|models| !models.is_empty())
         .unwrap_or_else(|| discovered.as_array().cloned().unwrap_or_default());
     for extra in &spec.additional_models {
-        if !models.iter().any(|m| m.get("id") == extra.get("id")) {
+        let known = models.iter_mut().find(|m| m.get("id") == extra.get("id"));
+        let Some(Value::Object(known)) = known else {
             models.push(extra.clone());
+            continue;
+        };
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            known.insert(key.clone(), value.clone());
+        }
+        // Naming a model that is only kept for old chats makes it selectable.
+        if extra.get("isSelectable").is_none() && known.contains_key("isSelectable") {
+            known.insert("isSelectable".into(), Value::Bool(true));
+        }
+    }
+    let is_default = |m: &Value| m.get("isDefault") == Some(&Value::Bool(true));
+    let added = &spec.additional_models;
+    if added.iter().any(is_default) {
+        for model in &mut models {
+            let named = added
+                .iter()
+                .any(|m| is_default(m) && m.get("id") == model.get("id"));
+            if let Some(model) = model.as_object_mut().filter(|_| !named) {
+                model.insert("isDefault".into(), Value::Bool(false));
+            }
         }
     }
     models
@@ -355,6 +417,24 @@ mod tests {
         assert_eq!(zai.extends, "claude");
         let models = effective_models(Some(zai), serde_json::json!([{ "id": "other" }]));
         assert_eq!(models.len(), 1);
+        let mut spec = zai.clone();
+        spec.models = Some(Vec::new());
+        spec.additional_models = vec![
+            serde_json::json!({ "id": "a", "label": "Mine", "isDefault": true }),
+            serde_json::json!({ "id": "c" }),
+        ];
+        let found = serde_json::json!([
+            { "id": "a", "label": "A", "contextWindow": 5, "isSelectable": false },
+            { "id": "b", "isDefault": true },
+        ]);
+        assert_eq!(
+            Value::Array(effective_models(Some(&spec), found)),
+            serde_json::json!([
+                { "id": "a", "label": "Mine", "contextWindow": 5, "isSelectable": true, "isDefault": true },
+                { "id": "b", "isDefault": false },
+                { "id": "c", "isDefault": false },
+            ])
+        );
         let listed = listing(home.as_path());
         let mode = |id: &str| listed.iter().find(|l| l.id == id).unwrap().default_mode;
         assert_eq!(mode("codex"), Some("auto-review"));
@@ -364,5 +444,41 @@ mod tests {
         let bedrock = |on: &str| serde_json::json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": on } });
         assert_eq!(default_mode("claude", Some(&bedrock("1"))), Some("default"));
         assert_eq!(default_mode("claude", Some(&bedrock("0"))), Some("auto"));
+    }
+
+    #[test]
+    fn a_derived_provider_inherits_the_launch_settings_of_its_base() {
+        let home = std::env::temp_dir().join(format!("frogg-specs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            serde_json::json!({ "agents": { "providers": {
+                "claude": { "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } },
+                "codex": { "enabled": false, "label": "Base", "command": ["/opt/codex", "-x"],
+                    "env": { "A": "1", "B": "1" }, "params": { "p": 1 },
+                    "models": [{ "id": "m" }], "disallowedTools": ["Bash"] },
+                "zwork": { "extends": "codex", "label": "Work", "env": { "B": "2" },
+                    "disallowedTools": ["Edit"] },
+                "zown": { "extends": "codex", "label": "Own", "command": ["own"] },
+                "zclaude": { "extends": "claude", "label": "C" },
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let specs = specs(&home);
+        let spec = |id: &str| specs.iter().find(|s| s.id == id).unwrap();
+        let work = spec("zwork");
+        assert_eq!(work.command.as_deref().unwrap(), ["/opt/codex", "-x"]);
+        assert_eq!(work.env["A"], "1");
+        assert_eq!(work.env["B"], "2");
+        assert_eq!(work.params["p"], 1);
+        assert_eq!(work.disallowed_tools, ["Bash", "Edit"]);
+        assert_eq!(work.label.as_deref(), Some("Work"));
+        assert_eq!(work.models, None);
+        assert_eq!(spec("zown").command.as_deref().unwrap(), ["own"]);
+        let listed = listing(&home);
+        let derived = listed.iter().find(|l| l.id == "zclaude").unwrap();
+        assert_eq!(derived.default_mode, Some("default"));
+        let _ = std::fs::remove_dir_all(home);
     }
 }

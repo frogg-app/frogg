@@ -89,11 +89,52 @@ pub fn claims(message: &Value) -> bool {
 #[derive(Default, Clone)]
 pub struct Subscriptions {
     tasks: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    /// Per subscription id, the last request about it, while it subscribes.
+    turns: Arc<Mutex<HashMap<String, u64>>>,
+    /// The turn of the request this handle was made for ([`Self::arrived`]).
+    turn: Option<u64>,
     /// Latest `checkout.ci.watched_runs.update` set per CI watch key (`forge::ci_watch`).
     ci_runs: Arc<Mutex<HashMap<String, Vec<Value>>>>,
 }
 
 impl Subscriptions {
+    /// Takes a request in, in the order requests arrive: each is then answered from a task of
+    /// its own, and the first snapshot of a subscription is slow. Returns the handle to answer
+    /// it with.
+    pub fn arrived(&self, message: &Value) -> Self {
+        static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut handle = self.clone();
+        let Some(id) = message.get("subscriptionId").and_then(Value::as_str) else {
+            return handle;
+        };
+        if !claims(message) {
+            return handle;
+        }
+        let mut turns = self.turns.lock().unwrap();
+        if message["type"] == "subscribe_checkout_diff_request" {
+            let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            turns.insert(id.to_string(), turn);
+            handle.turn = Some(turn);
+        } else {
+            turns.remove(id);
+        }
+        // TS unsubscribes an existing subscription with the same id first.
+        self.replace(id, None);
+        handle
+    }
+
+    /// Keeps the finished subscription, unless it was closed or replaced meanwhile.
+    fn start(&self, id: &str, task: AbortHandle) -> bool {
+        let mut turns = self.turns.lock().unwrap();
+        if self.turn.is_none() || turns.get(id) != self.turn.as_ref() {
+            task.abort();
+            return false;
+        }
+        turns.remove(id);
+        self.replace(id, Some(task));
+        true
+    }
+
     pub fn insert(&self, id: &str, handle: AbortHandle) {
         self.replace(id, Some(handle));
     }
@@ -122,6 +163,7 @@ impl Subscriptions {
     }
 
     pub fn close_all(&self) {
+        self.turns.lock().unwrap().clear();
         for (_, h) in self.tasks.lock().unwrap().drain() {
             h.abort();
         }
@@ -134,7 +176,7 @@ impl Subscriptions {
     }
 }
 
-/// Handles a claimed message. `push` carries later `checkout_diff_update` envelopes.
+/// Handles a claimed message; `subs` is what [`Subscriptions::arrived`] gave for it. `push` carries later `checkout_diff_update` envelopes.
 pub async fn handle(
     message: &Value,
     ctx: &Ctx,
@@ -143,26 +185,23 @@ pub async fn handle(
 ) -> Option<Outcome> {
     let id = message.get("subscriptionId")?.as_str()?.to_string();
     if message.get("type")?.as_str()? == "unsubscribe_checkout_diff_request" {
-        subs.replace(&id, None);
         return None;
     }
     let request_id = message.get("requestId")?.as_str()?.to_string();
     let cwd = git::expand_tilde(message.get("cwd")?.as_str()?);
     let compare = Compare::parse(message.get("compare")?)?;
-    // TS unsubscribes an existing subscription with the same id first.
-    subs.replace(&id, None);
 
     // Both modes diff at the repo root (`requestWorkingTreeWatch` / snapshot repoRoot).
     let diff_cwd = git::worktree_root(&cwd)
         .await
         .unwrap_or_else(|| cwd.clone());
-    let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
-    let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
-    let mut last = initial.clone();
-
-    // Edits are seen through a watch; polling remains when it can't be set up.
+    // Edits are seen through a watch; polling remains when it can't be set up. The watch and
+    // the fingerprint come first, so an edit during the snapshot still counts as a change.
     let watch = super::watch::subscribe_async(&diff_cwd).await;
     let mut changes = watch.as_ref().map(|w| w.changes());
+    let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
+    let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
+    let mut last = initial.clone();
     let (task_id, task_cwd, task_ctx) = (id.clone(), cwd.clone(), ctx.clone());
     let task = tokio::spawn(async move {
         let _watch = watch;
@@ -194,7 +233,9 @@ pub async fn handle(
             }
         }
     });
-    subs.replace(&id, Some(task.abort_handle()));
+    if !subs.start(&id, task.abort_handle()) {
+        return None;
+    }
 
     let mut payload = initial;
     payload["subscriptionId"] = json!(id);
@@ -885,14 +926,6 @@ fn path_from_header(lines: &[&str]) -> String {
     "unknown".into()
 }
 
-fn is_metadata_line(l: &str) -> bool {
-    l.starts_with("index ")
-        || l.starts_with("--- ")
-        || l.starts_with("+++ ")
-        || l.starts_with("new file mode")
-        || l.starts_with("deleted file mode")
-}
-
 /// `/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/`
 fn parse_hunk_header(line: &str) -> Option<Value> {
     let rest = line.strip_prefix("@@ -")?;
@@ -946,16 +979,21 @@ pub fn parse_diff(text: &str) -> Vec<Value> {
         .filter(|s| !s.is_empty())
         .map(|section| {
             let lines: Vec<&str> = section.split('\n').collect();
-            let is_new = section.contains("new file mode") || section.contains("--- /dev/null");
-            let is_deleted =
-                section.contains("deleted file mode") || section.contains("+++ /dev/null");
-            let path = path_from_header(&lines);
+            // Past the first hunk a line is content, even one that reads like a header: a
+            // removed `-- x` is `--- x` there.
+            let first_hunk = lines.iter().position(|l| parse_hunk_header(l).is_some());
+            let header = &lines[..first_hunk.unwrap_or(lines.len())];
+            let has = |mode: &str, null: &str| {
+                header
+                    .iter()
+                    .any(|l| l.starts_with(mode) || l.trim_end() == null)
+            };
+            let is_new = has("new file mode", "--- /dev/null");
+            let is_deleted = has("deleted file mode", "+++ /dev/null");
+            let path = path_from_header(header);
             let mut hunks: Vec<Value> = Vec::new();
             let (mut additions, mut deletions) = (0u64, 0u64);
-            for line in lines.iter().skip(1) {
-                if is_metadata_line(line) {
-                    continue;
-                }
+            for line in &lines[header.len()..] {
                 if let Some(h) = parse_hunk_header(line) {
                     hunks.push(h);
                     continue;
@@ -1203,6 +1241,103 @@ mod tests {
         assert_eq!(files[0]["path"], "f.txt");
     }
 
+    /// Regression (WSP-27): content that reads like a header is shown and counted.
+    #[test]
+    fn content_that_reads_like_a_header_stays_in_the_diff() {
+        let text = "diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n\
+            @@ -1,3 +1,3 @@\n--- header comment\n--- /dev/null\n+++ b/other.sql\n\
+            +++ /dev/null\n+new file mode\n select 1;\n";
+        let file = &parse_diff(text)[0];
+        assert_eq!(file["path"], "q.sql");
+        assert_eq!(
+            (&file["isNew"], &file["isDeleted"]),
+            (&json!(false), &json!(false))
+        );
+        assert_eq!(
+            (&file["additions"], &file["deletions"]),
+            (&json!(3), &json!(2))
+        );
+        assert_eq!(
+            file["hunks"][0]["lines"][1],
+            json!({ "type": "remove", "content": "-- header comment" })
+        );
+        let added = "diff --git a/n b/n\nnew file mode 100644\nindex 0..1\n--- /dev/null\n\
+            +++ b/n\n@@ -0,0 +1 @@\n+x\n";
+        assert_eq!(parse_diff(added)[0]["isNew"], true);
+    }
+
+    /// Regression (WSP-26): files written while the first snapshot is made show up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn edits_during_the_first_snapshot_arrive() {
+        let repo = temp_repo();
+        for i in 0..300 {
+            std::fs::write(repo.join(format!("f{i}.txt")), "x\n").unwrap();
+        }
+        let subs = Subscriptions::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1",
+            "cwd":repo.to_str().unwrap(),"compare":{"mode":"uncommitted"},"requestId":"r"});
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = tokio::spawn({
+            let (repo, done) = (repo.clone(), done.clone());
+            async move {
+                let mut n = 0;
+                while n < 25 && !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::fs::write(repo.join(format!("late{n}.txt")), "x\n").unwrap();
+                    n += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                n
+            }
+        });
+        let out = handle(&msg, &ctx(), &subs.arrived(&msg), tx).await.unwrap();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let expected = 300 + writer.await.unwrap();
+        let mut seen = payload(&out)["files"].as_array().unwrap().len();
+        while seen < expected {
+            let update = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+                .await
+                .expect("the late files arrive")
+                .unwrap();
+            seen = update["message"]["payload"]["files"]
+                .as_array()
+                .unwrap()
+                .len();
+        }
+        subs.close_all();
+    }
+
+    /// The requests of a connection are answered from separate tasks, in any order.
+    #[tokio::test]
+    async fn a_subscription_closed_or_replaced_before_its_first_snapshot_does_not_start() {
+        let repo = temp_repo();
+        let subs = Subscriptions::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1",
+            "cwd":repo.to_str().unwrap(),"compare":{"mode":"uncommitted"},"requestId":"r"});
+        let unsub = json!({"type":"unsubscribe_checkout_diff_request","subscriptionId":"s1"});
+        let answer = |message: Value, turn: Subscriptions| {
+            let tx = tx.clone();
+            async move { handle(&message, &ctx(), &turn, tx).await }
+        };
+
+        let first = subs.arrived(&msg);
+        let closed = subs.arrived(&unsub);
+        assert!(answer(unsub.clone(), closed).await.is_none());
+        assert!(answer(msg.clone(), first).await.is_none());
+        assert_eq!(subs.len(), 0);
+
+        let (first, second) = (subs.arrived(&msg), subs.arrived(&msg));
+        assert!(answer(msg.clone(), second).await.is_some());
+        assert!(answer(msg.clone(), first).await.is_none());
+        assert_eq!(subs.len(), 1);
+
+        let pending = subs.arrived(&msg);
+        subs.close_all();
+        assert!(answer(msg, pending).await.is_none());
+        assert_eq!(subs.len(), 0);
+    }
+
     #[tokio::test]
     async fn subscription_pushes_updates_and_stops_on_unsubscribe() {
         let repo = temp_repo();
@@ -1212,7 +1347,9 @@ mod tests {
         let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1","cwd":cwd,
                          "compare":{"mode":"uncommitted"},"requestId":"r"});
         assert!(claims(&msg));
-        let out = handle(&msg, &ctx(), &subs, tx.clone()).await.unwrap();
+        let out = handle(&msg, &ctx(), &subs.arrived(&msg), tx.clone())
+            .await
+            .unwrap();
         assert_eq!(
             out.reply["message"]["type"],
             "subscribe_checkout_diff_response"
@@ -1244,7 +1381,9 @@ mod tests {
 
         let unsub = json!({"type":"unsubscribe_checkout_diff_request","subscriptionId":"s1"});
         assert!(claims(&unsub));
-        assert!(handle(&unsub, &ctx(), &subs, tx).await.is_none());
+        assert!(handle(&unsub, &ctx(), &subs.arrived(&unsub), tx)
+            .await
+            .is_none());
         assert_eq!(subs.len(), 0);
         std::fs::write(repo.join("a.txt"), "after unsubscribe\n").unwrap();
         let after = tokio::time::timeout(POLL_INTERVAL * 3, rx.recv()).await;

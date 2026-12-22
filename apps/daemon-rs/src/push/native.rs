@@ -7,6 +7,7 @@
 //! - Attention comes from the native agent hub (`FROGG_RS_NATIVE_AGENTS`), which also gets its
 //!   in-app `agent_attention_required` notices from here, or from Node's outbox while Node runs
 //!   agents and terminals: each event carries the focus target, and this side applies the policy.
+//! - A mention goes to the phones of the person it names, and to nobody else (`push_mention`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -29,6 +30,8 @@ struct Conn {
     order: u64,
     presence: Option<ClientPresenceState>,
     token: Option<String>,
+    /// The paired device it registered the token as.
+    device: Option<String>,
     sink: Sink,
     selective: Selective,
 }
@@ -39,8 +42,11 @@ pub struct PushService {
     next_id: std::sync::atomic::AtomicU64,
     server_id: String,
     home: std::path::PathBuf,
+    expo_url: String,
     /// Native terminals, so a focused terminal's attention clears (`clearFocusedTerminalAttention`).
     terminals: Mutex<Option<std::sync::Weak<crate::terminals::Registry>>>,
+    /// Native agents, so a tapped mention opens the session in its workspace.
+    hub: Mutex<Option<std::sync::Weak<crate::agents::Hub>>>,
 }
 
 /// What the connection loop does with a frame after [`ConnPush::intercept`].
@@ -64,7 +70,9 @@ impl PushService {
             next_id: Default::default(),
             server_id,
             home: home.to_path_buf(),
+            expo_url: super::expo_url(),
             terminals: Mutex::new(None),
+            hub: Mutex::new(None),
         })
     }
 
@@ -79,6 +87,7 @@ impl PushService {
                 order: id,
                 presence: None,
                 token: None,
+                device: None,
                 sink,
                 selective,
             },
@@ -127,21 +136,149 @@ impl PushService {
         (ids, recipient)
     }
 
+    /// `publishPluginAttention`'s `clientActive`: whether a push about the agent would be skipped
+    /// because someone is using an app, whatever the reason's own push eligibility. Sends nothing.
+    pub fn client_active(&self, agent_id: &str) -> bool {
+        let states: Vec<ClientPresenceState> =
+            self.presence().into_iter().map(|(_, s)| s).collect();
+        let target = FocusTarget::Agent {
+            id: agent_id.to_string(),
+        };
+        !compute_notification_plan(&states, Some(&target), true, now_ms()).should_push
+    }
+
+    /// A push about the host rather than an agent or terminal.
+    pub fn push_kind(self: &Arc<Self>, kind: &str, title: &str, body: &str) {
+        self.push(json!({ "title": title, "body": body,
+            "data": { "serverId": self.server_id, "kind": kind } }));
+    }
+
     /// Sends `payload` to every active token, dropping the ones Expo rejects.
     pub fn push(self: &Arc<Self>, payload: Value) {
         let tokens = self.store.lock().unwrap().active(now_ms());
+        self.deliver(tokens, payload);
+    }
+
+    fn deliver(self: &Arc<Self>, tokens: Vec<String>, payload: Value) {
         tracing::info!(token_count = tokens.len(), "Sending push notification");
         if tokens.is_empty() {
             return;
         }
         let service = self.clone();
         tokio::spawn(async move {
-            let revoked = super::send_push(&super::expo_url(), &tokens, &payload).await;
+            let revoked = super::send_push(&service.expo_url, &tokens, &payload).await;
             let mut store = service.store.lock().unwrap();
             for token in revoked {
                 store.revoke(&token);
             }
         });
+    }
+
+    /// Mentions to the phones of the person named, and the tokens of revoked devices dropped, for
+    /// the process's life.
+    pub fn watch_devices(self: &Arc<Self>) {
+        use crate::device_rpc::DeviceEvent;
+        use tokio::sync::broadcast::error::RecvError;
+        let mut rx = crate::device_rpc::events().subscribe();
+        let service = self.clone();
+        // Revoked while the daemon was down, or by another process.
+        service.drop_revoked();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(DeviceEvent::Mention(user, mention)) => {
+                        service.push_mention(&user, &mention)
+                    }
+                    Ok(DeviceEvent::Revoked(id)) => service.forget_device(&id),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(n)) => {
+                        tracing::warn!(dropped = n, "device events lagged");
+                        service.drop_revoked();
+                    }
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+
+    fn forget_device(&self, id: &str) {
+        for conn in self.conns.lock().unwrap().values_mut() {
+            if conn.device.as_deref() == Some(id) {
+                conn.token = None;
+            }
+        }
+        self.store.lock().unwrap().revoke_devices(|d| d == id);
+    }
+
+    fn drop_revoked(&self) {
+        let Some(identity) = self.identity() else {
+            return;
+        };
+        self.store.lock().unwrap().revoke_devices(|d| {
+            identity
+                .device(d)
+                .is_some_and(|device| device.revoked_at.is_some())
+        });
+    }
+
+    fn identity(&self) -> Option<Arc<crate::identity::IdentityStore>> {
+        let identity = crate::identity::IdentityStore::shared(&self.home)?;
+        if let Err(error) = identity.sync_file(&self.home) {
+            tracing::warn!(%error, "identity sync failed");
+        }
+        Some(identity)
+    }
+
+    /// A mention or assignment, to the person's paired devices that have no app connected (those
+    /// show it themselves). Tokens of other people, or of no known device, never get it: it quotes
+    /// the message. The sender already held it back for quiet hours and the person's settings.
+    fn push_mention(self: &Arc<Self>, user_id: &str, mention: &Value) {
+        let Some(identity) = self.identity() else {
+            return;
+        };
+        let away: Vec<String> = identity
+            .devices()
+            .into_iter()
+            .filter(|d| d.user_id.as_deref() == Some(user_id))
+            .filter(|d| !crate::device_rpc::is_connected(&d.id))
+            .map(|d| d.id)
+            .collect();
+        let tokens = self
+            .store
+            .lock()
+            .unwrap()
+            .active_of(|d| away.iter().any(|a| a == d), now_ms());
+        if tokens.is_empty() {
+            return;
+        }
+        let field = |k: &str| mention.get(k).and_then(Value::as_str).unwrap_or("");
+        let from = identity
+            .user(field("fromUserId"))
+            .map(|u| u.display_name)
+            .or_else(|| {
+                identity
+                    .device(field("fromDeviceId"))
+                    .map(|d| d.device_name)
+            })
+            .unwrap_or_else(|| "Someone".into());
+        let title = if field("kind") == "assign" {
+            format!("{from} assigned you a task")
+        } else {
+            format!("{from} mentioned you")
+        };
+        let mut data = json!({ "serverId": self.server_id, "kind": field("kind") });
+        let agent = field("sessionId");
+        if !agent.is_empty() {
+            data["agentId"] = json!(agent);
+            let hub = self.hub.lock().unwrap().as_ref().and_then(|h| h.upgrade());
+            if let Some(workspace) = hub.and_then(|h| h.agent_workspace_id(agent)) {
+                data["workspaceId"] = json!(workspace);
+            }
+        }
+        self.deliver(
+            tokens,
+            json!({ "title": title, "body": field("excerpt"), "data": data }),
+        );
     }
 
     fn send_to(&self, conn: u64, frame: impl FnOnce(bool) -> Value) {
@@ -152,6 +289,7 @@ impl PushService {
 
     /// Native agents: notices and pushes for the hub's attention events, for the process's life.
     pub fn watch_agents(self: &Arc<Self>, hub: &Arc<crate::agents::Hub>) {
+        *self.hub.lock().unwrap() = Some(Arc::downgrade(hub));
         let mut rx = hub.attention();
         let service = self.clone();
         tokio::spawn(async move {
@@ -346,8 +484,8 @@ fn terminal_attention_message(
 }
 
 impl ConnPush {
-    /// Session messages this service owns.
-    pub fn intercept(&self, message: &Value) -> Intercept {
+    /// Session messages this service owns. `device` is the paired device the connection answers to.
+    pub fn intercept(&self, message: &Value, device: Option<&str>) -> Intercept {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         let service = &self.service;
         match kind {
@@ -392,7 +530,11 @@ impl ConnPush {
                     conn.token.clone()
                 };
                 if let Some(token) = token {
-                    service.store.lock().unwrap().renew(&token, now_ms());
+                    service
+                        .store
+                        .lock()
+                        .unwrap()
+                        .renew(&token, device, now_ms());
                 }
                 Intercept::Forward
             }
@@ -400,8 +542,9 @@ impl ConnPush {
                 if let Some(token) = message.get("token").and_then(Value::as_str) {
                     if let Some(conn) = service.conns.lock().unwrap().get_mut(&self.id) {
                         conn.token = Some(token.to_string());
+                        conn.device = device.map(str::to_owned);
                     }
-                    service.store.lock().unwrap().renew(token, now_ms());
+                    service.store.lock().unwrap().renew(token, device, now_ms());
                     tracing::info!("Registered push token");
                 }
                 Intercept::Claimed(None)
@@ -447,22 +590,31 @@ mod tests {
         let service = PushService::new(&dir, "srv".into());
         let conn = service.connect(Box::new(|_| true), Box::new(|| true));
         assert!(matches!(
-            conn.intercept(&json!({ "type": "register_push_token", "token": "T" })),
+            conn.intercept(
+                &json!({ "type": "register_push_token", "token": "T" }),
+                None
+            ),
             Intercept::Claimed(None)
         ));
         assert_eq!(service.store.lock().unwrap().active(now_ms()), vec!["T"]);
+        assert!(!service.client_active("a"), "connected, but nobody at it");
         let at = super::super::time::format_iso_ms(now_ms());
         assert!(matches!(
-            conn.intercept(&json!({ "type": "client_heartbeat", "deviceType": "web",
-                "focusedAgentId": "a", "lastActivityAt": at, "appVisible": true })),
+            conn.intercept(
+                &json!({ "type": "client_heartbeat", "deviceType": "web",
+                "focusedAgentId": "a", "lastActivityAt": at, "appVisible": true }),
+                None
+            ),
             Intercept::Forward
         ));
+        assert!(service.client_active("a") && service.client_active("b"));
         // Present and focused: no push, no in-app notice.
         let (conns, recipient) =
             service.attention(json!({}), &FocusTarget::Agent { id: "a".into() }, true);
         assert_eq!((conns.len(), recipient), (1, None));
         let Intercept::Claimed(Some(reply)) = conn.intercept(
             &json!({ "type": "push.unregister.request", "token": "T", "requestId": "r" }),
+            None,
         ) else {
             panic!("unregister is claimed")
         };
@@ -470,5 +622,100 @@ mod tests {
         assert!(service.store.lock().unwrap().active(now_ms()).is_empty());
         drop(conn);
         assert!(service.presence().is_empty());
+    }
+
+    /// SVC-28: a mention reaches the phones of the person it names while their app is closed, and
+    /// nobody else's; a revoked device's token is gone. Expo is a local stand-in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mention_is_pushed_only_to_the_devices_of_its_user() {
+        let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let expo = axum::Router::new().fallback(move |axum::Json(body): axum::Json<Value>| {
+            let _ = tx.send(body);
+            async { axum::Json(json!({ "data": [] })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, expo).await.unwrap() });
+
+        let dir = home();
+        let id = |name: &str| format!("crd_push_{name}_{}", uuid::Uuid::new_v4().simple());
+        let (phone, tablet, laptop, other) = (id("p"), id("t"), id("l"), id("o"));
+        let credentials: Vec<Value> = [&phone, &tablet, &laptop, &other]
+            .iter()
+            .map(|d| {
+                json!({ "id": d, "sha256": d, "createdAt": "t", "name": "Phone",
+                "role": "operator", "pairedVia": "code" })
+            })
+            .collect();
+        let file = json!({ "version": 2, "claimedAt": "t", "principals": [
+            { "id": "prn_1", "label": "l", "createdAt": "t", "permissions": [],
+              "credentials": credentials }
+        ]});
+        std::fs::write(dir.join("principals.json"), file.to_string()).unwrap();
+        let identity = crate::identity::IdentityStore::shared(&dir).unwrap();
+        identity.sync_file(&dir).unwrap();
+        let ada = identity.create_user("Ada").unwrap();
+        let bob = identity.create_user("Bob").unwrap();
+        for device in [&phone, &tablet, &laptop] {
+            identity.assign(device, Some(&ada.id));
+        }
+        identity.assign(&other, Some(&bob.id));
+
+        let mut service = PushService::new(&dir, "srv".into());
+        Arc::get_mut(&mut service).unwrap().expo_url = url;
+        let register = |token: &str, device: Option<&str>| {
+            let conn = service.connect(Box::new(|_| true), Box::new(|| true));
+            conn.intercept(
+                &json!({ "type": "register_push_token", "token": token }),
+                device,
+            );
+        };
+        register("T-phone", Some(&phone));
+        register("T-tablet", Some(&tablet));
+        register("T-laptop", Some(&laptop));
+        register("T-bob", Some(&other));
+        register("T-unknown", None);
+        // The laptop's app is connected and shows the mention itself.
+        let _open = crate::device_rpc::connect(&laptop);
+        service.watch_devices();
+
+        let mention = |user: &str| {
+            let m = json!({ "kind": "assign", "sessionId": "agt_1", "excerpt": "please retest",
+                "fromUserId": bob.id });
+            let _ = crate::device_rpc::events()
+                .send(crate::device_rpc::DeviceEvent::Mention(user.to_string(), m));
+        };
+        let wait = std::time::Duration::from_secs(10);
+        mention(&ada.id);
+        let got = tokio::time::timeout(wait, sent.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let to: Vec<&str> = got
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["to"].as_str().unwrap())
+            .collect();
+        assert_eq!(to, ["T-phone", "T-tablet"]);
+        assert_eq!(got[0]["title"], "Bob assigned you a task");
+        assert_eq!(got[0]["body"], "please retest");
+        assert_eq!(got[0]["data"]["agentId"], "agt_1");
+
+        // Nobody has this user id: no fallback. Then the phone is revoked, and only the tablet
+        // is left for the next one.
+        mention("usr_nobody");
+        let _ = crate::device_rpc::events()
+            .send(crate::device_rpc::DeviceEvent::Revoked(phone.clone()));
+        mention(&ada.id);
+        let got = tokio::time::timeout(wait, sent.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.as_array().unwrap().len(), 1, "{got}");
+        assert_eq!(got[0]["to"], "T-tablet");
+        let left = service.store.lock().unwrap().active(now_ms());
+        assert_eq!(left, ["T-bob", "T-laptop", "T-tablet", "T-unknown"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

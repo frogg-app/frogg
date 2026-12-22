@@ -28,8 +28,15 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 axum = { version = "0.7", features = ["ws"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = [
+  "client",
+  "client-legacy",
+  "http1",
+  "server",
+  "service",
+  "tokio",
+] }
 http-body-util = "0.1"
 # HTTPS for Jenkins CI listing (rustls only, no OpenSSL).
 hyper-rustls = { version = "0.27", default-features = false, features = [
@@ -67,6 +74,14 @@ regex = { version = "1", default-features = false, features = [
   "unicode-perl",
   "unicode-case",
 ] }
+# Named time zones in usage-limit notices. The zone data is built in: Windows and small
+# containers have none.
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+  "tzdb-bundle-always",
+] }
 # Relay E2EE (NaCl box: X25519 + HSalsa20 + XSalsa20-Poly1305), byte-compatible with tweetnacl.
 x25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
 xsalsa20poly1305 = { version = "0.9", default-features = false, features = ["alloc"] }
@@ -96,10 +111,17 @@ cc = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_SystemInformation",
+  "Win32_System_Time",
   "Win32_System_Threading",
   "Win32_System_JobObjects",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
   "Win32_Security",
 ] }
 

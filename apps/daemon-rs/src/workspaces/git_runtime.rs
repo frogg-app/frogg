@@ -6,11 +6,12 @@
 //! worktree and git dir, so edits are re-read within about a second. Checkouts are
 //! also fingerprinted (HEAD, index, refs and reflog mtimes) every second, re-read
 //! fully every [`FULL_EVERY`] when the watch couldn't be set up (every
-//! [`FULL_WATCHED`] otherwise), and right after a native git RPC ([`refresh`]). The forge's change request is polled every 20 seconds while one is
-//! open, else every two minutes, as Node does, apart from the git reads: a slow forge holds
+//! [`FULL_WATCHED`] otherwise), and right after a native git RPC ([`refresh`]). The forge's change request is polled every 20 seconds while its
+//! checks run, else every two minutes, as Node does and only while a client is connected, apart from the git reads: a slow forge holds
 //! nothing up. Remotes are fetched in the background
 //! ([`super::background_fetch`]).
 
+use super::forge::batch::Poll;
 use super::git::{self, Ctx, READ};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,10 +26,9 @@ const FULL_WATCHED: Duration = Duration::from_secs(60);
 const WATCH_RETRY: Duration = Duration::from_secs(60);
 const PR_FAST: Duration = Duration::from_secs(20);
 const PR_SLOW: Duration = Duration::from_secs(120);
+const PR_GRID: Duration = Duration::from_secs(5);
 /// `FORGE_PR_STATUS_POLL_ERROR_BACKOFF_CAP_MS`.
 const PR_ERROR_CAP: Duration = Duration::from_secs(300);
-/// Checkouts whose forge is asked at once.
-const PARALLEL_FORGE: usize = 4;
 const UNTRACKED_MAX_FILES: usize = 500;
 
 #[derive(Clone, Default)]
@@ -49,11 +49,15 @@ struct Entry {
     stale: bool,
     /// When the forge was last asked; None asks it on the next tick.
     forge_at: Option<Instant>,
+    /// Somebody waits for the forge half: a pause for the forge's allowance does not hold.
+    asked: bool,
     forge_busy: bool,
     /// Failed polls in a row.
     forge_errors: u32,
-    /// What the forge half is about ([`forge_key`]).
-    forge_for: Option<(Value, Value)>,
+    /// What the forge half is about.
+    forge_for: Option<ForgeKey>,
+    /// What the git half stands for.
+    key: Option<ForgeKey>,
 }
 
 #[derive(Default)]
@@ -81,6 +85,7 @@ pub fn refresh(cwd: &str) {
     if let Some(e) = state().lock().unwrap().entries.get_mut(cwd) {
         e.stale = true;
         e.forge_at = None;
+        e.asked = true;
     }
     if let Some(n) = NUDGE.get() {
         n.notify_one();
@@ -300,75 +305,107 @@ async fn read_git(cwd: &str, ctx: &Ctx) -> Value {
     git
 }
 
-async fn read_forge(cwd: &str, ctx: &Ctx) -> Value {
-    let request = json!({ "type": "checkout_pr_status_request", "cwd": cwd,
-        "requestId": format!("{}git-runtime", super::INTERNAL_REQUEST_PREFIX) });
-    let Some(out) = super::forge::handle(&request, ctx, &super::forge::gh_bin()).await else {
-        return json!({ "featuresEnabled": false, "pullRequest": null, "error": null });
-    };
-    let p = &out.reply["message"]["payload"];
-    let mut forge = json!({
-        "featuresEnabled": p["githubFeaturesEnabled"] == true,
-        "pullRequest": p["status"].clone(),
-        "error": p["error"]["message"].as_str().map(|m| json!({ "message": m })),
-    });
-    if let Some(name) = p["forge"].as_str() {
-        forge["forge"] = json!(name);
-    }
-    forge
-}
-
+/// `computeGithubNextInterval` and `computeGenericForgeNextInterval`.
 fn pr_interval(forge: &Value) -> Duration {
     let pr = &forge["pullRequest"];
-    if pr.is_object() && pr["isMerged"] != true && pr["state"].as_str() != Some("closed") {
+    let checks = pr["checks"].as_array();
+    if pr["checksStatus"] == "pending"
+        || checks.is_some_and(|c| c.iter().any(|c| c["status"] == "pending"))
+    {
         PR_FAST
     } else {
         PR_SLOW
     }
 }
 
-/// The branch and remote a forge answer is about.
-fn forge_key(git: &Value) -> (Value, Value) {
-    (git["currentBranch"].clone(), git["remoteUrl"].clone())
+/// What a forge answer is about.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ForgeKey {
+    branch: Value,
+    remote: Value,
+    /// Changes with every commit, checkout and reset.
+    head: Option<(u128, u128)>,
+}
+
+impl ForgeKey {
+    fn same_branch(&self, other: &Self) -> bool {
+        self.branch == other.branch && self.remote == other.remote
+    }
+}
+
+/// `at` on the grid the polls share, so that checkouts end up in one request
+/// (`alignGitHubPollTime`).
+fn on_grid(at: Instant) -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    let grid = PR_GRID.as_nanos();
+    let steps = at
+        .saturating_duration_since(start)
+        .as_nanos()
+        .div_ceil(grid);
+    start + PR_GRID * steps as u32
 }
 
 impl Entry {
-    /// How long after a forge poll the next one is due. Failed ones are tried again soon, then
-    /// less and less often (`computeGenericForgeNextInterval`).
+    /// How long after a forge poll the next one is due; failed ones less and less often.
     fn forge_wait(&self) -> Duration {
+        let forge = self.snap.as_ref().map(|s| &s.forge);
+        let base = pr_interval(forge.unwrap_or(&Value::Null));
         match self.forge_errors {
-            0 => self
-                .snap
-                .as_ref()
-                .map_or(PR_FAST, |s| pr_interval(&s.forge)),
-            n => PR_ERROR_CAP.min(PR_FAST * (1 << (n - 1).min(8))),
+            0 | 1 => base,
+            n => PR_ERROR_CAP.min(base * (1 << (n - 1).min(8))),
         }
     }
 
-    /// Stores a fresh git half. The forge half stays, but another branch's is looked up again
-    /// right away. True when anything clients see changed.
+    fn forge_key(&self, git: &Value) -> ForgeKey {
+        ForgeKey {
+            branch: git["currentBranch"].clone(),
+            remote: git["remoteUrl"].clone(),
+            head: self.fingerprint.as_ref().map(|f| (f[0], f[2])),
+        }
+    }
+
+    /// Stores a fresh git half. After a checkout or a commit the forge is asked again right
+    /// away, and another branch's change request is dropped. True when anything clients see
+    /// changed.
     fn set_git(&mut self, git: Value) -> bool {
         let is_git = git["isGit"] == true;
-        let key = forge_key(&git);
-        if self.forge_for.as_ref().is_some_and(|k| *k != key) {
+        let key = self.forge_key(&git);
+        let before = self.key.replace(key.clone());
+        let moved = before.as_ref().is_some_and(|b| *b != key);
+        if moved {
             self.forge_at = None;
         }
-        let forge = match &self.snap {
+        let mut forge = match &self.snap {
             _ if !is_git => json!({ "featuresEnabled": false, "pullRequest": null, "error": null }),
             Some(s) if s.git["isGit"] == true => s.forge.clone(),
             _ => Value::Null,
         };
+        // A branch keeps its open change request through a commit, but not a finished one.
+        let stays =
+            before.is_some_and(|b| b.same_branch(&key)) && forge["pullRequest"]["state"] == "open";
+        if moved && !stays && forge.is_object() {
+            forge["pullRequest"] = Value::Null;
+            forge["error"] = Value::Null;
+        }
         self.set(Snapshot { git, forge })
+    }
+
+    /// What a push, a commit or a checkout changes, after which there may be new CI runs.
+    fn ci_facts(&self) -> Option<(ForgeKey, [Value; 3])> {
+        let git = &self.snap.as_ref()?.git;
+        let facts = ["upstreamRef", "aheadOfOrigin", "aheadBehind"];
+        Some((self.key.clone()?, facts.map(|k| git[k].clone())))
     }
 
     /// Stores the answer to a forge poll about `key`. A failed one says nothing about the
     /// change request, so what was last known of the same branch stays, with the error.
-    fn set_forge(&mut self, key: (Value, Value), mut forge: Value) -> bool {
+    fn set_forge(&mut self, key: ForgeKey, mut forge: Value) -> bool {
         let Some(snap) = self.snap.clone() else {
             return false;
         };
-        // Moved to another branch while the forge answered.
-        if forge_key(&snap.git) != key {
+        // Moved to another branch or commit while the forge answered.
+        if self.key.as_ref() != Some(&key) {
             self.forge_at = None;
             return false;
         }
@@ -376,7 +413,8 @@ impl Entry {
             self.forge_errors = 0;
         } else {
             self.forge_errors += 1;
-            if self.forge_for.as_ref() == Some(&key) && snap.forge.is_object() {
+            let same = self.forge_for.as_ref().is_some_and(|k| k.same_branch(&key));
+            if same && snap.forge.is_object() {
                 for (k, v) in snap.forge.as_object().into_iter().flatten() {
                     if k != "error" {
                         forge[k] = v.clone();
@@ -418,23 +456,38 @@ async fn read_checkout(cwd: &str, watched: bool, ctx: &Ctx) -> bool {
     }
     let git = read_git(cwd, ctx).await;
     let mut st = state().lock().unwrap();
-    st.entries.get_mut(cwd).is_some_and(|e| e.set_git(git))
+    let Some(e) = st.entries.get_mut(cwd) else {
+        return false;
+    };
+    let before = e.ci_facts();
+    let changed = e.set_git(git);
+    if before.is_some() && before != e.ci_facts() {
+        super::forge::ci_watch::poke(cwd);
+    }
+    changed
 }
 
 /// What to ask the forge about `cwd`, when that is due. The caller must poll it.
-fn claim_forge(cwd: &str) -> Option<(Value, Value)> {
+fn claim_forge(cwd: &str) -> Option<(ForgeKey, Poll)> {
     let mut st = state().lock().unwrap();
     let e = st.entries.get_mut(cwd)?;
-    let git = &e.snap.as_ref()?.git;
-    let due = e.forge_at.is_none_or(|at| at.elapsed() >= e.forge_wait());
-    if git["isGit"] != true || e.forge_busy || !due {
+    let snap = e.snap.as_ref()?;
+    let first = snap.forge.is_null() && e.forge_at.is_none();
+    let due = e
+        .forge_at
+        .is_none_or(|at| Instant::now() >= on_grid(at + e.forge_wait()));
+    if snap.git["isGit"] != true || e.forge_busy || !due {
         return None;
     }
-    let key = forge_key(git);
+    let key = e.key.clone()?;
+    let poll = Poll {
+        cwd: cwd.to_string(),
+        asked: std::mem::take(&mut e.asked) || first,
+    };
     e.forge_busy = true;
     // Set before the poll, so a refresh asked for during it polls again.
     e.forge_at = Some(Instant::now());
-    Some(key)
+    Some((key, poll))
 }
 
 /// Frees a claimed checkout for its next poll, also when the poll is dropped or panics.
@@ -451,39 +504,53 @@ impl Drop for ForgePoll {
 
 type OnChange = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
-/// One pass over `cwds`: reads what is due of git, one checkout at a time, and starts the forge
-/// polls that are due, which nothing here waits for. Each change is announced as it is seen.
+/// One pass over `cwds`: reads what is due of git, one checkout at a time, then with `ask` starts
+/// the forge polls that are due, which nothing here waits for. Each change is announced as it is
+/// seen.
 async fn tick(
     cwds: &[String],
     watched: &HashSet<String>,
     ctx: &Arc<Ctx>,
-    slots: &Arc<tokio::sync::Semaphore>,
+    gh: &str,
+    ask: bool,
     on_change: &OnChange,
 ) {
     for cwd in cwds {
         if read_checkout(cwd, watched.contains(cwd), ctx).await {
             on_change(vec![cwd.clone()]);
         }
-        let Some(key) = claim_forge(cwd) else {
-            continue;
-        };
-        let (cwd, ctx, slots, on_change) =
-            (cwd.clone(), ctx.clone(), slots.clone(), on_change.clone());
-        tokio::spawn(async move {
-            let poll = ForgePoll(cwd.clone());
-            let _slot = slots.acquire().await;
-            let forge = read_forge(&cwd, &ctx).await;
+    }
+    if !ask {
+        return;
+    }
+    let mut polls = Vec::new();
+    let mut claims = HashMap::new();
+    for (key, poll) in cwds.iter().filter_map(|cwd| claim_forge(cwd)) {
+        claims.insert(poll.cwd.clone(), (key, ForgePoll(poll.cwd.clone())));
+        polls.push(poll);
+    }
+    if polls.is_empty() {
+        return;
+    }
+    let (ctx, gh, on_change) = (ctx.clone(), gh.to_string(), on_change.clone());
+    tokio::spawn(async move {
+        let claims = Mutex::new(claims);
+        let report = |cwd: &str, forge: Option<Value>| {
+            let Some((key, poll)) = claims.lock().unwrap().remove(cwd) else {
+                return;
+            };
             let changed = {
                 let mut st = state().lock().unwrap();
-                let entry = st.entries.get_mut(&cwd);
-                entry.is_some_and(|e| e.set_forge(key, forge))
+                let entry = st.entries.get_mut(cwd).zip(forge);
+                entry.is_some_and(|(e, forge)| e.set_forge(key, forge))
             };
             drop(poll);
             if changed {
-                on_change(vec![cwd]);
+                on_change(vec![cwd.to_string()]);
             }
-        });
-    }
+        };
+        super::forge::poll_pull_requests(polls, &ctx, &gh, &report).await;
+    });
 }
 
 /// Polls the checkouts `cwds()` names; `on_change` gets the cwds whose snapshot moved.
@@ -497,7 +564,7 @@ pub fn spawn(
         .clone();
     tokio::spawn(async move {
         let ctx = Arc::new(Ctx::load());
-        let slots = Arc::new(tokio::sync::Semaphore::new(PARALLEL_FORGE));
+        let gh = super::forge::gh_bin();
         let mut watches: HashMap<String, Watched> = HashMap::new();
         let fetches = super::background_fetch::Fetches::default();
         loop {
@@ -523,7 +590,9 @@ pub fn spawn(
                 .filter(|(_, w)| w.task.is_some())
                 .map(|(c, _)| c.clone())
                 .collect();
-            tick(&list, &watched, &ctx, &slots, &on_change).await;
+            // As in Node, the forge is only asked while somebody is there to see it.
+            let ask = crate::http_native::connected_clients() > 0;
+            tick(&list, &watched, &ctx, &gh, ask, &on_change).await;
             let with_origin = list
                 .iter()
                 .filter(|cwd| peek(cwd).is_some_and(|s| s.git["remoteUrl"].is_string()));
@@ -615,16 +684,19 @@ mod tests {
         let on_change: OnChange = Arc::new(move |cwds| {
             let _ = seen.send(cwds);
         });
-        // No forge poll gets a turn.
-        let slots = Arc::new(tokio::sync::Semaphore::new(0));
         let ctx = Arc::new(Ctx::load());
-        tick(&cwds, &HashSet::new(), &ctx, &slots, &on_change).await;
+        // Nobody is connected: only git is read.
+        tick(&cwds, &HashSet::new(), &ctx, "gh", false, &on_change).await;
         for cwd in &cwds {
             assert_eq!(changes.recv().await, Some(vec![cwd.clone()]));
             assert_eq!(peek(cwd).unwrap().forge, Value::Null);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(changes.try_recv().is_err());
+        tick(&cwds, &HashSet::new(), &ctx, "gh", true, &on_change).await;
+        for cwd in &cwds {
             assert!(claim_forge(cwd).is_none(), "polled once at a time");
         }
-        slots.add_permits(2);
         // They have no remote, so that is what the forge half says once it is known.
         for _ in &cwds {
             let changed = changes.recv().await.unwrap();
@@ -632,30 +704,30 @@ mod tests {
         }
     }
 
+    fn git(branch: &str) -> Value {
+        json!({ "isGit": true, "currentBranch": branch, "remoteUrl": "r" })
+    }
+
     #[test]
     fn a_failed_forge_poll_keeps_what_was_known_of_the_branch() {
-        let git = |branch: &str| {
-            json!({ "isGit": true, "currentBranch": branch,
-            "remoteUrl": "r" })
-        };
-        let key = |branch: &str| forge_key(&git(branch));
         let open = json!({ "featuresEnabled": true, "error": null, "forge": "github",
-            "pullRequest": { "number": 1, "state": "open", "isMerged": false } });
+            "pullRequest": { "number": 1, "state": "open", "checksStatus": "pending" } });
         let none = json!({ "featuresEnabled": true, "error": null, "pullRequest": null });
         let failed = json!({ "featuresEnabled": false, "error": { "message": "offline" },
             "pullRequest": null });
         let mut e = Entry::default();
         assert!(e.set_git(git("a")));
-        assert!(e.set_forge(key("a"), open.clone()));
+        let a = e.key.clone().unwrap();
+        assert!(e.set_forge(a.clone(), open.clone()));
         assert_eq!(e.forge_wait(), PR_FAST);
-        assert!(e.set_forge(key("a"), failed.clone()));
+        assert!(e.set_forge(a.clone(), failed.clone()));
         let kept = e.snap.clone().unwrap().forge;
         assert_eq!(kept["pullRequest"], open["pullRequest"]);
         assert_eq!(kept["featuresEnabled"], true);
         assert_eq!(kept["error"]["message"], "offline");
         assert_eq!(e.forge_wait(), PR_FAST);
         for _ in 0..9 {
-            assert!(!e.set_forge(key("a"), failed.clone()), "nothing new");
+            assert!(!e.set_forge(a.clone(), failed.clone()), "nothing new");
         }
         assert_eq!(e.forge_wait(), PR_ERROR_CAP);
         // A git read in between keeps the forge half.
@@ -664,18 +736,62 @@ mod tests {
         assert!(e.set_git(dirty));
         assert_eq!(e.snap.clone().unwrap().forge, kept);
         // A clean answer without a change request clears it.
-        assert!(e.set_forge(key("a"), none.clone()));
+        assert!(e.set_forge(a.clone(), none.clone()));
         assert_eq!(e.snap.clone().unwrap().forge, none);
         assert_eq!(e.forge_wait(), PR_SLOW);
+        // An open one whose checks are done is asked about less often too.
+        let mut passed = open.clone();
+        passed["pullRequest"]["checksStatus"] = json!("success");
+        e.set_forge(a, passed);
+        assert_eq!(e.forge_wait(), PR_SLOW);
+    }
 
-        // Another branch: asked at once, and nothing of the old one is kept.
-        e.set_forge(key("a"), open.clone());
+    #[test]
+    fn a_checkout_or_commit_asks_the_forge_at_once() {
+        let half = |state: &str| {
+            json!({ "featuresEnabled": true, "error": null, "forge": "github",
+                "pullRequest": { "number": 1, "state": state } })
+        };
+        let at = |head: u128, log: u128| Some(vec![head, 0, log, 0, 0, 0, 0]);
+        let mut e = Entry {
+            fingerprint: at(1, 1),
+            ..Default::default()
+        };
+        e.set_git(git("a"));
+        let a = e.key.clone().unwrap();
+        e.set_forge(a.clone(), half("open"));
         e.forge_at = Some(Instant::now());
-        e.set_git(git("b"));
+        e.set_git(git("a"));
+        assert!(e.forge_at.is_some(), "nothing moved");
+        // A commit: the open one stays while the forge is asked again.
+        e.fingerprint = at(1, 2);
+        e.set_git(git("a"));
         assert!(e.forge_at.is_none());
-        assert!(!e.set_forge(key("a"), open), "about the old branch");
-        e.set_forge(key("b"), failed.clone());
-        assert_eq!(e.snap.unwrap().forge, failed);
+        assert_eq!(e.snap.clone().unwrap().forge, half("open"));
+        assert!(!e.set_forge(a, half("merged")), "about the old commit");
+        // The branch's merged one says nothing about a new commit.
+        e.set_forge(e.key.clone().unwrap(), half("merged"));
+        e.fingerprint = at(1, 3);
+        e.set_git(git("a"));
+        assert_eq!(e.snap.clone().unwrap().forge["pullRequest"], Value::Null);
+        // Another branch never shows the old one's.
+        e.set_forge(e.key.clone().unwrap(), half("open"));
+        e.forge_at = Some(Instant::now());
+        e.fingerprint = at(2, 4);
+        assert!(e.set_git(git("b")));
+        assert!(e.forge_at.is_none());
+        let forge = e.snap.clone().unwrap().forge;
+        assert_eq!(forge["pullRequest"], Value::Null);
+        assert_eq!(forge["featuresEnabled"], true);
+    }
+
+    #[test]
+    fn polls_meet_on_a_grid_and_are_never_early() {
+        let now = Instant::now();
+        let first = on_grid(now + PR_FAST);
+        assert!(first >= now + PR_FAST && first <= now + PR_FAST + PR_GRID);
+        let gap = on_grid(now + PR_FAST + Duration::from_millis(1)) - first;
+        assert!(gap.is_zero() || gap == PR_GRID);
     }
 
     #[tokio::test]

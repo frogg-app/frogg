@@ -88,6 +88,8 @@ pub struct Deps {
     /// Cwds of live workspaces; worktrees under them count as in use.
     pub referenced: Vec<String>,
     pub now_ms: i64,
+    /// Everything in use on this host, read when called: asked before each worktree removal.
+    pub in_use: Option<fn() -> storage::Deps>,
 }
 
 impl Deps {
@@ -107,6 +109,7 @@ impl Deps {
             fetch: true,
             referenced,
             now_ms: now_ms(),
+            in_use: Some(storage::Deps::live),
         }
     }
 }
@@ -898,6 +901,13 @@ pub async fn delete(
             match item["kind"].as_str() {
                 Some("worktree") => {
                     let path = item["path"].as_str().unwrap_or_default();
+                    if let Some(read) = deps.in_use {
+                        let now = read();
+                        now.ensure_known()?;
+                        if now.in_use(Path::new(path)) {
+                            anyhow::bail!("an agent or workspace uses it");
+                        }
+                    }
                     if item["category"] == "gone" {
                         git::run(&root, &["worktree", "prune"], GIT_WRITE).await?;
                     } else {
@@ -1048,6 +1058,7 @@ mod tests {
             fetch: false,
             referenced: Vec::new(),
             now_ms: now_ms(),
+            in_use: None,
         }
     }
 

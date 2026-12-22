@@ -41,7 +41,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+    pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
             args,
@@ -321,6 +321,30 @@ fn activity_env(id: &str, token: &str, url: Option<&str>) -> Vec<(String, String
     env
 }
 
+/// `prependFroggCliToPath` and `injectFroggHookCli`: `frogg` typed in a terminal is this
+/// install's, and so is what agent hooks report through. `set` is what the terminal gets
+/// already, which may have a PATH of its own.
+fn cli_env(cli: Option<PathBuf>, set: &[(String, String)]) -> Vec<(String, String)> {
+    let Some((cli, dir)) = cli.as_ref().and_then(|c| Some((c, c.parent()?))) else {
+        return Vec::new();
+    };
+    let own = set.iter().rfind(|(k, _)| {
+        // Windows keeps one variable whatever its case, and usually calls it Path.
+        k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("PATH"))
+    });
+    let current = own
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let rest = std::env::split_paths(&current).filter(|p| !p.as_os_str().is_empty() && p != dir);
+    let path = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest));
+    let mut env = vec![("FROGG_HOOK_CLI".to_string(), cli.display().to_string())];
+    if let Some(path) = path.ok().and_then(|p| p.into_string().ok()) {
+        env.push((own.map_or("PATH", |(k, _)| k).to_string(), path));
+    }
+    env
+}
+
 /// zsh shell integration (`prepareZshShellIntegrationRuntimeDir`): command
 /// marks (OSC 633) and titles, then the user's own ZDOTDIR.
 fn zsh_env(home: Option<&std::path::Path>, command: &str) -> Vec<(String, String)> {
@@ -482,6 +506,8 @@ pub struct Registry {
     home: Option<PathBuf>,
     archive_sweep: std::sync::Once,
     attention: broadcast::Sender<TerminalAttention>,
+    /// Workspaces whose terminal activity changed.
+    activity: broadcast::Sender<String>,
     /// `/api/terminal-activity` on this daemon, once it listens.
     activity_url: Mutex<Option<String>>,
 }
@@ -504,13 +530,29 @@ impl Registry {
             home,
             archive_sweep: std::sync::Once::new(),
             attention,
+            activity: broadcast::channel(256).0,
             activity_url: Mutex::new(None),
         })
+    }
+
+    /// Whether this shell says by itself how each command ended.
+    pub fn reports_commands(&self, shell: &str) -> bool {
+        !zsh_env(self.home.as_deref(), shell).is_empty()
     }
 
     /// Terminals that now need the user.
     pub fn attention(&self) -> broadcast::Receiver<TerminalAttention> {
         self.attention.subscribe()
+    }
+
+    /// The workspace of each terminal whose activity changed, or that closed with one.
+    pub fn activity_changes(&self) -> broadcast::Receiver<String> {
+        self.activity.subscribe()
+    }
+
+    #[cfg(test)]
+    pub fn set_activity(&self, id: &str, state: ActivityState) {
+        self.update_activity(id, |a| a.set(state));
     }
 
     /// `getTerminalActivityUrl`: where terminals report activity from now on.
@@ -543,7 +585,7 @@ impl Registry {
     }
 
     fn update_activity(&self, id: &str, apply: impl FnOnce(&mut Activity) -> bool) -> bool {
-        let (cwd, attention) = {
+        let (cwd, workspace, attention) = {
             let mut entries = self.lock();
             let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) else {
                 return false;
@@ -558,9 +600,14 @@ impl Registry {
                 name: entry.info.name.clone(),
                 reason,
             });
-            (entry.info.cwd.clone(), attention)
+            (
+                entry.info.cwd.clone(),
+                entry.info.workspace_id.clone(),
+                attention,
+            )
         };
         self.notify(Change::Listed { cwd });
+        let _ = self.activity.send(workspace);
         if let Some(attention) = attention {
             let _ = self.attention.send(attention);
         }
@@ -599,7 +646,7 @@ impl Registry {
 
     /// The sign-in launch for a provider account on this host.
     fn account_launch(&self, id: &str) -> Option<crate::agents::provider_rpc::AccountLaunch> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(crate::agents::user_home());
         crate::agents::provider_rpc::account_launch(self.home.as_deref()?, &user_home, id)
     }
 
@@ -616,6 +663,12 @@ impl Registry {
     ) -> anyhow::Result<Info> {
         if !spec.cwd.starts_with('/') && !is_windows_absolute(spec.cwd) {
             anyhow::bail!("cwd must be absolute path");
+        }
+        // Without this the shell would start in the home folder instead.
+        match std::fs::metadata(spec.cwd) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => anyhow::bail!("Not a folder: {}", spec.cwd),
+            Err(error) => anyhow::bail!("Cannot open the folder {}: {error}", spec.cwd),
         }
         // Node's registerCwdEnv: terminals in a set-up worktree see its runtime env.
         let mut env = crate::workspaces::runtime_env::for_cwd(spec.cwd);
@@ -634,6 +687,7 @@ impl Registry {
         env.extend(zsh_env(self.home.as_deref(), &spec.launch.command));
         env.extend(extra_env.iter().cloned());
         env.extend(spec.launch.env.iter().cloned());
+        env.extend(cli_env(crate::command::own_cli(), &env));
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
             args: &spec.launch.args,
@@ -641,7 +695,9 @@ impl Registry {
             rows: spec.rows,
             cols: spec.cols,
             env: &env,
-        })?;
+        })
+        // The whole reason: callers show only the outermost message.
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let initial_title = spec.explicit_command.then(|| {
             let process = spec.launch.shown.clone().unwrap_or_else(|| {
                 std::iter::once(spec.launch.command.as_str())
@@ -795,6 +851,9 @@ impl Registry {
         self.notify(Change::Listed {
             cwd: entry.info.cwd.clone(),
         });
+        if entry.info.activity.state.is_some() {
+            let _ = self.activity.send(entry.info.workspace_id.clone());
+        }
         Some(entry)
     }
 
@@ -1093,6 +1152,9 @@ pub struct Attachments {
     catch_up_gate: Arc<tokio::sync::Semaphore>,
     /// Identifies this connection as a terminal size owner.
     connection: u64,
+    /// The client rejoins wrapped lines (`terminal_reflowable_snapshot`), so it is told which
+    /// rows are.
+    pub wrap_flags: bool,
     streams: HashMap<u8, Stream>,
     by_id: HashMap<String, u8>,
     /// Slots Node assigned on this connection; ours never collide with them.
@@ -1121,24 +1183,21 @@ fn catch_up_frame(
     slot: u8,
     restore: Option<&Restore>,
     title: Option<&str>,
+    wrap_flags: bool,
 ) -> Option<Vec<u8>> {
-    fn snapshot(
-        screen: &mut crate::pty::Screen,
-        title: Option<&str>,
-        scrollback_lines: Option<usize>,
-    ) -> crate::term_state::Snapshot {
+    let snapshot = |screen: &mut crate::pty::Screen, scrollback_lines: Option<usize>| {
         crate::term_state::snapshot(
             &mut screen.parser,
             title,
             StateOptions {
                 scrollback_lines,
-                include_wrap_flags: false,
+                include_wrap_flags: wrap_flags,
             },
         )
-    }
+    };
     match restore {
         None => {
-            let state = snapshot(screen, title, None);
+            let state = snapshot(screen, None);
             Some(frames::encode_terminal(
                 TerminalOpcode::Snapshot,
                 slot,
@@ -1147,11 +1206,11 @@ fn catch_up_frame(
         }
         Some(Restore::Live) => None,
         Some(Restore::Visible(n)) => {
-            let state = snapshot(screen, title, Some(*n));
+            let state = snapshot(screen, Some(*n));
             Some(restore_frame(screen, slot, &state))
         }
         Some(Restore::Full) => {
-            let state = snapshot(screen, title, None);
+            let state = snapshot(screen, None);
             Some(restore_frame(screen, slot, &state))
         }
     }
@@ -1188,9 +1247,10 @@ fn take_catch_up(
     slot: u8,
     restore: Option<&Restore>,
     title: Option<&str>,
+    wrap_flags: bool,
 ) -> Taken {
     (
-        catch_up_frame(screen, slot, restore, title),
+        catch_up_frame(screen, slot, restore, title, wrap_flags),
         screen.modes.preamble(),
     )
 }
@@ -1205,6 +1265,7 @@ async fn pump(
     first: Subscription,
     queued: QueuedBytes,
     catch_up_gate: Arc<tokio::sync::Semaphore>,
+    wrap_flags: bool,
 ) {
     let mut next = Some(first);
     // Held from building a resnapshot until it is written (see `catch_up_gate`).
@@ -1222,7 +1283,7 @@ async fn pump(
                 let title = registry.title(&id);
                 session
                     .screen_at(at, |screen| {
-                        take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+                        take_catch_up(screen, slot, restore.as_ref(), title.as_deref(), wrap_flags)
                     })
                     .await
             }
@@ -1332,6 +1393,7 @@ impl Attachments {
             queued: QueuedBytes::default(),
             catch_up_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            wrap_flags: false,
             streams: HashMap::new(),
             by_id: HashMap::new(),
             node_slots: HashSet::new(),
@@ -1373,8 +1435,9 @@ impl Attachments {
         // The screen as of this request when the parser has caught up, which
         // it nearly always has; otherwise the pump waits for it.
         let title = self.registry.title(id);
+        let wrap_flags = self.wrap_flags;
         let taken = session.try_screen_at(at, |screen| {
-            take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+            take_catch_up(screen, slot, restore.as_ref(), title.as_deref(), wrap_flags)
         });
         let first = (at, rx, taken);
         let pump = tokio::spawn(pump(
@@ -1387,6 +1450,7 @@ impl Attachments {
             first,
             self.queued.clone(),
             self.catch_up_gate.clone(),
+            wrap_flags,
         ));
         self.streams.insert(
             slot,
@@ -2002,6 +2066,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_terminal_finds_this_installs_client_first() {
+        let cli = Some(PathBuf::from("/opt/x/bin/frogg"));
+        let set = |v: &str| vec![("PATH".to_string(), v.to_string())];
+        let env = cli_env(cli.clone(), &set("/usr/bin:/opt/x/bin:/bin"));
+        assert_eq!(
+            env,
+            [
+                ("FROGG_HOOK_CLI".to_string(), "/opt/x/bin/frogg".to_string()),
+                ("PATH".to_string(), "/opt/x/bin:/usr/bin:/bin".to_string()),
+            ]
+        );
+        let inherited = cli_env(cli, &[]);
+        let path = std::env::var("PATH").unwrap();
+        let first = path.split(':').next().unwrap();
+        assert!(inherited[1].1.starts_with(&format!("/opt/x/bin:{first}")));
+        assert!(cli_env(None, &[]).is_empty());
+    }
+
+    /// The daemon's own switches and what a session it was started from set for itself.
+    #[tokio::test]
+    async fn a_shell_does_not_see_the_daemons_private_variables() {
+        // Read when a terminal starts, so other tests are not affected by an extra name.
+        std::env::set_var("FROGG_RS_TEST_PRIVATE", "secret");
+        let r = registry();
+        let dir = std::env::temp_dir().join(format!("frogg-env-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("env");
+        let launch = Launch::new(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!("env > {0}.tmp; mv {0}.tmp {0}; sleep 5", out.display()),
+            ],
+        );
+        r.create_with_env(
+            Create {
+                cwd: "/tmp",
+                workspace_id: "w1",
+                name: None,
+                launch: &launch,
+                explicit_command: true,
+                rows: 24,
+                cols: 80,
+            },
+            &[("FROGG_RS_SET_FOR_IT".into(), "kept".into())],
+        )
+        .unwrap();
+        let mut text = String::new();
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(read) = std::fs::read_to_string(&out) {
+                text = read;
+                break;
+            }
+        }
+        assert!(text.contains("FROGG_TERMINAL_ID="), "{text}");
+        assert!(text.contains("FROGG_RS_SET_FOR_IT=kept"));
+        assert!(!text.contains("FROGG_RS_TEST_PRIVATE"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn activity_reports_need_the_token_and_raise_attention() {
         let r = registry();
@@ -2114,6 +2240,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_terminal_that_cannot_start_says_why() {
+        let r = registry();
+        let (tx, _rx) = mpsc::channel(8);
+        let mut a = Attachments::new(r.clone(), tx);
+        let mut error = |cwd: &str, command: &str| {
+            let create = json!({ "type": "create_terminal_request", "requestId": "c",
+                "cwd": cwd, "workspaceId": "w", "command": command });
+            let reply = reply(a.request(&create, false));
+            assert_eq!(reply["terminal"], Value::Null);
+            reply["error"].as_str().unwrap().to_string()
+        };
+        let missing = error("/tmp", "nope-cmd-for-sure");
+        assert!(missing.contains("nope-cmd-for-sure"), "{missing}");
+        assert!(missing.contains("not found"), "{missing}");
+        let gone = error("/tmp/no/such/folder", "/bin/sh");
+        assert!(gone.contains("/tmp/no/such/folder"), "{gone}");
+        assert!(error("/etc/hosts", "/bin/sh").starts_with("Not a folder"));
+        assert!(r.lock().is_empty());
+    }
+
+    /// TRM-09: only a client that asked for them gets wrap flags, in every kind of catch-up.
+    #[tokio::test]
+    async fn wrapped_lines_are_marked_for_clients_that_rejoin_them() {
+        let r = registry();
+        let info = create(&r, "/tmp");
+        let session = r.session(&info.id).unwrap();
+        session
+            .write_input(b"stty -echo; printf 'W%.0s' $(seq 100); echo; echo DO''NE\n")
+            .unwrap();
+        for _ in 0..200 {
+            if session.visible_text().contains("DONE") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for flags in [true, false] {
+            let (tx, mut rx) = mpsc::channel(64);
+            let mut a = Attachments::new(r.clone(), tx);
+            a.wrap_flags = flags;
+            let mut sub = json!({ "type": "subscribe_terminal_request",
+                "terminalId": info.id, "requestId": "s" });
+            reply(a.request(&sub, false));
+            let frame = next_frame(&mut rx).await.unwrap();
+            let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
+            let wrapped = state["gridWrapped"].as_array();
+            let count = wrapped.map(|rows| rows.iter().filter(|w| **w == true).count());
+            assert_eq!(count, flags.then_some(1), "{:?}", state["gridWrapped"]);
+            // Replayed as one line of 100 characters, or as two rows.
+            sub["restore"] = json!({ "mode": "visible-snapshot" });
+            reply(a.request(&sub, false));
+            let frame = next_frame(&mut rx).await.unwrap();
+            let text = String::from_utf8_lossy(&frame[2..]).into_owned();
+            assert_eq!(text.contains(&"W".repeat(100)), flags, "{text:?}");
+        }
+        r.kill_all();
+    }
+
+    #[tokio::test]
     async fn names_terminals_per_cwd_like_the_manager() {
         let r = registry();
         assert_eq!(create(&r, "/tmp").name, "Terminal 1");
@@ -2201,6 +2385,19 @@ mod tests {
         assert!(output >= 24_000_000, "only {output} bytes streamed");
     }
 
+    /// The visible rows of a snapshot frame, without reading its scrollback: parsing all 9 MB
+    /// of one takes over a second unoptimized, during which this client reads nothing.
+    fn visible_text(snapshot: &[u8]) -> String {
+        const SCROLLBACK: &[u8] = b",\"scrollback\":";
+        let end = snapshot
+            .windows(SCROLLBACK.len())
+            .position(|w| w == SCROLLBACK)
+            .expect("the scrollback follows the grid");
+        let head = [&snapshot[..end], b"}"].concat();
+        let state: Value = serde_json::from_slice(&head).unwrap();
+        crate::term_state::plain_lines(&state).join("\n")
+    }
+
     /// R-05 fan-out: many fast terminals on one connection, and the client
     /// stalls once. The stall overflows every stream at the same moment;
     /// their full-scrollback resnapshots (MBs each) used to be built and
@@ -2272,10 +2469,7 @@ mod tests {
             let Some(&i) = slots.get(&slot) else { continue };
             let tail = tails.entry(slot).or_default();
             if frame[0] == TerminalOpcode::Snapshot as u8 {
-                let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
-                *tail = crate::term_state::plain_lines(&state)
-                    .join("\n")
-                    .into_bytes();
+                *tail = visible_text(&frame[2..]).into_bytes();
             } else if frame[0] == TerminalOpcode::Output as u8 {
                 tail.extend_from_slice(&frame[2..]);
             }

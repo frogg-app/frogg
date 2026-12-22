@@ -61,8 +61,8 @@ fn dirs_home() -> PathBuf {
 
 /// `findVersionRoot`: the `<versions>/<v>` ancestor of `path`.
 pub fn find_version_root(path: &Path, versions: &Path) -> Option<PathBuf> {
-    let versions = std::fs::canonicalize(versions).ok()?;
-    let path = std::fs::canonicalize(path).ok()?;
+    let versions = crate::realpath::canonicalize(versions).ok()?;
+    let path = crate::realpath::canonicalize(path).ok()?;
     let first = path.strip_prefix(&versions).ok()?.components().next()?;
     Some(versions.join(first))
 }
@@ -545,7 +545,7 @@ impl Service {
             .cli_launcher
             .clone()
             .ok_or_else(|| UNAVAILABLE.to_string())?;
-        let mut command = crate::command::hidden(&launcher);
+        let mut command: tokio::process::Command = crate::command::daemon_std(&launcher).into();
         command
             .args(["daemon", "self-update", "--json", "--home"])
             .arg(&self.home)

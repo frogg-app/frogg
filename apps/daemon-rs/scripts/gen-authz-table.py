@@ -14,10 +14,11 @@ AUTHZ = ROOT / "packages/server/src/server/authorization"
 def table(path, name):
     text = path.read_text()
     body = re.search(r"const " + name + r" = \{(.*?)\n\}", text, re.S).group(1)
-    return dict(re.findall(r'^\s*"?([^"\s:]+)"?:\s*"([^"]+)",', body, re.M))
+    return dict(re.findall(r'^\s*"?([^"\s:]+)"?:\s*"?([^",]+)"?,', body, re.M))
 
 
 perms = table(AUTHZ / "operation-permissions.ts", "INBOUND_PERMISSION")
+outbound = table(AUTHZ / "operation-permissions.ts", "OUTBOUND_PERMISSION")
 roles = table(AUTHZ / "roles.ts", "INBOUND_ROLE")
 assert perms.keys() == roles.keys(), perms.keys() ^ roles.keys()
 
@@ -37,6 +38,15 @@ out = [
 ]
 for op in sorted(perms):
     out.append(f'    ("{op}", Permission::{PERM(perms[op])}, Role::{ROLE[roles[op]]}),')
+out += [
+    "];",
+    "",
+    "/// (outbound session message type, permission it needs, None for any session), sorted by type.",
+    "pub const OUTBOUND: &[(&str, Option<Permission>)] = &[",
+]
+for op in sorted(outbound):
+    perm = outbound[op]
+    out.append(f'    ("{op}", {"None" if perm == "null" else f"Some(Permission::{PERM(perm)})"}),')
 out.append("];")
 (ROOT / "apps/daemon-rs/src/authz_table.rs").write_text("\n".join(out) + "\n")
 print(f"{len(perms)} operations")

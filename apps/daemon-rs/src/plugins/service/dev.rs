@@ -9,7 +9,7 @@ use std::time::Duration;
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 
-use super::{err, read_manifest, s, str_list, Fail, Loaded, PluginService};
+use super::{err, read_manifest, read_new_manifest, s, str_list, Fail, Loaded, PluginService};
 use crate::plugins::state::{DevLink, InstalledRecord};
 
 /// `devReloadDebounceMs` default.
@@ -44,6 +44,20 @@ fn dev_record(manifest: &Value) -> InstalledRecord {
     }
 }
 
+fn dev_loaded(dir: &Path, manifest: Value, node: bool) -> Loaded {
+    Loaded {
+        dev: Some(dir.to_path_buf()),
+        record: dev_record(&manifest),
+        manifest,
+        root: dir.to_path_buf(),
+        engine: None,
+        status: "inactive".into(),
+        error: None,
+        node,
+        badges: Arc::new(Mutex::new(json!({}))),
+    }
+}
+
 impl PluginService {
     /// `devLink`.
     pub(super) async fn dev_link(
@@ -64,7 +78,16 @@ impl PluginService {
         if node {
             // The engine cannot run it: the Node host links (and watches) it instead.
             self.drop_dev(&id).await;
-            return self.node_dev_link(client_id, m, &dir).await;
+            let linked = self.node_dev_link(client_id, m, &dir).await?;
+            // Known from here on, so requests about it go to the Node host.
+            if let Ok(manifest) = read_manifest(&dir) {
+                self.plugins
+                    .lock()
+                    .await
+                    .insert(id, dev_loaded(&dir, manifest, true));
+            }
+            self.state.load();
+            return Ok(linked);
         }
         let path = dir.to_string_lossy().to_string();
         self.state
@@ -112,7 +135,12 @@ impl PluginService {
         dir: &Path,
         strict: bool,
     ) -> Result<(String, bool), Fail> {
-        let manifest = read_manifest(dir).map_err(|(_, e)| {
+        let read = if strict {
+            read_new_manifest
+        } else {
+            read_manifest
+        };
+        let manifest = read(dir).map_err(|(_, e)| {
             tracing::warn!(dir = %dir.display(), error = %e, "dev-linked plugin has an invalid manifest");
             err("invalid_request", e)
         })?;
@@ -136,17 +164,7 @@ impl PluginService {
                 p.manifest = manifest;
                 p
             }
-            None => Loaded {
-                dev: Some(dir.to_path_buf()),
-                record: dev_record(&manifest),
-                manifest,
-                root: dir.to_path_buf(),
-                engine: None,
-                status: "inactive".into(),
-                error: None,
-                node: false,
-                badges: Arc::new(Mutex::new(json!({}))),
-            },
+            None => dev_loaded(dir, manifest, false),
         };
         self.start_runtime(&mut p).await;
         let node = p.node;
@@ -199,6 +217,7 @@ impl PluginService {
 
     /// `reloadDev`: re-reads the manifest and restarts the plugin.
     pub(super) async fn reload_dev(self: &Arc<Self>, id: &str) {
+        let mut to_node = false;
         {
             let _guard = self.manage.lock().await;
             let Some(dir) = self
@@ -210,7 +229,7 @@ impl PluginService {
             else {
                 return;
             };
-            match read_manifest(&dir) {
+            match read_new_manifest(&dir) {
                 Ok(manifest) if s(&manifest, "id") != id => {
                     self.drop_dev(id).await;
                     let _ = self.load_dev_link(&dir, false).await;
@@ -221,6 +240,7 @@ impl PluginService {
                         p.record = dev_record(&manifest);
                         p.manifest = manifest;
                         self.start_runtime(p).await;
+                        to_node = p.node;
                     }
                 }
                 Err((_, e)) => {
@@ -235,6 +255,11 @@ impl PluginService {
                     self.stop_engine(id, engine).await;
                 }
             }
+        }
+        if to_node {
+            // It needs Node now: the host runs it and watches the folder from here.
+            self.dev_watchers.lock().unwrap().remove(id);
+            self.sync_node(id, true).await;
         }
         self.changed(Some(id), "reloaded");
         self.report_features().await;

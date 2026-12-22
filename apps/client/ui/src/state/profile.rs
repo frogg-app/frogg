@@ -17,6 +17,8 @@ use super::AppState;
 #[derive(Clone, Copy)]
 pub struct Profile {
     pub data: RwSignal<Option<Value>>,
+    /// Why the last read failed; None once one succeeds or the host changes.
+    pub error: RwSignal<Option<String>>,
     /// Bumped on host switch so a late answer for the previous host is dropped.
     epoch: StoredValue<u64>,
 }
@@ -34,6 +36,7 @@ pub fn get() -> Profile {
             let owner = crate::state::app_root();
             let p = owner.with(|| Profile {
                 data: RwSignal::new(None),
+                error: RwSignal::new(None),
                 epoch: StoredValue::new(0),
             });
             std::mem::forget(owner);
@@ -71,17 +74,20 @@ impl Profile {
         let this = *self;
         let epoch = self.epoch.get_value();
         spawn_local(async move {
-            let Ok(v) = ns(&c, "profile.get.request", json!({})).await else {
+            let res = ns(&c, "profile.get.request", json!({})).await;
+            if this.epoch.get_value() != epoch {
                 return;
-            };
-            if this.epoch.get_value() == epoch {
-                this.data.set(Some(v));
+            }
+            match res {
+                Ok(v) => this.set(v),
+                Err(e) => this.error.set(Some(e)),
             }
         });
     }
 
     /// Takes a `profile.update` answer (same shape as `profile.get`).
     pub fn set(&self, v: Value) {
+        self.error.set(None);
         self.data.set(Some(v));
     }
 }
@@ -96,6 +102,7 @@ pub fn install(app: AppState) {
         }
         let _ = app.hosts.active_id.get();
         store.epoch.update_value(|e| *e += 1);
+        store.error.set(None);
         if app.conn.active_link().conn != Conn::Online {
             return;
         }

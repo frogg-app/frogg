@@ -83,6 +83,35 @@ fn env_bool(value: Option<String>) -> Option<bool> {
     }
 }
 
+/// A service proxy setting from the env, then `daemon.serviceProxy`; None when it is switched off.
+fn proxy_setting(
+    persisted: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    variable: &str,
+    key: &str,
+) -> Option<String> {
+    let p = crate::branding::ENV_PREFIX;
+    let stored = |key: &str| persisted.pointer(&format!("/daemon/serviceProxy/{key}"));
+    let enabled = env_bool(env(&format!("{p}_SERVICE_PROXY_ENABLED")))
+        .or_else(|| stored("enabled").and_then(Value::as_bool));
+    if enabled == Some(false) {
+        return None;
+    }
+    env(&format!("{p}_SERVICE_PROXY_{variable}"))
+        .or_else(|| stored(key).and_then(Value::as_str).map(str::to_string))
+}
+
+/// Where the separate service listener is asked to listen (`resolveServiceProxyConfig`).
+pub fn separate_listen(
+    home: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let persisted = std::fs::read_to_string(home.join("config.json")).ok();
+    let persisted = persisted.and_then(|t| serde_json::from_str(&t).ok());
+    let listen = proxy_setting(&persisted.unwrap_or(Value::Null), env, "LISTEN", "listen")?;
+    Some(listen.trim().to_string()).filter(|l| !l.is_empty())
+}
+
 /// Node's `resolveServiceProxyConfig` public base URL: `SERVICE_PROXY_PUBLIC_BASE_URL`, then
 /// `daemon.serviceProxy.publicBaseUrl`; `SERVICE_PROXY_ENABLED=false` (or the persisted
 /// `enabled: false`) suppresses it. An unparseable URL is dropped (Node refuses to start).
@@ -90,21 +119,7 @@ pub fn resolve_public_base_url(
     persisted: &Value,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let p = crate::branding::ENV_PREFIX;
-    let enabled = env_bool(env(&format!("{p}_SERVICE_PROXY_ENABLED"))).or_else(|| {
-        persisted
-            .pointer("/daemon/serviceProxy/enabled")
-            .and_then(Value::as_bool)
-    });
-    if enabled == Some(false) {
-        return None;
-    }
-    let raw = env(&format!("{p}_SERVICE_PROXY_PUBLIC_BASE_URL")).or_else(|| {
-        persisted
-            .pointer("/daemon/serviceProxy/publicBaseUrl")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })?;
+    let raw = proxy_setting(persisted, env, "PUBLIC_BASE_URL", "publicBaseUrl")?;
     let raw = raw.trim();
     let (scheme, rest) = raw.split_once("://")?;
     let valid_scheme = scheme
@@ -432,7 +447,9 @@ impl Scripts {
         let input = if config.service {
             format!("{}\r", config.command)
         } else {
-            format!("{}{}\r", config.command, finished_marker())
+            let launch = crate::terminals::resolve_launch_for_host(None, &[], None);
+            let reports = self.terminals.reports_commands(&launch.command);
+            typed(&config.command, Shell::of(&launch.command, reports))
         };
         if let Err(err) = session.write_input(input.as_bytes()) {
             self.terminals.kill(&terminal_id);
@@ -554,10 +571,13 @@ impl Scripts {
             script_name.to_string(),
             terminal_id.to_string(),
         );
-        let mut output = (!service).then(|| session.subscribe_at().1);
+        let (started, output) = session.subscribe_at();
+        let mut output = (!service).then_some(output);
         let session = session.clone();
         tokio::spawn(async move {
             let mut tail: Vec<u8> = Vec::new();
+            // Bytes read since some were missed.
+            let mut since_lag = usize::MAX;
             loop {
                 let finished = tokio::select! {
                     change = changes.recv() => match change {
@@ -573,18 +593,32 @@ impl Scripts {
                     },
                     chunk = async {
                         match output.as_mut() {
-                            Some(rx) => rx.recv().await.ok(),
+                            Some(rx) => rx.recv().await,
                             None => std::future::pending().await,
                         }
                     } => match chunk {
-                        Some((_, bytes)) => {
+                        // The mark may be in what was missed, which the screen has read: ask it,
+                        // and go on from the same place.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            tail.clear();
+                            let (at, rx) = session.subscribe_at();
+                            output = Some(rx);
+                            since_lag = 0;
+                            finished_on_screen(&session, started, at).await.map(|code| (code, false))
+                        }
+                        Ok((seq, bytes)) => {
                             tail.extend_from_slice(&bytes);
-                            let found = command_finished(&tail);
+                            let mut found = command_finished(&tail);
+                            // The mark may also have been cut in two there.
+                            if found.is_none() && since_lag < 64 {
+                                found = finished_on_screen(&session, started, seq).await;
+                            }
+                            since_lag = since_lag.saturating_add(bytes.len());
                             let keep = tail.len().saturating_sub(64);
                             tail.drain(..keep);
                             found.map(|code| (code, false))
                         }
-                        None => {
+                        Err(_) => {
                             output = None;
                             None
                         }
@@ -731,6 +765,20 @@ impl Scripts {
         }
     }
 
+    /// Moves a workspace's routes to the branch its folder is on now.
+    pub async fn follow_branch(&self, workspace_id: &str, cwd: &str) {
+        let routed = |r: &RouteEntry| r.workspace_id == workspace_id;
+        if !self.lock().routes.routes().any(routed) {
+            return;
+        }
+        let branch = current_branch(cwd).await;
+        // No branch must be a detached HEAD, not a read that failed.
+        if branch.is_none() && !crate::workspaces::git::is_detached(cwd).await {
+            return;
+        }
+        self.branch_changed(workspace_id, branch.as_deref()).await;
+    }
+
     /// `classifyHost` for the front's request router.
     pub fn classify(&self, host: Option<&str>) -> HostClass {
         self.lock().routes.classify(host)
@@ -863,14 +911,58 @@ pub fn spawn(scripts: Arc<Scripts>) {
     });
 }
 
-/// The printf that reports a plain script's exit status the way Node's shell
-/// integration does (OSC 633;D;<code>), so the script is marked stopped when it ends.
-fn finished_marker() -> String {
-    let fish = std::env::var("SHELL")
-        .ok()
-        .is_some_and(|s| s.rsplit('/').next() == Some("fish"));
-    let status = if fish { "$status" } else { "$?" };
-    format!("; printf '\\033]633;D;%s\\007' \"{status}\"")
+/// The shell a plain script is typed into.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shell {
+    /// Reports how each command ended by itself: zsh with the shell integration.
+    Reports,
+    Posix,
+    Fish,
+    PowerShell,
+    Cmd,
+}
+
+impl Shell {
+    fn of(command: &str, reports: bool) -> Self {
+        let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
+        let name = name.to_ascii_lowercase();
+        match name.strip_suffix(".exe").unwrap_or(&name) {
+            _ if reports => Self::Reports,
+            "fish" => Self::Fish,
+            "pwsh" | "powershell" => Self::PowerShell,
+            "cmd" => Self::Cmd,
+            _ => Self::Posix,
+        }
+    }
+}
+
+/// What to type so that `command` runs and its exit status is reported the way Node's shell
+/// integration does (OSC 633;D;<code>), so the script is marked stopped when it ends. The
+/// command may end in `&` or a comment, and what follows it must not be there for it to read
+/// as input, so the shell gets both at once with the command kept apart.
+fn typed(command: &str, shell: Shell) -> String {
+    match shell {
+        Shell::Reports => format!("{command}\r"),
+        Shell::Posix => format!(
+            "eval '{}'; printf '\\033]633;D;%s\\007' \"$?\"\r",
+            command.replace('\'', r"'\''")
+        ),
+        Shell::Fish => format!(
+            "eval '{}'; printf '\\033]633;D;%s\\007' \"$status\"\r",
+            command.replace('\\', r"\\").replace('\'', r"\'")
+        ),
+        Shell::PowerShell => format!(
+            "$LASTEXITCODE = 0; Invoke-Expression '{}'; $frogg = if ($?) {{ $LASTEXITCODE }} \
+             elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}; \
+             [Console]::Write([char]27 + ']633;D;' + $frogg + [char]7)\r",
+            command.replace('\'', "''")
+        ),
+        // A group reads on to its closing line. cmd.exe cannot write an escape itself.
+        Shell::Cmd => format!(
+            "ver>nul&({command}\r)&call powershell -NoProfile -Command \"& {{ \
+             [Console]::Write([char]27 + ']633;D;' + $args[0] + [char]7) }}\" %^errorlevel%\r"
+        ),
+    }
 }
 
 /// `parseCommandFinishedOsc` over raw output: the exit code of the last `ESC ] 633;D[;n] BEL`.
@@ -879,12 +971,32 @@ fn command_finished(bytes: &[u8]) -> Option<Option<i32>> {
     let at = bytes.windows(START.len()).rposition(|w| w == START)?;
     let rest = &bytes[at + START.len()..];
     let end = rest.iter().position(|b| *b == 0x07)?;
-    let body = std::str::from_utf8(&rest[..end]).ok()?;
-    match body.strip_prefix(';') {
-        None if body.is_empty() => Some(None),
-        Some(code) => code.parse::<i32>().ok().map(Some),
-        None => None,
+    match rest[..end].strip_prefix(b";") {
+        None if end == 0 => Some(None),
+        Some(code) if !code.is_empty() => exit_code(code),
+        _ => None,
     }
+}
+
+/// [`command_finished`] for what the terminal printed after chunk `started`, up to `at` or later.
+async fn finished_on_screen(
+    session: &crate::pty::PtySession,
+    started: u64,
+    at: u64,
+) -> Option<Option<i32>> {
+    let mark = |s: &mut crate::pty::Screen| {
+        let (seq, code) = s.finished.as_ref()?;
+        (*seq > started).then(|| exit_code(code))?
+    };
+    session.screen_at(at, mark).await.0
+}
+
+/// The exit code a finished mark carries, if any. None: this is no such mark.
+fn exit_code(text: &[u8]) -> Option<Option<i32>> {
+    if text.is_empty() {
+        return Some(None);
+    }
+    std::str::from_utf8(text).ok()?.parse().ok().map(Some)
 }
 
 /// `waitForTerminalBootstrapReadiness`: the shell printed something, or the timeout.
@@ -1324,7 +1436,20 @@ mod tests {
         assert_eq!(command_finished(b"\x1b]633;D\x07"), Some(None));
         assert_eq!(command_finished(b"\x1b]633;D;x\x07"), None);
         assert_eq!(command_finished(b"\x1b]633;D;1"), None);
-        assert!(finished_marker().contains("633;D"));
+    }
+
+    #[test]
+    fn scripts_are_typed_for_their_shell() {
+        assert_eq!(Shell::of("/bin/zsh", true), Shell::Reports);
+        assert_eq!(Shell::of("/bin/zsh", false), Shell::Posix);
+        assert_eq!(Shell::of("/usr/bin/fish", false), Shell::Fish);
+        assert_eq!(Shell::of(r"C:\Windows\System32\cmd.exe", false), Shell::Cmd);
+        assert_eq!(Shell::of(r"C:\pwsh.EXE", false), Shell::PowerShell);
+        assert_eq!(typed("a &", Shell::Reports), "a &\r");
+        assert!(typed("a 'b' &", Shell::Posix).starts_with(r"eval 'a '\''b'\'' &'; printf"));
+        assert!(typed(r"a '\n'", Shell::Fish).starts_with(r"eval 'a \'\\n\''; printf"));
+        assert!(typed("a 'b' # c", Shell::PowerShell).contains("Invoke-Expression 'a ''b'' # c';"));
+        assert!(typed("a &", Shell::Cmd).starts_with("ver>nul&(a &\r)&call powershell"));
     }
 
     #[test]
@@ -1417,6 +1542,110 @@ mod tests {
         assert_eq!(names, ["_x", "a", "B2", "b10"]);
     }
 
+    /// Regression (TRM-11): the separate listener serves workspace services and nothing else.
+    #[tokio::test]
+    async fn the_separate_listener_serves_only_services() {
+        let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = service.local_addr().unwrap().port();
+        let said = |headers: axum::http::HeaderMap| async move {
+            headers["x-forwarded-proto"].to_str().unwrap().to_string()
+        };
+        let app = axum::Router::new().fallback(said);
+        tokio::spawn(async move { axum::serve(service, app).await.unwrap() });
+        let cfg = cfg(&format!(
+            r#"{{"scripts":{{"web":{{"type":"service","command":"x","port":{port}}}}}}}"#
+        ));
+        let web = cfg.get("web").unwrap().clone();
+        let scripts =
+            Arc::new(Scripts::new(Registry::new(None), None, None).with_settings(settings()));
+        let (host, _) = scripts
+            .register_service(&place(), &settings(), &cfg, &web, "web", None)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = crate::scripts::proxy::separate_app(scripts)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let get = |host: String, path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut s = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n\
+                 Connection: close\r\n\r\n"
+            );
+            s.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            s.read_to_string(&mut reply).await.unwrap();
+            reply
+        };
+        let reply = get(host.clone(), "/x").await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("https"), "{reply}");
+        for other in ["localhost", "127.0.0.1", "gone--app.localhost"] {
+            for path in ["/", "/ws", "/api/health", "/api/status"] {
+                let reply = get(other.into(), path).await;
+                assert!(reply.starts_with("HTTP/1.1 404"), "{other}{path}: {reply}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_separate_listener_follows_the_settings() {
+        let home = std::env::temp_dir().join(format!("frogg-listen-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let none = |_: &str| None;
+        assert_eq!(separate_listen(&home, &none), None);
+        let config = r#"{"daemon":{"serviceProxy":{"listen":"127.0.0.1:8090"}}}"#;
+        std::fs::write(home.join("config.json"), config).unwrap();
+        assert_eq!(
+            separate_listen(&home, &none).as_deref(),
+            Some("127.0.0.1:8090")
+        );
+        let env = |k: &str| (k == "FROGG_SERVICE_PROXY_LISTEN").then(|| "8091".to_string());
+        assert_eq!(separate_listen(&home, &env).as_deref(), Some("8091"));
+        let off = |k: &str| (k == "FROGG_SERVICE_PROXY_ENABLED").then(|| "false".to_string());
+        assert_eq!(separate_listen(&home, &off), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Regression (TRM-12): an archived workspace gives its ports back.
+    #[tokio::test]
+    async fn archiving_a_workspace_releases_its_service_ports() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let cfg = cfg(&format!(
+            r#"{{"worktree":{{"servicePorts":{{"range":"{port}-{port}"}}}},"scripts":{{"web":{{"type":"service","command":"x"}}}}}}"#
+        ));
+        let web = cfg.get("web").unwrap().clone();
+        let scripts = Scripts::new(Registry::new(None), None, Some(6767)).with_settings(settings());
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        let register = |id: &str| {
+            let place = Place {
+                workspace_id: id.into(),
+                cwd: cwd.clone(),
+                project_slug: id.into(),
+                branch: None,
+            };
+            let (scripts, cfg, web) = (&scripts, &cfg, &web);
+            async move {
+                scripts
+                    .register_service(&place, &settings(), cfg, web, "web", None)
+                    .await
+            }
+        };
+        register("a").await.unwrap();
+        assert!(register("b").await.is_err());
+        let terminals = scripts.terminals.clone();
+        crate::workspaces::archive::end_processes(Some(&scripts), Some(&terminals), "a").await;
+        register("b").await.unwrap();
+        assert_eq!(
+            scripts.classify(Some("web--a.localhost")),
+            HostClass::KnownServiceMiss
+        );
+    }
+
     #[tokio::test]
     async fn launches_and_stops_scripts_in_native_terminals() {
         let dir = std::env::temp_dir().join(format!("frogg-launch-{}", uuid::Uuid::new_v4()));
@@ -1449,7 +1678,25 @@ mod tests {
             HostClass::Registered { .. }
         ));
 
-        let changes = scripts.terminals.changes();
+        // Regression (TRM-13): the address follows the branch, but not a failed read.
+        let routed =
+            |host: &str| matches!(scripts.classify(Some(host)), HostClass::Registered { .. });
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--app.localhost"));
+        let git = |args: &[&str]| crate::workspaces::testutil::sh(&dir, args);
+        git(&["init", "-q", "-b", "feature/x"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "x"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--feature-x--app.localhost"));
+        assert!(!routed("web--app.localhost"));
+        git(&["branch", "-m", "y"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--y--app.localhost"));
+        git(&["checkout", "-q", "--detach"]);
+        scripts.follow_branch("w1", &cwd).await;
+        assert!(routed("web--app.localhost"));
+
         let launch = crate::terminals::resolve_launch_for_host(Some("/bin/sh"), &[], None);
         let info = scripts
             .terminals
@@ -1467,33 +1714,48 @@ mod tests {
             )
             .unwrap();
         let session = scripts.terminals.session(&info.id).unwrap();
-        scripts.lock().runtime.set(RuntimeEntry {
-            workspace_id: "w1".into(),
-            script_name: "once".into(),
-            kind: ScriptType::Script,
-            lifecycle: Lifecycle::Running,
-            terminal_id: info.id.clone(),
-            exit_code: None,
-        });
-        scripts.watch("w1", "once", &info.id, false, changes, &session);
-        session
-            .write_input(
-                format!(
-                    "exit_with() {{ return $1; }}; exit_with 4{}\r",
-                    finished_marker()
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let entry = scripts.lock().runtime.get("w1", "once").unwrap();
-            if entry.lifecycle == Lifecycle::Stopped {
-                assert_eq!(entry.exit_code, Some(4));
-                break;
+        const FLOOD: &str = "seq 400000; (exit 5)";
+        // Regression (TRM-14): a trailing `&` or comment still reports the end.
+        for (command, code) in [
+            ("exit_with() { return $1; }; exit_with 4", 4),
+            ("sleep 0.1 &", 0),
+            ("echo 'hi' # note", 0),
+            ("false # it's", 1),
+            // Regression (TRM-15): so does one that prints more than the watcher keeps up with.
+            (FLOOD, 5),
+        ] {
+            scripts.lock().runtime.set(RuntimeEntry {
+                workspace_id: "w1".into(),
+                script_name: "once".into(),
+                kind: ScriptType::Script,
+                lifecycle: Lifecycle::Running,
+                terminal_id: info.id.clone(),
+                exit_code: None,
+            });
+            let changes = scripts.terminals.changes();
+            scripts.watch("w1", "once", &info.id, false, changes, &session);
+            let input = typed(command, Shell::of("/bin/sh", false));
+            session.write_input(input.as_bytes()).unwrap();
+            if command == FLOOD {
+                // The watcher runs on this thread, so it misses all of this.
+                let (_, mut seen) = session.subscribe_at();
+                let missed = Instant::now() + Duration::from_secs(20);
+                while seen.len() <= crate::pty::OUTPUT_BACKLOG && Instant::now() < missed {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                use tokio::sync::broadcast::error::TryRecvError;
+                assert!(matches!(seen.try_recv(), Err(TryRecvError::Lagged(_))));
             }
-            assert!(Instant::now() < deadline, "script never finished");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let entry = scripts.lock().runtime.get("w1", "once").unwrap();
+                if entry.lifecycle == Lifecycle::Stopped {
+                    assert_eq!(entry.exit_code, Some(code), "{command}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "never finished: {command}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
         // The shell stays for a rerun.
         assert!(scripts.terminals.contains(&info.id));

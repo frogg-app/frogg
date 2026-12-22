@@ -43,6 +43,8 @@ pub const RECORD_KEYS: &[&str] = &[
     "cleanCutChain",
     "usageOwner",
     "usagePeople",
+    "lastReplyPreview",
+    "provisionalTitle",
 ];
 
 const STATUSES: &[&str] = &["initializing", "idle", "running", "error", "closed"];

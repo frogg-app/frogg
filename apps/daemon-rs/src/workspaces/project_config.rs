@@ -30,7 +30,7 @@ pub fn claims(message: &Value) -> bool {
 
 fn canonical(root: &str) -> String {
     let resolved = crate::files::resolve(root);
-    let real = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    let real = crate::realpath::canonicalize(&resolved).unwrap_or(resolved);
     let mut s = real.to_string_lossy().into_owned();
     while s.len() > 1 && s.ends_with(std::path::MAIN_SEPARATOR) {
         s.pop();
@@ -162,7 +162,8 @@ pub(crate) fn parse(config: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-fn lifecycle(v: Option<&Value>) -> Vec<String> {
+/// `normalizeLifecycleCommands`: one command or a list of them, without the blank ones.
+pub(super) fn lifecycle(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
         Some(Value::Array(a)) => a

@@ -383,14 +383,30 @@ pub struct VadMachine {
     silence_ms: f64,
 }
 
+/// How long speech must last to count, and the silence that ends it (`endpointing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Endpointing {
+    pub confirm_ms: u64,
+    pub silence_ms: u64,
+}
+
+impl Default for Endpointing {
+    fn default() -> Self {
+        Self {
+            confirm_ms: 800,
+            silence_ms: 1000,
+        }
+    }
+}
+
 impl VadMachine {
-    pub fn new(sample_rate: u32, window: usize) -> Self {
+    pub fn new(sample_rate: u32, window: usize, endpointing: Endpointing) -> Self {
         Self {
             phase: Phase::Idle,
             now_ms: 0.0,
             ms_per_window: window as f64 / sample_rate as f64 * 1000.0,
-            confirm_ms: 800.0,
-            silence_ms: 1000.0,
+            confirm_ms: endpointing.confirm_ms as f64,
+            silence_ms: endpointing.silence_ms as f64,
         }
     }
 
@@ -457,6 +473,7 @@ impl Vad {
     fn new(
         api: Arc<Api>,
         model: &Path,
+        endpointing: Endpointing,
         events: mpsc::UnboundedSender<SessionEvent>,
     ) -> Result<Self, String> {
         let model = require(model, "Silero VAD model")?;
@@ -476,7 +493,7 @@ impl Vad {
             api,
             ptr,
             buffer: Vec::new(),
-            machine: VadMachine::new(VAD_RATE, VAD_WINDOW),
+            machine: VadMachine::new(VAD_RATE, VAD_WINDOW, endpointing),
             events,
         })
     }
@@ -664,6 +681,7 @@ impl NativeSpeech {
         self: &Arc<Self>,
         config: &Value,
         kind: &str,
+        endpointing: Option<Endpointing>,
     ) -> Result<(String, u32, mpsc::UnboundedReceiver<SessionEvent>), String> {
         if kind != "vad" {
             return Err(format!("Unsupported native speech session kind {kind}"));
@@ -673,7 +691,7 @@ impl NativeSpeech {
         let me = self.clone();
         let vad = blocking(move || {
             let model = ensure_vad_model(&cfg.models_dir, me.bundled_vad.as_deref())?;
-            Vad::new(me.api.clone(), &model, tx)
+            Vad::new(me.api.clone(), &model, endpointing.unwrap_or_default(), tx)
         })
         .await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -763,7 +781,7 @@ mod tests {
     #[test]
     fn vad_machine_confirms_then_ends_speech() {
         // 512 samples at 16 kHz = 32 ms per window.
-        let mut m = VadMachine::new(16_000, 512);
+        let mut m = VadMachine::new(16_000, 512, Endpointing::default());
         let mut edges = Vec::new();
         // A blip shorter than 800 ms is ignored.
         for _ in 0..10 {
@@ -792,6 +810,20 @@ mod tests {
         assert_eq!(m.flush(true), vec![VadEdge::Stopped]);
         m.step(true);
         assert!(m.flush(true).is_empty());
+    }
+
+    /// The Companion's settings: a short onset, and a pause of its own length.
+    #[test]
+    fn vad_machine_follows_the_endpointing() {
+        let endpointing = Endpointing {
+            confirm_ms: 120,
+            silence_ms: 3000,
+        };
+        let mut m = VadMachine::new(16_000, 512, endpointing);
+        let onset = (1..).find(|_| m.step(true).is_some()).unwrap();
+        assert_eq!(onset, 5, "the first window plus 128 ms");
+        let pause = (1..).find(|_| m.step(false).is_some()).unwrap();
+        assert_eq!(pause, 95, "3 s of silence, not 1");
     }
 
     #[test]
@@ -842,7 +874,7 @@ mod tests {
             .unwrap();
         assert_eq!(silent["text"], "");
 
-        let (id, rate16, mut events) = native.open_session(&config, "vad").await.unwrap();
+        let (id, rate16, mut events) = native.open_session(&config, "vad", None).await.unwrap();
         assert_eq!(rate16, 16_000);
         let speech = Pcm16MonoResampler::new(rate, 16_000)
             .process_chunk(&pcm)

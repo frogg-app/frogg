@@ -7,11 +7,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use super::config::Route;
 use super::dictation::{transcription_prompt, DictationManager, DictationOutput};
 use super::openai::STT_SAMPLE_RATE;
 use super::service::Speech;
@@ -26,6 +27,13 @@ enum Event {
         id: String,
         segment: String,
         result: Result<String, String>,
+    },
+    /// A live transcript of audio not committed yet; None when it failed.
+    Live {
+        id: String,
+        segment: String,
+        text: Option<String>,
+        took: Duration,
     },
     Timeout {
         id: String,
@@ -186,6 +194,45 @@ impl Drop for ConnVoice {
     }
 }
 
+/// Between two live transcripts of one stream, as in Node's local realtime session.
+const LIVE_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Transcribes what was said since the last commit, so the words appear while the user speaks.
+/// Local speech only: a remote service would charge for every pass. False when there is nothing
+/// to transcribe.
+fn transcribe_live(
+    speech: &Arc<Speech>,
+    manager: &DictationManager,
+    id: &str,
+    tx: &mpsc::UnboundedSender<Event>,
+) -> bool {
+    let config = speech.config();
+    let Some(route @ Route::Local) = speech.servable(config.dictation_route()) else {
+        return false;
+    };
+    let Some((segment, pcm)) = manager.open_segment(id) else {
+        return false;
+    };
+    let (speech, tx, id) = (speech.clone(), tx.clone(), id.to_owned());
+    let language = config.dictation_language.clone();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let text = speech
+            .transcribe(&route, &pcm, STT_SAMPLE_RATE, &language, None, "dictation")
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "live dictation transcript failed"))
+            .ok()
+            .map(|t| t.text);
+        let _ = tx.send(Event::Live {
+            id,
+            segment,
+            text,
+            took: started.elapsed(),
+        });
+    });
+    true
+}
+
 async fn run(
     speech: Arc<Speech>,
     mut rx: mpsc::UnboundedReceiver<Event>,
@@ -195,6 +242,8 @@ async fn run(
     let mut manager = DictationManager::new(true, None, None);
     let mut generations: HashMap<String, u64> = HashMap::new();
     let mut next_generation = 0u64;
+    // When each stream may have its next live transcript; None while one runs.
+    let mut live: HashMap<String, Option<Instant>> = HashMap::new();
     while let Some(event) = rx.recv().await {
         let outputs = match event {
             Event::Close => {
@@ -207,7 +256,17 @@ async fn run(
                 match m.get("type").and_then(Value::as_str).unwrap_or("") {
                     "dictation_stream_start" => manager.start(&s("dictationId"), &s("format")),
                     "dictation_stream_chunk" => {
-                        manager.chunk(&s("dictationId"), n("seq"), &s("audio"), &s("format"))
+                        let id = s("dictationId");
+                        let out = manager.chunk(&id, n("seq"), &s("audio"), &s("format"));
+                        live.retain(|id, at| at.is_none() || manager.is_active(id));
+                        if live
+                            .get(&id)
+                            .is_none_or(|at| at.is_some_and(|t| t <= Instant::now()))
+                            && transcribe_live(&speech, &manager, &id, &tx)
+                        {
+                            live.insert(id, None);
+                        }
+                        out
                     }
                     "dictation_stream_finish" => manager.finish(&s("dictationId"), n("finalSeq")),
                     "dictation_stream_cancel" => manager.cancel(&s("dictationId")),
@@ -222,6 +281,18 @@ async fn run(
                 Ok(text) => manager.on_transcript(&id, &segment, &text, true),
                 Err(error) => manager.on_stt_error(&id, &segment, &error),
             },
+            Event::Live {
+                id,
+                segment,
+                text,
+                took,
+            } => {
+                // A slow machine gets as much rest as it worked.
+                let next = Instant::now() + took.max(LIVE_INTERVAL);
+                live.insert(id.clone(), Some(next));
+                text.map(|t| manager.on_open_transcript(&id, &segment, t.trim()))
+                    .unwrap_or_default()
+            }
             Event::Timeout { id, generation } => {
                 if generations.get(&id) == Some(&generation) {
                     manager.on_timeout(&id)

@@ -278,7 +278,8 @@ const w = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 const pending = new Map();
 let n = 0;
 const call = (method, params) => new Promise((r) => { const id = "h" + ++n; pending.set(id, r); w({ id, method, params }); });
-const state = JSON.parse(fs.readFileSync(process.env.FROGG_HOME + "/plugins/state.json", "utf8"));
+let state = { installed: {} };
+try { state = JSON.parse(fs.readFileSync(process.env.FROGG_HOME + "/plugins/state.json", "utf8")); } catch {}
 const ran = [];
 const ready = (async () => {
   for (const id of Object.keys(state.installed)) {
@@ -295,6 +296,17 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const payload = { requestId: m.requestId, error: null };
     if (m.type === "plugins.list.request") payload.plugins = ran.map((id) => ({ id, status: "active", ranBy: "node", updateAvailable: null }));
     else if (m.type === "plugins.rpc.call.request") payload.result = { node: m.pluginId };
+    else if (m.type.startsWith("plugins.dev.")) {
+      const file = process.env.FROGG_HOME + "/plugins/state.json";
+      if (m.path.endsWith("refused")) payload.error = { code: "invalid_request", message: "no" };
+      else {
+        fs.mkdirSync(process.env.FROGG_HOME + "/plugins", { recursive: true });
+        const s = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, installed: {} };
+        s.devLinks = [{ path: m.path }];
+        fs.writeFileSync(file, JSON.stringify(s));
+        payload.plugin = { id: "dev.node" };
+      }
+    }
     else payload.repos = [];
     w({ id: f.id, result: { messages: [{ type: m.type.replace(/\.request$/, ".response"), payload }] } });
   } else w({ id: f.id, result: {} });
@@ -796,4 +808,93 @@ async fn dev_links_run_natively_and_hot_reload() {
     .await;
     assert_eq!(r["error"]["code"], "not_found");
     svc.stop().await;
+}
+
+/// A linked folder that needs Node is the host's to answer for at once, and can be unlinked.
+#[tokio::test]
+async fn a_dev_link_the_host_runs_is_known_at_once() {
+    let home = temp();
+    let svc = PluginService::with(
+        &home,
+        Some(PluginHost::new(fake_host(&home), &home)),
+        Policy::default(),
+        "1.0.0-next.1",
+    );
+    svc.boot().await;
+    let link = |name: &str| {
+        let dir = home.join(name);
+        write(
+            &dir.join(MANIFEST_FILENAME),
+            &json!({ "id": "dev.node", "name": "Dev", "version": "1.0.0", "apiVersion": 2,
+                "scope": "daemon", "capabilities": ["rpc"], "entry": { "daemon": "daemon.js" } })
+            .to_string(),
+        );
+        write(
+            &dir.join("daemon.js"),
+            "export function activate(ctx) { ctx.rpc.handle('get', () => fetch('http://x')); }",
+        );
+        dir
+    };
+    let refused = json!({ "path": link("refused") });
+    let r = one(&svc, "plugins.dev.link.request", refused).await;
+    assert_eq!(r["error"]["code"], "invalid_request", "{r}");
+    assert!(svc.plugins.lock().await.is_empty());
+
+    let r = one(
+        &svc,
+        "plugins.dev.link.request",
+        json!({ "path": link("ok") }),
+    )
+    .await;
+    assert_eq!(r["plugin"]["id"], "dev.node", "{r}");
+    let call = json!({ "pluginId": "dev.node", "method": "get", "params": null });
+    let r = one(&svc, "plugins.rpc.call.request", call).await;
+    assert_eq!(r["result"], json!({ "node": "dev.node" }), "{r}");
+    assert!(svc.claim("dev.node").await);
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.node" }),
+    )
+    .await;
+    assert_eq!(r["success"], true, "{r}");
+    assert!(svc.state.load().dev_links.is_empty());
+    svc.stop().await;
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn features_unlock_for_trusted_and_linked_plugins_only() {
+    let home = temp();
+    let feature = json!({ "contributes": { "features": ["companion"] } });
+    install(
+        &home,
+        "t.user",
+        "user",
+        "export function activate() {}",
+        feature.clone(),
+    );
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    assert!(!svc.is_feature_unlocked("companion").await);
+    let source = svc.feature_plugin_source("frogg.companion").unwrap();
+    assert_eq!(source["repoUrl"], crate::plugins::updates::OFFICIAL_URL);
+    let deny = Policy::from_value(&json!({ "deny": ["frogg.*"] }));
+    let denied = PluginService::with(&temp(), None, deny, "1.0.0");
+    assert_eq!(denied.feature_plugin_source("frogg.companion"), None);
+
+    install(
+        &home,
+        "t.dev",
+        "user",
+        "export function activate() {}",
+        feature,
+    );
+    let dir = home.join("plugins/t.dev/1.0.0");
+    let linked = PluginService::with(&home.join("b"), None, Policy::default(), "1.0.0-next.1");
+    linked.boot().await;
+    let r = one(&linked, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert!(linked.is_feature_unlocked("companion").await);
+    let _ = std::fs::remove_dir_all(home);
 }

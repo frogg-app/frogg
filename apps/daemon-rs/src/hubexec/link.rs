@@ -1,10 +1,15 @@
 //! The Hub's session over the socket this daemon opened to it. Hub executions
-//! (create and control) and native agent RPCs are answered here; everything else
-//! goes to Node on an upstream that Node attaches as the Hub's external socket,
-//! with the relationship's principal and permissions, so Node's session bootstrap
-//! (`server_info`, the hello rules, scoped broadcasts) stays the one the Hub sees.
+//! (create, validate and control) and native agent RPCs are answered here;
+//! everything else goes to an upstream session with the relationship's grant: Node's,
+//! attached as the Hub's external socket, or with no Node this front's own `/ws`,
+//! which admits it by a one-time ticket. That session does the hello, `server_info`
+//! and the workspace, file and terminal requests.
+//!
+//! The grant is checked here in both directions, as 1.7 did (`SessionAuthorization`):
+//! a request the Hub may not make goes no further, and a frame it may not see is dropped.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -19,6 +24,7 @@ use crate::agents;
 use crate::auth::Role;
 use crate::authz::{self, SessionAuthorization};
 use crate::proxy;
+use crate::standalone;
 
 /// Requests this front sends Node on the Hub's behalf; their replies are not the Hub's.
 pub const INTERNAL_PREFIX: &str = "hub-exec-internal-";
@@ -28,9 +34,73 @@ pub struct LinkCtx {
     pub hub: Arc<agents::Hub>,
     /// The worker's session channel (secret, upstream URL); None: native only.
     pub node: Option<(String, watch::Receiver<Option<String>>)>,
+    /// This front's own `/ws`, once it listens.
+    pub front: Box<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
-fn authorization(permissions: &[String]) -> SessionAuthorization {
+type Grant = watch::Receiver<Vec<String>>;
+
+/// Hub sessions being dialled into this front's own `/ws`, by one-time ticket. A ticket is a
+/// random id that never leaves this process but for that dial.
+static TICKETS: LazyLock<Mutex<HashMap<String, Grant>>> = LazyLock::new(Mutex::default);
+
+/// The grant a dial presenting `ticket` stands for; good once.
+pub fn redeem(ticket: &str) -> Option<Grant> {
+    TICKETS.lock().unwrap().remove(ticket)
+}
+
+/// Requests and frames added since 1.7: a Hub's grant does not cover them.
+const SINCE_1_7: &[&str] = &[
+    "agent.processes.list.request",
+    "agent.processes.unload_idle.request",
+    "agent.processes.warning",
+    "plugins.get_logs.request",
+    "plugins.policy.set.request",
+    "project.marketplace.add.request",
+    "project.marketplace.list.request",
+    "project.marketplace.set_installed.request",
+    "provider.mcp.add.request",
+    "provider.mcp.list.request",
+    "provider.mcp.remove.request",
+];
+
+fn may_ask(authz: &SessionAuthorization, kind: &str) -> bool {
+    let native = authz::NATIVE_INBOUND.iter().any(|(op, _, _)| *op == kind);
+    authz.allows_inbound(kind) && !native && !SINCE_1_7.contains(&kind)
+}
+
+/// Whether the Hub may get this text frame. `server_info` and transport frames always go.
+fn may_see(authz: &SessionAuthorization, text: &str) -> bool {
+    let Some(raw) = crate::envelope::peek(text)
+        .filter(|p| p.kind == "session")
+        .and_then(|p| p.message)
+    else {
+        return true;
+    };
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: std::borrow::Cow<'a, str>,
+        #[serde(borrow, default)]
+        payload: Option<&'a serde_json::value::RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Status<'a> {
+        #[serde(borrow)]
+        status: std::borrow::Cow<'a, str>,
+    }
+    let Ok(head) = serde_json::from_str::<Head>(raw.get()) else {
+        return false;
+    };
+    let server_info = || {
+        let payload = head.payload.map_or("", |p| p.get());
+        serde_json::from_str::<Status>(payload).is_ok_and(|s| s.status == "server_info")
+    };
+    (authz.allows_outbound(&head.kind) && !SINCE_1_7.contains(&&*head.kind))
+        || (head.kind == "status" && server_info())
+}
+
+pub fn authorization(permissions: &[String]) -> SessionAuthorization {
     let granted: Vec<authz::Permission> = permissions
         .iter()
         .filter_map(|p| super::record::permission(p))
@@ -49,25 +119,27 @@ pub enum Route {
     Execution,
     /// A native agent RPC.
     Agent,
+    /// For the upstream session, which answers requests nobody knows.
+    Forward,
     /// Refused here, with the reply when the request has an id.
     Denied(Option<Value>),
-    Forward,
 }
 
 /// Routes a text frame from the Hub by its session message type and the
-/// relationship's grant. Execution validation stays with Node, which owns the
-/// provider catalog.
+/// relationship's grant.
 pub fn route(message: Option<&Value>, authz: &SessionAuthorization) -> Route {
     let Some(message) = message else {
         return Route::Forward;
     };
     let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
     let native = match kind {
-        "hub.execution.agent.create.request" | "hub.execution.control.request" => Route::Execution,
+        "hub.execution.agent.create.request"
+        | "hub.execution.agent.validate.request"
+        | "hub.execution.control.request" => Route::Execution,
         _ if agents::claims(message) => Route::Agent,
-        _ => return Route::Forward,
+        _ => Route::Forward,
     };
-    if authz.allows_inbound(kind) {
+    if authz::requirement(kind).is_none() || may_ask(authz, kind) {
         return native;
     }
     let request_id = message.get("requestId").and_then(Value::as_str);
@@ -75,8 +147,8 @@ pub fn route(message: Option<&Value>, authz: &SessionAuthorization) -> Route {
 }
 
 /// The Hub session's `hello` (answered with `server_info` at the relationship's grant;
-/// a Hub session acts as owner, `TRANSPORT_DEFAULT_ROLE`) and transport `ping`, for a
-/// front with no worker. None for anything else.
+/// a Hub session acts as owner, `TRANSPORT_DEFAULT_ROLE`) and transport `ping`, when no
+/// upstream session could be opened. None for anything else.
 fn native_reply(text: &str, permissions: &[String]) -> Option<String> {
     let kind = crate::envelope::peek(text)?.kind;
     match kind.as_ref() {
@@ -109,8 +181,47 @@ pub fn spawn(ctx: Arc<LinkCtx>, attach: Attach) {
     tokio::spawn(run(ctx, attach));
 }
 
-async fn dial_node(ctx: &LinkCtx, attach: &Attach, conn: &str) -> Option<proxy::Upstream> {
-    let (secret, upstream) = ctx.node.as_ref()?;
+/// A session on this front's own `/ws`, as the daemon has no Node to give it one.
+async fn dial_front(ctx: &LinkCtx, attach: &Attach) -> Option<proxy::Upstream> {
+    // The relationship is restored before the daemon listens.
+    let listening = async {
+        loop {
+            match (ctx.front)() {
+                Some(url) => return url,
+                None => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+    };
+    let url = tokio::time::timeout(std::time::Duration::from_secs(60), listening)
+        .await
+        .ok()?;
+    let ticket = uuid::Uuid::new_v4().to_string();
+    let grant = attach.permissions.clone();
+    TICKETS.lock().unwrap().insert(ticket.clone(), grant);
+    let dialled = proxy::Upstream::connect_hub_loopback(&url, &ticket).await;
+    redeem(&ticket);
+    let mut upstream = dialled
+        .map_err(|error| tracing::warn!(%error, "Hub session: this daemon refused its own dial"))
+        .ok()?;
+    // A legacy Hub sends no hello; Node bootstraps its session (`frontHubHello`), and so
+    // does this front.
+    if !attach.session_v1 {
+        let hello = legacy_hello(&attach.daemon_id);
+        upstream.send(proxy::Frame::Text(hello)).await;
+    }
+    Some(upstream)
+}
+
+fn legacy_hello(daemon_id: &str) -> String {
+    json!({ "type": "hello", "clientId": format!("hub:{daemon_id}"),
+        "clientType": "hub", "protocolVersion": 1 })
+    .to_string()
+}
+
+async fn dial(ctx: &LinkCtx, attach: &Attach, conn: &str) -> Option<proxy::Upstream> {
+    let Some((secret, upstream)) = ctx.node.as_ref() else {
+        return dial_front(ctx, attach).await;
+    };
     let mut upstream = upstream.clone();
     let url = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -157,7 +268,7 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
     attach.executions.set_conn(&conn);
     let daemon_id = attach.daemon_id.clone();
     let executions = attach.executions.clone();
-    let mut node = dial_node(&ctx, &attach, &conn).await;
+    let mut node = dial(&ctx, &attach, &conn).await;
     tracing::info!(daemon_id = %daemon_id, v1 = attach.session_v1, node = node.is_some(),
         "Hub session opened");
     let session_v1 = attach.session_v1;
@@ -176,13 +287,8 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
     let agent_conn: agents::ConnRef = Arc::default();
     agent_conn.lock().unwrap().front = conn.clone();
 
-    // A legacy Hub sends no hello; Node bootstraps its session (`frontHubHello`), and so
-    // does this front when there is no Node.
     if node.is_none() && !session_v1 {
-        let hello = json!({ "type": "hello", "clientId": format!("hub:{daemon_id}"),
-            "clientType": "hub", "protocolVersion": 1 })
-        .to_string();
-        let info = native_reply(&hello, &permissions.borrow());
+        let info = native_reply(&legacy_hello(&daemon_id), &permissions.borrow());
         if let Some(info) = info {
             let _ = sink.send(Message::Text(info)).await;
         }
@@ -191,11 +297,8 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
     for (execution, agent_id, agent) in ctx.hub.owned_agents(&daemon_id) {
         let update = json!({ "type": "hub.execution.agent.update", "payload": {
             "executionId": execution, "agentId": agent_id, "agent": agent } });
-        if sink
-            .send(Message::Text(session_frame(update)))
-            .await
-            .is_err()
-        {
+        let frame = session_frame(update);
+        if may_see(&authz, &frame) && sink.send(Message::Text(frame)).await.is_err() {
             break;
         }
     }
@@ -224,7 +327,7 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                     if let Some(upstream) = node.as_mut() {
                         let _ = upstream.send(proxy::Frame::Text(text)).await;
                     }
-                } else if sink.send(Message::Text(text)).await.is_err() {
+                } else if may_see(&authz, &text) && sink.send(Message::Text(text)).await.is_err() {
                     break 1006;
                 }
             }
@@ -237,7 +340,8 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                     break 1012;
                 };
                 if let Some(message) = project_event(&ctx.hub, &daemon_id, &event) {
-                    if sink.send(Message::Text(session_frame(message))).await.is_err() {
+                    let frame = session_frame(message);
+                    if may_see(&authz, &frame) && sink.send(Message::Text(frame)).await.is_err() {
                         break 1006;
                     }
                 } else if authz.allows_permission(authz::Permission::WorkspaceRead)
@@ -245,7 +349,7 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                 {
                     let mut ok = true;
                     for frame in event.frames() {
-                        if sink.send(Message::Text(frame.to_owned())).await.is_err() {
+                        if may_see(&authz, frame) && sink.send(Message::Text(frame.to_owned())).await.is_err() {
                             ok = false;
                             break;
                         }
@@ -258,20 +362,22 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
             received = recv_node(&mut node) => {
                 match received {
                     proxy::Received::Frame(proxy::Frame::Text(text)) => {
-                        if is_internal_reply(&text) {
+                        if is_internal_reply(&text) || !may_see(&authz, &text) {
                             continue;
                         }
                         if sink.send(Message::Text(text)).await.is_err() {
                             break 1006;
                         }
                     }
+                    // Terminal output and file contents.
                     proxy::Received::Frame(proxy::Frame::Binary(bytes)) => {
-                        if sink.send(Message::Binary(bytes)).await.is_err() {
+                        if authz.allows_permission(authz::Permission::WorkspaceRead) && sink.send(Message::Binary(bytes)).await.is_err() {
                             break 1006;
                         }
                     }
                     proxy::Received::Closed(_) => {
-                        // Node went away (restart): end the session so the Hub reconnects.
+                        // Node went away (restart), or this front ended the session (it fell
+                        // behind, or said no hello): end it here too, so the Hub reconnects.
                         let _ = sink.send(Message::Close(Some(CloseFrame {
                             code: CloseCode::Restart, reason: "".into() }))).await;
                         break 1012;
@@ -282,7 +388,9 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                 let text = match incoming {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Binary(bytes))) => {
-                        if let Some(upstream) = node.as_mut() {
+                        // `handleBinaryFrame`: terminal input and uploads.
+                        let allowed = authz.allows_permission(authz::Permission::WorkspaceWrite);
+                        if let Some(upstream) = node.as_mut().filter(|_| allowed) {
                             let _ = upstream.send(proxy::Frame::Binary(bytes)).await;
                         }
                         continue;
@@ -304,9 +412,12 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                             let _ = upstream.send(proxy::Frame::Text(text)).await;
                         } else if let Some(reply) = {
                             let granted = permissions.borrow().clone();
-                            native_reply(&text, &granted)
+                            // The hello and transport ping are answered here, nothing else is.
+                            native_reply(&text, &granted).or_else(|| {
+                                let refused = standalone::unsupported(&message?.to_string())?;
+                                Some(refused.to_string())
+                            })
                         } {
-                            // No worker: the hello and transport ping are answered here.
                             if sink.send(Message::Text(reply)).await.is_err() {
                                 break 1006;
                             }
@@ -322,11 +433,16 @@ async fn run(ctx: Arc<LinkCtx>, attach: Attach) {
                     Route::Execution => {
                         let message = message.cloned().unwrap_or(Value::Null);
                         let (executions, tx) = (executions.clone(), out_tx.clone());
+                        let hub = ctx.hub.clone();
                         tokio::spawn(async move {
-                            let reply = if message["type"] == "hub.execution.control.request" {
-                                executions::control_response(executions, message).await
-                            } else {
-                                executions::create_response(executions, message).await
+                            let reply = match message["type"].as_str() {
+                                Some("hub.execution.control.request") => {
+                                    executions::control_response(executions, message).await
+                                }
+                                Some("hub.execution.agent.validate.request") => {
+                                    executions::validate_response(hub, message).await
+                                }
+                                _ => executions::create_response(executions, message).await,
                             };
                             let _ = tx.send(session_frame(reply)).await;
                         });
@@ -383,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_rpcs_follow_the_grant_and_the_rest_goes_to_node() {
+    fn requests_follow_the_grant() {
         let steer = json!({ "type": "send_agent_message_request", "requestId": "s",
                             "agentId": "a", "text": "x" });
         let Route::Denied(Some(reply)) = route(Some(&steer), &execute_only()) else {
@@ -398,8 +514,67 @@ mod tests {
         let write = authorization(&["workspace.write".into(), "workspace.read".into()]);
         assert_eq!(route(Some(&steer), &write), Route::Agent);
         let validate = json!({ "type": "hub.execution.agent.validate.request", "requestId": "v" });
-        assert_eq!(route(Some(&validate), &execute_only()), Route::Forward);
+        assert_eq!(route(Some(&validate), &execute_only()), Route::Execution);
+        let files = json!({ "type": "file_explorer_request", "requestId": "f" });
+        assert_eq!(route(Some(&files), &write), Route::Forward);
+        assert!(matches!(
+            route(Some(&files), &execute_only()),
+            Route::Denied(Some(_))
+        ));
+        // The upstream session says it is not supported.
+        let unknown = json!({ "type": "frobnicate.request", "requestId": "u" });
+        assert_eq!(route(Some(&unknown), &execute_only()), Route::Forward);
+        // Whatever the grant, only what a Hub could ask of 1.7.
+        let everything: Vec<String> = authz::Permission::ALL
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+        let everything = authorization(&everything);
+        for kind in ["device.list.request", "provider.mcp.add.request"] {
+            let request = json!({ "type": kind, "requestId": "n" });
+            assert!(
+                matches!(route(Some(&request), &everything), Route::Denied(Some(_))),
+                "{kind}"
+            );
+        }
+        for kind in SINCE_1_7 {
+            assert!(
+                authz::requirement(kind).is_some() || everything.allows_outbound(kind),
+                "{kind}"
+            );
+        }
         assert_eq!(route(None, &execute_only()), Route::Forward);
+    }
+
+    #[test]
+    fn a_hub_sees_what_its_grant_covers() {
+        let see =
+            |authz: &SessionAuthorization, message: Value| may_see(authz, &session_frame(message));
+        let reader = authorization(&["workspace.read".to_string()]);
+        assert!(see(&reader, json!({ "type": "workspace_update" })));
+        assert!(!see(&execute_only(), json!({ "type": "workspace_update" })));
+        assert!(see(
+            &execute_only(),
+            json!({ "type": "rpc_error", "payload": {} })
+        ));
+        let status = |s: &str| json!({ "type": "status", "payload": { "status": s } });
+        assert!(see(&execute_only(), status("server_info")));
+        assert!(!see(&reader, status("daemon_config_changed")));
+        // Not in the protocol a Hub knows.
+        assert!(!see(
+            &reader,
+            json!({ "type": "mention.new", "payload": {} })
+        ));
+        assert!(!see(&reader, json!({ "type": "agent.processes.warning" })));
+        assert!(may_see(&execute_only(), r#"{"type":"pong"}"#));
+    }
+
+    #[test]
+    fn a_ticket_is_good_once() {
+        let (_grant, rx) = watch::channel(vec!["hub.execute".to_string()]);
+        TICKETS.lock().unwrap().insert("t-once".into(), rx);
+        assert!(redeem("t-once").is_some());
+        assert!(redeem("t-once").is_none());
     }
 
     #[test]

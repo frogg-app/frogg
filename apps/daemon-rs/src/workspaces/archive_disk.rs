@@ -92,7 +92,8 @@ pub async fn check_safe_to_remove(worktree: &str) -> Result<(), &'static str> {
 }
 
 /// `snapshotWorktree`: commits uncommitted state (index plus untracked files) to
-/// `refs/frogg/archive/<id>` without touching the tree or branch.
+/// `refs/frogg/archive/<id>` without touching the tree or branch. With nothing uncommitted, a
+/// snapshot from an earlier archive goes: a restore would bring its old contents back.
 pub async fn snapshot_worktree(
     worktree: &str,
     workspace_id: &str,
@@ -104,6 +105,7 @@ pub async fn snapshot_worktree(
     )
     .await?;
     if !has_real_changes(&status.stdout) {
+        drop_snapshot(worktree, workspace_id).await;
         return Ok(None);
     }
     let index = std::env::temp_dir().join(format!(
@@ -149,6 +151,14 @@ pub async fn snapshot_worktree(
     .await;
     let _ = std::fs::remove_file(&index);
     result
+}
+
+/// Removes a workspace's snapshot ref, if it has one.
+pub async fn drop_snapshot(repo: &str, workspace_id: &str) {
+    let r = snapshot_ref(workspace_id);
+    if let Err(error) = git::run(repo, &["update-ref", "-d", &r], opts(30)).await {
+        tracing::warn!(%error, workspace_id, "an old archive snapshot could not be removed");
+    }
 }
 
 pub fn find_build_output_dirs(root: &Path) -> Vec<PathBuf> {
@@ -227,9 +237,28 @@ pub async fn prune_build_output(worktree: &str) -> Vec<PathBuf> {
 pub struct Ownership {
     pub allowed: bool,
     pub repo_root: Option<String>,
-    /// `<worktrees-root>/<hash>`, when allowed.
+    /// `<worktrees-root>/<hash>`, when allowed; None in the old layout, which has no such folder.
     pub worktrees_root: Option<String>,
     pub worktree_path: String,
+}
+
+/// `isFlatRegisteredWorktree`: `path` is `<worktrees-root>/<slug>`, where early versions put
+/// worktrees, and git lists it as a linked worktree of the repository at `repo`. The place alone
+/// proves nothing: a project's folder of worktrees, or a clone someone put there, looks the same.
+async fn flat_worktree(repo: &str, path: &str, ctx: &Ctx) -> bool {
+    let real = identity(path);
+    let base = identity(&ctx.worktrees_root.display().to_string());
+    if Path::new(&real).parent() != Some(Path::new(&base)) {
+        return false;
+    }
+    let Ok(out) = git::run(repo, &["worktree", "list", "--porcelain"], opts(20)).await else {
+        return false;
+    };
+    // The first entry is the repository itself.
+    git::parse_worktree_list(&out.stdout)
+        .iter()
+        .skip(1)
+        .any(|w| identity(&w.path) == real)
 }
 
 pub async fn ownership(cwd: &str, ctx: &Ctx) -> Ownership {
@@ -252,16 +281,22 @@ pub async fn ownership(cwd: &str, ctx: &Ctx) -> Ownership {
                 .collect()
         })
         .unwrap_or_default();
-    if parts.len() < 2 {
+    let real_base = identity(&base);
+    let hash_root = Path::new(&real_base).join(parts.first().map_or("", String::as_str));
+    // A folder of worktrees is no checkout itself: this one is a worktree in the old layout.
+    if parts.len() < 2 || std::fs::symlink_metadata(hash_root.join(".git")).is_ok() {
+        let path = hash_root.display().to_string();
+        let allowed = match &repo_root {
+            Some(repo) if !parts.is_empty() => flat_worktree(repo, &path, ctx).await,
+            _ => false,
+        };
         return Ownership {
-            allowed: false,
+            allowed,
             repo_root,
             worktrees_root: None,
-            worktree_path: resolved,
+            worktree_path: if allowed { path } else { resolved },
         };
     }
-    let real_base = identity(&base);
-    let hash_root = Path::new(&real_base).join(&parts[0]);
     Ownership {
         allowed: true,
         repo_root,
@@ -279,15 +314,9 @@ fn teardown_commands(dir: &str) -> anyhow::Result<Vec<String>> {
     };
     let json: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| anyhow::anyhow!("Failed to parse frogg.json at {}: {e}", path.display()))?;
-    Ok(json
-        .pointer("/worktree/teardown")
-        .and_then(serde_json::Value::as_array)
-        .map(|cmds| {
-            cmds.iter()
-                .filter_map(|c| c.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(super::project_config::lifecycle(
+        json.pointer("/worktree/teardown"),
+    ))
 }
 
 /// A teardown command failed (`WorktreeTeardownError`).
@@ -344,13 +373,14 @@ pub async fn run_teardown(
         env.push(("FROGG_WORKTREE_PORT".into(), port));
     }
     for command in commands {
-        let mut cmd = shell(&command);
+        let mut cmd = crate::command::project_shell(&command);
         cmd.current_dir(teardown_cwd)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         for (k, v) in &env {
             cmd.env(k, v);
         }
+        crate::command::without_daemon_env(&mut cmd);
         let out = cmd.output().await?;
         if !out.status.success() {
             return Err(TeardownFailed(
@@ -365,20 +395,6 @@ pub async fn run_teardown(
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn shell(command: &str) -> tokio::process::Command {
-    let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = crate::command::hidden(sh);
-    cmd.args(["-c", command]);
-    cmd
-}
-#[cfg(not(unix))]
-fn shell(command: &str) -> tokio::process::Command {
-    let mut cmd = crate::command::hidden("cmd.exe");
-    cmd.args(["/d", "/s", "/c", command]);
-    cmd
 }
 
 async fn remove_with_retries(path: &Path) -> std::io::Result<()> {
@@ -421,7 +437,13 @@ pub async fn delete_worktree(
         .as_deref()
         .and_then(|r| relative_inside(r, &resolved))
         .is_some_and(|rel| !rel.is_empty());
-    if !inside {
+    let flat = owned.allowed
+        && owned.worktrees_root.is_none()
+        && match repo_root {
+            Some(repo) => flat_worktree(repo, &resolved, ctx).await,
+            None => true,
+        };
+    if !inside && !flat {
         anyhow::bail!("Refusing to delete a worktree this app did not create");
     }
     if Path::new(&resolved).exists() {
@@ -470,11 +492,20 @@ mod tests {
             commit
         );
         assert_eq!(sh_out(&repo, &["status", "--porcelain"]).lines().count(), 2);
+        // A status that cannot be read is not a clean tree: the snapshot stays.
+        let index = std::fs::read(repo.join(".git/index")).unwrap();
+        std::fs::write(repo.join(".git/index"), "broken").unwrap();
+        assert!(snapshot_worktree(&cwd, "w1").await.is_err());
+        std::fs::write(repo.join(".git/index"), index).unwrap();
+        sh(&repo, &["rev-parse", "--verify", "refs/frogg/archive/w1"]);
         let files = sh_out(&repo, &["ls-tree", "--name-only", &commit]);
         assert!(files.contains("new.txt"));
         assert_eq!(check_safe_to_remove(&cwd).await, Err("uncommitted"));
         sh(&repo, &["checkout", "--", "a.txt"]);
         std::fs::remove_file(repo.join("new.txt")).unwrap();
+        // Archived again while clean: the earlier snapshot is out of date.
+        assert_eq!(snapshot_worktree(&cwd, "w1").await.unwrap(), None);
+        assert_eq!(sh_out(&repo, &["for-each-ref", "refs/frogg"]), "");
         // No remote: the commit is not on one.
         assert_eq!(check_safe_to_remove(&cwd).await, Err("unpushed"));
         std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
@@ -509,5 +540,60 @@ mod tests {
         let shallow = ownership(&home.join("worktrees/abc12345").display().to_string(), &ctx).await;
         assert!(!shallow.allowed);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_registered_worktree_is_deleted_from_the_old_layout() {
+        let home = crate::workspaces::testutil::temp_dir();
+        let ctx = Ctx::for_home(home.clone());
+        let base = home.join("worktrees");
+        std::fs::create_dir_all(&base).unwrap();
+        let (repo, other) = (temp_repo(), temp_repo());
+        let text = |p: &Path| p.display().to_string();
+        let flat = base.join("feat");
+        sh(
+            &repo,
+            &["worktree", "add", "-q", "-b", "feat", &text(&flat)],
+        );
+        std::fs::create_dir_all(flat.join("sub")).unwrap();
+        // Not worktrees, or not ones of this repository.
+        let clone = base.join("clone");
+        sh(&base, &["clone", "-q", &text(&repo), "clone"]);
+        let hash = base.join("abc12345");
+        std::fs::create_dir_all(hash.join("one")).unwrap();
+        for (repo, path) in [
+            (Some(&other), &flat),
+            (Some(&repo), &clone),
+            (Some(&clone), &clone),
+            (None, &clone),
+            (Some(&repo), &hash),
+            (Some(&repo), &base),
+        ] {
+            let repo = repo.map(|r| text(r));
+            let done = delete_worktree(repo.as_deref(), &text(path), None, &ctx, &[]).await;
+            assert!(done.is_err(), "{repo:?} {path:?}");
+            assert!(path.exists());
+        }
+        // Its folder no longer points at the repository: whose it is cannot be read.
+        let link = std::fs::read(flat.join(".git")).unwrap();
+        std::fs::write(flat.join(".git"), "gitdir: /nowhere").unwrap();
+        let done = delete_worktree(Some(&text(&repo)), &text(&flat), None, &ctx, &[]).await;
+        assert!(done.is_err() && flat.exists());
+        std::fs::write(flat.join(".git"), link).unwrap();
+
+        // A folder inside it stands for the worktree, never for one of its own.
+        let owned = ownership(&text(&flat.join("sub")), &ctx).await;
+        assert!(owned.allowed && owned.worktree_path.ends_with("worktrees/feat"));
+        delete_worktree(Some(&text(&repo)), &text(&flat), None, &ctx, &[])
+            .await
+            .unwrap();
+        assert!(!flat.exists() && hash.join("one").exists());
+        for dir in [
+            home.as_path(),
+            repo.parent().unwrap(),
+            other.parent().unwrap(),
+        ] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

@@ -133,11 +133,44 @@ describe("provider sidecar", () => {
     const sidecar = startSidecar(client);
     const config = { provider: "claude", cwd: home, modeId: "default" };
     await sidecar.request("session.open", { agentId: "a1", accountId: "picked", config });
-    await sidecar.request("session.open", { agentId: "a2", config });
-    expect(create.mock.calls.map(([, launch]) => launch?.env)).toEqual([
-      { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
-      { CLAUDE_CONFIG_DIR: "/acct/active", FROGG_AGENT_ID: "a2", FROGG_AGENT_CWD: home },
+    const env = { PROBE_X: "1", FROGG_AGENT_ID: "other" };
+    await sidecar.request("session.open", { agentId: "a2", config, env });
+    await sidecar.request("session.open", { agentId: "internal-1", config, internal: true });
+    expect(create.mock.calls.map(([, , options]) => options)).toEqual([
+      undefined,
+      undefined,
+      { persistSession: false, tools: false },
     ]);
+    expect(create.mock.calls.map(([, launch]) => launch?.env).slice(0, 2)).toEqual([
+      { CLAUDE_CONFIG_DIR: "/acct/picked", FROGG_AGENT_ID: "a1", FROGG_AGENT_CWD: home },
+      {
+        CLAUDE_CONFIG_DIR: "/acct/active",
+        PROBE_X: "1",
+        FROGG_AGENT_ID: "a2",
+        FROGG_AGENT_CWD: home,
+      },
+    ]);
+    sidecar.input.end();
+  });
+
+  test("lists commands for a chat with no session, and leaves none behind", async () => {
+    const client = createTestAgentClient("claude");
+    const create = client.createSession.bind(client);
+    const close = vi.fn(async () => undefined);
+    const options = vi.fn();
+    vi.spyOn(client, "createSession").mockImplementation(async (config, launch, opts) => {
+      options(opts);
+      const session = await create(config, launch, opts);
+      session.listCommands = async () => [{ name: "review", description: "", argumentHint: "" }];
+      session.close = close;
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home };
+    const { commands } = await sidecar.request("commands.list", { agentId: null, config });
+    expect(commands).toMatchObject([{ name: "review" }]);
+    expect(options).toHaveBeenCalledWith({ persistSession: false });
+    expect(close).toHaveBeenCalledOnce();
     sidecar.input.end();
   });
 

@@ -5,8 +5,10 @@
 //! turn (or history load) and respawned if it exits; it is ready once its stdout
 //! says `listening on`. A turn reuses the agent's OpenCode session (the stored
 //! `sessionId` when the server knows it) or creates one, reports its id through
-//! `thread_started`, opens `/global/event`, sends `prompt_async` and maps the
-//! session's events to timeline items until it goes idle or errors. Permission
+//! `thread_started`, reads `/global/event`, sends `prompt_async` and maps the
+//! session's events to timeline items until it goes idle or errors; between
+//! turns the session is still read, and a dropped stream is caught up with (see
+//! [`events`]). Permission
 //! and question prompts become [`ProviderEvent::Permission`]; cancel posts
 //! `session/{id}/abort`.
 //!
@@ -33,6 +35,7 @@
 //! rotated per runtime env.
 
 mod agent_env;
+mod events;
 pub mod mapper;
 
 use std::collections::{HashMap, HashSet};
@@ -52,11 +55,13 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::features;
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
-    TurnInput,
+    handle_account, Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput,
+    Provider, ProviderEvent, TurnInput,
 };
-use mapper::{Action, Presentation, Translator};
+use events::{Followed, FollowedAgents, TurnGuard};
+use mapper::{Action, ContextWindows, Presentation, Translator};
 
 pub const PROVIDER: &str = "opencode";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -68,7 +73,6 @@ const CHILD_LIMIT: usize = 100;
 const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for OpenCode's own terminal event.
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
-const AUTO_ACCEPT: &str = "auto_accept";
 /// `MCP_ALREADY_PRESENT_ERROR_TOKENS`.
 const MCP_ALREADY_PRESENT: [&str; 3] = ["already", "exists", "connected"];
 /// `OPENCODE_DEFAULT_VARIANT_ID`.
@@ -82,6 +86,8 @@ pub struct OpenCodeLaunch {
     pub home: PathBuf,
     /// Merged over the daemon's environment (`agents.providers.<id>.env`).
     pub env: Vec<(String, String)>,
+    /// Where the sign-in accounts are read.
+    pub frogg_home: Option<PathBuf>,
 }
 
 impl OpenCodeLaunch {
@@ -99,6 +105,7 @@ impl OpenCodeLaunch {
             args: Vec::new(),
             home,
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
         }
     }
 }
@@ -110,6 +117,50 @@ impl OpenCodeLaunch {
 struct Http {
     base: String,
     client: Client<HttpConnector, Full<Bytes>>,
+}
+
+/// Splits an SSE stream into records. It works on bytes: a network chunk can end inside a
+/// character or a line break.
+#[derive(Default)]
+pub(crate) struct SseRecords {
+    buf: Vec<u8>,
+    /// How far `buf` was searched for the end of a record.
+    searched: usize,
+}
+
+impl SseRecords {
+    /// The JSON `data:` of each record `chunk` completes.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(end) = self.record_end() {
+            let record: Vec<u8> = self.buf.drain(..end).collect();
+            self.searched = 0;
+            let record = String::from_utf8_lossy(&record);
+            let data: Vec<&str> = record
+                .lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(|l| l.strip_prefix(' ').unwrap_or(l))
+                .collect();
+            if !data.is_empty() {
+                out.extend(serde_json::from_str(&data.join("\n")).ok());
+            }
+        }
+        // The last bytes may be the start of a record's end.
+        self.searched = self.buf.len().saturating_sub(2);
+        out
+    }
+
+    /// Past the first empty line.
+    fn record_end(&self) -> Option<usize> {
+        (self.searched..self.buf.len()).find_map(|at| {
+            let rest = &self.buf[at..];
+            [&b"\n\n"[..], b"\n\r\n"]
+                .into_iter()
+                .find(|end| rest.starts_with(end))
+                .map(|end| at + end.len())
+        })
+    }
 }
 
 fn encode(value: &str) -> String {
@@ -135,7 +186,10 @@ impl Http {
 
     fn url(&self, path: &str, directory: Option<&str>) -> String {
         match directory {
-            Some(d) if !d.is_empty() => format!("{}{path}?directory={}", self.base, encode(d)),
+            Some(d) if !d.is_empty() => {
+                let join = if path.contains('?') { '&' } else { '?' };
+                format!("{}{path}{join}directory={}", self.base, encode(d))
+            }
             _ => format!("{}{path}", self.base),
         }
     }
@@ -222,26 +276,14 @@ impl Http {
         let (tx, rx) = mpsc::channel(256);
         let mut body = res.into_body();
         tokio::spawn(async move {
-            let mut buf = String::new();
+            let mut records = SseRecords::default();
             while let Some(Ok(frame)) = body.frame().await {
                 let Ok(chunk) = frame.into_data() else {
                     continue;
                 };
-                buf.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-                while let Some(end) = buf.find("\n\n") {
-                    let record: String = buf.drain(..end + 2).collect();
-                    let data: Vec<&str> = record
-                        .lines()
-                        .filter_map(|l| l.strip_prefix("data:"))
-                        .map(|l| l.strip_prefix(' ').unwrap_or(l))
-                        .collect();
-                    if data.is_empty() {
-                        continue;
-                    }
-                    if let Ok(v) = serde_json::from_str::<Value>(&data.join("\n")) {
-                        if tx.send(v).await.is_err() {
-                            return;
-                        }
+                for value in records.push(&chunk) {
+                    if tx.send(value).await.is_err() {
+                        return;
                     }
                 }
             }
@@ -258,11 +300,46 @@ struct Server {
     child: tokio::sync::Mutex<Child>,
     /// Agents whose MCP servers this server has registered.
     mcp_agents: Mutex<HashSet<String>>,
+    windows: ContextWindows,
+    /// Folders whose providers were read for `windows`.
+    windows_read: Mutex<HashSet<String>>,
 }
 
 impl Server {
     async fn alive(&self) -> bool {
         matches!(self.child.lock().await.try_wait(), Ok(None))
+    }
+
+    /// The providers and their models as a folder's configuration has them.
+    async fn providers(&self, directory: &str) -> Result<Value, String> {
+        let providers = self
+            .http
+            .ok("GET", "/provider", Some(directory), None)
+            .await
+            .map_err(|e| format!("Failed to fetch OpenCode providers: {e}"))?;
+        let mut windows = self.windows.lock().unwrap();
+        for provider in providers["all"].as_array().into_iter().flatten() {
+            let id = provider["id"].as_str().unwrap_or("");
+            for (model_id, model) in provider["models"].as_object().into_iter().flatten() {
+                if let Some(max) = context_window(model) {
+                    windows.insert(format!("{id}/{model_id}"), max);
+                }
+            }
+        }
+        Ok(providers)
+    }
+
+    /// `populateModelContextWindowCache`, once per folder and beside the turn.
+    fn learn_windows(self: &Arc<Self>, directory: &str) {
+        if !self.windows_read.lock().unwrap().insert(directory.into()) {
+            return;
+        }
+        let (server, directory) = (self.clone(), directory.to_string());
+        tokio::spawn(async move {
+            if server.providers(&directory).await.is_err() {
+                server.windows_read.lock().unwrap().remove(&directory);
+            }
+        });
     }
 }
 
@@ -307,6 +384,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
             tracing::warn!(%error, "commands OpenCode runs will not know which agent they belong to")
         }
     }
+    crate::command::without_daemon_env(&mut command);
     let mut child = super::procs::spawn(command)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);
@@ -368,10 +446,51 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
         http: Http::new(format!("http://127.0.0.1:{port}")),
         child: tokio::sync::Mutex::new(child),
         mcp_agents: Mutex::default(),
+        windows: ContextWindows::default(),
+        windows_read: Mutex::default(),
     })
 }
 
 type ServerSlot = Arc<tokio::sync::Mutex<Option<Arc<Server>>>>;
+
+/// The running servers. Chats share one, but each sign-in account has its own.
+#[derive(Default)]
+struct Servers {
+    /// By the account's environment, empty for OpenCode's own sign-in.
+    slots: Mutex<HashMap<Vec<(String, String)>, ServerSlot>>,
+    /// The slot each agent's last turn ran on.
+    agents: Mutex<HashMap<String, ServerSlot>>,
+}
+
+impl Servers {
+    /// The slot for `account`, with `launch` set to sign in as it. The provider's own env setting
+    /// wins over the account.
+    fn slot(
+        &self,
+        launch: &mut OpenCodeLaunch,
+        id: &str,
+        account: &Option<Option<String>>,
+    ) -> Result<ServerSlot, String> {
+        let home = launch.frogg_home.as_deref();
+        let account = crate::agents::provider_rpc::account_env(home, id, account)?;
+        launch.env = [account.clone(), std::mem::take(&mut launch.env)].concat();
+        Ok(self
+            .slots
+            .lock()
+            .unwrap()
+            .entry(account)
+            .or_default()
+            .clone())
+    }
+
+    /// The slots no agent uses.
+    fn unused(&self) -> Vec<ServerSlot> {
+        let agents = self.agents.lock().unwrap();
+        let slots = self.slots.lock().unwrap();
+        let used = |slot: &ServerSlot| agents.values().any(|s| Arc::ptr_eq(s, slot));
+        slots.values().filter(|s| !used(s)).cloned().collect()
+    }
+}
 
 async fn ensure_server(slot: &ServerSlot, launch: &OpenCodeLaunch) -> Result<Arc<Server>, String> {
     let mut guard = slot.lock().await;
@@ -391,7 +510,7 @@ async fn ensure_server(slot: &ServerSlot, launch: &OpenCodeLaunch) -> Result<Arc
 pub struct OpenCodeProvider {
     id: String,
     launch: OpenCodeLaunch,
-    server: ServerSlot,
+    servers: Arc<Servers>,
     /// Agent id to its OpenCode session id.
     sessions: Arc<Mutex<HashMap<String, String>>>,
     /// `AgentMode[]` the server reported (`GET /agent`).
@@ -402,7 +521,13 @@ pub struct OpenCodeProvider {
     children: Children,
     /// Running turns by agent id, for steering.
     running: Arc<Mutex<HashMap<String, Running>>>,
+    /// The sessions read between turns, by agent id.
+    followed: FollowedAgents,
+    /// Where what happens between turns goes ([`Provider::watch_background`]).
+    background: Sink,
 }
+
+type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<Background>>>>;
 
 type Children = Arc<Mutex<HashMap<String, HashMap<String, Presentation>>>>;
 
@@ -433,16 +558,28 @@ impl OpenCodeProvider {
         provider
     }
 
+    /// The server for `account`, started when needed.
+    fn server(
+        &self,
+        account: &Option<Option<String>>,
+    ) -> impl std::future::Future<Output = Result<Arc<Server>, String>> + Send + 'static {
+        let (mut launch, modes) = (self.launch.clone(), self.modes.clone());
+        let slot = self.servers.slot(&mut launch, &self.id, account);
+        async move { server_with_modes(&slot?, &launch, &modes).await }
+    }
+
     pub fn new(launch: OpenCodeLaunch) -> Self {
         Self {
             id: PROVIDER.into(),
             launch,
-            server: Arc::new(tokio::sync::Mutex::new(None)),
+            servers: Arc::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modes: Arc::default(),
             active: Arc::default(),
             children: Arc::default(),
             running: Arc::default(),
+            followed: Arc::default(),
+            background: Arc::default(),
         }
     }
 }
@@ -622,8 +759,8 @@ async fn server_with_modes(
 /// `DEFAULT_MODES`.
 fn default_modes() -> Value {
     json!([
-        { "id": "build", "label": "Build", "description": "The default agent with all tools enabled." },
-        { "id": "plan", "label": "Plan", "description": "Read-only agent for analysis and planning." },
+        { "id": "build", "label": "Build", "icon": "Shield", "colorTier": "moderate", "description": "The default agent with all tools enabled." },
+        { "id": "plan", "label": "Plan", "icon": "ShieldEllipsis", "colorTier": "planning", "description": "Read-only agent for analysis and planning." },
     ])
 }
 
@@ -643,7 +780,7 @@ pub fn server_modes(agents: &Value) -> Value {
         })
         .filter_map(|a| {
             let name = a.get("name").and_then(Value::as_str)?;
-            if name == "full-access" {
+            if name == LEGACY_FULL_ACCESS {
                 return None;
             }
             let mut label = name.to_string();
@@ -666,6 +803,15 @@ pub fn server_modes(agents: &Value) -> Value {
             if let Some(d) = description {
                 mode["description"] = d;
             }
+            // The agent's own colour, else the built-in mode's.
+            let own = a.get("color").and_then(Value::as_str).filter(|c| {
+                c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            let known = defaults.iter().find(|m| m["id"] == name);
+            let color = own.or_else(|| known.and_then(|m| m["colorTier"].as_str()));
+            if let Some(color) = color {
+                mode["colorTier"] = json!(color);
+            }
             Some(mode)
         })
         .collect();
@@ -684,6 +830,11 @@ pub fn server_modes(agents: &Value) -> Value {
         })
     });
     Value::Array(modes)
+}
+
+fn context_window(model: &Value) -> Option<f64> {
+    let context = model.pointer("/limit/context")?.as_f64()?;
+    (context > 0.0).then_some(context)
 }
 
 /// `fetchModelsFromClient`: the models of every connected (or API) provider.
@@ -742,11 +893,7 @@ pub fn server_models(provider_id: &str, providers: &Value) -> Result<Value, Stri
                 "supportsToolCall": model.get("tool_call"),
                 "cost": model.get("cost"),
             });
-            if let Some(context) = model
-                .pointer("/limit/context")
-                .and_then(Value::as_f64)
-                .filter(|n| *n > 0.0)
-            {
+            if let Some(context) = context_window(model) {
                 metadata["contextWindowMaxTokens"] = json!(context);
             }
             if let Some(limit) = model.get("limit").filter(|l| l.is_object()) {
@@ -952,7 +1099,14 @@ fn runtime_agent(mode: Option<&str>) -> Option<String> {
     let mode = mode
         .map(str::trim)
         .filter(|m| !m.is_empty() && *m != "default")?;
-    Some(if mode == "full-access" { "build" } else { mode }.to_string())
+    Some(
+        if mode == LEGACY_FULL_ACCESS {
+            "build"
+        } else {
+            mode
+        }
+        .to_string(),
+    )
 }
 
 fn prompt_body(input: &TurnInput) -> Value {
@@ -966,6 +1120,10 @@ fn prompt_body(input: &TurnInput) -> Value {
         parts.push(file_part(i + 1, &image.mime_type, &image.data));
     }
     body.insert("parts".into(), Value::Array(parts));
+    if let Some(schema) = &input.output_schema {
+        let format = json!({ "type": "json_schema", "schema": schema });
+        body.insert("format".into(), format);
+    }
     if let Some(m) = input.model.as_deref().filter(|m| !m.trim().is_empty()) {
         body.insert("model".into(), parse_model(m));
     }
@@ -980,23 +1138,69 @@ fn prompt_body(input: &TurnInput) -> Value {
     {
         body.insert("variant".into(), json!(v));
     }
-    if let Some(sp) = input
-        .config
-        .get("systemPrompt")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        body.insert("system".into(), json!(sp));
-    }
+    body.insert(
+        "system".into(),
+        json!(super::agent_system_prompt(&input.config)),
+    );
     Value::Object(body)
 }
 
-fn auto_accept(input: &TurnInput) -> bool {
-    input
-        .config
-        .pointer(&format!("/featureValues/{AUTO_ACCEPT}"))
-        .and_then(Value::as_bool)
-        == Some(true)
+/// `OPENCODE_PERSISTED_SESSION_LIMIT`: the fewest sessions of one folder to ask for.
+const LISTED_SESSIONS: usize = 200;
+
+/// `normalizeOpenCodeSessionTitle`.
+fn session_title(session: &Value) -> Option<&str> {
+    let title = session["title"].as_str()?.trim();
+    (!title.is_empty()).then_some(title)
+}
+
+/// `importSession`: the title, agent and model of a session, else what its messages ran with.
+fn import_config(session: &Value, messages: &Value) -> Value {
+    let text = |v: &Value| Some(v.as_str()?.trim().to_string()).filter(|t| !t.is_empty());
+    let model = |provider: &Value, id: &Value| Some(format!("{}/{}", text(provider)?, text(id)?));
+    let infos = || {
+        messages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| &m["info"])
+    };
+    let said = |info: &Value| match info["role"].as_str() {
+        Some("user") => model(&info["model"]["providerID"], &info["model"]["modelID"]),
+        _ => model(&info["providerID"], &info["modelID"]),
+    };
+    let ran = &session["model"];
+    let model = model(&ran["providerID"], &ran["id"]).or_else(|| infos().find_map(said));
+    let mode = text(&session["agent"]).or_else(|| infos().find_map(|i| text(&i["agent"])));
+    let mut out = json!({});
+    let title = session_title(session).map(str::to_owned);
+    for (key, value) in [("title", title), ("model", model), ("modeId", mode)] {
+        if let Some(value) = value {
+            out[key] = json!(value);
+        }
+    }
+    out
+}
+
+/// The former name of the Build agent with Auto Accept on.
+const LEGACY_FULL_ACCESS: &str = "full-access";
+
+/// `isOpenCodeAutoAcceptEnabled`; an agent still stored with the "full-access" mode has it on
+/// until the toggle says otherwise.
+fn auto_accept(config: &Value, mode: Option<&str>) -> bool {
+    if config.get("toolPolicy").is_some_and(|p| !p.is_null()) {
+        return false;
+    }
+    let legacy = mode.map(str::trim) == Some(LEGACY_FULL_ACCESS);
+    features::auto_accept(config).unwrap_or(legacy)
+}
+
+fn auto_accept_feature(config: &Value) -> Value {
+    let mode = config.get("modeId").and_then(Value::as_str);
+    json!([features::auto_accept_feature(
+        "OpenCode tool",
+        auto_accept(config, mode)
+    )])
 }
 
 async fn ensure_session(
@@ -1050,21 +1254,27 @@ fn spawn_permission(
     out: mpsc::Sender<ProviderEvent>,
     directory: String,
     request: Value,
-) {
+    asked: Arc<Mutex<HashMap<String, bool>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (tx, rx) = oneshot::channel();
-        let asked = out
+        let sent = out
             .send(ProviderEvent::Permission {
                 request: request.clone(),
                 reply: tx,
             })
             .await;
-        let answer = match asked {
+        let answer = match sent {
             Ok(()) => rx.await.ok(),
             Err(_) => None,
         }
         .unwrap_or_else(|| json!({ "behavior": "deny", "interrupt": true }));
-        let id = encode(request["id"].as_str().unwrap_or(""));
+        let id = request["id"].as_str().unwrap_or("");
+        // Not there: answered elsewhere.
+        if asked.lock().unwrap().remove(id).is_none() {
+            return;
+        }
+        let id = encode(id);
         let deny = answer.get("behavior").and_then(Value::as_str) != Some("allow");
         if request["kind"] == "question" {
             let _ = if deny {
@@ -1101,7 +1311,7 @@ fn spawn_permission(
                 Some(body),
             )
             .await;
-    });
+    })
 }
 
 /// Posts a command endpoint in the background; its error (not a timeout,
@@ -1136,11 +1346,13 @@ fn canceled() -> Value {
 struct TurnCtx {
     id: String,
     launch: OpenCodeLaunch,
-    slot: ServerSlot,
+    servers: Arc<Servers>,
     sessions: Arc<Mutex<HashMap<String, String>>>,
     modes: Arc<Mutex<Option<Value>>>,
     children: Children,
     running: Arc<Mutex<HashMap<String, Running>>>,
+    followed: FollowedAgents,
+    background: Sink,
 }
 
 /// How a turn's prompt is sent.
@@ -1150,25 +1362,12 @@ enum Dispatch {
     Summarize,
 }
 
-async fn run(
-    ctx: TurnCtx,
-    input: TurnInput,
+/// Stamps `provider_id` on what leaves a turn for `out`. It lasts for permission tasks still
+/// answering after the turn; the receiver resolves once the terminal event is through.
+fn forward(
+    provider_id: String,
     out: mpsc::Sender<ProviderEvent>,
-    mut cancel: watch::Receiver<bool>,
-) {
-    let TurnCtx {
-        id: provider_id,
-        launch,
-        slot,
-        sessions,
-        modes,
-        children,
-        running,
-    } = ctx;
-    let agent_id = input.agent_id.clone();
-    // Stamps this provider's id on what leaves the turn. The forwarder
-    // outlives the turn for permission tasks still answering; the turn waits
-    // only until its terminal event is through.
+) -> (mpsc::Sender<ProviderEvent>, oneshot::Receiver<()>) {
     let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
     let (done_tx, done_rx) = oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -1198,62 +1397,44 @@ async fn run(
             }
         }
     });
-    let shared = Shared {
-        children: &children,
-        running: &running,
-    };
-    run_inner(
-        &launch,
-        &slot,
-        &sessions,
-        &modes,
-        shared,
-        input,
-        tx,
-        &mut cancel,
-    )
-    .await;
-    running.lock().unwrap().remove(&agent_id);
-    let _ = done_rx.await;
+    (tx, done_rx)
 }
 
-/// Provider state a turn reads and updates.
-struct Shared<'a> {
-    children: &'a Children,
-    running: &'a Mutex<HashMap<String, Running>>,
+async fn run(
+    ctx: TurnCtx,
+    input: TurnInput,
+    out: mpsc::Sender<ProviderEvent>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let agent_id = input.agent_id.clone();
+    let (tx, done) = forward(ctx.id.clone(), out);
+    if let Err(error) = run_inner(&ctx, input, tx.clone(), &mut cancel).await {
+        let failed = json!({ "type": "turn_failed", "provider": PROVIDER, "error": error });
+        let _ = tx.send(ProviderEvent::Stream(failed)).await;
+    }
+    drop(tx);
+    ctx.running.lock().unwrap().remove(&agent_id);
+    let _ = done.await;
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Err when the turn could not begin.
 async fn run_inner(
-    launch: &OpenCodeLaunch,
-    slot: &ServerSlot,
-    sessions: &Mutex<HashMap<String, String>>,
-    modes: &Mutex<Option<Value>>,
-    shared: Shared<'_>,
+    ctx: &TurnCtx,
     input: TurnInput,
     out: mpsc::Sender<ProviderEvent>,
     cancel: &mut watch::Receiver<bool>,
-) {
-    let fail = |message: String| {
-        let out = out.clone();
-        async move {
-            let _ = out
-                .send(ProviderEvent::Stream(json!({
-                    "type": "turn_failed", "provider": PROVIDER, "error": message,
-                })))
-                .await;
-        }
-    };
-    let server = match server_with_modes(slot, launch, modes).await {
-        Ok(s) => s,
-        Err(e) => return fail(e).await,
-    };
+) -> Result<(), String> {
+    let mut launch = ctx.launch.clone();
+    let slot = ctx
+        .servers
+        .slot(&mut launch, &ctx.id, &input.provider_account_id)?;
+    let agents = || ctx.servers.agents.lock().unwrap();
+    agents().insert(input.agent_id.clone(), slot.clone());
+    let server = server_with_modes(&slot, &launch, &ctx.modes).await?;
     let http = server.http.clone();
-    let session = match ensure_session(&http, sessions, &input).await {
-        Ok(s) => s,
-        Err(e) => return fail(e).await,
-    };
-    if let Err(error) = agent_env::bind(&launch.home, &session, input.agent_env()) {
+    server.learn_windows(&input.cwd);
+    let session = ensure_session(&http, &ctx.sessions, &input).await?;
+    if let Err(error) = agent_env::bind(&ctx.launch.home, &session, input.agent_env()) {
         tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
     }
     let _ = out
@@ -1263,30 +1444,41 @@ async fn run_inner(
         .await;
     if *cancel.borrow() {
         let _ = out.send(ProviderEvent::Stream(canceled())).await;
-        return;
+        return Ok(());
     }
 
-    let mut events = match http.sse("/global/event").await {
-        Ok(rx) => rx,
-        Err(e) => return fail(e).await,
-    };
-    // Wait for `server.connected` so no event of this turn is missed.
-    let connected = tokio::time::timeout(STREAM_READY_TIMEOUT, async {
-        while let Some(record) = events.recv().await {
-            if mapper::unwrap_global(&record).is_some_and(|e| e["type"] == "server.connected") {
-                return true;
-            }
+    let known = ctx.followed.lock().unwrap().get(&input.agent_id).cloned();
+    let known = known.filter(|f| f.session == session && Arc::ptr_eq(&f.server, &server));
+    let is_new = known.is_none();
+    let followed = known.unwrap_or_else(|| {
+        Followed::new(
+            server.clone(),
+            session.clone(),
+            &input,
+            ctx.children.clone(),
+        )
+    });
+    *followed.input.lock().unwrap() = input.clone();
+    let _turn = TurnGuard::new(&followed);
+    // OpenCode may be at work by itself; a cancel must not wait for that.
+    let mut feed = tokio::select! {
+        biased;
+        _ = until_canceled(cancel) => {
+            let _ = out.send(ProviderEvent::Stream(canceled())).await;
+            return Ok(());
         }
-        false
-    })
-    .await;
-    if connected != Ok(true) {
-        return fail("OpenCode event stream did not connect".into()).await;
+        feed = followed.feed.lock() => feed,
+    };
+    // Before the prompt, so no event of this turn is missed.
+    followed.connect(&mut feed).await?;
+    let sink = ctx.background.lock().unwrap().clone();
+    if let Some(sink) = sink.filter(|_| is_new && !input.is_internal()) {
+        let (agents, running) = (&ctx.followed, &ctx.running);
+        events::keep(&followed, agents, running, sink, &ctx.id, &input.agent_id);
     }
+    followed.catch_up(&mut feed, &out).await;
 
-    if let Err(e) = register_mcp(&server, &input).await {
-        return fail(e).await;
-    }
+    register_mcp(&server, &input).await?;
 
     let directory = input.cwd.clone();
     let session_path = format!("/session/{}", encode(&session));
@@ -1307,60 +1499,53 @@ async fn run_inner(
             }
         }
     }
-    let mut translator = Translator::new(&session);
+    feed.translator.next_turn();
+    if let Some(model) = &input.model {
+        feed.translator.model = Some(model.clone());
+    }
     if matches!(dispatch, Dispatch::Prompt) {
-        translator.pending_user_text = Some(input.prompt.clone());
+        feed.translator.pending_user_text = Some(input.prompt.clone());
     }
     // Children of earlier turns: discovered once per session, then followed
     // across turns, with a fresh status snapshot each turn.
-    let mut known = shared
-        .children
-        .lock()
-        .unwrap()
-        .get(&session)
-        .cloned()
-        .unwrap_or_default();
-    for event in discover_children(&http, &session, &directory, &mut known).await {
+    for event in followed.find_children(&mut feed).await {
         if out.send(ProviderEvent::Stream(event)).await.is_err() {
-            return;
+            return Ok(());
         }
     }
-    for (child, presentation) in &known {
-        translator.adopt_child(child, presentation.clone());
-    }
-    shared
-        .children
-        .lock()
-        .unwrap()
-        .insert(session.clone(), known);
     // Command endpoints answer when the work ends, so they run beside the
     // event loop; a failure they report ends the turn.
-    let (dispatch_tx, mut dispatch_rx) = mpsc::channel::<String>(1);
+    let (dispatch_tx, dispatch_rx) = mpsc::channel::<String>(1);
     let model = input.model.as_deref().filter(|m| !m.trim().is_empty());
+    // Names this turn's messages, should the events be interrupted.
+    let mut message = Some(events::new_message_id());
     match dispatch {
         Dispatch::Prompt => {
-            if let Err(e) = http
-                .ok(
-                    "POST",
-                    &format!("{session_path}/prompt_async"),
-                    Some(&directory),
-                    Some(prompt_body(&input)),
-                )
-                .await
-            {
-                return fail(e).await;
-            }
-            shared.running.lock().unwrap().insert(
+            let mut body = prompt_body(&input);
+            body["messageID"] = json!(message);
+            http.ok(
+                "POST",
+                &format!("{session_path}/prompt_async"),
+                Some(&directory),
+                Some(body),
+            )
+            .await?;
+            ctx.running.lock().unwrap().insert(
                 input.agent_id.clone(),
                 Running {
                     http: http.clone(),
                     session: session.clone(),
-                    input: input.clone(),
+                    // A steered prompt is not bound to this one's schema.
+                    input: TurnInput {
+                        output_schema: None,
+                        ..input.clone()
+                    },
                 },
             );
         }
         Dispatch::Summarize => {
-            translator.suppress_assistant = true;
+            message = None;
+            feed.translator.suppress_assistant = true;
             let mut body = json!({});
             if let Some(m) = model {
                 let parsed = parse_model(m);
@@ -1377,7 +1562,7 @@ async fn run_inner(
         }
         Dispatch::Command(name, args) => {
             let full = prompt_body(&input);
-            let mut body = json!({ "command": name, "arguments": args });
+            let mut body = json!({ "command": name, "arguments": args, "messageID": message });
             if let Some(m) = model {
                 body["model"] = json!(m);
             }
@@ -1395,87 +1580,17 @@ async fn run_inner(
             );
         }
     }
-
-    let auto = auto_accept(&input);
-    let mut interrupted = false;
-    let grace = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
-    tokio::pin!(grace);
-    loop {
-        let record = tokio::select! {
-            r = events.recv() => r,
-            Some(error) = dispatch_rx.recv(), if !interrupted => {
-                return fail(error).await;
-            }
-            _ = until_canceled(cancel), if !interrupted => {
-                interrupted = true;
-                grace.as_mut().reset(tokio::time::Instant::now() + CANCEL_GRACE);
-                let abort_path = format!("{session_path}/abort");
-                let abort = http.call("POST", &abort_path, Some(&directory), None);
-                let _ = tokio::time::timeout(ABORT_TIMEOUT, abort).await;
-                continue;
-            }
-            _ = &mut grace, if interrupted => {
-                let _ = out.send(ProviderEvent::Stream(canceled())).await;
-                return;
-            }
-        };
-        let Some(record) = record else {
-            if interrupted {
-                let _ = out.send(ProviderEvent::Stream(canceled())).await;
-                return;
-            }
-            // The server may have died; the next turn starts a new one.
-            if !server.alive().await {
-                let mut guard = slot.lock().await;
-                if guard.as_ref().is_some_and(|s| Arc::ptr_eq(s, &server)) {
-                    *guard = None;
-                }
-            }
-            return fail("OpenCode event stream closed".into()).await;
-        };
-        let Some(ev) = mapper::unwrap_global(&record) else {
-            continue;
-        };
-        let actions = translator.translate(&ev);
-        if actions
-            .iter()
-            .any(|a| matches!(a, Action::Stream(e) if e["type"] == "provider_subagent"))
-        {
-            shared
-                .children
-                .lock()
-                .unwrap()
-                .insert(session.clone(), translator.known_children());
-        }
-        for action in actions {
-            match action {
-                Action::Stream(mut e) => {
-                    let terminal = super::provider::is_terminal(&e);
-                    if terminal && interrupted {
-                        e = canceled();
-                    }
-                    if out.send(ProviderEvent::Stream(e)).await.is_err() || terminal {
-                        return;
-                    }
-                }
-                Action::Permission(request) => {
-                    if auto && request["kind"] == "tool" {
-                        let id = encode(request["id"].as_str().unwrap_or(""));
-                        let _ = http
-                            .call(
-                                "POST",
-                                &format!("/permission/{id}/reply"),
-                                Some(&directory),
-                                Some(json!({ "reply": "once" })),
-                            )
-                            .await;
-                    } else {
-                        spawn_permission(http.clone(), out.clone(), directory.clone(), request);
-                    }
-                }
-            }
-        }
-    }
+    followed
+        .drive(
+            &mut feed,
+            message.as_deref(),
+            false,
+            dispatch_rx,
+            &out,
+            cancel,
+        )
+        .await;
+    Ok(())
 }
 
 impl Provider for OpenCodeProvider {
@@ -1483,16 +1598,19 @@ impl Provider for OpenCodeProvider {
         &self.id
     }
 
+    fn launch_command(&self) -> Option<String> {
+        Some(self.launch.command.clone())
+    }
     fn available(&self) -> bool {
         crate::agents::provider::on_path(&self.launch.command)
     }
 
-    /// `OPENCODE_CAPABILITIES`, less what is not ported (listing, dynamic
-    /// modes).
+    /// `OPENCODE_CAPABILITIES`, less what is not ported (dynamic modes).
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,
             "supportsSessionPersistence": true,
+            "supportsSessionListing": true,
             "supportsDynamicModes": false,
             "supportsMcpServers": true,
             "supportsReasoningStream": true,
@@ -1501,6 +1619,39 @@ impl Provider for OpenCodeProvider {
             "supportsRewindFiles": false,
             "supportsRewindBoth": true,
         })
+    }
+
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        Some(auto_accept_feature(config))
+    }
+
+    fn check_feature(&self, _config: &Value, id: &str, _value: &Value) -> Result<(), String> {
+        if id != features::AUTO_ACCEPT {
+            return Err(format!("Unsupported OpenCode feature '{id}'"));
+        }
+        Ok(())
+    }
+
+    fn draft_features(&self, _cwd: &str, config: &Value) -> Option<BoxValue> {
+        let features = auto_accept_feature(config);
+        Some(Box::pin(async move { Ok(features) }))
+    }
+
+    /// The next permission prompt reads these; the rest counts from the next turn on.
+    fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
+        if let Some(followed) = self.followed.lock().unwrap().get(agent_id) {
+            let mut input = followed.input.lock().unwrap();
+            if let Some(mode) = changes.get("modeId") {
+                input.mode_id = mode.as_str().map(str::to_owned);
+            }
+            if let Some(on) = features::auto_accept(&changes) {
+                if !input.config["featureValues"].is_object() {
+                    input.config["featureValues"] = json!({});
+                }
+                input.config["featureValues"][features::AUTO_ACCEPT] = json!(on);
+            }
+        }
+        Box::pin(async { Ok(Value::Null) })
     }
 
     /// The server's primary agents once it has reported them, else
@@ -1513,25 +1664,43 @@ impl Provider for OpenCodeProvider {
             .unwrap_or_else(default_modes)
     }
 
+    fn knows_modes(&self) -> bool {
+        self.modes.lock().unwrap().is_some()
+    }
+
+    /// `setNativeSessionArchived`; 0 marks an active session.
+    fn archive_native(&self, persistence: Value, archived: bool) -> Option<BoxResult> {
+        let server = self.server(&handle_account(&persistence));
+        Some(Box::pin(async move {
+            let session = persistence["sessionId"].as_str().unwrap_or("");
+            let cwd = persistence.pointer("/metadata/cwd").and_then(Value::as_str);
+            let cwd = cwd.ok_or("the conversation has no folder")?;
+            let at = if archived {
+                crate::agents::lifecycle::now_ms()
+            } else {
+                0
+            };
+            let body = json!({ "time": { "archived": at } });
+            let path = format!("/session/{}", encode(session));
+            let server = server.await?;
+            server
+                .http
+                .ok("PATCH", &path, Some(cwd), Some(body))
+                .await?;
+            Ok(())
+        }))
+    }
+
     fn models(&self, cwd: &str) -> BoxValue {
-        let (slot, launch, modes, id) = (
-            self.server.clone(),
-            self.launch.clone(),
-            self.modes.clone(),
-            self.id.clone(),
-        );
+        let (server, id) = (self.server(&None), self.id.clone());
         let directory = if cwd.is_empty() {
-            launch.home.to_string_lossy().into_owned()
+            self.launch.home.to_string_lossy().into_owned()
         } else {
             cwd.to_string()
         };
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
-            let providers = server
-                .http
-                .ok("GET", "/provider", Some(&directory), None)
-                .await
-                .map_err(|e| format!("Failed to fetch OpenCode providers: {e}"))?;
+            let server = server.await?;
+            let providers = server.providers(&directory).await?;
             server_models(&id, &providers)
         })
     }
@@ -1545,30 +1714,35 @@ impl Provider for OpenCodeProvider {
         if agent_id.is_none() && !has_model {
             return Box::pin(async { Ok(json!([])) });
         }
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&handle_account(&config));
         let cwd = cwd.to_string();
         Box::pin(async move {
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             Ok(list_server_commands(&server.http, &cwd).await)
         })
     }
 
     /// Aborts the agent's session (deleting an internal one-shot agent's),
-    /// then stops the server once no agent or turn holds it.
+    /// then stops the servers no agent or turn holds.
     fn close(&self, agent_id: &str) -> BoxResult {
-        let (slot, sessions, active) = (
-            self.server.clone(),
+        let (servers, sessions, active) = (
+            self.servers.clone(),
             self.sessions.clone(),
             self.active.clone(),
         );
         let agent_id = agent_id.to_string();
         let home = self.launch.home.clone();
+        self.followed.lock().unwrap().remove(&agent_id);
         Box::pin(async move {
             let session = sessions.lock().unwrap().remove(&agent_id);
             if let Some(session) = &session {
                 agent_env::unbind(&home, session);
             }
-            let server = slot.lock().await.clone();
+            let slot = servers.agents.lock().unwrap().remove(&agent_id);
+            let server = match slot {
+                Some(slot) => slot.lock().await.clone(),
+                None => None,
+            };
             if let (Some(session), Some(server)) = (session, server.as_ref()) {
                 server.mcp_agents.lock().unwrap().remove(&agent_id);
                 if server.alive().await {
@@ -1576,19 +1750,21 @@ impl Provider for OpenCodeProvider {
                     let abort_path = format!("{path}/abort");
                     let abort = server.http.call("POST", &abort_path, None, None);
                     let _ = tokio::time::timeout(ABORT_TIMEOUT, abort).await;
-                    if agent_id.starts_with("internal-") {
+                    if crate::agents::provider::is_internal(&agent_id) {
                         let _ = server.http.call("DELETE", &path, None, None).await;
                     }
                 }
             }
-            if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
+            for slot in servers.unused() {
                 let mut guard = slot.lock().await;
-                if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
-                    if let Some(server) = guard.take() {
-                        let mut child = server.child.lock().await;
-                        crate::agents::procs::kill(&mut child).await;
-                        let _ = child.wait().await;
-                    }
+                let used = || servers.unused().iter().all(|s| !Arc::ptr_eq(s, &slot));
+                if active.load(Ordering::SeqCst) > 0 || used() {
+                    continue;
+                }
+                if let Some(server) = guard.take() {
+                    let mut child = server.child.lock().await;
+                    crate::agents::procs::kill(&mut child).await;
+                    let _ = child.wait().await;
                 }
             }
             Ok(())
@@ -1668,7 +1844,7 @@ impl Provider for OpenCodeProvider {
         mode: &str,
         agent: &TurnInput,
     ) -> BoxResult {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&agent.provider_account_id);
         let (session, message, mode, cwd) = (
             session_id.to_string(),
             message_id.to_string(),
@@ -1682,7 +1858,7 @@ impl Provider for OpenCodeProvider {
             if session.is_empty() || message.is_empty() {
                 return Err("OpenCode session is not ready for rewind".into());
             }
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             let path = format!("/session/{}/revert", encode(&session));
             server
                 .http
@@ -1697,8 +1873,48 @@ impl Provider for OpenCodeProvider {
         })
     }
 
+    /// `collectOpenCodeImportableSessionsFromSdk`.
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        let server = self.server(&None);
+        Box::pin(async move {
+            let server = server.await?;
+            // The server filters by folder as it is spelled there; the caller checks again.
+            let limit = limit.max(cwd.as_ref().map_or(0, |_| LISTED_SESSIONS));
+            let path = format!("/experimental/session?archived=true&roots=true&limit={limit}");
+            let listed = server.http.ok("GET", &path, cwd.as_deref(), None).await;
+            let listed = listed.map_err(|e| format!("Failed to list OpenCode sessions: {e}"))?;
+            let rows = listed.as_array().into_iter().flatten().filter_map(|s| {
+                let updated = s.pointer("/time/updated").and_then(Value::as_f64);
+                let at = updated.or_else(|| s.pointer("/time/created")?.as_f64());
+                Some(json!({
+                    "providerHandleId": s["id"].as_str()?,
+                    "cwd": s["directory"].as_str()?,
+                    "title": session_title(s),
+                    "lastActivityMs": at.unwrap_or(0.0) as i64,
+                }))
+            });
+            Ok(json!(rows.collect::<Vec<_>>()))
+        })
+    }
+
+    fn import_config(&self, handle: &str, cwd: &str) -> BoxValue {
+        let server = self.server(&None);
+        let (path, cwd) = (format!("/session/{}", encode(handle)), cwd.to_string());
+        let missing = format!("Failed to load OpenCode session {handle}");
+        Box::pin(async move {
+            let server = server.await?;
+            let get = |path: String| {
+                let (http, cwd) = (server.http.clone(), cwd.clone());
+                async move { http.ok("GET", &path, Some(&cwd), None).await }
+            };
+            let session = get(path.clone()).await.map_err(|_| missing)?;
+            let messages = get(format!("{path}/message")).await.unwrap_or_default();
+            Ok(import_config(&session, &messages))
+        })
+    }
+
     fn load_history(&self, persistence: Value) -> BoxHistory {
-        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let server = self.server(&handle_account(&persistence));
         let children = self.children.clone();
         Box::pin(async move {
             let Some(session) = persistence
@@ -1713,7 +1929,7 @@ impl Provider for OpenCodeProvider {
                 .pointer("/metadata/cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let server = server.await?;
             // The session's revert point hides the messages it rewound.
             let revert = server
                 .http
@@ -1747,6 +1963,10 @@ impl Provider for OpenCodeProvider {
         })
     }
 
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.background.lock().unwrap() = Some(sink);
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -1756,11 +1976,13 @@ impl Provider for OpenCodeProvider {
         let ctx = TurnCtx {
             id: self.id.clone(),
             launch: self.launch.clone(),
-            slot: self.server.clone(),
+            servers: self.servers.clone(),
             sessions: self.sessions.clone(),
             modes: self.modes.clone(),
             children: self.children.clone(),
             running: self.running.clone(),
+            followed: self.followed.clone(),
+            background: self.background.clone(),
         };
         let active = self.active.clone();
         active.fetch_add(1, Ordering::SeqCst);

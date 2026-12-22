@@ -73,7 +73,7 @@ fn row_messages(rows: &[Row]) -> Vec<Message> {
 }
 
 /// One lowercase char per char, so offsets hold between the text and its folded form.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()
@@ -114,7 +114,7 @@ fn excerpt(message: &Message, terms: &[String]) -> Option<Value> {
 }
 
 /// Where the words occur in `text`: UTF-16 offsets, sorted, overlaps merged.
-pub fn ranges(text: &str, terms: &[String]) -> Vec<Value> {
+fn ranges(text: &str, terms: &[String]) -> Vec<Value> {
     let folded = fold(text);
     let mut found: Vec<(usize, usize)> = terms
         .iter()
@@ -288,12 +288,12 @@ impl Hub {
                 .iter()
                 .filter(|(_, a)| a.status == "closed")
                 .filter_map(|(id, a)| {
-                    let persistence = a.record.get("persistence").filter(|p| p.is_object())?;
+                    let persistence = Hub::history_handle(a)?;
                     let active = a.str("lastActivityAt").or_else(|| a.str("updatedAt"));
                     Some((
                         id.clone(),
                         a.str("provider")?.to_owned(),
-                        persistence.clone(),
+                        persistence,
                         active.unwrap_or("").to_owned(),
                     ))
                 })

@@ -1,6 +1,6 @@
 //! Settings › Email (user-profiles phase 2, owners only): the SMTP server this host sends
 //! one-time email codes and notifications through. The password is write-only: leave it blank to
-//! keep the saved one.
+//! keep the saved one, which the host does only for the same server, port, security and username.
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -86,6 +86,7 @@ fn EmailForm(data: Value, on_saved: Callback<Value>) -> impl IntoView {
     let has_password = data.get("hasPassword") == Some(&Value::Bool(true));
     let configured = data.get("configured") == Some(&Value::Bool(true));
     let act = Action::new();
+    let saving = Action::new();
     let note = RwSignal::new(None::<String>);
     let save = Callback::new(move |_| {
         let fields = set_fields(
@@ -98,9 +99,9 @@ fn EmailForm(data: Value, on_saved: Callback<Value>) -> impl IntoView {
         );
         let fields = match fields {
             Ok(f) => f,
-            Err(e) => return act.error.set(Some(e)),
+            Err(e) => return saving.error.set(Some(e)),
         };
-        act.run(
+        saving.run(
             "save",
             async move { ns(&need()?, "email.config.set.request", fields).await },
             move |v| {
@@ -150,7 +151,7 @@ fn EmailForm(data: Value, on_saved: Callback<Value>) -> impl IntoView {
             <Row label="Username">
                 <Input value=user placeholder="Optional" mono=true />
             </Row>
-            <Row label="Password" hint=if has_password { "Saved. Leave blank to keep it" } else { "Not set" }>
+            <Row label="Password" hint=if has_password { "Saved. Leave blank to keep it. Enter it again when you change the server or username" } else { "Not set" }>
                 <Input value=pass password=true placeholder=if has_password { "••••••••" } else { "" } />
             </Row>
             <Row label="From" hint="The sender address on codes and notifications">
@@ -158,7 +159,8 @@ fn EmailForm(data: Value, on_saved: Callback<Value>) -> impl IntoView {
             </Row>
             <Block>
                 <div class="set-acts">
-                    <Button kind=ButtonKind::Primary label="Save" busy=Signal::derive(move || act.pending.get() == Some("save")) on_press=save />
+                    <Button kind=ButtonKind::Primary label="Save" busy=Signal::derive(move || saving.busy()) on_press=save />
+                    <ErrorLine text=saving.error />
                 </div>
             </Block>
         </Section>

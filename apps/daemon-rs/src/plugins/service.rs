@@ -273,7 +273,22 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `readPluginManifest`, with the checks the service relies on.
+/// `readPluginManifest`: for a plugin about to be added, or one its author is working on.
+pub fn read_new_manifest(dir: &Path) -> Result<Value, (bool, String)> {
+    let manifest = read_manifest(dir)?;
+    let issues = super::manifest::issues(&manifest);
+    if issues.is_empty() {
+        return Ok(manifest);
+    }
+    let file = dir.join(MANIFEST_FILENAME);
+    let issues = issues.join("; ");
+    Err((
+        false,
+        format!("{}: invalid manifest: {issues}", file.display()),
+    ))
+}
+
+/// The checks the service relies on, for a plugin that is here already.
 pub fn read_manifest(dir: &Path) -> Result<Value, (bool, String)> {
     let file = dir.join(MANIFEST_FILENAME);
     let text = std::fs::read_to_string(&file)
@@ -444,6 +459,8 @@ impl PluginService {
         if self.services.set(services).is_err() {
             return;
         }
+        // Locked until the plugins have loaded.
+        self.gate_companion(false);
         let Some(hub) = hub else { return };
         let me = Arc::downgrade(self);
         let mut frames = hub.subscribe();
@@ -488,8 +505,12 @@ impl PluginService {
                 } else {
                     a.last_message
                 };
+                let active = me
+                    .services
+                    .get()
+                    .is_some_and(|s| s.client_active(&a.agent_id));
                 let params = json!({ "agentId": a.agent_id, "reason": a.reason,
-                    "message": message, "clientActive": false });
+                    "message": message, "clientActive": active });
                 for e in me.engines() {
                     e.push("attention", params.clone());
                 }
@@ -783,17 +804,23 @@ impl PluginService {
         }
         let root = self.plugins_dir.join(&record.id).join(&record.version);
         let mut p = match read_manifest(&root) {
-            Ok(manifest) => Loaded {
-                dev: None,
-                manifest,
-                root,
-                record,
-                engine: None,
-                status: "inactive".into(),
-                error: None,
-                node: false,
-                badges: Arc::new(Mutex::new(json!({}))),
-            },
+            Ok(manifest) => {
+                let issues = super::manifest::issues(&manifest);
+                if !issues.is_empty() {
+                    tracing::warn!(plugin = %record.id, ?issues, "installed plugin has an invalid manifest");
+                }
+                Loaded {
+                    dev: None,
+                    manifest,
+                    root,
+                    record,
+                    engine: None,
+                    status: "inactive".into(),
+                    error: None,
+                    node: false,
+                    badges: Arc::new(Mutex::new(json!({}))),
+                }
+            }
             Err((incompatible, message)) => {
                 tracing::warn!(plugin = %record.id, error = %message, "installed plugin is unreadable");
                 // A placeholder so the user can see and uninstall it.
@@ -878,6 +905,21 @@ impl PluginService {
                 json!({ "agents": false, "workspaces": false, "todos": false,
                     "speech": { "stt": false, "tts": false } })
             });
+        // Globals only the Node host has would fail at their first use, long after activation.
+        let entry = p
+            .manifest
+            .pointer("/entry/daemon")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if self.host.is_some() {
+            if let Some(why) = super::node_scan::needs_node(&p.root, entry) {
+                tracing::info!(plugin = %id, reason = %why, "plugin runs in the Node plugin host");
+                p.status = "inactive".into();
+                p.error = None;
+                p.node = true;
+                return;
+            }
+        }
         let spec = EngineSpec {
             manifest: p.manifest.clone(),
             root_dir: p.root.clone(),
@@ -1089,7 +1131,10 @@ impl PluginService {
         }
         let rust = self.plugins.lock().await.values().any(|p| {
             p.status == "active"
-                && matches!(p.record.tier.as_str(), "official" | "brand")
+                && match p.dev {
+                    Some(_) => self.dev_mode_active(),
+                    None => matches!(p.record.tier.as_str(), "official" | "brand"),
+                }
                 && str_list(p.manifest.pointer("/contributes/features"))
                     .iter()
                     .any(|f| f == feature)
@@ -1097,7 +1142,25 @@ impl PluginService {
         rust || (feature == "companion" && self.node_companion.load(Ordering::Relaxed))
     }
 
-    /// Tells Node's gate whether the Companion is unlocked, when that changed.
+    /// The Companion's gate here. A build with plugins switched off keeps it a plain built-in.
+    fn gate_companion(&self, unlocked: bool) {
+        if let Some(rt) = crate::companion::runtime() {
+            let id = crate::companion::model::PLUGIN_ID;
+            rt.set_plugin_gate(
+                !self.policy.enabled || unlocked,
+                self.feature_plugin_source(id),
+            );
+        }
+    }
+
+    /// `featurePluginSource`: where a client installs the plugin for a feature, or None when this
+    /// build cannot.
+    fn feature_plugin_source(&self, id: &str) -> Option<Value> {
+        (self.policy.enabled && self.policy.official_repo && self.policy.allows(id))
+            .then(|| json!({ "id": id, "repoUrl": super::updates::OFFICIAL_URL }))
+    }
+
+    /// Tells the Companion's gate, here and in Node, whether it is unlocked, when that changed.
     async fn report_features(&self) {
         let companion = self.is_feature_unlocked("companion").await;
         {
@@ -1107,6 +1170,7 @@ impl PluginService {
             }
             *last = Some(companion);
         }
+        self.gate_companion(companion);
         if let Some(svc) = self.services.get() {
             let _ =
                 bridge::answer(svc, "features.report", &json!({ "companion": companion })).await;

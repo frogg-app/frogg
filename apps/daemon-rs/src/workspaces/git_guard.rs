@@ -234,7 +234,7 @@ fn find_repo(cwd: &Path) -> Option<Repo> {
 /// The git dir all worktrees of `cwd`'s repository share, resolved.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     let common = find_repo(cwd)?.common;
-    Some(std::fs::canonicalize(&common).unwrap_or(common))
+    Some(crate::realpath::canonicalize(&common).unwrap_or(common))
 }
 
 /// Checked-out submodules. Their entries carry mode 160000, so an index without those bytes

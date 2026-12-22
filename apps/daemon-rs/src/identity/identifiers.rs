@@ -210,11 +210,13 @@ impl IdentityStore {
             .unwrap_or(false)
     }
 
-    /// The user's email identifier, if any (one per user; profile edits replace it).
-    pub fn email_of(&self, user_id: &str) -> Option<Identifier> {
-        self.identifiers(user_id)
-            .into_iter()
-            .find(|i| i.kind == "email")
+    /// The user's email addresses, the one still to be confirmed first. At most one of each:
+    /// a verified address stays until the one that replaces it is confirmed.
+    pub fn emails_of(&self, user_id: &str) -> Vec<Identifier> {
+        let mut emails = self.identifiers(user_id);
+        emails.retain(|i| i.kind == "email");
+        emails.sort_by_key(Identifier::verified);
+        emails
     }
 
     /// Who holds a verified `kind`+`value`, with their display name.
@@ -277,6 +279,14 @@ impl IdentityStore {
                 params![id, verifier, value, display, attestation, now_ms()],
             )
             .map_err(|e| e.to_string())?;
+            // A user has one address: the confirmed one takes over from the one before it.
+            if current.kind == "email" {
+                conn.execute(
+                    "DELETE FROM identifiers WHERE user_id = ?1 AND kind = 'email' AND id != ?2",
+                    params![current.user_id, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
             conn.execute("DELETE FROM otp_challenges WHERE identifier_id = ?1", [id])
                 .map_err(|e| e.to_string())?;
         }

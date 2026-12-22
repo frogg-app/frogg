@@ -3,6 +3,7 @@
 //! records and timelines, the purge after archiving, and archive delete's record removal.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
@@ -46,6 +47,13 @@ impl Hub {
             .map(|s| s.descriptor.clone())
             .collect();
         (agents, subagents)
+    }
+
+    /// The workspace an agent runs in.
+    pub(crate) fn agent_workspace_id(&self, id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(id)?;
+        agent.str("workspaceId").map(str::to_owned)
     }
 
     pub(crate) fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
@@ -169,6 +177,12 @@ impl Hub {
                     let session = link["previousSessionId"].as_str()?;
                     let handle = json!({ "provider": provider, "sessionId": session,
                         "metadata": { "cwd": agent.str("cwd") } });
+                    let current = agent
+                        .record
+                        .get("config")
+                        .and_then(|c| c.get("providerAccountId"));
+                    let account = link.get("previousProviderAccountId").or(current);
+                    let handle = super::provider::with_account(handle, account);
                     Some((provider.to_owned(), session.to_owned(), handle))
                 })
                 .collect()
@@ -200,7 +214,7 @@ impl Hub {
     /// bundle's records that no longer exist, still archived) then
     /// `unarchiveSessionsArchivedWithWorkspace`. Returns the unarchived agent ids.
     pub fn restore_workspace_agents(
-        &self,
+        self: &Arc<Self>,
         workspace_id: &str,
         workspace_archived_at: Option<&str>,
         bundle_records: Vec<Map<String, Value>>,
@@ -240,15 +254,29 @@ impl Hub {
                 .map(|(id, _)| id.clone())
                 .collect()
         };
-        ids.into_iter()
+        let ids: Vec<String> = ids
+            .into_iter()
             .filter(|id| {
                 self.mutate(id, |agent| {
                     agent.record.insert("archivedAt".into(), Value::Null);
+                    Self::unarchive_native(agent);
                     Ok(())
                 })
                 .is_ok()
             })
-            .collect()
+            .collect();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let (hub, ids) = (self.clone(), ids.clone());
+            tokio::spawn(async move {
+                for id in ids {
+                    // Tried again before its next turn.
+                    if let Err(error) = hub.restore_native(&id).await {
+                        tracing::warn!(agent = %id, %error, "a restored chat stays archived in its provider");
+                    }
+                }
+            });
+        }
+        ids
     }
 
     /// Deletes a session whose archive zip was written and read back.

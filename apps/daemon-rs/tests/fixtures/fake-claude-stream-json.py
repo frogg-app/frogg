@@ -4,7 +4,8 @@
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
-"then wake", "then ask", "echo answer", "after notice",
+"/usage", "task create", "task finish", "ask me",
+"work long", "work short", "work crash", "echo priority", "read on", "then wake", "then ask", "echo answer", "after notice",
 "echo state", "echo agent", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
@@ -14,8 +15,12 @@ import json
 import os
 import sys
 import threading
+import time
 
 argv = sys.argv[1:]
+# How it behaves whatever the prompt: "refuse mode", "ignore mode", "forbid bypass"
+# or "no take back".
+scenario = os.environ.get("FAKE_CLAUDE_SCENARIO", "")
 state = {"mode": None, "model": None, "resume": None}
 for i, a in enumerate(argv):
     if a == "--permission-mode":
@@ -26,10 +31,14 @@ for i, a in enumerate(argv):
         state["resume"] = a.split("=", 1)[1]
     elif a.startswith("--session-id="):
         state["session_id"] = a.split("=", 1)[1]
+if "forbid bypass" in scenario and state["mode"] == "bypassPermissions":
+    state["mode"] = "default"
 session = state["resume"] or state.get("session_id") or "sess-1"
 lock = threading.Lock()
 pending = {}
 hooks = []
+# Messages sent while it works.
+queue = []
 counter = [0]
 initialized = [False]
 
@@ -92,9 +101,25 @@ def ask(tool, tool_input, tool_use_id, done):
                       "tool_use_id": tool_use_id}})
 
 
+def end_work(finish):
+    # The real CLI starts on queued messages a moment after the turn they were sent into.
+    finish()
+    state["working"] = False
+    time.sleep(0.2)
+    while queue and not state.get("working"):
+        handle_user(queue.pop(0))
+
+
 def handle_user(msg):
     content = msg["message"]["content"]
     prompt = " ".join(b.get("text", "") for b in content if b.get("type") == "text")
+    if state.get("working"):
+        queue.append(msg)
+        send({"type": "command_lifecycle", "command_uuid": msg.get("uuid"), "state": "queued"})
+        return
+    if os.environ.get("FAKE_CLAUDE_LOG"):
+        with open(os.environ["FAKE_CLAUDE_LOG"], "a") as log:
+            log.write(prompt + "\n")
     send({"type": "system", "subtype": "init", "session_id": session,
           "permissionMode": state["mode"] or "default", "model": state["model"],
           "capabilities": ["msg_lifecycle_v1"]})
@@ -102,6 +127,56 @@ def handle_user(msg):
         # Claude reports on a background task before it reads the prompt.
         text_turn("Noted.", "msg-n", "task-notification")
     send({"type": "command_lifecycle", "command_uuid": msg.get("uuid"), "state": "started"})
+    if "elicit" in prompt:
+        # An MCP server asks the user for something.
+        pending["elicit-1"] = lambda answer: text_turn("answer " + str(answer.get("action")), "msg-e")
+        send({"type": "control_request", "request_id": "elicit-1",
+              "request": {"subtype": "elicitation", "mcp_server_name": "s", "message": "Your name?"}})
+        return
+    if "/usage" in prompt:
+        # Answered without a model turn: the text comes on the result alone.
+        text = "Session: 12% used"
+        if "said" in prompt:
+            send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+                  "message": {"id": "msg-u", "role": "assistant",
+                              "content": [{"type": "text", "text": text}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "session_id": session,
+              "result": text, "uuid": "res-1", "usage": {"input_tokens": 0, "output_tokens": 0}})
+        return
+    if "task create" in prompt or "task finish" in prompt:
+        # The result carries the task's id; later calls name the task by it.
+        name, given, answer = (
+            ("TaskCreate", {"subject": "Write tests"}, {"task": {"id": "1", "subject": "Write tests"}})
+            if "create" in prompt else
+            ("TaskUpdate", {"taskId": "1", "status": "completed"}, {"success": True, "taskId": "1"}))
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+              "message": {"id": "msg-k", "role": "assistant", "content": [
+                  {"type": "tool_use", "id": "tu-" + name, "name": name, "input": given}]}})
+        send({"type": "user", "session_id": session, "parent_tool_use_id": None,
+              "tool_use_result": answer, "message": {"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": "tu-" + name, "content": "ok"}]}})
+        text_turn("Done", "msg-2")
+        return
+    if "read on" in prompt:
+        # Read into the turn that is under way.
+        return
+    if prompt.startswith("work "):
+        state["working"] = True
+        if "short" in prompt:
+            threading.Timer(0.3, end_work, [lambda: text_turn("Worked")]).start()
+        if "crash" in prompt:
+            threading.Timer(0.3, os._exit, [3]).start()
+        return
+    if "echo priority" in prompt:
+        text_turn(str(msg.get("priority")), "msg-2")
+        return
+    if "ask me" in prompt:
+        # Says back the input it is given.
+        questions = [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
+                      "options": [{"label": "Red"}, {"label": "Blue"}]}]
+        ask("AskUserQuestion", {"questions": questions}, "tu-q",
+            lambda result: text_turn(json.dumps(result.get("updatedInput")), "msg-2"))
+        return
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
               "message": {"id": "msg-t", "role": "assistant", "content": [
@@ -173,12 +248,22 @@ def handle_user(msg):
               "tool_use_id": "tu-b", "status": "completed", "summary": "Build finished",
               "session_id": session})
         text_turn("The build passed", "msg-2", "task-notification")
+    elif "then die" in prompt:
+        text_turn("Working in the background")
+        time.sleep(0.3)
+        sys.exit(3)
     elif "then ask" in prompt:
         text_turn("Working in the background")
         ask("Bash", {"command": "ls"}, "tu-1",
             lambda result: state.__setitem__("answer", result.get("behavior")))
     elif "echo answer" in prompt:
         text_turn(str(state.get("answer")))
+    elif "flood" in prompt:
+        def flood():
+            while True:
+                send({"type": "system", "subtype": "status", "status": None, "session_id": session})
+                time.sleep(0.05)
+        threading.Thread(target=flood, daemon=True).start()
     elif "hang" in prompt:
         state["hanging"] = True
     elif "crash" in prompt:
@@ -200,6 +285,10 @@ def handle_user(msg):
         text_turn("%s in %s" % (os.environ.get("FROGG_AGENT_ID"), os.environ.get("FROGG_AGENT_CWD")))
     elif "echo args" in prompt:
         text_turn(" ".join(argv))
+    elif "hit limit" in prompt:
+        send({"type": "rate_limit_event", "session_id": session,
+              "rate_limit_info": {"status": "rejected", "resetsAt": 4102444800}})
+        text_turn("Not today.")
     elif "echo uuid" in prompt:
         text_turn(msg.get("uuid", "none"))
     elif "echo content" in prompt:
@@ -223,10 +312,15 @@ for line in sys.stdin:
                     hooks.extend(m.get("hookCallbackIds", []))
             ok(rid, {"commands": [{"name": "review", "description": "Review", "argumentHint": ""}],
                      "models": [{"value": "default", "displayName": "Default"},
-                                {"value": "opus", "displayName": "Opus",
+                                {"value": "opus", "supportsFastMode": True, "displayName": "Opus",
                                  "resolvedModel": "claude-opus-9", "supportsEffort": True,
                                  "supportsAdaptiveThinking": True,
                                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}]})
+        elif sub == "set_permission_mode" and "refuse mode" in scenario:
+            send({"type": "control_response", "response": {
+                "subtype": "error", "request_id": rid, "error": "not allowed here"}})
+        elif sub == "set_permission_mode" and "ignore mode" in scenario:
+            pass
         elif sub == "set_permission_mode":
             state["mode"] = req["mode"]
             ok(rid, {"mode": req["mode"]})
@@ -236,9 +330,17 @@ for line in sys.stdin:
             ok(rid)
         elif sub == "interrupt":
             ok(rid)
+            if state.get("working"):
+                threading.Thread(target=end_work, daemon=True, args=[lambda: send({
+                    "type": "result", "subtype": "error_during_execution", "is_error": True,
+                    "session_id": session})]).start()
             if state.pop("hanging", False):
                 send({"type": "result", "subtype": "error_during_execution", "is_error": True,
                       "session_id": session})
+        elif sub == "cancel_async_message" and "no take back" not in scenario:
+            before = len(queue)
+            queue[:] = [m for m in queue if m.get("uuid") != req["message_uuid"]]
+            ok(rid, {"cancelled": len(queue) != before})
         elif sub == "rewind_files":
             if os.environ.get("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING") == "true":
                 ok(rid, {"canRewind": True})

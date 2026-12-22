@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::{encode_file_frame, io_err, iso, iso_from_ms, resolve_scoped, FilesCtx, FsError};
+use super::{encode_file_frame, io_err, iso, resolve_scoped, FilesCtx, FsError};
 use crate::auth::Role;
 
 const TYPE: &str = "fs.directory.zip.request";
@@ -56,24 +56,15 @@ pub(crate) struct Zipped {
     pub skipped: Vec<String>,
 }
 
+/// Zip entries carry the local time, as in Node.
 fn dos_time(time: SystemTime) -> zip::DateTime {
-    let ms = time
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    // "YYYY-MM-DDTHH:MM:SS.mmmZ" (UTC; Node writes local time).
-    let s = iso_from_ms(ms);
-    let n = |a: usize, b: usize| s.get(a..b).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
-    let year = n(0, 4).clamp(1980, 2107);
-    zip::DateTime::from_date_and_time(
-        year,
-        n(5, 7) as u8,
-        n(8, 10) as u8,
-        n(11, 13) as u8,
-        n(14, 16) as u8,
-        n(17, 19) as u8,
-    )
-    .unwrap_or_default()
+    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let Some(t) = crate::local_time::at(secs as i64) else {
+        return zip::DateTime::default();
+    };
+    let year = t.year.clamp(1980, 2107) as u16;
+    zip::DateTime::from_date_and_time(year, t.month, t.day, t.hour, t.minute, t.second)
+        .unwrap_or_default()
 }
 
 /// `zipDirectory`. Symlinks are listed as skipped; limits stop the walk before any read.
@@ -317,7 +308,7 @@ mod tests {
         pub fn tempdir() -> std::io::Result<super::Tmp> {
             let dir = std::env::temp_dir().join(format!("frogg-zip-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir)?;
-            Ok(super::Tmp(std::fs::canonicalize(dir)?))
+            Ok(super::Tmp(crate::realpath::canonicalize(dir)?))
         }
     }
 

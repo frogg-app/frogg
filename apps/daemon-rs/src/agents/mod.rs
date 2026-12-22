@@ -19,6 +19,7 @@ pub mod account_mcp;
 pub(crate) mod accounts;
 pub mod acp;
 pub mod agent_message;
+mod auto_cut;
 mod auto_title;
 pub mod chat;
 pub mod claude_history;
@@ -26,29 +27,39 @@ pub mod claude_native;
 mod claude_tasks;
 pub mod codex;
 mod diagnostics;
+mod features;
 mod idle;
+mod item_limit;
 mod legacy;
 pub mod lifecycle;
 pub mod marketplace;
 pub mod mcp_support;
 pub mod mock;
+mod name_search;
+mod native_archive;
+mod omp_tools;
 pub mod opencode;
 mod owned;
 pub mod pi;
+mod pi_sessions;
 pub mod procs;
 pub mod projection;
 pub mod provider;
 pub mod provider_definitions;
 pub mod provider_rpc;
 pub mod providers;
+mod reply_preview;
 pub mod rpc;
 pub mod sender;
 mod session_usage;
+mod shell_escape;
 pub mod sidecar;
+mod snapshots;
 pub mod structured;
-mod text_index;
+pub(crate) mod text_index;
 pub mod usage;
 pub mod usage_limit;
+mod validation;
 pub mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -57,35 +68,67 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Delay before `autoArchive` runs after the first turn ends.
-/// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS` when it is a positive
-/// integer up to 2^31-1; else the native probe's 20 s.
-fn provider_refresh_timeout() -> Duration {
-    parse_refresh_timeout(std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok())
+/// Node's `providerRefreshDeadline`: `PROVIDER_REFRESH_TIMEOUT_MS`, else
+/// `agents.catalogRefreshTimeoutMs`, each when it is a positive integer up to 2^31-1; else
+/// 120 s. Read for each load, so a changed key counts at once.
+fn provider_refresh_timeout(home: &Path) -> Duration {
+    set_refresh_timeout(home).unwrap_or(Duration::from_secs(120))
 }
 
-fn parse_refresh_timeout(raw: Option<String>) -> Duration {
+/// The same for listing sessions to import, where the user waits for all providers at once:
+/// shorter unless the user set one.
+fn import_list_timeout(home: &Path) -> Duration {
+    set_refresh_timeout(home).unwrap_or(Duration::from_secs(20))
+}
+
+fn set_refresh_timeout(home: &Path) -> Option<Duration> {
+    let env = std::env::var("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").ok();
+    refresh_timeout(env, home)
+}
+
+fn refresh_timeout(env: Option<String>, home: &Path) -> Option<Duration> {
+    let configured = || {
+        let config = std::fs::read(home.join("config.json")).ok()?;
+        let config: Value = serde_json::from_slice(&config).ok()?;
+        let ms = config
+            .pointer("/agents/catalogRefreshTimeoutMs")?
+            .as_u64()?;
+        parse_refresh_timeout(Some(ms.to_string()))
+    };
+    parse_refresh_timeout(env).or_else(configured)
+}
+
+fn parse_refresh_timeout(raw: Option<String>) -> Option<Duration> {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|ms| (1..=2_147_483_647).contains(ms))
         .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(20))
 }
 
 #[cfg(test)]
 #[test]
 fn provider_refresh_timeout_reads_node_env() {
-    assert_eq!(parse_refresh_timeout(None), Duration::from_secs(20));
-    assert_eq!(
-        parse_refresh_timeout(Some("90000".into())),
-        Duration::from_secs(90)
-    );
-    assert_eq!(
-        parse_refresh_timeout(Some("0".into())),
-        Duration::from_secs(20)
-    );
-    assert_eq!(
-        parse_refresh_timeout(Some("x".into())),
-        Duration::from_secs(20)
-    );
+    let home = std::env::temp_dir().join(format!("frogg-refresh-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let of = |env: Option<&str>| {
+        refresh_timeout(env.map(str::to_owned), &home).map_or(0, |t| t.as_millis())
+    };
+    assert_eq!(of(None), 0);
+    assert_eq!(of(Some("90000")), 90_000);
+    assert_eq!((of(Some("0")), of(Some("x"))), (0, 0));
+    let set = |ms: Value| {
+        let config = json!({ "agents": { "catalogRefreshTimeoutMs": ms } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    };
+    set(json!(45_000));
+    assert_eq!((of(None), of(Some("90000"))), (45_000, 90_000));
+    set(json!(60_000));
+    assert_eq!(of(None), 60_000);
+    set(json!(0));
+    assert_eq!(of(None), 0);
+    if std::env::var_os("FROGG_PROVIDER_REFRESH_TIMEOUT_MS").is_none() {
+        assert_eq!(provider_refresh_timeout(&home).as_millis(), 120_000);
+    }
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 const AUTO_ARCHIVE_GRACE: Duration = Duration::from_millis(1500);
@@ -221,8 +264,8 @@ pub enum EventKind {
     /// Everyone (permission prompts and resolutions).
     All,
     /// `providers_snapshot_update`, in the variant for clients with or without
-    /// `custom_mode_icons`.
-    Providers { custom_icons: bool },
+    /// `custom_mode_icons` and `compact_provider_snapshots`.
+    Providers { custom_icons: bool, compact: bool },
     /// `agent.provider_subagents.update`: clients with the capability.
     Subagents,
     /// `agent.timeline.replacement` (`deliverTimelineReplacement`): capable
@@ -252,6 +295,8 @@ pub struct Conn {
     pub viewed: HashSet<String>,
     /// Who the connection is, for the `sender` on its prompts.
     pub identity: sender::Identity,
+    /// It may use terminals, so a `!cmd` prompt from it runs as a shell command.
+    pub shell: bool,
 }
 
 impl Conn {
@@ -260,7 +305,10 @@ impl Conn {
             EventKind::Update => self.subscribed,
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
-            EventKind::Providers { custom_icons } => self.custom_mode_icons == custom_icons,
+            EventKind::Providers {
+                custom_icons,
+                compact,
+            } => self.custom_mode_icons == custom_icons && self.compact_snapshots == compact,
             EventKind::Subagents => self.provider_subagents,
             EventKind::Replacement => {
                 self.timeline_replacement
@@ -312,8 +360,12 @@ struct PendingPermission {
 
 /// How a steered prompt answers the turn's open permission prompts (Node's
 /// `clearPendingPermissionsForSteer`).
-const STEER_DENIAL: &str =
+pub(super) const STEER_DENIAL: &str =
     "The user answered with a message instead of approving. Their message follows.";
+
+/// Shown when a message sent into a turn was stopped before the provider read it.
+pub(super) const NOT_DELIVERED: &str =
+    "Your last message was not delivered: the turn ended before it was read. Send it again if you still want it.";
 
 struct Agent {
     /// The persisted record (`STORED_AGENT_SCHEMA` keys).
@@ -327,6 +379,8 @@ struct Agent {
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
     queue: VecDeque<Queued>,
+    /// How often it was stopped: a message on its way into the turn then must not run after.
+    stops: u32,
     /// Full prompts of recent messages with attachments, by client message id, for matching
     /// a provider's echo to its row (`sender::reconcile_echo`).
     attached_prompts: VecDeque<(String, String)>,
@@ -334,6 +388,9 @@ struct Agent {
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
     turn_text: String,
+    /// The turn's latest unbroken run of assistant text, and whether it still goes on
+    /// (`lastReplyPreview`).
+    reply: (String, bool),
     /// Provider history loaded into the timeline (restored and resumed agents).
     hydrated: bool,
     /// A resume prompt queued for after a usage limit resets.
@@ -342,6 +399,11 @@ struct Agent {
     /// `autoArchive`: archive after the first turn ends, with the worktree made
     /// for the agent (archived by Node, which owns workspaces).
     auto_archive: Option<Option<Value>>,
+    /// While its session has not confirmed a new mode: the one it is known to run in, which is
+    /// what clients see, and how many changes are open.
+    unconfirmed_mode: Option<(Value, u32)>,
+    /// The mode it was in when it last entered plan mode.
+    mode_before_plan: Option<String>,
     /// The provider holds a session (process) for this agent ([`lifecycle`]).
     process_live: bool,
     /// The provider holding that session, when configuration has replaced it since.
@@ -349,6 +411,13 @@ struct Agent {
     /// When the session went live, and when its last turn ended (unix ms).
     process_since_ms: Option<i64>,
     idle_since_ms: Option<i64>,
+    /// `create_agent_request.env`, for every launch until the daemon stops. Not stored, as it
+    /// may hold secrets.
+    env: Vec<(String, String)>,
+    native: Arc<native_archive::NativeArchive>,
+    shell: shell_escape::Pending,
+    /// [`Hub::setup_note`] of the live session; empty when no setup was running.
+    setup_note: Option<String>,
 }
 
 /// A prompt waiting for its turn.
@@ -364,6 +433,7 @@ struct Queued {
     text: String,
     images: Vec<provider::ImageInput>,
     message_id: Option<String>,
+    output_schema: Option<Value>,
 }
 
 struct AutoResume {
@@ -545,6 +615,7 @@ pub struct Hub {
     lifecycle: Mutex<lifecycle::LifecycleState>,
     /// What was said in each session, for search.
     text: Arc<text_index::TextIndex>,
+    snapshots: snapshots::Snapshots,
 }
 
 fn now() -> String {
@@ -558,6 +629,12 @@ const LEGACY_MODE_ICONS: &[&str] = &[
     "ShieldOff",
     "ShieldQuestionMark",
 ];
+
+/// The folder a snapshot request is about; none means the host as a whole.
+fn snapshot_cwd(message: &Value) -> Option<String> {
+    let cwd = message.get("cwd").and_then(Value::as_str)?.trim();
+    (!cwd.is_empty()).then(|| expand_home(cwd).to_string_lossy().into_owned())
+}
 
 /// `encodeProviderSnapshot` (`compactProviderSnapshot` + sha256 base64url of it):
 /// models lose `provider`, and their thinking options move into shared sets.
@@ -715,6 +792,7 @@ impl Hub {
             local_mcp: std::sync::OnceLock::new(),
             lifecycle: Mutex::default(),
             text: Arc::new(text_index::TextIndex::new(home)),
+            snapshots: Default::default(),
         });
         // Synchronous tests load a hub without a runtime; they run no turns.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -872,10 +950,27 @@ impl Hub {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 
-    /// `applyDaemonAppendSystemPrompt`: the daemon's `appendSystemPrompt` setting, the
-    /// agent's provider-account system prompt and (when the agent gets the Frogg tools) the
-    /// running connectors, joined into `config.daemonAppendSystemPrompt`. Any stored value
-    /// is dropped.
+    /// What an agent is told about a worktree setup that runs when its session starts. A live
+    /// session keeps what it was told: providers reopen a session whose system prompt changed,
+    /// which stops its background work.
+    fn setup_note(&self, input: &TurnInput) -> String {
+        let told = |state: &State| state.agents.get(&input.agent_id)?.setup_note.clone();
+        if let Some(note) = told(&self.state.lock().unwrap()) {
+            return note;
+        }
+        let note = crate::workspaces::setup_status::prompt_for(&input.cwd).unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        let agent = state.agents.get_mut(&input.agent_id);
+        if let Some(agent) = agent.filter(|a| a.process_live) {
+            agent.setup_note = Some(note.clone());
+        }
+        note
+    }
+
+    /// `applyDaemonAppendSystemPrompt`: a worktree setup that was running at launch, the
+    /// daemon's `appendSystemPrompt` setting, the agent's provider-account system prompt and
+    /// (when the agent gets the Frogg tools) the running connectors, joined into
+    /// `config.daemonAppendSystemPrompt`. Any stored value is dropped.
     async fn apply_daemon_append_system_prompt(
         &self,
         provider: &str,
@@ -883,12 +978,13 @@ impl Hub {
         connectors: bool,
     ) {
         let account_id = input.provider_account_id.clone();
+        let setup = self.setup_note(input);
         let Some(obj) = input.config.as_object_mut() else {
             return;
         };
         let daemon = crate::daemon_config_store::get(&self.home);
         let account = {
-            let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            let user_home = PathBuf::from(user_home());
             provider_rpc::account_system_prompt(&self.home, &user_home, provider, account_id)
                 .unwrap_or_default()
         };
@@ -899,6 +995,7 @@ impl Hub {
             _ => String::new(),
         };
         let joined = join_system_prompt_parts(&[
+            &setup,
             daemon["appendSystemPrompt"].as_str().unwrap_or(""),
             &account,
             &summary,
@@ -926,6 +1023,7 @@ impl Hub {
                 .into(),
             model: agent.config_str("model").map(str::to_owned),
             mode_id: agent.config_str("modeId").map(str::to_owned),
+            mode_before_plan: agent.mode_before_plan.clone(),
             thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
             provider_options: config.and_then(|c| c.get("providerOptions")).cloned(),
             provider_account_id: config
@@ -934,6 +1032,7 @@ impl Hub {
             persistence: persistence.cloned(),
             config: config.cloned().unwrap_or(json!({})),
             mcp_servers: self.mcp_servers(id, config),
+            env: agent.env.clone(),
             ..TurnInput::default()
         }
     }
@@ -945,7 +1044,7 @@ impl Hub {
         if config.contains_key("providerAccountId") {
             return false;
         }
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let Some(account) = provider_rpc::active_account(&self.home, &user_home, provider) else {
             return false;
         };
@@ -962,7 +1061,7 @@ impl Hub {
         account: Option<Option<String>>,
         model: Option<&str>,
     ) -> Result<Option<Vec<String>>, String> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let Some(allowed) =
             provider_rpc::account_allowed_models(&self.home, &user_home, provider, account)
         else {
@@ -1253,19 +1352,7 @@ impl Hub {
         if !self.sync_providers() {
             return;
         }
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let entries = hub.provider_snapshot("", None).await;
-            for custom_icons in [true, false] {
-                let entries = hub.client_entries(entries.clone(), custom_icons);
-                hub.emit(
-                    "",
-                    EventKind::Providers { custom_icons },
-                    json!({ "type": "providers_snapshot_update",
-                            "payload": { "entries": entries, "generatedAt": now() } }),
-                );
-            }
-        });
+        self.republish_snapshots();
     }
 
     // ---- snapshots ----------------------------------------------------------
@@ -1326,6 +1413,8 @@ impl Hub {
         let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
         let mode = if is_chat {
             json!("default")
+        } else if let Some((mode, _)) = &agent.unconfirmed_mode {
+            mode.clone()
         } else {
             config.get("modeId").cloned().unwrap_or(Value::Null)
         };
@@ -1364,7 +1453,7 @@ impl Hub {
             "persistence".into(),
             get("persistence").unwrap_or(Value::Null),
         );
-        for key in ["runtimeInfo", "lastUsage"] {
+        for key in ["runtimeInfo", "lastUsage", "lastReplyPreview"] {
             if let Some(v) = get(key).filter(|v| !v.is_null()) {
                 s.insert(key.into(), v);
             }
@@ -1618,7 +1707,7 @@ impl Hub {
             agent.timeline.rows.push(timeline::Row {
                 seq,
                 timestamp: at,
-                item,
+                item: item_limit::limit(item),
                 turn_id: None,
                 provider_message_id: None,
             });
@@ -1798,7 +1887,8 @@ impl Hub {
         if by_prefix.len() > 1 || by_title.len() > 1 {
             return Err(format!("Agent id \"{key}\" is ambiguous"));
         }
-        Err(format!("Agent {key} not found"))
+        // `Agent not found: <id>`: clients drop the row of an agent on this text.
+        Err(format!("Agent not found: {key}"))
     }
 
     /// An agent's cwd and workspace id by exact id (the agent MCP caller).
@@ -1869,6 +1959,7 @@ impl Hub {
                 .sender(message.get("onBehalfOf"));
             let mut own = message.clone();
             own[sender::KEY] = sender.unwrap_or(Value::Null);
+            own[shell_escape::KEY] = json!(conn.lock().unwrap().shell);
             if let Err(refusal) = self.usage_gate(&mut own, conn) {
                 return Dispatch::Now(vec![session_frame(refusal)]);
             }
@@ -1919,7 +2010,10 @@ impl Hub {
             let hub = self.clone();
             let (message, conn) = (message.clone(), conn.clone());
             return Dispatch::Later(Box::pin(async move {
-                let mut frames = hub.handle_now(&message, &conn);
+                let mut frames = match hub.resume_known(&message).await {
+                    Some(reply) => vec![session_frame(reply)],
+                    None => hub.handle_now(&message, &conn),
+                };
                 for frame in &mut frames {
                     hub.load_resumed(&mut frame["message"]).await;
                 }
@@ -1960,7 +2054,7 @@ impl Hub {
             let message = message.clone();
             let mcp = account_mcp::claims(kind);
             return Dispatch::Later(Box::pin(async move {
-                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let user_home = PathBuf::from(user_home());
                 let reply = if mcp {
                     account_mcp::handle(&hub.home, &user_home, &message)
                 } else {
@@ -1972,58 +2066,37 @@ impl Hub {
         if provider_rpc::claims(kind) {
             let hub = self.clone();
             let message = message.clone();
-            let (compact, icons) = {
-                let c = conn.lock().unwrap();
-                (c.compact_snapshots, c.custom_mode_icons)
-            };
             return Dispatch::Later(Box::pin(async move {
-                let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-                let (mut replies, changed) =
+                let user_home = PathBuf::from(user_home());
+                let (replies, changed) =
                     provider_rpc::handle(&hub.home, &user_home, &message).await;
                 if changed {
                     // `refreshProviderAccounts`: the accounts ride on the snapshot.
-                    let request = json!({ "type": "get_providers_snapshot_request" });
-                    let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
-                    if let Some(p) = snapshot["payload"].as_object_mut() {
-                        p.remove("requestId");
-                    }
-                    replies.push(json!({
-                        "type": "providers_snapshot_update",
-                        "payload": snapshot["payload"],
-                    }));
+                    hub.republish_snapshots();
                 }
                 replies.into_iter().map(session_frame).collect()
             }));
         }
         if kind == "refresh_providers_snapshot_request" {
-            // Node `handleRefreshProvidersSnapshotRequest`: snapshots are probed live
-            // here (no cache), so a refresh re-probes and pushes the fresh snapshot.
+            // `handleRefreshProvidersSnapshotRequest`: the answers go out as updates while
+            // they come in; the reply says that all are in.
             let hub = self.clone();
             let message = message.clone();
-            let (compact, icons) = {
-                let c = conn.lock().unwrap();
-                (c.compact_snapshots, c.custom_mode_icons)
-            };
             return Dispatch::Later(Box::pin(async move {
-                let mut request = json!({ "type": "get_providers_snapshot_request" });
-                if let Some(cwd) = message.get("cwd") {
-                    request["cwd"] = cwd.clone();
-                }
-                let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
-                if let Some(p) = snapshot["payload"].as_object_mut() {
-                    p.remove("requestId");
-                }
+                let only: Vec<String> = message
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect();
+                let cwd = snapshot_cwd(&message).unwrap_or_default();
+                hub.refresh_snapshot(&cwd, &only).await;
                 let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
-                vec![
-                    session_frame(json!({
-                        "type": "providers_snapshot_update",
-                        "payload": snapshot["payload"],
-                    })),
-                    session_frame(json!({
-                        "type": "refresh_providers_snapshot_response",
-                        "payload": { "acknowledged": true, "requestId": request_id },
-                    })),
-                ]
+                vec![session_frame(json!({
+                    "type": "refresh_providers_snapshot_response",
+                    "payload": { "acknowledged": true, "requestId": request_id },
+                }))]
             }));
         }
         if matches!(
@@ -2146,43 +2219,94 @@ impl Hub {
         if let Some(refused) = self.refuse_chat_mode(message, key) {
             return Dispatch::Now(vec![session_frame(refused)]);
         }
+        let mut changes = config_changes(message);
         let live = {
-            let state = self.state.lock().unwrap();
-            Self::resolve(&state, key).ok().and_then(|id| {
-                let agent = &state.agents[&id];
+            let mut state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key).ok();
+            id.and_then(|id| {
+                let agent = state.agents.get_mut(&id)?;
                 let provider = self.provider_of(agent)?;
                 let before = agent.record.get("config").cloned().unwrap_or(json!({}));
-                agent.process_live.then_some((id, provider, before))
+                if !agent.process_live {
+                    return None;
+                }
+                if changes.contains_key("modeId") {
+                    let mode = before.get("modeId").cloned().unwrap_or(Value::Null);
+                    agent.unconfirmed_mode.get_or_insert((mode, 0)).1 += 1;
+                }
+                Some((id, provider, before))
             })
         };
         let mut reply = self.handle_now(message, conn);
-        let mut changes = config_changes(message);
-        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
-            // Only a feature is refused here; what else a bundle holds is already stored.
-            changes.remove("featureValues");
-        }
-        let Some((id, provider, before)) = live.filter(|_| !changes.is_empty()) else {
+        let Some((id, provider, before)) = live else {
             return Dispatch::Now(reply);
         };
-        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        if reply[0].pointer("/message/payload/accepted") != Some(&Value::Bool(true)) {
+            // A refused feature leaves the rest of its bundle stored, a refused model nothing.
+            changes.remove("featureValues");
+            let state = self.state.lock().unwrap();
+            let config = state.agents.get(&id).and_then(|a| a.record.get("config"));
+            changes.retain(|key, value| {
+                let stored = config.and_then(|c| c.get(key));
+                stored.unwrap_or(&Value::Null) == value
+            });
+        }
+        let asked_mode = config_changes(message).contains_key("modeId");
         let hub = self.clone();
-        Dispatch::Later(Box::pin(async move {
+        if changes.is_empty() {
+            if asked_mode {
+                hub.settle_mode(&id, None);
+            }
+            return Dispatch::Now(reply);
+        }
+        let applied = provider.configure(&id, Value::Object(changes.clone()));
+        // On its own: a client that leaves meanwhile must not leave the change half made.
+        let change = tokio::spawn(async move {
             let payload = &mut reply[0]["message"]["payload"];
-            match applied.await {
+            let applied = applied.await;
+            if applied.is_err() {
+                let _ = hub.mutate(&id, |agent| {
+                    let mut before = before;
+                    // An earlier change still open when this one came may have failed too.
+                    if let Some((mode, _)) = &agent.unconfirmed_mode {
+                        before["modeId"] = mode.clone();
+                    }
+                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                    restore_config(config, &before, &changes);
+                    Ok(())
+                });
+            }
+            if asked_mode {
+                let confirmed = applied.as_ref().ok().and_then(|_| changes.get("modeId"));
+                hub.settle_mode(&id, confirmed);
+            }
+            match applied {
                 Ok(notice) if !notice.is_null() => payload["notice"] = notice,
                 Ok(_) => {}
                 Err(error) => {
-                    let _ = hub.mutate(&id, |agent| {
-                        let config = agent.record.entry("config").or_insert_with(|| json!({}));
-                        restore_config(config, &before, &changes);
-                        Ok(())
-                    });
                     payload["accepted"] = json!(false);
                     payload["error"] = json!(err_text(error));
                 }
             }
             reply
-        }))
+        });
+        Dispatch::Later(Box::pin(async move { change.await.unwrap_or_default() }))
+    }
+
+    /// A mode change is over: `confirmed` when the session took it.
+    fn settle_mode(&self, id: &str, confirmed: Option<&Value>) {
+        let _ = self.mutate_with(id, false, |agent| {
+            if let Some((mode, open)) = &mut agent.unconfirmed_mode {
+                if let Some(confirmed) = confirmed {
+                    *mode = confirmed.clone();
+                }
+                *open -= 1;
+                if *open == 0 {
+                    agent.unconfirmed_mode = None;
+                }
+            }
+            Ok(())
+        });
     }
 
     /// An agent whose provider loads history asynchronously and has not yet.
@@ -2195,14 +2319,20 @@ impl Hub {
             return None;
         }
         let provider = self.provider_of(agent)?;
-        let persistence = agent
-            .record
-            .get("persistence")
-            .filter(|p| p.is_object())?
-            .clone();
+        let persistence = Self::history_handle(agent)?;
         provider
             .async_history()
             .then_some((id, provider, persistence))
+    }
+
+    /// The handle an agent's history is read by: the stored one, with the account it is under.
+    fn history_handle(agent: &Agent) -> Option<Value> {
+        let handle = agent.record.get("persistence").filter(|p| p.is_object())?;
+        let account = agent
+            .record
+            .get("config")
+            .and_then(|c| c.get("providerAccountId"));
+        Some(provider::with_account(handle.clone(), account))
     }
 
     fn handle_now(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
@@ -2346,6 +2476,11 @@ impl Hub {
             "delete_agent_request" => match self.delete(&agent_key) {
                 Ok(id) => reply(json!({ "type": "agent_deleted", "payload": {
                     "agentId": id, "requestId": request_id }})),
+                // Already gone is what was asked for.
+                Err(e) if e.starts_with("Agent not found") => {
+                    reply(json!({ "type": "agent_deleted", "payload": {
+                        "agentId": agent_key, "requestId": request_id }}))
+                }
                 Err(e) => reply(rpc_error(&request_id, kind, &e)),
             },
             "archive_agent_request" => match self.archive(&agent_key) {
@@ -2387,6 +2522,9 @@ impl Hub {
                 let result = self.mutate(&agent_key, |agent| {
                     if field == "model" {
                         self.check_new_model(agent, &value)?;
+                    }
+                    if field == "modeId" {
+                        agent.note_mode_before_plan(&value);
                     }
                     let config = agent.record.entry("config").or_insert_with(|| json!({}));
                     if let Some(obj) = config.as_object_mut() {
@@ -2448,6 +2586,7 @@ impl Hub {
                             return Err("Name cannot be empty".into());
                         }
                         agent.record.insert("title".into(), json!(name));
+                        agent.record.remove("provisionalTitle");
                     }
                     if let Some(labels) = &labels {
                         let merged = agent.record.entry("labels").or_insert_with(|| json!({}));
@@ -2623,7 +2762,7 @@ impl Hub {
         if running {
             return Err("Wait for the agent to finish its turn before moving it.".into());
         }
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         let (from, to) = provider_rpc::transfer_config_dirs(
             &self.home,
             &user_home,
@@ -2752,20 +2891,15 @@ impl Hub {
         if is_chat && !chat::supported(&*provider) {
             return failed(chat::unsupported(provider_id));
         }
+        if resume.is_none() && !is_chat {
+            if let Err(error) = check_mode(&*provider, provider_id, config) {
+                return failed(error);
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let at = now();
         let mut stored_config = Map::new();
-        for key in [
-            "modeId",
-            "model",
-            "thinkingOptionId",
-            "providerAccountId",
-            "featureValues",
-            "providerOptions",
-            "toolPolicy",
-            "systemPrompt",
-            "mcpServers",
-        ] {
+        for key in CONFIG_KEYS {
             if let Some(v) = config.get(key) {
                 stored_config.insert(key.into(), v.clone());
             }
@@ -2801,14 +2935,16 @@ impl Hub {
         record.insert("updatedAt".into(), json!(at));
         record.insert("lastActivityAt".into(), json!(at));
         record.insert("lastUserMessageAt".into(), Value::Null);
-        record.insert(
-            "title".into(),
-            config
-                .get("title")
-                .cloned()
-                .filter(|t| !t.is_null())
-                .unwrap_or(Value::Null),
-        );
+        let title = config.get("title").cloned().unwrap_or(Value::Null);
+        record.insert("title".into(), title);
+        // Named by its prompt until the generated title arrives.
+        if resume.is_none() && auto_title::untitled(&record) {
+            let prompt = message.get("initialPrompt").and_then(Value::as_str);
+            if let Some(title) = prompt.and_then(auto_title::provisional_title) {
+                record.insert("title".into(), json!(title));
+                record.insert("provisionalTitle".into(), json!(title));
+            }
+        }
         record.insert(
             "labels".into(),
             message.get("labels").cloned().unwrap_or(json!({})),
@@ -2855,6 +2991,13 @@ impl Hub {
             },
         );
         let mut agent = Agent::fresh(record);
+        agent.env = message
+            .get("env")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
         if message.get("autoArchive") == Some(&Value::Bool(true)) {
             agent.auto_archive = Some(
                 message
@@ -2893,6 +3036,10 @@ impl Hub {
             }
             if let Some(attachments) = message.get("attachments") {
                 send["attachments"] = attachments.clone();
+            }
+            // For this first turn only.
+            if let Some(schema) = message.get("outputSchema").filter(|s| s.is_object()) {
+                send["outputSchema"] = schema.clone();
             }
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
@@ -2944,27 +3091,47 @@ impl Hub {
         let search = message
             .get("search")
             .and_then(Value::as_str)
-            .map(|q| q.trim().to_lowercase())
-            .filter(|q| !q.is_empty());
-        let statuses: Option<Vec<&str>> = filter
-            .and_then(|f| f.get("statuses"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect());
+            .and_then(name_search::Query::new);
+        // An empty list does not filter.
+        let one_of = |field: &str| -> Option<Vec<&str>> {
+            let wanted = filter?.get(field)?.as_array()?.iter();
+            let wanted: Vec<&str> = wanted
+                .filter_map(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .collect();
+            (!wanted.is_empty()).then_some(wanted)
+        };
+        let statuses = one_of("statuses");
+        let project_keys = one_of("projectKeys");
+        let option = |v: Option<&Value>| {
+            let v = v.and_then(Value::as_str).map(str::trim);
+            v.filter(|v| !v.is_empty()).map(str::to_owned)
+        };
+        // Null asks for the agents without one.
+        let thinking = filter
+            .and_then(|f| f.get("thinkingOptionId"))
+            .map(|v| option(Some(v)));
+        let active = !history && message.get("scope").and_then(Value::as_str) == Some("active");
+        // Not in an archived workspace or project.
+        let is_active = |a: &Agent| {
+            a.record.get("archivedAt").is_none_or(Value::is_null)
+                && a.str("workspaceId").is_none_or(|id| {
+                    let workspace = registry.workspaces.iter().find(|w| w.workspace_id == id);
+                    workspace.is_some_and(|w| {
+                        let project = registry
+                            .projects
+                            .iter()
+                            .find(|p| p.project_id == w.project_id);
+                        w.archived_at.is_none() && project.is_some_and(|p| p.archived_at.is_none())
+                    })
+                })
+        };
         let labels = filter
             .and_then(|f| f.get("labels"))
             .and_then(Value::as_object);
         let attention = filter
             .and_then(|f| f.get("requiresAttention"))
             .and_then(Value::as_bool);
-        let in_names = |a: &Agent, q: &str| {
-            let has = |v: Option<&str>| v.is_some_and(|v| v.to_lowercase().contains(q));
-            has(a.str("title"))
-                || Self::placement(a, &registry).is_some_and(|p| {
-                    has(p["workspaceName"].as_str())
-                        || has(p["projectName"].as_str())
-                        || has(p["checkout"]["currentBranch"].as_str())
-                })
-        };
         let in_text = |a: &Agent| a.str("id").and_then(|id| text.get(id));
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         let invalid_cursor = |error: &str| {
@@ -2977,7 +3144,7 @@ impl Hub {
             .and_then(Value::as_str)
             .filter(|c| !c.is_empty());
         if search.is_some() && cursor.is_some() {
-            return invalid_cursor("A history search returns one page; it has no cursor.");
+            return invalid_cursor("A history search returns one ranked page; it has no cursor.");
         }
         let after = match cursor.map(|c| AGENTS_PAGER.decode(c, &sort)).transpose() {
             Ok(after) => after,
@@ -3004,10 +3171,12 @@ impl Hub {
                         == want
                 })
             })
+            .filter(|a| !active || is_active(a))
             .filter(|a| {
-                search
-                    .as_ref()
-                    .map_or(true, |q| in_text(a).is_some() || in_names(a, q))
+                thinking.as_ref().is_none_or(|wanted| {
+                    let config = a.record.get("config");
+                    option(config.and_then(|c| c.get("thinkingOptionId"))) == *wanted
+                })
             })
             .map(|a| {
                 let id = a.str("id").unwrap_or("");
@@ -3023,25 +3192,55 @@ impl Hub {
             .and_then(Value::as_u64)
             .filter(|_| message.get("sync").is_none())
             .map_or(usize::MAX, |l| l as usize);
+        // An agent whose workspace is gone is not listed, so it takes no place on the page.
+        let placed = list.iter().filter_map(|(at, a)| {
+            let project = Self::placement(a, &registry)?;
+            let key = project["projectKey"].as_str().unwrap_or("");
+            let wanted = project_keys.as_ref().is_none_or(|keys| keys.contains(&key));
+            wanted.then_some((at, *a, project))
+        });
+        type Listed<'a> = (
+            &'a pager::Position,
+            &'a Agent,
+            Value,
+            Option<name_search::Found>,
+        );
+        let rows: Box<dyn Iterator<Item = Listed>> = match &search {
+            None => Box::new(placed.map(|(at, a, project)| (at, a, project, None))),
+            Some(query) => {
+                let mut found: Vec<Listed> = placed
+                    .filter_map(|(at, a, project)| {
+                        let name = |v: &Value| v.as_str().unwrap_or("").to_owned();
+                        // In the order they win a tie: a project's name is that of many.
+                        let names = query.find(&[
+                            ("workspace", &name(&project["workspaceName"])),
+                            ("title", a.str("title").unwrap_or("")),
+                            ("branch", &name(&project["checkout"]["currentBranch"])),
+                            ("project", &name(&project["projectName"])),
+                        ]);
+                        let matches = names.is_some() || in_text(a).is_some();
+                        matches.then_some((at, a, project, names))
+                    })
+                    .collect();
+                // Best first; those with a match only in their messages after them.
+                found.sort_by_key(|(.., names)| names.as_ref().map_or(usize::MAX, |n| n.score));
+                Box::new(found.into_iter())
+            }
+        };
         let mut has_more = false;
         let mut last = None;
         let mut entries: Vec<Value> = Vec::new();
-        for (at, a) in &list {
-            // An agent whose workspace is gone is not listed, so it takes no place on the page.
-            let Some(project) = Self::placement(a, &registry) else {
-                continue;
-            };
+        for (at, a, project, names) in rows {
             if entries.len() == limit {
                 has_more = true;
                 break;
             }
             let mut entry = json!({ "agent": self.snapshot(a), "project": project });
-            if let Some(q) = &search {
-                let title = a.str("title").unwrap_or("");
-                let ranges = text_index::ranges(title, std::slice::from_ref(q));
-                if !ranges.is_empty() {
-                    entry["searchMatches"] = json!([{ "field": "title", "ranges": ranges }]);
-                }
+            if let Some(names) = names {
+                entry["searchScore"] = json!(names.score);
+                entry["searchMatches"] = json!(names.matches);
+            }
+            if search.is_some() {
                 if let Some(matches) = in_text(a) {
                     entry["textMatches"] = json!(matches);
                 }
@@ -3114,6 +3313,9 @@ impl Hub {
             if let Some(model) = config.get("modelId") {
                 self.check_new_model(agent, model)?;
             }
+            if let Some(mode) = config.get("modeId") {
+                agent.note_mode_before_plan(mode);
+            }
             let provider = self.provider_of(agent);
             let stored = agent.record.entry("config").or_insert_with(|| json!({}));
             if !stored.is_object() {
@@ -3137,14 +3339,16 @@ impl Hub {
                 }
             }
             if let Some(features) = config.get("featureValues").and_then(Value::as_object) {
+                // All of them or none: one refused feature leaves the others as they were.
+                let mut next = stored.clone();
                 for (feature, value) in features {
                     if let Some(p) = &provider {
-                        if let Err(e) = p.check_feature(stored, feature, value) {
+                        if let Err(e) = p.check_feature(&next, feature, value) {
                             failure = Some(e);
-                            break;
+                            return Ok(());
                         }
                     }
-                    let values = stored
+                    let values = next
                         .as_object_mut()
                         .expect("checked above")
                         .entry("featureValues")
@@ -3154,6 +3358,7 @@ impl Hub {
                     }
                     values[feature.as_str()] = value.clone();
                 }
+                *stored = next;
             }
             Ok(())
         });
@@ -3389,6 +3594,7 @@ impl Hub {
         }
         self.mutate(key, |agent| {
             agent.record.insert("archivedAt".into(), Value::Null);
+            Self::unarchive_native(agent);
             Ok(())
         })
         .map(|_| ())
@@ -3438,23 +3644,36 @@ impl Hub {
             }
             None => None,
         };
+        // `!cmd` from the user: run beside the agent, whatever it is doing.
+        let shell = shell_escape::command(message).filter(|_| from_user && sender_agent.is_none());
         let agent = state.agents.get_mut(&id).unwrap();
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
         }
-        if self.provider_of(agent).is_none() {
+        let Some(provider) = self.provider_of(agent) else {
             return Err(format!(
                 "Provider {} is not available",
                 agent.str("provider").unwrap_or("")
             ));
-        }
-        if let Some(error) = self
-            .provider_of(agent)
-            .and_then(|p| p.start_error(&agent.record))
-        {
+        };
+        if let Some(error) = provider.start_error(&agent.record) {
             return Err(error);
         }
-        if interrupt && agent.status == "running" && !self.acknowledges_interrupt(agent, &id) {
+        // So does a command the provider can run while its turn goes on (`tryRunOutOfBand`).
+        let attached = ["images", "attachments"].iter().any(|key| {
+            let list = message.get(*key).and_then(Value::as_array);
+            list.is_some_and(|a| !a.is_empty())
+        });
+        let aside =
+            (agent.status == "running" && shell.is_none() && sender_agent.is_none() && !attached)
+                .then(|| provider.out_of_band(&id, &text))
+                .flatten();
+        let beside = shell.is_some() || aside.is_some();
+        if !beside
+            && interrupt
+            && agent.status == "running"
+            && !self.acknowledges_interrupt(agent, &id)
+        {
             return Err(format!(
                 "Cannot replace agent {id} because its active run cancellation was not acknowledged"
             ));
@@ -3478,8 +3697,9 @@ impl Hub {
             .get("lastUserMessageAt")
             .is_none_or(Value::is_null)
             && sender_agent.is_none()
+            && !beside
             && agent.record.get("internal") != Some(&json!(true))
-            && agent.str("title").is_none_or(|t| t.trim().is_empty())
+            && auto_title::untitled(&agent.record)
             && !text.trim().is_empty()
         {
             self.spawn_auto_title(
@@ -3494,8 +3714,13 @@ impl Hub {
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows)
             .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
+        let kept = agent.shell.summary.take();
+        let summary = summary.or(kept);
         let at = now();
-        agent.record.insert("lastUserMessageAt".into(), json!(at));
+        // The first real prompt still titles the session and takes a cut's summary along.
+        if shell.is_none() {
+            agent.record.insert("lastUserMessageAt".into(), json!(at));
+        }
         agent.record.insert("lastActivityAt".into(), json!(at));
         agent.record.insert("updatedAt".into(), json!(at));
         let images = self.save_images(message.get("images"));
@@ -3548,10 +3773,25 @@ impl Hub {
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
-        let prompt = crate::workspaces::auto_name::prompt_with_attachments(
-            &text,
-            message.get("attachments"),
-        );
+        if beside {
+            agent.shell.summary = summary;
+            let cwd = agent.str("cwd").unwrap_or("").to_string();
+            self.persist(agent);
+            self.publish(&mut state, &id);
+            drop(state);
+            if let Some(command) = shell {
+                tokio::spawn(self.clone().shell_escape(id.clone(), command, cwd));
+            } else if let Some(events) = aside {
+                tokio::spawn(self.clone().show_aside(id.clone(), events));
+            }
+            return Ok(id);
+        }
+        let prompt = agent
+            .shell
+            .take(crate::workspaces::auto_name::prompt_with_attachments(
+                &text,
+                message.get("attachments"),
+            ));
         if prompt != text {
             agent
                 .attached_prompts
@@ -3568,6 +3808,7 @@ impl Hub {
             },
             images,
             message_id: Some(message_id),
+            output_schema: message.get("outputSchema").cloned(),
         });
         let running = agent.status == "running";
         // Steer by default, as Node does: an interrupt cancels the turn and its
@@ -3588,12 +3829,15 @@ impl Hub {
         }
         if steer {
             let queued = agent.queue.pop_back().expect("just queued");
+            let stops = agent.stops;
             self.persist(agent);
             self.publish(&mut state, &id);
             drop(state);
             let hub = self.clone();
             let steered = id.clone();
-            tokio::spawn(async move { hub.steer(&steered, queued, answers, interrupt).await });
+            tokio::spawn(
+                async move { hub.steer(&steered, queued, answers, interrupt, stops).await },
+            );
             return Ok(id);
         }
         if !running {
@@ -3614,10 +3858,29 @@ impl Hub {
         Ok(id)
     }
 
+    /// Shows what a command that ran beside the agent's turn has to say.
+    async fn show_aside(self: Arc<Self>, id: String, events: provider::BoxHistory) {
+        let events = events.await.unwrap_or_else(|error| {
+            let item = json!({ "type": "assistant_message", "text": format!("[Error] {error}") });
+            vec![json!({ "type": "timeline", "item": item })]
+        });
+        for event in events {
+            self.apply_stream(&id, "", event);
+        }
+    }
+
     /// Delivers a prompt into the running turn; when the provider cannot take it, queues it,
     /// ending the turn with `interrupt` (or starts a new turn if the old one ended).
-    /// `answers`: the prompt answers the turn's open permission prompts.
-    async fn steer(self: &Arc<Self>, id: &str, queued: Queued, answers: bool, interrupt: bool) {
+    /// `answers`: the prompt answers the turn's open permission prompts. `stops`: the agent's
+    /// count when it was sent.
+    async fn steer(
+        self: &Arc<Self>,
+        id: &str,
+        queued: Queued,
+        answers: bool,
+        interrupt: bool,
+        stops: u32,
+    ) {
         let provider = {
             let state = self.state.lock().unwrap();
             state.agents.get(id).and_then(|a| self.provider_of(a))
@@ -3644,6 +3907,13 @@ impl Hub {
             let Some(agent) = state.agents.get_mut(id) else {
                 return;
             };
+            if agent.stops != stops {
+                // Stopped meanwhile: it must not run now.
+                let item = json!({ "type": "error", "message": NOT_DELIVERED });
+                let frame = self.append_row(agent, id, item, None);
+                self.emit(id, EventKind::Stream, frame);
+                return;
+            }
             agent.queue.push_back(queued);
             if agent.status == "running" {
                 if let Some(cancel) = agent.cancel.as_ref().filter(|_| interrupt) {
@@ -3679,6 +3949,7 @@ impl Hub {
             .record
             .insert("requiresAttention".into(), json!(false));
         agent.turn_text.clear();
+        agent.reply = Default::default();
         if let Some(pending) = agent.auto_resume.take() {
             pending.timer.abort();
         }
@@ -3699,6 +3970,7 @@ impl Hub {
         item: Value,
         turn_id: Option<String>,
     ) -> Value {
+        let item = item_limit::limit(item);
         let seq = agent.timeline.next_seq;
         let timestamp = now();
         agent.timeline.rows.push(timeline::Row {
@@ -3732,6 +4004,7 @@ impl Hub {
                     text: prompt,
                     images,
                     message_id,
+                    output_schema,
                 }) = agent.queue.pop_front()
                 else {
                     // Canceled before the provider started: settle the turn.
@@ -3759,6 +4032,7 @@ impl Hub {
                     prompt,
                     images,
                     message_id,
+                    output_schema,
                     ..self.launch_input(agent, &id)
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
@@ -3767,35 +4041,95 @@ impl Hub {
                     self.note_process_live(agent);
                 }
                 self.publish(&mut state, &id);
-                provider.map(|p| (p, input, cancel_rx, turn, went_live))
+                (provider, input, cancel_rx, turn, went_live)
             };
-            let Some((provider, mut input, cancel_rx, turn_id, went_live)) = started else {
-                self.finish(
-                    &id,
-                    "",
-                    Some(json!({ "type": "turn_failed", "error": "Provider is not available" })),
-                );
+            let (provider, mut input, cancel_rx, turn_id, went_live) = started;
+            let Some(provider) = provider else {
+                self.fail_turn(&id, &turn_id, "Provider is not available");
                 return;
             };
             let allowed = self.check_launch_model(provider.id(), &input).await;
-            let ready = match allowed {
-                Ok(()) => self.prepare_launch(&*provider, &mut input).await,
-                refused => refused,
+            let ready = async {
+                allowed?;
+                // An archived conversation may not be resumed.
+                self.restore_native(&id).await?;
+                self.prepare_launch(&*provider, &mut input).await
             };
+            let ready = ready.await;
             if let Err(error) = ready {
-                let failure = json!({ "type": "turn_failed", "error": error });
-                self.finish(&id, &turn_id, Some(failure));
+                self.fail_turn(&id, &turn_id, &error);
                 continue;
             }
             if went_live {
                 self.check_process_threshold();
             }
             let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
-            let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
+            let mut start = Some((tx, cancel_rx));
+            let task = loop {
+                if let Some(task) = self.start_turn(&id, &*provider, &mut input, &mut start) {
+                    break Ok(task);
+                }
+                if let Err(error) = self.check_launch_model(provider.id(), &input).await {
+                    break Err(error);
+                }
+            };
+            let task = match task {
+                Ok(task) => task,
+                Err(error) => {
+                    self.fail_turn(&id, &turn_id, &error);
+                    continue;
+                }
+            };
             let terminal = self.relay_turn(&id, &turn_id, &mut rx).await;
             let _ = task.await;
             self.finish(&id, &turn_id, terminal);
         }
+    }
+
+    /// Starts a prepared turn, with the settings as they are now: they may have changed while it
+    /// was prepared. The lock orders that with [`Provider::configure`], which comes after a
+    /// change is stored. None when the model changed, which has to be checked again.
+    fn start_turn(
+        &self,
+        id: &str,
+        provider: &dyn Provider,
+        input: &mut TurnInput,
+        start: &mut Option<(mpsc::Sender<ProviderEvent>, watch::Receiver<bool>)>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get(id) {
+            let stored = agent.record.get("config");
+            let keep = |input: &mut TurnInput, key: &str| {
+                let value = stored.and_then(|c| c.get(key)).cloned();
+                if let Some(config) = input.config.as_object_mut() {
+                    match value {
+                        Some(value) => config.insert(key.into(), value),
+                        None => config.remove(key),
+                    };
+                }
+            };
+            if agent.config_str("model") != input.model.as_deref() {
+                input.model = agent.config_str("model").map(str::to_owned);
+                keep(input, "model");
+                return None;
+            }
+            input.thinking_option_id = agent.config_str("thinkingOptionId").map(str::to_owned);
+            keep(input, "thinkingOptionId");
+            if !chat::is_chat(&self.home, &input.cwd) {
+                input.mode_id = agent.config_str("modeId").map(str::to_owned);
+                input.mode_before_plan = agent.mode_before_plan.clone();
+                keep(input, "modeId");
+            }
+        }
+        let (tx, cancel) = start.take()?;
+        Some(tokio::spawn(provider.run_turn(input.clone(), tx, cancel)))
+    }
+
+    /// Ends a turn that could not start.
+    fn fail_turn(self: &Arc<Self>, id: &str, turn_id: &str, error: &str) {
+        let failure = json!({ "type": "turn_failed", "error": error });
+        self.apply_stream(id, turn_id, failure.clone());
+        self.finish(id, turn_id, Some(failure));
     }
 
     /// Applies a turn's events until its stream ends; returns the terminal event.
@@ -3855,7 +4189,10 @@ impl Hub {
         let Some(agent) = state.agents.get_mut(id) else {
             return;
         };
-        event["turnId"] = json!(turn_id);
+        let in_turn = !turn_id.is_empty();
+        if in_turn {
+            event["turnId"] = json!(turn_id);
+        }
         let kind = event
             .get("type")
             .and_then(Value::as_str)
@@ -3871,14 +4208,50 @@ impl Hub {
                 ) {
                     return;
                 }
-                if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
+                // Outside a turn it is not the reply to anything asked here.
+                if in_turn && item["type"] == "assistant_message" {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         agent.turn_text.push_str(t);
+                        if !std::mem::replace(&mut agent.reply.1, true) {
+                            agent.reply.0.clear();
+                        }
+                        agent.reply.0.push_str(t);
                     }
+                } else if in_turn {
+                    agent.reply.1 = false;
                 }
-                let turn = (!turn_id.is_empty()).then(|| turn_id.to_string());
+                let turn = in_turn.then(|| turn_id.to_string());
                 let frame = self.append_row(agent, id, item, turn);
                 self.emit(id, EventKind::Stream, frame);
+            }
+            // The provider no longer waits for an answer: nobody has to give one.
+            "permission_resolved" => {
+                let request_id = event.get("requestId").cloned().unwrap_or(Value::Null);
+                let open = agent.permissions.len();
+                agent
+                    .permissions
+                    .retain(|p| p.request.get("id") != Some(&request_id));
+                if agent.permissions.len() == open {
+                    return;
+                }
+                if agent.permissions.is_empty() {
+                    agent.drop_permission_attention();
+                }
+                let resolution = event.get("resolution").cloned().unwrap_or(Value::Null);
+                self.emit(
+                    id,
+                    EventKind::Stream,
+                    json!({ "type": "agent_stream", "payload": {
+                        "agentId": id, "event": event, "timestamp": now(),
+                    }}),
+                );
+                self.emit(
+                    id,
+                    EventKind::All,
+                    json!({ "type": "agent_permission_resolved", "payload": {
+                        "agentId": id, "requestId": request_id, "resolution": resolution }}),
+                );
+                self.publish(&mut state, id);
             }
             // A provider that owns its conversation ids (ACP `session/new`)
             // reports the id; later turns and restarts resume it. Saved at once: a restart
@@ -3913,9 +4286,13 @@ impl Hub {
                 if kind == "mode_changed" {
                     let mode = event.get("currentModeId").and_then(Value::as_str);
                     let is_chat = chat::is_chat(&self.home, agent.str("cwd").unwrap_or(""));
+                    if let (Some(mode), Some(known)) = (mode, &mut agent.unconfirmed_mode) {
+                        known.0 = json!(mode);
+                    }
                     if let Some(mode) =
                         mode.filter(|m| !is_chat && agent.config_str("modeId") != Some(*m))
                     {
+                        agent.note_mode_before_plan(&json!(mode));
                         let config = agent.record.entry("config").or_insert_with(|| json!({}));
                         if let Some(config) = config.as_object_mut() {
                             config.insert("modeId".into(), json!(mode));
@@ -3924,6 +4301,17 @@ impl Hub {
                         self.publish(&mut state, id);
                     }
                     return;
+                }
+                if kind == "turn_failed" {
+                    if !in_turn && agent.is_archived() {
+                        return;
+                    }
+                    self.append_error(agent, id, turn_id, &event);
+                    if !in_turn && agent.status != "running" {
+                        self.fail_idle(agent, &event);
+                        self.persist(agent);
+                        self.publish(&mut state, id);
+                    }
                 }
                 self.emit(
                     id,
@@ -3934,6 +4322,33 @@ impl Hub {
                 );
             }
         }
+    }
+
+    /// `appendSystemErrorTimelineMessage`: a failure stays readable in the chat, also once a
+    /// queued prompt has replaced the status.
+    fn append_error(&self, agent: &mut Agent, id: &str, turn_id: &str, event: &Value) {
+        let text = format!("[System Error] {}", failure_text(event));
+        let item = json!({ "type": "assistant_message", "text": text });
+        if agent.timeline.rows.last().map(|r| &r.item) == Some(&item) {
+            return;
+        }
+        let turn = (!turn_id.is_empty()).then(|| turn_id.to_string());
+        let frame = self.append_row(agent, id, item, turn);
+        self.emit(id, EventKind::Stream, frame);
+    }
+
+    /// The session died while the agent was idle.
+    fn fail_idle(&self, agent: &mut Agent, event: &Value) {
+        let at = now();
+        agent.status = "error";
+        let error = event.get("error").and_then(Value::as_str);
+        let record = &mut agent.record;
+        record.insert("lastError".into(), json!(error.unwrap_or("Turn failed")));
+        record.insert("requiresAttention".into(), json!(true));
+        record.insert("attentionReason".into(), json!("error"));
+        record.insert("attentionTimestamp".into(), json!(at));
+        record.insert("updatedAt".into(), json!(at));
+        self.raise_attention(agent, "error", None);
     }
 
     fn add_permission(
@@ -3953,7 +4368,10 @@ impl Hub {
             reply,
             deferred,
         });
-        self.raise_attention(agent, "permission", Some(request.clone()));
+        // One notification for all that wait at the same time.
+        if agent.permissions.len() == 1 {
+            self.raise_attention(agent, "permission", Some(request.clone()));
+        }
         // wait_for_finish returns `permission` while a prompt is open.
         for waiter in agent.waiters.drain(..) {
             let _ = waiter.send(());
@@ -4126,21 +4544,21 @@ impl Hub {
         terminal: Option<&Value>,
     ) {
         let now = usage_limit::now_ms();
-        let signal = match kind {
+        let notice = match kind {
             "turn_failed" => terminal.and_then(|t| {
                 ["error", "diagnostic"].iter().find_map(|key| {
                     t.get(*key)
                         .and_then(Value::as_str)
-                        .and_then(|text| usage_limit::detect(text, now))
+                        .filter(|text| usage_limit::detect(text, now).is_some())
                 })
             }),
             "turn_completed" => agent
                 .last_message
                 .as_deref()
-                .filter(|m| m.len() <= usage_limit::MAX_NOTICE_CHARS)
-                .and_then(|m| usage_limit::detect(m, now)),
-            _ => None,
+                .filter(|m| m.len() <= usage_limit::MAX_NOTICE_CHARS),
+            _ => return,
         };
+        let signal = usage_limit::of_event(terminal, notice, now);
         let Some(resets_at) = signal else {
             if kind == "turn_completed" {
                 agent.resume_attempts = 0;
@@ -4175,7 +4593,7 @@ impl Hub {
         let delay = Duration::from_millis((resume_at - now).max(0) as u64);
         let timer = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            hub.fire_auto_resume(&agent_id);
+            hub.fire_auto_resume(&agent_id).await;
         });
         agent.auto_resume = Some(AutoResume {
             resume_at,
@@ -4186,16 +4604,32 @@ impl Hub {
         tracing::info!(agent = id, resume_at, "queued resume after usage limit");
     }
 
-    fn fire_auto_resume(self: &Arc<Self>, id: &str) {
-        {
+    async fn fire_auto_resume(self: &Arc<Self>, id: &str) {
+        let (detected_at, last_prompt) = {
             let mut state = self.state.lock().unwrap();
             let Some(agent) = state.agents.get_mut(id) else {
                 return;
             };
-            agent.auto_resume = None;
+            let detected_at = agent.auto_resume.take().map(|r| r.detected_at);
             let running = agent.status == "running";
+            let last_prompt = agent.record.get("lastUserMessageAt").cloned();
             self.publish(&mut state, id);
             if running || !self.auto_resume_enabled() {
+                return;
+            }
+            (detected_at, last_prompt)
+        };
+        self.auto_clean_cut(id, detected_at, auto_cut::Trigger::UsageLimit)
+            .await;
+        {
+            // The user may have gone on, or archived the chat, while the cut was made.
+            let state = self.state.lock().unwrap();
+            let waits = state.agents.get(id).is_some_and(|a| {
+                a.status != "running"
+                    && a.record.get("archivedAt").is_none_or(Value::is_null)
+                    && a.record.get("lastUserMessageAt") == last_prompt.as_ref()
+            });
+            if !waits {
                 return;
             }
         }
@@ -4242,6 +4676,7 @@ impl Hub {
             let message_id = sender::provider_message_id(&agent.timeline.rows, message_id)
                 .unwrap_or_else(|| message_id.to_string());
             agent.queue.clear();
+            agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
@@ -4342,7 +4777,7 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let (id, result) = self.cut(&key, message).await;
+        let (id, result) = self.cut(&key, message, "manual").await;
         let mut payload = json!({
             "requestId": request_id, "agentId": id,
             "accepted": result.is_ok(), "error": result.as_ref().err(),
@@ -4399,7 +4834,7 @@ impl Hub {
                     result["status"] = json!("skipped");
                     result["reason"] = json!("running");
                 } else {
-                    match self.cut(&child, &json!({})).await.1 {
+                    match self.cut(&child, &json!({}), "manual").await.1 {
                         Ok(()) => result["status"] = json!("cut"),
                         Err(e) if e == NOTHING_TO_SUMMARISE => {
                             result["status"] = json!("skipped");
@@ -4432,6 +4867,92 @@ impl Hub {
         if let Some(agent) = self.state.lock().unwrap().agents.get_mut(id) {
             self.hydrate(agent);
         }
+    }
+
+    /// `resume_agent_request` for a conversation an agent already has (`unarchiveAgentByHandle`):
+    /// that agent, unarchived, with the request's overrides. None when no agent has it.
+    async fn resume_known(&self, message: &Value) -> Option<Value> {
+        let handle = message.get("handle")?;
+        let session = handle.get("sessionId").and_then(Value::as_str);
+        let session = session.filter(|s| !s.is_empty())?;
+        let id = {
+            let state = self.state.lock().unwrap();
+            let holds = |a: &Agent| {
+                let stored = a.record.get("persistence");
+                let ids = ["sessionId", "nativeHandle"];
+                a.str("provider") == handle["provider"].as_str()
+                    && ids
+                        .iter()
+                        .any(|k| stored.and_then(|p| p[k].as_str()) == Some(session))
+            };
+            let known = state.agents.iter().filter(|(_, a)| holds(a));
+            known
+                .max_by_key(|(_, a)| a.str("updatedAt"))
+                .map(|(id, _)| id.clone())
+        }?;
+        let request_id = message.get("requestId").and_then(Value::as_str);
+        let resumed = async {
+            let none = Map::new();
+            let overrides = message.get("overrides").and_then(Value::as_object);
+            let overrides = overrides.unwrap_or(&none);
+            let cwd = match overrides.get("cwd").and_then(Value::as_str) {
+                Some(cwd) if !expand_home(cwd).is_dir() => {
+                    return Err(format!(
+                        "Working directory does not exist or is not a directory: {cwd}"
+                    ))
+                }
+                cwd => cwd.map(|cwd| expand_home(cwd).to_string_lossy().into_owned()),
+            };
+            let changes = CONFIG_KEYS.iter();
+            let changes: Vec<_> = changes
+                .filter_map(|key| Some((*key, overrides.get(*key)?.clone())))
+                .collect();
+            let provider = handle["provider"].as_str().unwrap_or("");
+            {
+                let state = self.state.lock().unwrap();
+                let stored = state.agents.get(&id).and_then(|a| a.record.get("config"));
+                let mut config = stored.cloned().unwrap_or_else(|| json!({}));
+                for (key, value) in &changes {
+                    config[*key] = value.clone();
+                }
+                self.check_config_model(provider, &config)?;
+            }
+            self.restore_archived(&id).await?;
+            self.mutate(&id, |agent| {
+                agent.record.remove("archivedAt");
+                if let Some(title) = overrides.get("title").filter(|t| t.is_string()) {
+                    agent.record.insert("title".into(), title.clone());
+                    agent.record.remove("provisionalTitle");
+                }
+                let moved = cwd.is_some() && cwd.as_deref() != agent.str("cwd");
+                if let Some(cwd) = cwd {
+                    agent.record.insert("cwd".into(), json!(cwd));
+                }
+                let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                let before = config.clone();
+                for (key, value) in changes {
+                    config[key] = value;
+                }
+                // The next turn starts a session with the new settings.
+                let changed = moved || *config != before;
+                if changed && agent.process_live && agent.status != "running" {
+                    self.release(agent);
+                    agent.process_closed();
+                }
+                Ok(())
+            })
+        };
+        if let Err(error) = resumed.await {
+            return Some(json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }}));
+        }
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(&id)?;
+        Some(json!({ "type": "status", "payload": {
+            "status": "agent_resumed", "agentId": id, "requestId": request_id,
+            "agent": self.snapshot(agent), "timelineSize": agent.timeline.rows.len(),
+        }}))
     }
 
     /// Loads the history of the session a create reply just resumed, and counts it there.
@@ -4542,54 +5063,79 @@ impl Hub {
             .collect()
     }
 
-    /// `providerSnapshotManager.listProviders({ cwd, wait: true })`: one entry per
-    /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
-    /// `ready` with models and modes, `unavailable` when disabled, not built or not
-    /// installed, `error` when the model fetch failed.
-    ///
-    /// Without a project folder (`cwd` empty) providers are asked in the home folder.
-    pub async fn provider_snapshot(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
-        self.sync_providers();
-        let home = user_home();
-        let cwd = if cwd.is_empty() { &home } else { cwd };
-        let listed: Vec<_> = providers::listing(&self.home)
-            .into_iter()
-            .filter(|l| only.is_none_or(|id| id == l.id))
-            .collect();
-        let entries = listed.into_iter().map(|l| async move {
-            let mut entry = json!({
-                "provider": l.id,
-                "label": l.label,
-                "description": l.description,
-                "enabled": l.enabled,
-                "defaultModeId": l.default_mode,
-                "status": "unavailable",
-            });
-            let provider = self.provider(&l.id).filter(|_| l.enabled);
-            if let Some(reason) = provider.as_ref().and_then(|p| p.unavailable_reason()) {
-                entry["error"] = json!(reason);
-            }
-            let Some(provider) = provider.filter(|p| p.available()) else {
-                return entry;
-            };
-            match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
-                Ok(Ok(discovered)) => {
-                    entry["status"] = json!("ready");
-                    entry["models"] = json!(self.effective_models(&l.id, discovered));
-                    entry["modes"] = provider.modes();
-                }
-                Ok(Err(error)) => {
-                    entry["status"] = json!("error");
-                    entry["error"] = json!(error);
-                }
-                Err(_) => {
-                    entry["status"] = json!("error");
-                    entry["error"] = json!(format!("Timed out loading {}", l.label));
-                }
-            }
-            entry
+    /// What each of `provider`'s agents offers now, by agent id.
+    fn features_of(&self, provider: &dyn Provider) -> HashMap<String, Option<Value>> {
+        let state = self.state.lock().unwrap();
+        let own = state.agents.iter().filter(|(_, a)| {
+            a.str("provider") == Some(provider.id()) && a.str("archivedAt").is_none()
         });
-        futures_util::future::join_all(entries).await
+        own.map(|(id, a)| {
+            let config = a.record.get("config").unwrap_or(&Value::Null);
+            (id.clone(), provider.features(id, config))
+        })
+        .collect()
+    }
+
+    /// What a model can do is known once the provider has listed its models, and clients may
+    /// have been shown its agents before that.
+    fn publish_changed_features(
+        &self,
+        provider: &dyn Provider,
+        before: HashMap<String, Option<Value>>,
+    ) {
+        let after = self.features_of(provider);
+        let mut state = self.state.lock().unwrap();
+        for (id, features) in after {
+            if before.get(&id).is_some_and(|b| *b != features) {
+                self.publish(&mut state, &id);
+            }
+        }
+    }
+
+    /// Which program a provider starts and the version it names. Its arguments and environment
+    /// are left out: they can hold keys.
+    async fn program_rows(&self, provider: &str) -> Vec<(&'static str, String)> {
+        let command = self.provider(provider).and_then(|p| p.launch_command());
+        let command = command.unwrap_or_else(|| provider.to_string());
+        let mut rows = vec![("Binary", command.clone())];
+        let Some(found) = crate::command::find(&command) else {
+            rows.push(("Resolved path", "not found".to_string()));
+            return rows;
+        };
+        rows.push(("Resolved path", found.display().to_string()));
+        let env: Vec<(String, String)> = {
+            let registry = self.providers.read().unwrap();
+            let spec = registry.specs.iter().find(|s| s.id == provider);
+            spec.map(|s| s.env.clone().into_iter().collect())
+                .unwrap_or_default()
+        };
+        let mut ask = crate::command::tool_for(&found, &env);
+        ask.arg("--version")
+            .envs(env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let version = match tokio::time::timeout(Duration::from_secs(5), ask.output()).await {
+            Ok(Ok(out)) => {
+                let out = String::from_utf8_lossy(&out.stdout);
+                match out.trim().lines().next() {
+                    Some(line) => line.to_string(),
+                    None => "unknown".to_string(),
+                }
+            }
+            Ok(Err(error)) => format!("error: {error}"),
+            Err(_) => "timed out".to_string(),
+        };
+        // A package runner or interpreter names its own version, not the provider's.
+        const LAUNCHERS: [&str; 10] = [
+            "npx", "bunx", "pnpm", "uvx", "node", "bun", "deno", "python", "python3", "env",
+        ];
+        let stem = Path::new(&command).file_stem().and_then(|s| s.to_str());
+        let label = match stem {
+            Some(stem) if LAUNCHERS.contains(&stem) => "Launcher version",
+            _ => "Version",
+        };
+        rows.push((label, version));
+        rows
     }
 
     /// `handleProviderDiagnosticRequest` + `getProviderDiagnostic`: label, binary and
@@ -4601,6 +5147,7 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        self.reload_snapshot("", |id| id == provider).await;
         let entry = self
             .provider_snapshot("", Some(&provider))
             .await
@@ -4613,33 +5160,15 @@ impl Hub {
             ),
             Some(e) => {
                 let label = e["label"].as_str().unwrap_or(&provider).to_string();
-                let mut lines = Vec::new();
-                match which_binary(&provider) {
-                    Some(bin) => {
-                        lines.push(("Binary", bin.display().to_string()));
-                        let version = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            crate::command::tool(&bin)
-                                .arg("--version")
-                                .kill_on_drop(true)
-                                .output(),
-                        )
-                        .await;
-                        let v = match version {
-                            Ok(Ok(o)) => {
-                                let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                                if out.is_empty() {
-                                    "unknown".to_string()
-                                } else {
-                                    out.lines().next().unwrap_or("").to_string()
-                                }
-                            }
-                            Ok(Err(err)) => format!("error: {err}"),
-                            Err(_) => "timed out".to_string(),
-                        };
-                        lines.push(("Version", v));
-                    }
-                    None => lines.push(("Binary", "not found".to_string())),
+                let mut lines = self.program_rows(&provider).await;
+                let user = PathBuf::from(user_home());
+                if let Some(signed_in) = provider_rpc::signed_in(&self.home, &user, &provider) {
+                    let found = if signed_in {
+                        "Signed in"
+                    } else {
+                        "No credentials file found"
+                    };
+                    lines.push(("Sign-in", found.to_string()));
                 }
                 let ready = e["status"] == "ready";
                 let models = if ready {
@@ -4656,6 +5185,13 @@ impl Hub {
                     _ => "Loading".to_string(),
                 };
                 lines.push(("Models", models));
+                let modes = e["modes"].as_array().into_iter().flatten();
+                let modes: Vec<&str> = modes
+                    .filter_map(|m| m["label"].as_str().or(m["id"].as_str()))
+                    .collect();
+                if !modes.is_empty() {
+                    lines.push(("Modes", modes.join(", ")));
+                }
                 lines.push(("Status", status));
                 format_provider_diagnostic(&label, &lines)
             }
@@ -4670,17 +5206,10 @@ impl Hub {
     /// optional COMPAT optimization clients fall back from).
     async fn provider_catalog(&self, message: &Value, compact: bool, icons: bool) -> Value {
         let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
-        let cwd = message
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|c| !c.is_empty());
-        let cwd_path = cwd.map(|c| expand_home(c).to_string_lossy().into_owned());
+        let cwd_path = snapshot_cwd(message);
         let at = now();
         if message["type"] == "get_providers_snapshot_request" {
-            let entries = self
-                .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
-                .await;
+            let entries = self.cached_snapshot(cwd_path.as_deref().unwrap_or(""), None);
             let entries = self.client_entries(entries, icons);
             let mut payload = if compact {
                 let (snapshot, hash) = encode_snapshot(&entries);
@@ -4826,7 +5355,7 @@ impl Hub {
     /// `buildClientEntries`: sign-in accounts on each entry, and mode icons an
     /// older client cannot draw downgraded to `ShieldCheck`.
     fn client_entries(&self, entries: Vec<Value>, custom_icons: bool) -> Vec<Value> {
-        let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let user_home = PathBuf::from(user_home());
         entries
             .into_iter()
             .map(|mut entry| {
@@ -4929,18 +5458,26 @@ impl Hub {
             .by_id
             .iter()
             .filter(|(id, _)| filter.as_ref().is_none_or(|f| f.contains(*id)))
+            .filter(|(_, p)| p.available())
             .map(|(id, p)| (id.clone(), p.clone()))
             .collect();
         providers.sort_by(|a, b| a.0.cmp(&b.0));
-        let lists = futures_util::future::join_all(
-            providers
-                .iter()
-                .map(|(_, p)| p.importable_sessions(cwd.clone(), limit + imported)),
-        )
-        .await;
+        // Most ask a program, which must not hold up the others when it hangs.
+        let listing = providers.iter().map(|(id, p)| {
+            let list = p.importable_sessions(cwd.clone(), limit + imported);
+            async move {
+                let list = tokio::time::timeout(import_list_timeout(&self.home), list).await;
+                let list = list.unwrap_or_else(|_| Err("timed out".into()));
+                if let Err(error) = &list {
+                    tracing::warn!(provider = %id, %error, "could not list the sessions to import");
+                }
+                list
+            }
+        });
+        let lists = futures_util::future::join_all(listing).await;
         let wanted = cwd
             .as_deref()
-            .map(|c| std::fs::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
+            .map(|c| crate::realpath::canonicalize(expand_home(c)).unwrap_or_else(|_| c.into()));
         let mut filtered = 0u64;
         let mut candidates: Vec<(String, Value)> = Vec::new();
         for ((id, _), list) in providers.iter().zip(lists) {
@@ -4951,7 +5488,7 @@ impl Hub {
                 let s = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or("");
                 if let Some(w) = &wanted {
                     let c = s("cwd");
-                    if std::fs::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
+                    if crate::realpath::canonicalize(c).unwrap_or_else(|_| c.into()) != *w {
                         continue;
                     }
                 }
@@ -4965,6 +5502,7 @@ impl Hub {
                 let first = s("firstPromptPreview").trim_start();
                 if first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
                     || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
+                    || first.starts_with(auto_title::PROMPT_PREFIX)
                 {
                     continue;
                 }
@@ -5082,7 +5620,7 @@ impl Hub {
                 "status": "agent_create_failed", "requestId": request_id, "error": error,
             }})]
         };
-        let canon = |p: &str| std::fs::canonicalize(expand_home(p)).ok();
+        let canon = |p: &str| crate::realpath::canonicalize(expand_home(p)).ok();
         let labels = message.get("labels").cloned().unwrap_or(json!({}));
         let holder = {
             let state = self.state.lock().unwrap();
@@ -5090,12 +5628,11 @@ impl Hub {
                 .agents
                 .iter()
                 .filter(|(_, a)| {
+                    let stored = a.record.get("persistence");
                     a.str("provider") == Some(provider)
-                        && a.record
-                            .get("persistence")
-                            .and_then(|p| p.get("sessionId"))
-                            .and_then(Value::as_str)
-                            == Some(handle)
+                        && ["sessionId", "nativeHandle"]
+                            .iter()
+                            .any(|key| stored.and_then(|p| p[key].as_str()) == Some(handle))
                 })
                 .map(|(id, a)| {
                     let archived = a.record.get("archivedAt").is_some_and(|v| !v.is_null());
@@ -5111,6 +5648,9 @@ impl Hub {
                 return failed(format!(
                     "Provider session cwd does not match import cwd: {handle}"
                 ));
+            }
+            if let Err(error) = self.restore_archived(&id).await {
+                return failed(error);
             }
             let reply = {
                 let mut state = self.state.lock().unwrap();
@@ -5144,9 +5684,15 @@ impl Hub {
             "provider": provider, "sessionId": handle, "nativeHandle": handle,
             "metadata": { "cwd": cwd },
         });
-        let mut request = json!({
-            "config": { "provider": provider, "cwd": cwd }, "labels": labels,
-        });
+        let mut config = json!({ "provider": provider, "cwd": cwd });
+        if let Some(p) = self.provider(provider) {
+            match p.import_config(handle, cwd).await {
+                Ok(Value::Object(known)) => config.as_object_mut().unwrap().extend(known),
+                Ok(_) => {}
+                Err(error) => return failed(error),
+            }
+        }
+        let mut request = json!({ "config": config, "labels": labels });
         if let Some(ws) = &workspace {
             request["workspaceId"] = json!(ws);
         }
@@ -5221,23 +5767,30 @@ impl Hub {
                 .collect::<Vec<_>>()
         };
         let id = {
-            let mut state = self.state.lock().unwrap();
+            let state = self.state.lock().unwrap();
             let id = match Self::resolve(&state, key) {
                 Ok(id) => id,
                 Err(_) => return fail(format!("Agent not found: {key}")),
             };
-            let agent = state.agents.get_mut(&id).unwrap();
-            if !agent
-                .record
-                .get("persistence")
-                .is_some_and(Value::is_object)
-            {
+            let record = &state.agents[&id].record;
+            if !record.get("persistence").is_some_and(Value::is_object) {
                 return fail(format!(
                     "Agent {id} cannot be refreshed because it lacks persistence"
                 ));
             }
+            id
+        };
+        if let Err(error) = self.restore_archived(&id).await {
+            return fail(error);
+        }
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get_mut(&id) else {
+                return fail(format!("Agent not found: {id}"));
+            };
             agent.record.remove("archivedAt");
             agent.queue.clear();
+            agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
@@ -5279,14 +5832,9 @@ impl Hub {
         let Some(agent) = state.agents.get_mut(&id) else {
             return fail(format!("Agent not found: {id}"));
         };
-        let epoch = agent.timeline.epoch.clone();
         let size = agent.timeline.rows.len();
         self.persist(agent);
-        self.emit(
-            &id,
-            EventKind::All,
-            json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
-        );
+        self.emit_replacement(agent, &id, None);
         self.publish(&mut state, &id);
         request_id
             .map(|r| {
@@ -5328,7 +5876,7 @@ impl Hub {
             return models.clone();
         }
         let discovered = match self.provider(provider) {
-            Some(p) => tokio::time::timeout(Duration::from_secs(20), p.models(cwd))
+            Some(p) => tokio::time::timeout(provider_refresh_timeout(&self.home), p.models(cwd))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -5344,8 +5892,13 @@ impl Hub {
     }
 
     /// One clean cut: (resolved id, outcome). An empty `message` keeps the
-    /// agent's provider, account and model.
-    async fn cut(self: &Arc<Self>, key: &str, message: &Value) -> (String, Result<(), String>) {
+    /// agent's provider, account and model. `reason` goes on the marker.
+    async fn cut(
+        self: &Arc<Self>,
+        key: &str,
+        message: &Value,
+        reason: &str,
+    ) -> (String, Result<(), String>) {
         let key = key.to_string();
         let resolved = Self::resolve(&self.state.lock().unwrap(), &key);
         if let Ok(id) = resolved {
@@ -5427,6 +5980,7 @@ impl Hub {
             .get("providerAccountId")
             .map(|v| v.as_str().map(str::to_owned));
         let mut summary_model = None;
+        let mut summary_usage = Map::new();
         let (summary, reused) = match transcript {
             Some(transcript) => {
                 let prompt = clean_cut_prompt(&transcript, &cwd);
@@ -5445,7 +5999,7 @@ impl Hub {
                     } else {
                         None
                     };
-                    match one_shot(
+                    match one_shot_billed(
                         &self.home,
                         provider,
                         &cwd,
@@ -5453,6 +6007,7 @@ impl Hub {
                         thinking,
                         account,
                         prompt.clone(),
+                        &mut summary_usage,
                     )
                     .await
                     {
@@ -5522,6 +6077,23 @@ impl Hub {
             .and_then(|p| p.get("sessionId"))
             .cloned();
         let previous_provider = agent.str("provider").unwrap_or("").to_string();
+        // A carried-over summary still stands for the context the earlier cut replaced.
+        let previous_tokens = if reused {
+            previous
+                .as_ref()
+                .and_then(|p| p.get("previousContextTokens"))
+                .cloned()
+        } else {
+            let usage = agent.record.get("lastUsage");
+            usage
+                .and_then(|u| u.get("contextWindowUsedTokens"))
+                .cloned()
+        };
+        let previous_account = agent
+            .record
+            .get("config")
+            .and_then(|c| c.get("providerAccountId"))
+            .cloned();
         let previous_model = agent.config_str("model").map(str::to_owned);
         let moved = provider_id != previous_provider;
         // What the old session ran with (records Node wrote keep it).
@@ -5580,7 +6152,7 @@ impl Hub {
             "summary": summary,
             "previousProvider": previous_provider,
             "provider": provider_id,
-            "reason": "manual",
+            "reason": reason,
         });
         if let Some(session) = previous_session {
             marker["previousSessionId"] = session;
@@ -5594,6 +6166,12 @@ impl Hub {
         if let Some(model) = &summary_model {
             marker["summaryModel"] = json!(model);
         }
+        if !summary_usage.is_empty() {
+            marker["summaryUsage"] = json!(summary_usage);
+        }
+        if let Some(tokens) = previous_tokens.filter(|t| t.as_f64().is_some_and(|t| t > 0.0)) {
+            marker["previousContextTokens"] = tokens;
+        }
         if reused {
             marker["reusedSummary"] = json!(true);
         }
@@ -5601,6 +6179,9 @@ impl Hub {
         // an archived chat can walk back through every earlier provider session.
         let mut link = marker.clone();
         link["at"] = json!(now());
+        if let Some(account) = previous_account {
+            link["previousProviderAccountId"] = account;
+        }
         let chain = agent
             .record
             .entry("cleanCutChain")
@@ -5696,6 +6277,13 @@ impl Hub {
         agent.cancel = None;
         self.refresh_persistence(agent);
         agent.last_message = Some(std::mem::take(&mut agent.turn_text)).filter(|t| !t.is_empty());
+        let (reply, _) = std::mem::take(&mut agent.reply);
+        if let Some(preview) = reply_preview::of(&reply) {
+            // On the record: the preview outlives a restart.
+            agent
+                .record
+                .insert("lastReplyPreview".into(), json!(preview));
+        }
         let queued = !agent.queue.is_empty();
         let at = now();
         agent.record.insert("updatedAt".into(), json!(at));
@@ -5740,11 +6328,15 @@ impl Hub {
                     agent.record.insert("attentionTimestamp".into(), json!(at));
                 }
             }
+            // The turn an archive cut off.
+            if agent.is_archived() {
+                agent.clear_attention();
+            }
             for waiter in agent.waiters.drain(..) {
                 let _ = waiter.send(());
             }
         }
-        if !queued {
+        if !queued && !agent.is_archived() {
             self.note_usage_limit(id, agent, kind, terminal.as_ref());
             match kind {
                 "turn_failed" => self.raise_attention(agent, "error", None),
@@ -5948,6 +6540,7 @@ impl Hub {
             ));
         }
         agent.queue.clear();
+        agent.stops += 1;
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
@@ -6028,7 +6621,12 @@ impl Hub {
             "idle"
         };
         let last = agent.last_message.clone();
-        Self::wait_response(request_id, status, self.snapshot(agent), None, last)
+        // `resolveWaitForFinishError`.
+        let error = (status == "error").then(|| {
+            let error = agent.str("lastError").filter(|e| !e.trim().is_empty());
+            error.unwrap_or("Agent failed").to_string()
+        });
+        Self::wait_response(request_id, status, self.snapshot(agent), error, last)
     }
 
     fn delete(&self, key: &str) -> Result<String, String> {
@@ -6126,8 +6724,12 @@ impl Hub {
                 let _ = cancel.send(true);
             }
             agent.queue.clear();
+            agent.stops += 1;
+            let id = agent.str("id").unwrap_or(key).to_string();
+            self.clear_permissions(agent, &id, false, None);
+            agent.clear_attention();
             agent.record.insert("archivedAt".into(), json!(at));
-            self.release(agent);
+            self.archive_native(agent);
             agent.process_closed();
             Ok(())
         })?;
@@ -6161,6 +6763,7 @@ impl Hub {
                     .map(str::to_owned)
                     .unwrap_or_else(now);
                 let item = event.get("item").cloned().unwrap_or(Value::Null);
+                let item = item_limit::limit(item);
                 entry.timeline.rows.push(timeline::Row {
                     seq,
                     timestamp: timestamp.clone(),
@@ -6323,6 +6926,9 @@ impl Hub {
                 Ok(id) => {
                     let agent = &state.agents[&id];
                     let mut config = agent.record.get("config").cloned().unwrap_or(json!({}));
+                    if chat::is_chat(&self.home, agent.str("cwd").unwrap_or("")) {
+                        config["chat"] = json!(true);
+                    }
                     if let (Some(obj), Some(p)) =
                         (config.as_object_mut(), agent.record.get("persistence"))
                     {
@@ -6385,14 +6991,22 @@ impl Agent {
             cancel: None,
             cancel_rx: None,
             queue: VecDeque::new(),
+            stops: 0,
             attached_prompts: VecDeque::new(),
+            env: Vec::new(),
+            native: Arc::default(),
+            shell: Default::default(),
+            setup_note: None,
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
+            reply: Default::default(),
             hydrated: false,
             auto_resume: None,
             resume_attempts: 0,
             auto_archive: None,
+            unconfirmed_mode: None,
+            mode_before_plan: None,
             process_live: false,
             held_provider: None,
             process_since_ms: None,
@@ -6437,10 +7051,19 @@ impl Agent {
         }
     }
 
+    /// Called before the agent's mode becomes `next`.
+    fn note_mode_before_plan(&mut self, next: &Value) {
+        let now = self.config_str("modeId").filter(|m| *m != "plan");
+        if let (true, Some(now)) = (next == "plan", now) {
+            self.mode_before_plan = Some(now.to_owned());
+        }
+    }
+
     /// The provider holds no session for this agent any more.
     fn process_closed(&mut self) {
         self.process_live = false;
         self.held_provider = None;
+        self.setup_note = None;
         self.process_since_ms = None;
         self.idle_since_ms = None;
     }
@@ -6448,10 +7071,18 @@ impl Agent {
     /// Stops asking for attention for a permission prompt that is gone.
     fn drop_permission_attention(&mut self) {
         if self.str("attentionReason") == Some("permission") {
-            self.record.insert("requiresAttention".into(), json!(false));
-            self.record.insert("attentionReason".into(), Value::Null);
-            self.record.insert("attentionTimestamp".into(), Value::Null);
+            self.clear_attention();
         }
+    }
+
+    fn clear_attention(&mut self) {
+        self.record.insert("requiresAttention".into(), json!(false));
+        self.record.insert("attentionReason".into(), Value::Null);
+        self.record.insert("attentionTimestamp".into(), Value::Null);
+    }
+
+    fn is_archived(&self) -> bool {
+        self.record.get("archivedAt").is_some_and(|v| !v.is_null())
     }
 
     /// The status Node reports for the stored record (`lastStatus`): a closed agent
@@ -6462,6 +7093,68 @@ impl Agent {
             status => status,
         }
     }
+}
+
+/// `formatTurnFailedMessage`.
+fn failure_text(event: &Value) -> String {
+    let part = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let (error, code, diagnostic) = (part("error"), part("code"), part("diagnostic"));
+    let mut parts = vec![if error.is_empty() {
+        "Provider run failed"
+    } else {
+        error
+    }
+    .to_string()];
+    if !code.is_empty() {
+        parts.push(format!("code: {code}"));
+    }
+    if !diagnostic.is_empty() && diagnostic != error {
+        parts.push(diagnostic.to_string());
+    }
+    parts.join("\n\n")
+}
+
+/// What a new agent's config is stored with.
+const CONFIG_KEYS: [&str; 9] = [
+    "modeId",
+    "model",
+    "thinkingOptionId",
+    "providerAccountId",
+    "featureValues",
+    "providerOptions",
+    "toolPolicy",
+    "systemPrompt",
+    "mcpServers",
+];
+
+/// `resolveAndValidateCreateAgentMode` for a mode asked for by name. Models and thinking levels
+/// pass: a provider may know more of them than it lists.
+fn check_mode(
+    provider: &dyn Provider,
+    id: &str,
+    config: &Map<String, Value>,
+) -> Result<(), String> {
+    let mode = config.get("modeId").and_then(Value::as_str);
+    let Some(mode) = mode.filter(|m| !m.is_empty() && provider.knows_modes()) else {
+        return Ok(());
+    };
+    let modes = provider.modes();
+    let known: Vec<&str> = modes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    if known.contains(&mode) {
+        return Ok(());
+    }
+    let known = match known.is_empty() {
+        true => "(none)".to_string(),
+        false => known.join(", "),
+    };
+    Err(format!(
+        "Invalid mode '{mode}' for provider '{id}'. Available modes: {known}"
+    ))
 }
 
 fn model_not_permitted(model: &str, provider: &str) -> String {
@@ -6479,8 +7172,27 @@ async fn one_shot(
     account: Option<Option<String>>,
     prompt: String,
 ) -> Result<String, String> {
+    let mut usage = Map::new();
+    one_shot_billed(
+        home, provider, cwd, model, thinking, account, prompt, &mut usage,
+    )
+    .await
+}
+
+/// As [`one_shot`]; adds what the run used to `usage` (`addUsage`), however it ends.
+#[allow(clippy::too_many_arguments)]
+async fn one_shot_billed(
+    home: &std::path::Path,
+    provider: Arc<dyn Provider>,
+    cwd: &str,
+    model: Option<String>,
+    thinking: Option<String>,
+    account: Option<Option<String>>,
+    prompt: String,
+    usage: &mut Map<String, Value>,
+) -> Result<String, String> {
     let mut input = TurnInput {
-        agent_id: format!("internal-{}", uuid::Uuid::new_v4()),
+        agent_id: format!("{}{}", provider::INTERNAL_PREFIX, uuid::Uuid::new_v4()),
         cwd: cwd.to_string(),
         prompt,
         session_id: uuid::Uuid::new_v4().to_string(),
@@ -6521,6 +7233,7 @@ async fn one_shot(
                                 .unwrap_or(""),
                         );
                     }
+                    Some("turn_completed") => add_usage(usage, event.get("usage")),
                     Some("turn_failed") => {
                         failure = event
                             .get("error")
@@ -6682,6 +7395,28 @@ fn pending_clean_cut_summary(rows: &[timeline::Row]) -> Option<String> {
 }
 
 /// The timeline item of a clean cut.
+/// `addUsage`: the token counts and cost a clean cut's marker names.
+fn add_usage(total: &mut Map<String, Value>, usage: Option<&Value>) {
+    for key in [
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "totalCostUsd",
+    ] {
+        let Some(value) = usage.and_then(|u| u.get(key)).filter(|v| v.is_number()) else {
+            continue;
+        };
+        let sum = match total.get(key) {
+            None => value.clone(),
+            Some(old) => match (old.as_u64(), value.as_u64()) {
+                (Some(a), Some(b)) => json!(a + b),
+                _ => json!(old.as_f64().unwrap_or(0.0) + value.as_f64().unwrap_or(0.0)),
+            },
+        };
+        total.insert(key.into(), sum);
+    }
+}
+
 fn clean_cut_item(marker: Value) -> Value {
     json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker })
 }
@@ -6728,19 +7463,15 @@ fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
 
 /// The user's home folder (`os.homedir()`).
 pub(crate) fn user_home() -> String {
-    let set = |key: &str| std::env::var(key).ok().filter(|h| !h.is_empty());
-    set("HOME")
-        .or_else(|| set("USERPROFILE"))
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned())
+    // `HOME`, else the account's own; on Windows the user profile, whatever `HOME` says.
+    #[allow(deprecated)]
+    let home = std::env::home_dir().filter(|h| !h.as_os_str().is_empty());
+    let home = home.unwrap_or_else(std::env::temp_dir);
+    home.to_string_lossy().into_owned()
 }
 
 fn expand_home(cwd: &str) -> PathBuf {
-    if let Some(rest) = cwd.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(cwd)
+    PathBuf::from(crate::files::expand_tilde(cwd))
 }
 
 fn rpc_error(request_id: &str, request_type: &str, error: &str) -> Value {
@@ -6957,17 +7688,22 @@ fn format_provider_diagnostic(name: &str, entries: &[(&str, String)]) -> String 
         .join("\n")
 }
 
-fn which_binary(bin: &str) -> Option<PathBuf> {
-    if bin.is_empty() || bin.contains(['/', '\\']) {
-        return None;
-    }
-    crate::command::find(bin)
-}
 /// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
 const METADATA_GENERATION_PROMPT_PREFIX: &str =
     "Generate metadata for a coding agent based on the user prompt.";
 /// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
 const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";
+
+/// What every provider appends to its system prompt (`composeSystemPromptParts`): the chat's own
+/// prompt, what the daemon adds (`daemonAppendSystemPrompt`) and how to link files.
+pub(crate) fn agent_system_prompt(config: &Value) -> String {
+    let part = |key: &str| config.get(key).and_then(Value::as_str).unwrap_or("");
+    join_system_prompt_parts(&[
+        part("systemPrompt"),
+        part("daemonAppendSystemPrompt"),
+        PATH_LINK_PROMPT,
+    ])
+}
 
 /// Trims each part and joins the non-empty ones with a blank line.
 pub(crate) fn join_system_prompt_parts(parts: &[&str]) -> String {

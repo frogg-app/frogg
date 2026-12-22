@@ -134,7 +134,7 @@ pub fn Mentions() -> impl IntoView {
             <Note>"Set a name in Settings › Profile to get mentions. Everything else keeps working without one."</Note>
         })}
         <Section title="Mentions">
-            <Row label="Push to my devices" hint="Live Frogg apps signed in as you">{channel_toggle("mention", "push")}</Row>
+            <Row label="Push to my devices" hint="Open Frogg apps signed in as you, and phones registered for notifications while the app is closed">{channel_toggle("mention", "push")}</Row>
             <Row label="Tag me on Discord" hint="Only with a verified Discord account (Settings › Profile)">{channel_toggle("mention", "discord")}</Row>
         </Section>
         <Section title="Assignments">
@@ -165,7 +165,16 @@ pub fn Mentions() -> impl IntoView {
                         {list.into_iter().map(|m| {
                             let excerpt = s(&m, "excerpt");
                             let title = if excerpt.is_empty() { s(&m, "sessionId") } else { excerpt };
-                            view! { <Item title=title sub=mention_line(&m, now) /> }
+                            let session = s(&m, "sessionId");
+                            view! {
+                                <Item title=title sub=mention_line(&m, now)>
+                                    {(!session.is_empty()).then(|| view! {
+                                        <Button label="Open" on_press=Callback::new(move |_| {
+                                            crate::state::get().ui.open_chat(session.clone());
+                                        }) />
+                                    })}
+                                </Item>
+                            }
                         }).collect_view()}
                         {unread.then(|| view! { <Acts><Button label="Mark all read" on_press=ack_all /></Acts> })}
                     }.into_any()

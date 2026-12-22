@@ -90,6 +90,12 @@ pub fn checkout_error(err: &anyhow::Error) -> Value {
     }
 }
 
+/// Whether git never got to answer: it was too slow, or was killed.
+pub fn unanswered(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("Git command timed out") || text.contains("(exit code: null,")
+}
+
 pub async fn run(cwd: &str, args: &[&str], opts: Opts<'_>) -> anyhow::Result<Output> {
     run_env(cwd, args, opts, &[]).await
 }
@@ -112,6 +118,8 @@ pub async fn run_env(
     for (k, v) in env {
         cmd.env(k, v);
     }
+    // Behind the guard, which asks git itself, and ahead of the clock.
+    let _slot = super::git_limits::slot().await;
     let output = match tokio::time::timeout(opts.timeout, cmd.output()).await {
         Err(_) => anyhow::bail!(
             "Git command timed out after {}ms: {command}",
@@ -210,6 +218,12 @@ pub async fn current_branch(cwd: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether HEAD is on no branch; false when git could not tell.
+pub async fn is_detached(cwd: &str) -> bool {
+    let head = read_trimmed(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    head.as_deref() == Some("HEAD")
 }
 
 pub async fn ref_exists(cwd: &str, full_ref: &str) -> bool {
@@ -408,14 +422,7 @@ pub async fn worktree_path_for_branch(cwd: &str, branch: &str) -> Option<String>
 }
 
 pub fn expand_tilde(path: &str) -> String {
-    let home = || std::env::var("HOME").unwrap_or_default();
-    if let Some(rest) = path.strip_prefix("~/") {
-        return format!("{}/{rest}", home());
-    }
-    if path == "~" {
-        return home();
-    }
-    path.into()
+    crate::files::expand_tilde(path)
 }
 
 /// The daemon home and worktrees root, as `server/config.ts` resolves them.
@@ -463,7 +470,7 @@ impl Ctx {
     /// Port of `isFroggOwnedWorktreeCwd`: the worktree root when `cwd` lives under
     /// `<worktrees-root>/<hash>/<slug>`.
     pub fn frogg_worktree_root_for(&self, cwd: &str) -> Option<PathBuf> {
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| crate::realpath::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let base = real(&self.worktrees_root);
         let resolved = real(Path::new(cwd));
         let rel = resolved.strip_prefix(&base).ok()?;

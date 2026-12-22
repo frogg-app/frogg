@@ -546,6 +546,51 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn what_the_agent_does_between_turns_reaches_the_chat() {
+        let provider = provider();
+        let (sink, mut idle) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        turn(&provider, input("a", "", "later"), None, false).await;
+        // Listing commands does not swallow anything.
+        let commands = provider.list_commands(Some("a"), &cwd(), json!({}));
+        assert_eq!(commands.await.unwrap()[0]["name"], "compact");
+        let mut said = Vec::new();
+        while !said.contains(&json!("chose allow-once")) {
+            let next = tokio::time::timeout(Duration::from_secs(20), idle.recv());
+            match next.await.expect("nothing came").unwrap() {
+                Background::Event { agent_id, event } => {
+                    assert_eq!(agent_id, "a");
+                    said.push(event["item"]["text"].clone());
+                }
+                Background::Turn { mut events, .. } => {
+                    let Some(ProviderEvent::Permission { reply, .. }) = events.recv().await else {
+                        panic!("no question");
+                    };
+                    reply.send(json!({ "behavior": "allow" })).unwrap();
+                    let Some(ProviderEvent::Stream(end)) = events.recv().await else {
+                        panic!("no end");
+                    };
+                    assert_eq!(end["type"], "turn_completed");
+                }
+            }
+        }
+        assert_eq!(said, [json!("still here"), json!("chose allow-once")]);
+        // The next turn starts with its own reply, and still reads the session.
+        let events = turn(&provider, input("a", "acp-1", "whoami"), None, false).await;
+        assert_eq!(texts(&events).len(), 1, "{events:?}");
+
+        // One that dies is started again by the next message.
+        turn(&provider, input("a", "acp-1", "die"), None, false).await;
+        for _ in 0..200 {
+            if provider.inner.sessions.lock().unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the dead session is kept");
+    }
+
+    #[tokio::test]
     async fn a_session_that_cannot_be_reopened_fails_the_turn() {
         let failure = |events: Vec<Value>| {
             assert_eq!(types(&events), ["turn_failed"], "{events:?}");
@@ -607,7 +652,7 @@ mod fake_agent {
     #[tokio::test]
     async fn applies_the_thinking_level_and_features() {
         let mut config = fake_config();
-        config.id = "cursor".into();
+        config.feature = Some(&CURSOR_FAST);
         config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
         let provider = AcpProvider::new(config);
         for (level, fast, reported) in [
@@ -627,11 +672,106 @@ mod fake_agent {
         }
         // An agent without the option.
         let mut config = fake_config();
-        config.id = "cursor".into();
+        config.feature = Some(&CURSOR_FAST);
         let mut next = input("t2", "", "options");
         next.config = json!({ "featureValues": { "fast": "on" } });
         let events = turn(&AcpProvider::new(config), next, None, false).await;
         assert_eq!(texts(&events), [json!("effort=low/0")]);
+    }
+
+    #[tokio::test]
+    async fn offers_auto_accept_and_the_agents_own_option() {
+        let plain = provider();
+        let off = json!({});
+        let listed = plain.features("f0", &off).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["id"], "auto_accept");
+        assert_eq!(listed[0]["value"], false);
+        assert!(plain.check_feature(&off, "fast", &json!("on")).is_err());
+        let on = json!({ "featureValues": { "auto_accept": true } });
+        let draft = plain.draft_features(&cwd(), &on).unwrap().await.unwrap();
+        assert_eq!(draft[0]["value"], true);
+
+        let mut config = fake_config();
+        config.feature = Some(&CURSOR_FAST);
+        config.env.push(("FAKE_ACP_FAST".into(), "1".into()));
+        let cursor = AcpProvider::new(config);
+        let draft = cursor.draft_features(&cwd(), &off).unwrap().await.unwrap();
+        assert_eq!(draft[1]["id"], "fast");
+        assert_eq!(draft[1]["value"], "off");
+        assert_eq!(draft[1]["options"][1]["label"], "On");
+        // The live session's; a stored value shows before the next prompt sends it.
+        turn(&cursor, input("f1", "", "hi"), None, false).await;
+        let fast = json!({ "featureValues": { "fast": "on" } });
+        assert!(cursor.check_feature(&off, "fast", &json!("on")).is_ok());
+        assert_eq!(cursor.features("f1", &fast).unwrap()[1]["value"], "on");
+        assert!(cursor.configure("f1", fast).await.is_ok());
+        let unknown = json!({ "featureValues": { "fast": "warp" } });
+        assert_eq!(cursor.features("f1", &unknown).unwrap()[1]["value"], "off");
+        assert!(cursor.configure("f1", unknown).await.is_err());
+        cursor.close("f1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lists_and_reads_past_sessions() {
+        // An agent that does not list sessions has none to offer.
+        let none = provider().importable_sessions(Some(cwd()), 20).await;
+        assert_eq!(none.unwrap(), json!([]));
+        let mut config = fake_config();
+        config.env.push(("FAKE_ACP_HISTORY".into(), "1".into()));
+        let provider = AcpProvider::new(config);
+        let listed = provider.importable_sessions(Some(cwd()), 20).await.unwrap();
+        assert_eq!(listed[0]["providerHandleId"], "old-1");
+        assert_eq!(listed[1]["providerHandleId"], "old-2");
+        assert_eq!(listed[0]["cwd"], cwd());
+        assert_eq!(listed[0]["title"], "Past chat");
+        assert_eq!(listed[0]["lastActivityMs"], 1_767_312_000_000_i64);
+
+        let handle =
+            |id: &str| json!({ "sessionId": id, "nativeHandle": id, "metadata": { "cwd": cwd() } });
+        let items = provider.load_history(handle("old-1")).await.unwrap();
+        let told: Vec<_> = items.iter().map(|i| (&i["type"], &i["text"])).collect();
+        assert_eq!(
+            told[..3],
+            [
+                (&json!("user_message"), &json!("What is this?")),
+                (&json!("reasoning"), &json!("hm")),
+                (&json!("assistant_message"), &json!("A test.")),
+            ]
+        );
+        assert_eq!(items.len(), 4, "{items:?}");
+        assert_eq!(items[3]["status"], "completed");
+        assert!(provider.load_history(handle("gone")).await.is_err());
+        // A chat that never ran has no session to ask for.
+        let unused = json!({ "sessionId": uuid::Uuid::new_v4().to_string() });
+        assert!(provider.load_history(unused).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_chat_runs_on_the_account_chosen_for_it() {
+        let home = std::env::temp_dir().join(format!("frogg-acp-acc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let config = json!({ "providerAccounts": { "copilot": { "enabled": true, "accounts": [
+            { "id": "work", "name": "Work", "provider": "copilot", "configDir": "/acc/work" },
+        ] } } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        let provider = AcpProvider::new(AcpConfig {
+            id: "copilot".into(),
+            frogg_home: Some(home.clone()),
+            ..fake_config()
+        });
+        let on = |agent: &str, account: &str| TurnInput {
+            provider_account_id: Some(Some(account.into())),
+            ..input(agent, "", "account")
+        };
+        let events = turn(&provider, on("a", "work"), None, false).await;
+        assert_eq!(texts(&events), [json!("/acc/work")]);
+        let events = turn(&provider, on("b", "deleted"), None, false).await;
+        let failed = events.last().unwrap();
+        assert_eq!(failed["type"], "turn_failed");
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains("no longer exists"), "{error}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -761,6 +901,44 @@ mod fake_agent {
     }
 
     #[tokio::test]
+    async fn kimi_lists_the_effort_levels_of_each_model_and_trae_waits_for_its_commands() {
+        let of = |id: &str| {
+            let spec = super::super::super::provider::ProviderSpec {
+                id: id.into(),
+                extends: "acp".into(),
+                command: Some(script_command()),
+                env: [("FAKE_ACP_LEVELS".to_string(), "1".to_string())].into(),
+                ..Default::default()
+            };
+            AcpProvider::new(AcpConfig::from_spec(&spec))
+        };
+        let levels = |models: Value| -> Vec<(String, usize)> {
+            let models = models.as_array().unwrap().iter();
+            let count = |m: &Value| m["thinkingOptions"].as_array().map_or(0, Vec::len);
+            models
+                .map(|m| (m["id"].as_str().unwrap().to_string(), count(m)))
+                .collect()
+        };
+        let expect = |smart: usize, plain: usize| {
+            [("fast", 2), ("smart", smart), ("plain", plain), ("gone", 2)]
+                .map(|(id, n)| (id.to_string(), n))
+        };
+        let kimi = of("kimi").models(&cwd()).await.unwrap();
+        assert_eq!(levels(kimi.clone()), expect(3, 0));
+        assert_eq!(kimi[1]["defaultThinkingOptionId"], "low");
+        assert_eq!(kimi[2].get("defaultThinkingOptionId"), None);
+        let other = of("other").models(&cwd()).await.unwrap();
+        assert_eq!(
+            levels(other),
+            expect(2, 2),
+            "only Kimi is asked model by model"
+        );
+
+        let trae = of("traecli").inner.cfg.clone();
+        assert_eq!(trae.wait_for_commands, Some(INITIAL_COMMANDS_WAIT));
+    }
+
+    #[tokio::test]
     async fn lists_kiro_extension_commands() {
         let spec = super::super::super::provider::ProviderSpec {
             id: "kiro".into(),
@@ -870,5 +1048,10 @@ mod fake_agent {
         let events = turn(&provider, turn_input, None, false).await;
         assert!(!events.iter().any(|e| e["type"] == "permission"));
         assert_eq!(texts(&events), vec![json!("chose allow-once")]);
+        // Switched off, the live session asks again.
+        let off = json!({ "featureValues": { "auto_accept": false } });
+        provider.configure("p1", off).await.unwrap();
+        let session = provider.inner.sessions.lock().unwrap()["p1"].clone();
+        assert!(!session.auto_accept.load(Ordering::Relaxed));
     }
 }

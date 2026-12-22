@@ -7,6 +7,7 @@
 #[path = "../../../packages/branding/native/runtime.rs"]
 pub mod branding;
 
+mod agent_hooks;
 mod agents;
 mod auth;
 mod auth_rate_limit;
@@ -17,6 +18,8 @@ mod cli;
 mod command;
 mod companion;
 mod config;
+mod config_patch_check;
+mod conn_socket;
 mod connector;
 mod daemon_auto_update;
 mod daemon_config;
@@ -25,9 +28,11 @@ mod envelope;
 mod fanout;
 mod files;
 mod frames;
+mod listen;
 mod log_env;
 mod service_installer;
 mod standalone;
+mod startup_env;
 use frogg_protocol as generated;
 mod daemon_controls;
 mod daemon_update;
@@ -45,9 +50,11 @@ mod http_routes;
 mod hubexec;
 mod identity;
 mod live;
+mod local_time;
 mod local_token;
 mod mcp;
 mod netclass;
+mod oom_score;
 mod pager;
 mod pair_page;
 mod pairing_qr;
@@ -56,6 +63,7 @@ mod plugins;
 mod proxy;
 mod pty;
 mod push;
+mod realpath;
 mod relay;
 mod scripts;
 mod sdnotify;
@@ -66,6 +74,7 @@ mod skills;
 mod store;
 mod suggestions;
 mod supervisor;
+mod term_filter;
 mod term_reflow;
 mod term_state;
 mod terminals;
@@ -102,11 +111,8 @@ struct AppState {
     auth: daemon_config::AuthStore,
     /// Failed-authentication throttle keyed by client address (auth-rate-limit.ts).
     auth_limiter: auth_rate_limit::AuthFailureLimiter,
-    allowed_origins: Vec<String>,
-    /// `Host` allowlist. Checked on every request: `Origin` alone cannot stop
-    /// DNS rebinding, because the same-origin fallback compares `Origin` to
-    /// `Host` and an attacker's page supplies both.
-    hostnames: hostnames::Hostnames,
+    /// Accepted beside the configured ones ([`AppState::allowed_origins`]).
+    fixed_origins: Vec<String>,
     allow_pairing_hostname: bool,
     hostname: String,
     /// `$FROGG_HOME`, for config the front re-reads per request (the pairing base URL).
@@ -139,6 +145,12 @@ struct AppState {
 }
 
 impl AppState {
+    fn allowed_origins(&self) -> Vec<String> {
+        let mut origins = self.fixed_origins.clone();
+        origins.extend(self.auth.access().allowed_origins.iter().cloned());
+        origins
+    }
+
     /// The caller after trusted proxies (`clientAddress`/`clientLocality` in
     /// access-policy.ts): X-Forwarded-For is walked only through `trustedProxies`.
     fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> netclass::ClientAddr {
@@ -155,8 +167,13 @@ impl AppState {
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    startup_env::prepare();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let boot = Instant::now();
     // Before any thread or child can see NOTIFY_SOCKET.
     let notifier = sdnotify::Notifier::from_env();
@@ -216,6 +233,7 @@ async fn main() -> anyhow::Result<()> {
             .with_env_filter(filter())
             .init(),
     }
+    startup_env::log_ignored();
     if cli.pair_page {
         // The stateless pairing-page service: no home, no config, no worker.
         return pair_page::run_standalone().await;
@@ -235,6 +253,7 @@ async fn main() -> anyhow::Result<()> {
         plugins::host::set_supervised(args.node.clone(), &args.worker);
     }
     let mut lifecycle_rx = None;
+    let retry_bind = cli.supervise.is_some();
     let supervised = match cli.supervise {
         Some(spec) if spec.no_worker => {
             let lock = prepare_standalone(&spec, home.as_deref(), &config)?;
@@ -246,6 +265,11 @@ async fn main() -> anyhow::Result<()> {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
         None => None,
     };
+
+    // Before any work starts: a daemon that cannot listen must not resume chats or stop the
+    // processes of another one. Clients that connect now wait until it serves.
+    let retry_delay = std::time::Duration::from_secs(1);
+    let listener = config.listen.bind(retry_bind, retry_delay).await?;
 
     // A fixed upstream keeps its sender alive for the life of the process.
     let (fixed_upstream, mut upstream) = watch::channel(config.upstream.clone());
@@ -274,12 +298,7 @@ async fn main() -> anyhow::Result<()> {
         upstream,
         expects_upstream,
         auth: daemon_config::AuthStore::new(home.clone(), persisted.auth),
-        allowed_origins: {
-            let mut origins = auth::fixed_allowed_origins(branding::SCHEME, &config.listen);
-            origins.extend(persisted.allowed_origins);
-            origins
-        },
-        hostnames: persisted.hostnames,
+        fixed_origins: auth::fixed_allowed_origins(branding::SCHEME, &config.listen),
         allow_pairing_hostname: persisted.allow_pairing_hostname,
         hostname: hostname(),
         home: home.clone(),
@@ -329,12 +348,9 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // The hub answers the account RPCs, so it also keeps the account commands current.
-    if let (Some(_), Some(home), Ok(user)) = (
-        state.agents.as_ref(),
-        home.as_deref(),
-        std::env::var("HOME"),
-    ) {
-        agents::provider_rpc::sync_account_aliases(home, std::path::Path::new(&user));
+    if let (Some(_), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        let user_home = agents::user_home();
+        agents::provider_rpc::sync_account_aliases(home, std::path::Path::new(&user_home));
     }
 
     // The hub owns agent records, so Node's startup workspaceId backfill runs here.
@@ -425,6 +441,7 @@ async fn main() -> anyhow::Result<()> {
             let registry = Arc::new(workspaces::registry::Registry::new(home, node));
             workspaces::registry::install(registry.clone());
             workspaces::registry::spawn(registry.clone());
+            workspaces::git_limits::follow_config(home);
             workspaces::reconcile::spawn(registry.clone());
             // With native agents too, descriptors, fetch_workspaces and workspace_update are
             // this front's (workspaces/directory.rs).
@@ -445,13 +462,23 @@ async fn main() -> anyhow::Result<()> {
                 let scripts = Arc::new(scripts::service::Scripts::new(
                     terminals,
                     node,
-                    Some(config.listen.port()),
+                    config.listen.port(),
                 ));
                 scripts::service::install(scripts.clone());
-                scripts::service::spawn(scripts);
+                scripts::service::spawn(scripts.clone());
+                // A Node daemon behind this front opens it itself.
+                let env = |key: &str| std::env::var(key).ok();
+                if let Some(listen) = scripts::service::separate_listen(home, &env)
+                    .filter(|_| !state.expects_upstream)
+                {
+                    tokio::spawn(serve_services(listen, scripts));
+                }
             }
             if let Some(terminals) = state.terminal_registry.as_ref() {
                 workspaces::archive::install_terminals(terminals.clone());
+                if let Some(home) = Some(home.clone()).filter(|_| !state.expects_upstream) {
+                    agent_hooks::start(home);
+                }
             }
         }
     }
@@ -472,6 +499,7 @@ async fn main() -> anyhow::Result<()> {
     // Native push (FROGG_RS_NATIVE_PUSH): tokens, presence, decision and delivery live here;
     // attention comes from the native hub or, for what Node runs, from Node's outbox.
     if let Some(service) = state.push.as_ref() {
+        service.watch_devices();
         if let Some(hub) = state.agents.as_ref() {
             service.watch_agents(hub);
         }
@@ -543,9 +571,15 @@ async fn main() -> anyhow::Result<()> {
     }
     // No worker: this front measures Frogg-owned storage and broadcasts the growing-storage
     // alert (`storage-alerts.ts`). With one, Node does.
+    if let Some(hub) = state.agents.as_ref() {
+        workspaces::storage::install_hub(hub.clone());
+    }
     if home.is_some() && !state.expects_upstream {
-        workspaces::owned_storage::start_alert_monitor();
+        workspaces::owned_storage::start_alert_monitor(state.push.clone());
         workspaces::branch_hygiene::start_sweep();
+        workspaces::owned_storage::start_stale_sweep();
+        workspaces::owned_storage::start_debris_sweep();
+        skills::retired::spawn_removal();
     }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
@@ -582,6 +616,7 @@ async fn main() -> anyhow::Result<()> {
             live: state.live.clone(),
             conn: Default::default(),
             home: home.clone(),
+            push: state.push.clone(),
         });
         host.start();
     }
@@ -595,11 +630,14 @@ async fn main() -> anyhow::Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.refresh()).await;
     }
 
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    let bound = listener.local_addr()?;
-    relay::transport::set_front_addr(bound);
+    // None on a socket or pipe: whatever needs an address to give out goes without.
+    let bound = listener.address()?;
+    relay::transport::set_front_addr(match bound {
+        Some(bound) => bound,
+        None => listen::serve_own_dials(app.clone()).await?,
+    });
     // `createTerminalActivityUrl`: hooks in our terminals report here.
-    if let Some(registry) = state.terminal_registry.as_ref() {
+    if let (Some(registry), Some(bound)) = (state.terminal_registry.as_ref(), bound) {
         let ip = bound.ip();
         let host = if ip.is_unspecified() || ip.is_loopback() {
             if ip.is_ipv6() {
@@ -619,7 +657,9 @@ async fn main() -> anyhow::Result<()> {
     }
     // With no worker the front owns the MCP token, so native agents get it from here.
     if let Some(local) = state.local_mcp.as_ref() {
-        local.bind(bound);
+        if let Some(bound) = bound {
+            local.bind(bound);
+        }
         if let Some(hub) = state.agents.as_ref() {
             hub.set_local_mcp(local.clone());
         }
@@ -631,9 +671,17 @@ async fn main() -> anyhow::Result<()> {
             let state = gate_state.clone();
             Box::pin(async move { claim_gate(&state, peer, &headers).await })
         });
-        let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(
-            web_ui_server::options_from(home, bound.port(), state.hostname.clone(), Some(gate)),
-        ));
+        let mut options = web_ui_server::options_from(
+            home,
+            bound.map_or(0, |b| b.port()),
+            state.hostname.clone(),
+            Some(gate),
+        );
+        let auth_state = state.clone();
+        options.is_https = Some(std::sync::Arc::new(move |peer, headers| {
+            request_scheme(&auth_state.auth.current(), peer, headers) == "https"
+        }));
+        let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(options));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
 
@@ -641,6 +689,10 @@ async fn main() -> anyhow::Result<()> {
         if voice::conn::enabled() {
             voice::models::spawn_watch(&voice::service::shared());
         }
+
+        // Provider CLIs the owner wants kept current (`providerUpdates.autoUpdate`).
+        let user_home = std::path::PathBuf::from(agents::user_home());
+        agents::provider_rpc::spawn_auto_update(home.to_path_buf(), user_home);
 
         // Scheduled self-update (`daemon.autoUpdate`), off unless the owner turned it on.
         let agents = state.agents.clone();
@@ -653,8 +705,7 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
-        host = %bound.ip(),
-        port = bound.port(),
+        listen = %bound.map_or_else(|| config.listen.to_string(), |b| b.to_string()),
         upstream = config.upstream.as_deref().unwrap_or(if expects_upstream { "<supervised>" } else { "<none>" }),
         auth_required,
         native_terminals = config.native_terminals,
@@ -752,13 +803,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let plugin_host = state.plugins.clone();
     let (code_tx, code_rx) = oneshot::channel::<i32>();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    // Small request/response frames: never hold one back waiting for an ACK.
-    .tcp_nodelay(true)
-    .with_graceful_shutdown(async move {
+    let stopped = async move {
         let code = shutdown.await;
         // Plugins deactivate (their own cleanup hooks) before the front leaves.
         if let Some(host) = plugin_host {
@@ -771,10 +816,25 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             exit(code);
         });
-    })
-    .await?;
+    };
+    listen::serve(listener, app, stopped).await?;
     drop(fixed_upstream);
     exit(code_rx.await.unwrap_or(0));
+}
+
+/// Serves the workspace services on `daemon.serviceProxy.listen`. The daemon runs without it when
+/// the address is taken, says so, and keeps trying.
+async fn serve_services(listen: String, scripts: Arc<scripts::service::Scripts>) {
+    let served = async {
+        let delay = std::time::Duration::from_secs(1);
+        let listener = listen::Target::parse(&listen)?.bind(true, delay).await?;
+        tracing::info!(%listen, "service proxy listening");
+        let app = scripts::proxy::separate_app(scripts);
+        anyhow::Ok(listen::serve(listener, app, std::future::pending()).await?)
+    };
+    if let Err(error) = served.await {
+        tracing::error!(%listen, %error, "services are not published on daemon.serviceProxy.listen");
+    }
 }
 
 /// Leaves the daemon; a standalone run releases its PID lock (and re-executes on restart).
@@ -1062,10 +1122,7 @@ async fn claim_gate(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> 
     {
         return None;
     }
-    let use_tls = auth_config.trusted_proxies.trusts(&peer.ip().to_string())
-        && header(headers, "x-forwarded-proto")
-            .and_then(|v| v.split(',').next())
-            .is_some_and(|p| p.trim() == "https");
+    let use_tls = request_scheme(&auth_config, peer, headers) == "https";
     let store = device_store(state, &auth_config);
     let (outcome, offer) =
         device_access::issue_offer(store, header(headers, "host"), use_tls).await?;
@@ -1288,11 +1345,18 @@ async fn native_cors(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let path = request.uri().path();
+    // Not HTTP answers a page reads, and the socket checks `Origin` itself.
+    if path == "/ws" {
+        return next.run(request).await;
+    }
     let origin = header(request.headers(), "origin").map(str::to_owned);
     let host = header(request.headers(), "host").map(str::to_owned);
-    // No worker: Node's preflight answer (204) comes from here.
-    let preflight = request.method() == axum::http::Method::OPTIONS;
-    let mut response = if preflight && state.live.is_none() && state.devices.is_some() {
+    // Node answers every preflight with a bare 204. Discovery and the connector have their own.
+    let own_preflight = path == "/api/identity"
+        || path.starts_with("/connector/")
+        || path.starts_with("/.well-known/");
+    let mut response = if request.method() == axum::http::Method::OPTIONS && !own_preflight {
         StatusCode::NO_CONTENT.into_response()
     } else {
         next.run(request).await
@@ -1312,7 +1376,7 @@ async fn native_cors(
         None => {
             state.devices.is_some()
                 && state
-                    .allowed_origins
+                    .allowed_origins()
                     .iter()
                     .any(|a| a == "*" || *a == origin)
                 || web_ui_server::global()
@@ -1458,6 +1522,17 @@ async fn auth_login(
     }
 }
 
+/// express `req.protocol`: X-Forwarded-Proto only from a trusted proxy peer.
+fn request_scheme(auth: &auth::AuthConfig, peer: SocketAddr, headers: &HeaderMap) -> &'static str {
+    let forwarded = header(headers, "x-forwarded-proto").and_then(|v| v.split(',').next());
+    let https = forwarded.is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+    if https && auth.trusted_proxies.trusts(&peer.ip().to_string()) {
+        "https"
+    } else {
+        "http"
+    }
+}
+
 /// `POST /api/setup/offer`. Once claimed (a device or a password), minting an offer
 /// needs an owner credential (`hasRealCredential(..., "owner")`); before that it is
 /// how the first device pairs.
@@ -1498,11 +1573,7 @@ async fn setup_offer(
     let content_type = header(&parts.headers, "content-type").map(str::to_owned);
     let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
     let qr = device_access::parse_offer_qr(&parsed);
-    // express `req.protocol`: X-Forwarded-Proto only from a trusted proxy peer.
-    let use_tls = auth_config.trusted_proxies.trusts(&peer.0.ip().to_string())
-        && header(&parts.headers, "x-forwarded-proto")
-            .and_then(|v| v.split(',').next())
-            .is_some_and(|p| p.trim() == "https");
+    let use_tls = request_scheme(&auth_config, peer.0, &parts.headers) == "https";
     let host = header(&parts.headers, "host").map(str::to_owned);
     let claimed = http_native::daemon_claimed(&auth_config);
     let store = device_store(&state, &auth_config);
@@ -1529,8 +1600,20 @@ async fn setup_request_poll(
     }
 }
 
-/// `GET /api/files/download`: native with the store flag (Rust issued the
-/// token), otherwise proxied to Node, which issued it.
+/// Whether a request comes from this machine itself: a loopback peer (which is also what a Unix
+/// socket or named pipe reports), and not one a proxy here passes on for someone else.
+fn from_this_machine(peer: SocketAddr, headers: &HeaderMap) -> bool {
+    netclass::is_loopback_ip(&peer.ip().to_string())
+        && ![
+            "x-forwarded-for",
+            "forwarded",
+            "x-real-ip",
+            "cf-connecting-ip",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
 /// `createTerminalActivityRouteHandler`: an agent hook inside one of our terminals
 /// reports working/idle/needs-input. Loopback and token gated, no daemon auth;
 /// ids we don't own go on to Node.
@@ -1539,6 +1622,9 @@ async fn terminal_activity(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
+    if !from_this_machine(peer, request.headers()) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Forbidden"}))).into_response();
+    }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
         return (
@@ -1582,6 +1668,8 @@ async fn terminal_activity(
     }
 }
 
+/// `GET /api/files/download`: native with the store flag (Rust issued the
+/// token), otherwise proxied to Node, which issued it.
 async fn files_download(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -1656,12 +1744,35 @@ pub(crate) fn hostname() -> String {
     if let Some(name) = http_native::hostname_override() {
         return name;
     }
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
+    system_hostname()
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// `os.hostname()`.
+#[cfg(unix)]
+fn system_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer outlives the call, and one byte is kept back for the final zero.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let end = buf.iter().position(|b| *b == 0)?;
+    (rc == 0).then(|| String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+/// `os.hostname()`.
+#[cfg(windows)]
+fn system_hostname() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` is the buffer's size in characters; it becomes the name's length.
+    let ok =
+        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, buf.as_mut_ptr(), &mut len) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// `/api/status`: the worker's route behind the same gate as every proxied route.
@@ -1762,7 +1873,8 @@ async fn agent_mcp(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
-    if !mcp::enabled() || (state.channel_secret.is_none() && state.local_mcp.is_none()) {
+    let native = state.local_mcp.is_some() || (mcp::enabled() && state.channel_secret.is_some());
+    if !native {
         return web_ui_handler(State(state), ConnectInfo(peer), request).await;
     }
     let (parts, body) = request.into_parts();
@@ -1770,12 +1882,14 @@ async fn agent_mcp(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     let auth = state.auth.current();
+    // The login throttle counts the client, not the proxy in front of it.
+    let client = state.client(peer, &parts.headers);
     let upstream = state.upstream.borrow().clone();
     let native = mcp::handle(
         mcp::McpCtx {
             auth: &auth,
             limiter: &state.auth_limiter,
-            client_ip: &peer.ip().to_string(),
+            client_ip: &client.ip,
             upstream,
             secret: state.channel_secret.as_deref(),
             proxy: &state.http_proxy,
@@ -1959,11 +2073,7 @@ fn build_router(state: Arc<AppState>) -> Router {
                 .route(
                     "/api/auth/login",
                     axum::routing::post(auth_login).fallback(web_ui_handler),
-                )
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    native_cors,
-                )),
+                ),
         )
         // The pairing landing page (pair_page.rs), so the pairing hostname can be
         // reverse-proxied to this daemon. Public: the code is the secret.
@@ -1988,6 +2098,11 @@ fn build_router(state: Arc<AppState>) -> Router {
         // Any method: daemon paths are proxied whatever their verb, and the
         // SPA half answers 405 to anything but GET itself.
         .fallback(web_ui_handler)
+        // CORS on every route, inside the host check, as Node mounts it.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            native_cors,
+        ))
         // Host allowlist in front of every route, including /ws and the health
         // and identity routes that are otherwise unauthenticated. Mirrors where
         // the Node daemon mounts it.
@@ -2012,9 +2127,11 @@ async fn enforce_host_allowlist(
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    // `Host` is checked on every request: `Origin` alone cannot stop DNS rebinding, because
+    // the same-origin fallback compares `Origin` to `Host` and an attacker's page supplies both.
     let allowed = hostnames::is_hostname_allowed(
         host.as_deref(),
-        &state.hostnames,
+        &state.auth.access().hostnames,
         state.allow_pairing_hostname,
     );
     // Native scripts own the service routes: a service host is proxied (or refused) here.
@@ -2081,7 +2198,8 @@ async fn serve_service_host(
     }
     match class {
         scripts::routes::HostClass::Registered { port, .. } => {
-            scripts::proxy::forward(request, port, &client.ip, "http", device).await
+            let scheme = request_scheme(&state.auth.current(), peer, request.headers());
+            scripts::proxy::forward(request, port, &client.ip, scheme, device).await
         }
         _ => scripts::proxy::not_found(),
     }
@@ -2100,11 +2218,36 @@ async fn ws_upgrade(
     let origin = header(&headers, "origin");
     let host = header(&headers, "host");
 
-    if !auth::origin_allowed(origin, host, &state.allowed_origins)
+    if !auth::origin_allowed(origin, host, &state.allowed_origins())
         && !web_ui_server::global().is_some_and(|w| w.is_web_client_origin(origin, host))
     {
         tracing::warn!(?origin, %peer, "rejected connection from origin");
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
+    }
+
+    // A Hub session this front dialled into itself (`hubexec::link`), with the grant its
+    // one-time ticket stands for.
+    if let Some(ticket) = header(&headers, proxy::HUB_TICKET_HEADER) {
+        let Some(grant) = hubexec::link::redeem(ticket) else {
+            return (StatusCode::FORBIDDEN, "Unknown ticket").into_response();
+        };
+        let client = Client {
+            role: Some(auth::Role::Owner),
+            via: None,
+            bearer: None,
+            addr: netclass::ClientAddr {
+                ip: "192.0.2.1".into(),
+                forwarded: true,
+                peer_trusted: false,
+            },
+            browser: false,
+            relayed: false,
+            hub: Some(grant),
+        };
+        return ws
+            .max_message_size(conn_socket::MAX_MESSAGE)
+            .max_frame_size(conn_socket::MAX_MESSAGE)
+            .on_upgrade(move |socket| handle_socket(socket, state, client));
     }
 
     let protocol_header = header(&headers, "sec-websocket-protocol").map(str::to_owned);
@@ -2144,20 +2287,24 @@ async fn ws_upgrade(
         decision => {
             tracing::warn!(?decision, %peer, "rejected websocket upgrade");
             let reason = auth_close_reason(&decision);
-            return select_protocol(ws, protocol_header.as_deref()).on_upgrade(
-                move |mut socket| async move {
-                    let _ = socket
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code: WS_CLOSE_DAEMON_AUTH_FAILED,
-                            reason: reason.into(),
-                        })))
-                        .await;
-                },
-            );
+            // Whoever this is, only a close frame is owed.
+            let ws = select_protocol(ws, protocol_header.as_deref())
+                .max_message_size(conn_socket::MAX_REFUSED)
+                .max_frame_size(conn_socket::MAX_REFUSED);
+            return ws.on_upgrade(move |mut socket| async move {
+                let _ = socket
+                    .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                        code: WS_CLOSE_DAEMON_AUTH_FAILED,
+                        reason: reason.into(),
+                    })))
+                    .await;
+            });
         }
     };
 
-    let ws = select_protocol(ws, protocol_header.as_deref());
+    let ws = select_protocol(ws, protocol_header.as_deref())
+        .max_message_size(conn_socket::MAX_MESSAGE)
+        .max_frame_size(conn_socket::MAX_MESSAGE);
     let via = role
         .and(token.as_deref())
         .map(|t| state.auth.current().via(addr.locality(), t));
@@ -2167,6 +2314,8 @@ async fn ws_upgrade(
         bearer: token,
         addr,
         browser: origin.is_some(),
+        relayed: relay_session,
+        hub: None,
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
 }
@@ -2213,6 +2362,11 @@ struct Client {
     /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
     /// which has none, so it is told; see `proxy::Upstream::connect`.
     browser: bool,
+    /// Comes through the relay session this front dialled into itself.
+    relayed: bool,
+    /// A Hub's session: owner narrowed to this grant, which can change while connected.
+    /// Agent events and what may leave are `hubexec::link`'s part.
+    hub: Option<watch::Receiver<Vec<String>>>,
 }
 
 /// How long a client's frames wait for a supervised worker that is still starting before the
@@ -2240,7 +2394,7 @@ const WS_CLOSE_HELLO_TIMEOUT: u16 = 4001;
 /// RFC 6455's registered "try again later".
 const WS_CLOSE_TRY_AGAIN: u16 = 1013;
 
-async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
+async fn close_socket(socket: &mut conn_socket::Socket, code: u16, reason: &'static str) {
     let _ = socket
         .send(Message::Close(Some(axum::extract::ws::CloseFrame {
             code,
@@ -2251,7 +2405,7 @@ async fn close_socket(socket: &mut WebSocket, code: u16, reason: &'static str) {
 
 /// Closes a connection that missed broadcasts, for its client to reconnect and refetch. It may
 /// have stopped reading, so the close frame is not waited for long.
-async fn close_lagged(socket: &mut WebSocket, client: &Client, feed: &str) {
+async fn close_lagged(socket: &mut conn_socket::Socket, client: &Client, feed: &str) {
     tracing::warn!(client = %client.addr.ip, feed, "closing a connection that fell behind");
     let close = close_socket(socket, WS_CLOSE_TRY_AGAIN, "Client fell behind");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
@@ -2275,7 +2429,11 @@ fn before_hello(text: &str) -> BeforeHello {
     }
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Client) {
+    let limits = conn_socket::Limits::default();
+    let mut socket = conn_socket::Socket::new(socket, limits, client.relayed);
+    let mut silence = tokio::time::interval(limits.check);
+    silence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Frames produced locally (native terminal output) rather than by upstream.
     let (local_tx, mut local_rx) = mpsc::channel::<terminals::Out>(256);
     let registry = state
@@ -2286,6 +2444,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     session.workerless = !state.expects_upstream;
+    let mut hub_grant = client.hub.take();
+    let is_hub = hub_grant.is_some();
+    if let Some(grant) = hub_grant.as_mut() {
+        session.set_permissions(&grant.borrow_and_update());
+    }
     let mut presence = http_native::Presence::default();
     // presence.report / presence.get with no worker (`session_presence.rs`); set at hello.
     let mut presence_conn: Option<session_presence::Conn> = None;
@@ -2358,7 +2521,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             tokio::spawn(async move {
                 while let Some(message) = emit_rx.recv().await {
                     let frame = voice::conn::envelope(message).to_string();
-                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                    if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -2383,7 +2546,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match changes.recv().await {
                     Ok(config) => {
                         let frame = daemon_config_store::changed_frame(&config).to_string();
-                        if tx.send(NativeOut::Developer(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2403,7 +2566,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 match events.recv().await {
                     Ok(message) => {
                         let frame = json!({ "type": "session", "message": message }).to_string();
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2423,7 +2586,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             loop {
                 match changes.recv().await {
                     Ok(frame) => {
-                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -2444,7 +2607,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             let tx = tx.clone();
             tokio::spawn(async move {
                 while let Some(frame) = emit_rx.recv().await {
-                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                    if tx.send(NativeOut::Unasked(frame)).await.is_err() {
                         break;
                     }
                 }
@@ -2511,7 +2674,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut agent_events = state
         .agents
         .as_ref()
-        .filter(|_| native_tx.is_some())
+        .filter(|_| native_tx.is_some() && !is_hub)
         .map(|hub| hub.subscribe());
     let agents_native = native_tx
         .as_ref()
@@ -2559,11 +2722,28 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 close_socket(&mut socket, WS_CLOSE_HELLO_TIMEOUT, "Hello timeout").await;
                 break;
             }
+            // A peer that is gone without closing (sleep, lost network) is let go.
+            _ = silence.tick(), if greeted => {
+                if !socket.check().await {
+                    break;
+                }
+            }
+            Ok(()) = async { hub_grant.as_mut().unwrap().changed().await }, if hub_grant.is_some() => {
+                if let Some(grant) = hub_grant.as_mut() {
+                    session.set_permissions(&grant.borrow_and_update());
+                }
+                if let Some(browser) = browser_conn.as_ref() {
+                    browser.sync(&session);
+                }
+            }
             Some(frame) = async { update_events.as_mut()?.recv().await.ok() }, if update_events.is_some() => {
                 if !greeted {
                     continue;
                 }
                 let text = json!({ "type": "session", "message": frame }).to_string();
+                if session.role() < Some(authz::outbound_role(&text)) {
+                    continue;
+                }
                 if socket.send(Message::Text(text)).await.is_err() {
                     break;
                 }
@@ -2608,7 +2788,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             if let Some(d) = device.as_mut() {
                                 d.role = role.as_legacy().to_string();
                             }
-                            let frame = caller_server_info(&state, role, client_id, device.as_ref());
+                            let frame = caller_server_info(&state, role, client_id, device.as_ref(), None);
                             let frame = companion::runtime()
                                 .and_then(|rt| rt.patch_server_info(&frame))
                                 .unwrap_or(frame);
@@ -2703,8 +2883,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         false
                     }
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
-                    NativeOut::Developer(text) => {
-                        session.role() < Some(auth::Role::Developer)
+                    NativeOut::Unasked(text) => {
+                        session.role() < Some(authz::outbound_role(&text))
                             || socket.send(Message::Text(text)).await.is_ok()
                     }
                     NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
@@ -2949,7 +3129,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         }
                         if let Some(reply) = push_conn
                             .as_ref()
-                            .and_then(|p| claim_push(p, &text, !state.expects_upstream)) {
+                            .and_then(|p| claim_push(p, &text, !state.expects_upstream, bound.as_deref())) {
                             if let Some(reply) = reply {
                                 if socket.send(Message::Text(reply.to_string())).await.is_err() {
                                     break;
@@ -2985,7 +3165,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                     // cannot take a new entry: that is where it is repaired.
                                     let host_repair = client.via == Some(auth::Via::LocalToken)
                                         && state.devices.as_ref().is_some_and(|d| d.writable().is_err());
-                                    if device.is_none() && state.devices.is_some() && !host_repair {
+                                    if device.is_none() && state.devices.is_some() && !host_repair && !is_hub {
                                         let (code, reason) = match client.via {
                                             Some(auth::Via::Device) => (WS_CLOSE_DAEMON_AUTH_FAILED, DEVICE_REVOKED),
                                             _ => (1011, "This device could not be registered"),
@@ -3010,7 +3190,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                     }
                                     greeted = true;
                                     bound = device.as_ref().map(|d| d.id.clone());
-                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id));
+                                    _device_guard = device.as_ref().map(|d| device_rpc::connect(&d.id).stamping(state.home.as_deref()));
                                     let hello: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                                     presence_conn = Some(session_presence::Conn::new(
                                         session_presence::Identity {
@@ -3030,7 +3210,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                                         },
                                     ));
                                     presence_rx = Some(session_presence::global().subscribe());
-                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref());
+                                    let grant = hub_grant.as_ref().map(|g| g.borrow().clone());
+                                    let frame = caller_server_info(&state, role, &client_id, device.as_ref(), grant.as_deref());
                                     handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session, &state).await;
                                     presence.observe(session.client().map(|c| c.client_id.as_str()));
                                     if let Some(browser) = browser_conn.as_ref() {
@@ -3168,6 +3349,7 @@ fn claim_push(
     conn: &push::native::ConnPush,
     text: &str,
     workerless: bool,
+    device: Option<&str>,
 ) -> Option<Option<serde_json::Value>> {
     if !(text.contains("push") || text.contains("client_heartbeat")) {
         return None;
@@ -3177,7 +3359,7 @@ fn claim_push(
         return None;
     }
     let message = frame.get("message")?;
-    match conn.intercept(message) {
+    match conn.intercept(message, device) {
         push::native::Intercept::Forward
             if workerless
                 && message.get("type").and_then(|t| t.as_str()) == Some("client_heartbeat") =>
@@ -3195,8 +3377,9 @@ fn caller_server_info(
     role: auth::Role,
     client_id: &str,
     device: Option<&device_store::DeviceRecord>,
+    grant: Option<&[String]>,
 ) -> String {
-    let security = (role == auth::Role::Owner).then(|| {
+    let security = (role == auth::Role::Owner && grant.is_none()).then(|| {
         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
     });
     hostsvc::hello::server_info(&hostsvc::hello::Facts {
@@ -3215,7 +3398,7 @@ fn caller_server_info(
             principal_id: &d.principal_id,
         }),
         security,
-        permissions: None,
+        permissions: grant,
         voice: Some(crate::voice::mode::capability(
             &crate::voice::service::shared(),
         )),
@@ -3361,7 +3544,7 @@ fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
 
 async fn handle_text(
     text: &str,
-    socket: &mut WebSocket,
+    socket: &mut conn_socket::Socket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Attachments>,
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
@@ -3385,8 +3568,8 @@ async fn handle_text(
     let Some(peeked) = envelope::peek(text) else {
         // Unknown envelope shapes are forwarded rather than rejected: the Node
         // daemon stays the authority on the protocol while we are partial.
-        tracing::debug!("unparsed envelope, forwarding upstream");
-        return forward(text, upstream).await;
+        tracing::debug!("unparsed envelope");
+        return refuse_frame(text, socket, upstream, session).await;
     };
 
     match peeked.kind.as_ref() {
@@ -3787,6 +3970,7 @@ async fn handle_text(
                             let (tx, hub) = (tx.clone(), hub.clone());
                             tokio::spawn(async move {
                                 let home = hub.home().to_path_buf();
+                                let failed = standalone::failed(&message);
                                 let runtime = tokio::runtime::Handle::current();
                                 let reply = tokio::task::spawn_blocking(move || {
                                     workspaces::archived_chats::handle_with(
@@ -3798,9 +3982,8 @@ async fn handle_text(
                                     )
                                 })
                                 .await;
-                                if let Ok(outcome) = reply {
-                                    let _ =
-                                        tx.send(NativeOut::Client(outcome.reply.to_string())).await;
+                                if let Some(reply) = reply.map(|o| o.reply).ok().or(failed) {
+                                    let _ = tx.send(NativeOut::Client(reply.to_string())).await;
                                 }
                             });
                             return true;
@@ -3902,6 +4085,8 @@ async fn handle_text(
                 if agents::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
+                            // The role can change while connected.
+                            conn.lock().unwrap().shell = session.may_use_terminals();
                             // Applied here, in arrival order; only waits finish later.
                             match hub.dispatch(&message, conn) {
                                 agents::Dispatch::Now(frames) => {
@@ -3969,8 +4154,19 @@ async fn handle_text(
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
                 if raw.get().contains("terminal") {
-                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                    if let Ok(mut message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        // Subscribing with a size resizes the terminal, which a viewer may not.
+                        if !matches!(role, Some(r) if r >= auth::Role::Developer) {
+                            if let Some(restore) = message.get_mut("restore") {
+                                if let Some(restore) = restore.as_object_mut() {
+                                    restore.remove("size");
+                                }
+                            }
+                        }
                         let node = !matches!(upstream, Link::Absent);
+                        terminals.wrap_flags = session.client().is_some_and(|client| {
+                            client.capabilities.terminal_reflowable_snapshot == Some(true)
+                        });
                         match terminals.request(&message, node) {
                             terminals::Action::Reply(reply) => {
                                 return socket.send(Message::Text(reply.to_string())).await.is_ok();
@@ -3982,9 +4178,10 @@ async fn handle_text(
                 }
             }
             // A standalone daemon (no worker): a request nothing above answered fails fast.
-            if let (Link::Absent, Some(raw), true) =
-                (&*upstream, peeked.message, standalone::active())
-            {
+            let Some(raw) = peeked.message else {
+                return refuse_frame(text, socket, upstream, session).await;
+            };
+            if matches!(upstream, Link::Absent) && session.workerless {
                 if let Some(reply) = standalone::unsupported(raw.get()) {
                     tracing::debug!(target: "frogg::workerless", "unsupported request");
                     return socket.send(Message::Text(reply.to_string())).await.is_ok();
@@ -3992,8 +4189,23 @@ async fn handle_text(
             }
             forward(text, upstream).await
         }
-        _ => forward(text, upstream).await,
+        "ping" | "recording_state" => forward(text, upstream).await,
+        _ => refuse_frame(text, socket, upstream, session).await,
     }
+}
+
+/// A frame that is no envelope this daemon knows: Node's to answer when there is one.
+async fn refuse_frame(
+    text: &str,
+    socket: &mut conn_socket::Socket,
+    upstream: &mut Link,
+    session: &session::SessionState,
+) -> bool {
+    if !matches!(upstream, Link::Absent) || !session.workerless {
+        return forward(text, upstream).await;
+    }
+    let reply = standalone::invalid_frame(text);
+    socket.send(Message::Text(reply.to_string())).await.is_ok()
 }
 
 /// The next item of a broadcast this connection follows.
@@ -4068,8 +4280,9 @@ fn close_items(
 enum NativeOut {
     /// A reply for the client.
     Client(String),
-    /// A broadcast for connections that act as developer or owner when it is sent.
-    Developer(String),
+    /// A frame the client did not ask for. Written only while the connection's role may see it
+    /// ([`authz::outbound_role`]), as the role can change after it was queued.
+    Unasked(String),
     /// A binary frame for the client (file transfers).
     Binary(Vec<u8>),
     /// An internal request for Node (its reply is dropped).
@@ -4113,10 +4326,20 @@ fn spawn_native_workspace(
         return None;
     }
     let native = native.clone();
-    let ws = ws.handle_ctx();
+    let ws = ws.handle_ctx(&message);
     tokio::spawn(async move {
-        let Some(outcome) = workspaces::handle(&message, ws).await else {
-            return;
+        // In a task of its own: a handler that fails must not leave the client waiting.
+        let request = message.clone();
+        let handled = tokio::spawn(async move { workspaces::handle(&request, ws).await }).await;
+        let outcome = match handled {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return,
+            Err(_) => {
+                if let Some(reply) = standalone::failed(&message) {
+                    let _ = native.send(NativeOut::Client(reply.to_string())).await;
+                }
+                return;
+            }
         };
         // Node publishes a registry mutation before it replies; so does this.
         if outcome.publish {
@@ -4415,6 +4638,31 @@ mod tests {
     use super::*;
     use tower::ServiceExt;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_system_call_gives_the_kernels_host_name() {
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        assert_eq!(system_hostname().unwrap(), kernel.trim());
+    }
+
+    #[test]
+    fn only_a_trusted_proxy_says_a_request_came_over_https() {
+        let auth = auth::AuthConfig::default();
+        let scheme = |peer: &str, proto: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(proto) = proto {
+                headers.insert("x-forwarded-proto", proto.parse().unwrap());
+            }
+            request_scheme(&auth, peer.parse().unwrap(), &headers)
+        };
+        assert_eq!(scheme("127.0.0.1:1", Some("https")), "https");
+        assert_eq!(scheme("127.0.0.1:1", Some("HTTPS, http")), "https");
+        assert_eq!(scheme("127.0.0.1:1", Some("http, https")), "http");
+        assert_eq!(scheme("127.0.0.1:1", Some("javascript")), "http");
+        assert_eq!(scheme("127.0.0.1:1", None), "http");
+        assert_eq!(scheme("203.0.113.9:1", Some("https")), "http");
+    }
+
     #[test]
     fn api_status_body_matches_node() {
         let state = test_state(hostnames::Hostnames::default());
@@ -4435,13 +4683,18 @@ mod tests {
             server_id: "test".into(),
             upstream: watch::channel(None).1,
             expects_upstream: false,
-            auth: daemon_config::AuthStore::fixed(auth::AuthConfig {
-                trusted_proxies: Default::default(),
-                trust_lan: true,
-                ..Default::default()
-            }),
-            allowed_origins: Vec::new(),
-            hostnames,
+            auth: daemon_config::AuthStore::fixed(
+                auth::AuthConfig {
+                    trusted_proxies: Default::default(),
+                    trust_lan: true,
+                    ..Default::default()
+                },
+                daemon_config::Access {
+                    hostnames,
+                    ..Default::default()
+                },
+            ),
+            fixed_origins: Vec::new(),
             allow_pairing_hostname: true,
             hostname: "test-host".into(),
             home: None,
@@ -4478,6 +4731,39 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    #[tokio::test]
+    async fn terminal_activity_is_only_taken_from_this_machine() {
+        let post = |peer: &str, forwarded: bool| {
+            let mut request = axum::http::Request::post("/api/terminal-activity")
+                .header("host", "127.0.0.1:9999");
+            if forwarded {
+                request = request.header("x-forwarded-for", "203.0.113.9");
+            }
+            let request = request.body(axum::body::Body::empty()).unwrap();
+            let peer: SocketAddr = peer.parse().unwrap();
+            async move {
+                build_router(test_state(hostnames::Hostnames::default()))
+                    .into_make_service_with_connect_info::<SocketAddr>()
+                    .oneshot(peer)
+                    .await
+                    .unwrap()
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        // Let through, and only then found to be no report.
+        for local in ["127.0.0.1:4000", "[::1]:4000", "[::ffff:127.0.0.1]:4000"] {
+            assert_eq!(post(local, false).await, StatusCode::BAD_REQUEST, "{local}");
+        }
+        assert_eq!(
+            post("192.168.1.20:4000", false).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(post("127.0.0.1:4000", true).await, StatusCode::FORBIDDEN);
     }
 
     async fn get_page(uri: &str) -> (StatusCode, HeaderMap, String) {

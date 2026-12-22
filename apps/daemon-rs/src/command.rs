@@ -123,7 +123,8 @@ pub fn tool_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// A command that opens no console window on Windows. Nothing outside this file and tests
+/// A command that opens no console window on Windows and does not inherit this install's
+/// internal settings (`startup_env::private_keys`). Nothing outside this file and tests
 /// makes a `Command` another way.
 pub fn hidden(program: impl AsRef<OsStr>) -> Command {
     hidden_std(program).into()
@@ -131,12 +132,23 @@ pub fn hidden(program: impl AsRef<OsStr>) -> Command {
 
 /// [`hidden`] for a blocking caller.
 pub fn hidden_std(program: impl AsRef<OsStr>) -> std::process::Command {
+    let mut command = daemon_std(program);
+    crate::oom_score::raise(&mut command);
+    command
+}
+
+/// [`hidden_std`] for what is a daemon or starts one (a restart, an update): it is not marked to
+/// be killed first when memory runs out.
+pub fn daemon_std(program: impl AsRef<OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    for key in crate::startup_env::private_keys() {
+        command.env_remove(key);
     }
     command
 }
@@ -147,10 +159,110 @@ pub fn successor(program: impl AsRef<OsStr>) -> std::process::Command {
     // SAFETY: a plain query about this process.
     let console = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
     if console.is_null() {
-        hidden_std(program)
+        daemon_std(program)
     } else {
         std::process::Command::new(program)
     }
+}
+
+/// Variables that belong to this process: how it runs, and the Claude Code session it may have
+/// been started from, which would stop another from starting.
+const OWN_ENV: &[&str] = &[
+    "FROGG_NODE_ENV",
+    "FROGG_DESKTOP_MANAGED",
+    "FROGG_SUPERVISED",
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ATTACH_CONSOLE",
+    "ESBUILD_BINARY_PATH",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_AGENT_SDK_VERSION",
+];
+
+/// Whether a program that is not the daemon's own must not inherit `key`. A fork's daemon maps
+/// its `<PREFIX>_*` settings onto `FROGG_*`; stock Frogg started below it would read those and
+/// talk to the wrong daemon (`withoutInternalBrandEnv`).
+fn is_daemon_env(key: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches('_');
+    OWN_ENV.contains(&key)
+        || key.starts_with("FROGG_RS_")
+        || (!prefix.is_empty()
+            && prefix != "FROGG"
+            && key.starts_with("FROGG_")
+            && !key.starts_with(&format!("{prefix}_")))
+}
+
+/// A project's own command line (`buildStringCommandShellInvocation`): bash, or PowerShell on
+/// Windows, without the startup files that could rewrite its environment.
+pub fn project_shell(script: &str) -> Command {
+    let (shell, args) = project_shell_args(cfg!(windows));
+    let mut command = hidden(shell);
+    command.args(args).arg(script).env_remove("BASH_ENV");
+    command
+}
+
+fn project_shell_args(windows: bool) -> (&'static str, &'static [&'static str]) {
+    if windows {
+        let args = &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+        ];
+        return ("powershell", args);
+    }
+    ("bash", &["-c"])
+}
+
+/// Keeps the daemon's private variables from `command` (`createExternalProcessEnv`). Call it
+/// after setting the command's own, which stay.
+pub fn without_daemon_env(command: &mut Command) {
+    let set: Vec<OsString> = command
+        .as_std()
+        .get_envs()
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    for key in daemon_env() {
+        if !set.contains(&key) {
+            command.env_remove(&key);
+        }
+    }
+}
+
+/// The variables [`without_daemon_env`] keeps back, for programs started another way.
+pub fn daemon_env() -> Vec<OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            key.to_str()
+                .is_some_and(|k| is_daemon_env(k, crate::branding::ENV_PREFIX))
+        })
+        .collect()
+}
+
+/// This install's command line client (`resolveFroggCliExecutablePath`): the one it was told to
+/// use, else the launcher beside the daemon.
+pub fn own_cli() -> Option<PathBuf> {
+    let configured = std::env::var("FROGG_CLI").unwrap_or_default();
+    if !configured.trim().is_empty() {
+        return std::path::absolute(configured.trim()).ok();
+    }
+    cli_in(std::env::current_exe().ok()?.parent()?)
+}
+
+fn cli_in(dir: &Path) -> Option<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".cmd", ".exe"]
+    } else {
+        &[""]
+    };
+    [crate::branding::CLI_NAME, "frogg"]
+        .iter()
+        .flat_map(|name| suffixes.iter().map(move |ext| format!("{name}{ext}")))
+        .map(|file| dir.join(file))
+        .find(|path| path.is_file())
 }
 
 /// cmd.exe ends its command line at a line break and has no escape for one.

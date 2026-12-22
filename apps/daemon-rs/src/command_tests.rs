@@ -127,3 +127,53 @@ fn every_command_is_made_here() {
     visit(&src, &mut found);
     assert!(found.is_empty(), "use crate::command in: {found:#?}");
 }
+
+#[test]
+fn other_programs_do_not_get_the_daemons_private_variables() {
+    for key in ["FROGG_RS_NATIVE_AGENTS", "CLAUDECODE", "FROGG_SUPERVISED"] {
+        assert!(is_daemon_env(key, "FROGG"), "{key}");
+    }
+    // Stock Frogg's own CLI finds its daemon through these; a fork's must not.
+    for key in ["FROGG_HOME", "FROGG_LISTEN"] {
+        assert!(!is_daemon_env(key, "FROGG"), "{key}");
+        assert!(is_daemon_env(key, "ACME"), "{key}");
+    }
+    assert!(!is_daemon_env("ACME_HOME", "ACME"));
+    assert!(!is_daemon_env("FROGG_NEXT_HOME", "FROGG_NEXT"));
+    assert!(!is_daemon_env("PATH", "ACME"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn variables_set_on_purpose_are_kept() {
+    std::env::set_var("FROGG_RS_ENV_TEST_A", "daemon");
+    std::env::set_var("FROGG_RS_ENV_TEST_B", "daemon");
+    let mut command = hidden("env");
+    command.env("FROGG_RS_ENV_TEST_B", "asked");
+    without_daemon_env(&mut command);
+    let out = String::from_utf8(command.output().await.unwrap().stdout).unwrap();
+    assert!(!out.contains("FROGG_RS_ENV_TEST_A"), "{out}");
+    assert!(out.contains("FROGG_RS_ENV_TEST_B=asked"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_client_is_the_launcher_beside_the_daemon() {
+    let dir = std::env::temp_dir().join(format!("frogg-cli-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(cli_in(&dir), None);
+    std::fs::write(dir.join("frogg"), "").unwrap();
+    assert_eq!(cli_in(&dir), Some(dir.join("frogg")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn project_commands_run_in_powershell_on_windows() {
+    assert_eq!(project_shell_args(false), ("bash", &["-c"][..]));
+    let (shell, args) = project_shell_args(true);
+    assert_eq!((shell, args.last()), ("powershell", Some(&"-Command")));
+    let command = project_shell("npm ci");
+    let mut envs = command.as_std().get_envs();
+    assert!(envs.any(|(key, value)| key == "BASH_ENV" && value.is_none()));
+    assert_eq!(command.as_std().get_args().last(), Some("npm ci".as_ref()));
+}

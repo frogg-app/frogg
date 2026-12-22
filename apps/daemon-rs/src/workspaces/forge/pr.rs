@@ -276,10 +276,10 @@ pub async fn facts(cwd: &str, ctx: &Ctx) -> Facts {
 // ---------------------------------------------------------------------------
 // gh status resolution (`resolveCurrentPullRequestView` + facts)
 
-struct Candidate {
-    status: Map<String, Value>,
+pub(super) struct Candidate {
+    pub(super) status: Map<String, Value>,
     head_sha: Option<String>,
-    head_owner: Option<String>,
+    pub(super) head_owner: Option<String>,
 }
 
 fn is_no_pr_found(err: &GhError) -> bool {
@@ -331,7 +331,7 @@ fn str_field<'a>(item: &'a Value, key: &str) -> &'a str {
 }
 
 /// `toCurrentPullRequestCandidate` / `toCurrentPullRequestStatus`.
-fn to_candidate(item: &Value, fallback_head: &str, now_ms: i64) -> Option<Candidate> {
+pub(super) fn to_candidate(item: &Value, fallback_head: &str, now_ms: i64) -> Option<Candidate> {
     let url = str_field(item, "url");
     let title = str_field(item, "title");
     if url.is_empty() || title.is_empty() {
@@ -554,7 +554,11 @@ fn state_rank(c: &Candidate) -> u8 {
 }
 
 /// `pickPullRequestCandidate`.
-fn pick(candidates: Vec<Candidate>, t: &Target, owner: Option<&str>) -> Option<Candidate> {
+pub(super) fn pick(
+    candidates: Vec<Candidate>,
+    t: &Target,
+    owner: Option<&str>,
+) -> Option<Candidate> {
     let mut matching: Vec<Candidate> = candidates
         .into_iter()
         .filter(|c| {
@@ -671,6 +675,11 @@ async fn load_facts(
     let Some(pr) = repo.get("pullRequest").filter(|v| v.is_object()) else {
         return Ok(None);
     };
+    Ok(Some(facts_from(repo, pr)))
+}
+
+/// The merge facts in a repository and a pull request of GitHub's GraphQL.
+pub(super) fn facts_from(repo: &Value, pr: &Value) -> Value {
     let b = |v: &Value, k: &str| json!(v.get(k).and_then(Value::as_bool).unwrap_or(false));
     let s = |v: &Value, k: &str| json!(v.get(k).and_then(Value::as_str));
     let auto = match pr.get("autoMergeRequest").filter(|v| v.is_object()) {
@@ -678,7 +687,7 @@ async fn load_facts(
             "enabledBy": a.pointer("/enabledBy/login").and_then(Value::as_str) }),
         None => Value::Null,
     };
-    Ok(Some(json!({
+    json!({
         "mergeStateStatus": s(pr, "mergeStateStatus"),
         "autoMergeRequest": auto,
         "viewerCanEnableAutoMerge": b(pr, "viewerCanEnableAutoMerge"),
@@ -694,11 +703,19 @@ async fn load_facts(
         },
         "isMergeQueueEnabled": b(pr, "isMergeQueueEnabled"),
         "isInMergeQueue": b(pr, "isInMergeQueue"),
-    })))
+    })
+}
+
+/// Puts `facts` on a status as its `forgeSpecific`.
+pub(super) fn attach_facts(status: &mut Map<String, Value>, mut facts: Value) {
+    let mut tagged = Map::new();
+    tagged.insert("forge".into(), json!("github"));
+    tagged.extend(std::mem::take(facts.as_object_mut().unwrap()));
+    status.insert("forgeSpecific".into(), Value::Object(tagged));
 }
 
 /// Status with `forgeSpecific` attached (`getCurrentPullRequestStatus`).
-async fn current_status(
+pub(super) async fn current_status(
     gh: &str,
     cwd: &str,
     t: &Target,
@@ -718,12 +735,8 @@ async fn current_status(
             .map(str::to_string),
         status.get("number").cloned(),
     ) {
-        if let Some(mut facts) = load_facts(gh, cwd, &owner, &name, &number).await? {
-            let obj = facts.as_object_mut().unwrap();
-            let mut tagged = Map::new();
-            tagged.insert("forge".into(), json!("github"));
-            tagged.extend(std::mem::take(obj));
-            status.insert("forgeSpecific".into(), Value::Object(tagged));
+        if let Some(facts) = load_facts(gh, cwd, &owner, &name, &number).await? {
+            attach_facts(&mut status, facts);
         }
     }
     Ok(Some(status))
@@ -736,12 +749,35 @@ pub struct ForgeState {
     pub error: Option<String>,
 }
 
-fn auth_state_of(e: &GhError) -> Option<&'static str> {
+pub(super) fn auth_state_of(e: &GhError) -> Option<&'static str> {
     match e {
         GhError::Missing => Some("cli_missing"),
         GhError::Auth { .. } => Some("unauthenticated"),
         GhError::Command { .. } => None,
     }
+}
+
+/// The state of a checkout that is on no branch.
+pub(super) fn without_branch(f: &Facts) -> ForgeState {
+    ForgeState {
+        auth_state: if f.branch.is_none() && f.frogg_owned {
+            "authenticated"
+        } else {
+            "no_remote"
+        },
+        pull_request: None,
+        error: None,
+    }
+}
+
+/// The `forge` half of a workspace's runtime snapshot.
+pub(super) fn runtime_half(state: &ForgeState) -> Value {
+    json!({
+        "featuresEnabled": state.auth_state == "authenticated",
+        "pullRequest": state.pull_request.as_ref().map(wire_status),
+        "error": state.error.as_ref().map(|m| json!({ "message": m })),
+        "forge": "github",
+    })
 }
 
 /// Port of `loadForgeSnapshot` for a GitHub remote.
@@ -765,15 +801,7 @@ pub async fn forge_state(gh: &str, cwd: &str, ctx: &Ctx) -> ForgeState {
     }
     let f = facts(cwd, ctx).await;
     let Some(target) = f.target else {
-        return state(
-            if f.branch.is_none() && f.frogg_owned {
-                "authenticated"
-            } else {
-                "no_remote"
-            },
-            None,
-            None,
-        );
+        return without_branch(&f);
     };
     match current_status(gh, cwd, &target).await {
         Ok(status) => state("authenticated", status, None),

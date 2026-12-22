@@ -25,18 +25,13 @@ use crate::store::registry::{WorkspaceKind, WorkspaceRecord};
 
 static TERMINALS: OnceLock<Arc<crate::terminals::Registry>> = OnceLock::new();
 
-/// The native terminal registry (`FROGG_RS_NATIVE_TERMINALS`), for archive teardown.
-/// Whether terminals are this front's (else Node's).
-pub fn terminals_native() -> bool {
-    TERMINALS.get().is_some()
-}
-
 /// The native terminal registry, when terminals are this front's.
 pub fn native_terminals() -> Option<Arc<crate::terminals::Registry>> {
     TERMINALS.get().cloned()
 }
 
 pub fn install_terminals(registry: Arc<crate::terminals::Registry>) {
+    super::directory::follow_terminals(&registry);
     let _ = TERMINALS.set(registry);
 }
 
@@ -229,11 +224,34 @@ pub struct Request {
     pub full: bool,
 }
 
-/// `archiveWorkspaceContents`: the workspace's agents and terminals. Returns its agent ids.
-pub async fn archive_contents(deps: &Deps, workspace_id: &str) -> Vec<String> {
-    if let Some(terminals) = TERMINALS.get() {
+/// Ends the scripts, services and terminals of a workspace that is archived, and gives its
+/// service ports and addresses back.
+pub async fn end_workspace_processes(workspace_id: &str) {
+    end_processes(
+        crate::scripts::service::global().as_deref(),
+        TERMINALS.get().map(Arc::as_ref),
+        workspace_id,
+    )
+    .await;
+}
+
+/// Scripts first: they run in the terminals, and end as stopped rather than as failed.
+pub async fn end_processes(
+    scripts: Option<&crate::scripts::service::Scripts>,
+    terminals: Option<&crate::terminals::Registry>,
+    workspace_id: &str,
+) {
+    if let Some(scripts) = scripts {
+        scripts.stop_workspace(workspace_id).await;
+    }
+    if let Some(terminals) = terminals {
         terminals.kill_workspace(workspace_id);
     }
+}
+
+/// `archiveWorkspaceContents`: the workspace's agents and terminals. Returns its agent ids.
+pub async fn archive_contents(deps: &Deps, workspace_id: &str) -> Vec<String> {
+    end_workspace_processes(workspace_id).await;
     match &deps.hub {
         Some(hub) => {
             let ids = hub.archive_workspace_agents(workspace_id);
@@ -286,7 +304,7 @@ pub async fn archive_by_scope(deps: &Deps, request: Request) -> ArchiveResult {
     if request.full {
         for id in &target.setup_ids {
             // A setup the front runs (`setup.rs`) stops here; Node stops its own.
-            super::setup::stop(id);
+            super::setup::stop(id).await;
             deps.runtime(json!({ "op": "teardown", "workspaceId": id, "stopSetup": true }))
                 .await;
         }
@@ -556,7 +574,7 @@ fn workspace_id_at_path(registry: &Registry, path: &str) -> Option<String> {
     if let Some(w) = records.iter().find(|w| resolve(&w.cwd) == target) {
         return Some(w.workspace_id.clone());
     }
-    let home = std::env::var("HOME").map(|h| resolve(&h)).ok();
+    let home = Some(resolve(&crate::agents::user_home()));
     records
         .iter()
         .filter(|w| w.archived_at.is_none())

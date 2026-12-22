@@ -129,25 +129,9 @@ fn next_delay(outcome: Outcome, config: &Value) -> Duration {
 }
 
 /// The hour of day on this host's clock.
-#[cfg(unix)]
 fn local_hour() -> u32 {
-    // SAFETY: `localtime_r` only writes the zeroed `tm` it is given.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        tm.tm_hour as u32
-    }
-}
-
-#[cfg(windows)]
-fn local_hour() -> u32 {
-    // SAFETY: `GetLocalTime` only writes the zeroed struct it is given.
-    unsafe {
-        let mut time = std::mem::zeroed();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
-        u32::from(time.wHour)
-    }
+    let now = crate::daemon_update::now_ms() / 1000;
+    crate::local_time::at(now).map_or(0, |time| u32::from(time.hour))
 }
 
 type Read<T> = Box<dyn Fn() -> T + Send + Sync>;

@@ -4,7 +4,8 @@
 //! message is sent, posts `mention.create`. The daemon records each mention in the
 //! target's inbox and routes it by their preferences:
 //! - in quiet hours nothing is pushed or pinged; it only lands in the inbox;
-//! - otherwise `push` goes to the user's live devices (`mention.new`) and `discord`
+//! - otherwise `push` goes to the user's live devices (`mention.new`) and, through the push
+//!   service, to their phones with no app connected (`push/native.rs`); and `discord`
 //!   drops a tag request in `identity/mention-outbox/` for the Discord listener, only
 //!   when the user has a *verified* Discord identifier.
 //!

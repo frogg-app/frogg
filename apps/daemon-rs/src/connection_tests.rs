@@ -18,7 +18,8 @@ impl Drop for Served {
 
 const LOCAL_TOKEN: &str = "local-token-secret";
 
-/// Devices are `(id, role)`; the bearer of each is its id.
+/// Devices are `(id, role)`; the bearer of each is its id. Device events are process-wide, so a
+/// test that changes or revokes a device gives it an id no other test uses.
 async fn serve_devices(creds: &[(&str, &str)]) -> Served {
     let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).unwrap();
@@ -186,14 +187,14 @@ async fn nothing_but_ping_is_served_before_hello() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_gone", "operator")]).await;
     let (mut owner, _) = join(&served, "crd_o", "owner").await;
-    let (mut live, _) = join(&served, "crd_d", "phone").await;
-    let mut silent = dial(&served, "crd_d").await;
+    let (mut live, _) = join(&served, "crd_gone", "phone").await;
+    let mut silent = dial(&served, "crd_gone").await;
     send(&mut silent, json!({ "type": "ping" })).await;
     until(&mut silent, |v| v["type"] == "pong").await.unwrap();
     let revoke =
-        json!({ "type": "auth.device.revoke.request", "requestId": "r", "deviceId": "crd_d" });
+        json!({ "type": "auth.device.revoke.request", "requestId": "r", "deviceId": "crd_gone" });
     assert_eq!(
         ask(&mut owner, revoke).await.unwrap()["payload"]["revoked"],
         true
@@ -204,19 +205,19 @@ async fn revoking_a_device_closes_its_sockets_with_and_without_hello() {
             (4401, "Device access revoked".to_string())
         );
     }
-    assert!(served.devices.credential("crd_d").is_none());
+    assert!(served.devices.credential("crd_gone").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_viewer_cannot_make_itself_an_owner() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_v", "viewer")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_raised", "viewer")]).await;
     let raise = json!({ "type": "device.set_level.request", "requestId": "r",
-        "deviceId": "crd_v", "level": "owner" });
+        "deviceId": "crd_raised", "level": "owner" });
     // Without a hello the connection is closed, not served as an owner.
-    let mut silent = dial(&served, "crd_v").await;
+    let mut silent = dial(&served, "crd_raised").await;
     assert_eq!(ask(&mut silent, raise.clone()).await.unwrap_err().0, 4002);
     // After hello every owner-only identity request is refused.
-    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let (mut viewer, _) = join(&served, "crd_raised", "phone").await;
     for kind in [
         "device.set_level",
         "email.config.get",
@@ -233,7 +234,7 @@ async fn a_viewer_cannot_make_itself_an_owner() {
         assert_eq!(reply["payload"]["code"], "access_denied", "{kind}");
     }
     assert_eq!(
-        served.devices.credential("crd_v").unwrap()["role"],
+        served.devices.credential("crd_raised").unwrap()["role"],
         "viewer"
     );
     // Reads stay open to it, and an owner may still raise it.
@@ -339,6 +340,84 @@ async fn a_lowered_local_device_keeps_its_role_when_it_reconnects() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn broadcasts_reach_only_the_roles_they_are_for() {
+    let served = serve_devices(&[
+        ("crd_o", "owner"),
+        ("crd_d", "operator"),
+        ("crd_v", "viewer"),
+    ])
+    .await;
+    let mark = served.home.display().to_string();
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let (mut developer, _) = join(&served, "crd_d", "lap").await;
+    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let status = json!({ "type": "status", "payload": { "status": "storage_alert", "m": mark } });
+    let run = json!({ "type": "daemon.update.run.progress", "payload": { "m": mark } });
+    let prompt = json!({ "type": "project.branches.prompt", "payload": { "m": mark } });
+    for (who, ws, wants) in [
+        ("owner", &mut owner, [true, true]),
+        ("developer", &mut developer, [false, true]),
+        ("viewer", &mut viewer, [false, false]),
+    ] {
+        let _ = daemon_update::events().send(run.clone());
+        let ours = |v: &serde_json::Value| v["message"]["payload"]["m"] == mark;
+        if wants[0] {
+            let got = until(ws, ours).await.unwrap();
+            assert_eq!(got["message"], run, "{who}");
+        }
+        fanout::send(session_frame(status.clone()).to_string());
+        if wants[1] {
+            let got = until(ws, |v| ours(v) && v["message"] != run).await.unwrap();
+            assert_eq!(got["message"], status, "{who}");
+        }
+        fanout::send(session_frame(prompt.clone()).to_string());
+        // What it must not see would have come first.
+        let got = until(ws, |v| {
+            ours(v) && !(wants[0] && v["message"] == run) && !(wants[1] && v["message"] == status)
+        });
+        assert_eq!(got.await.unwrap()["message"], prompt, "{who}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_device_list_says_when_a_device_was_last_seen() {
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let list = json!({ "type": "auth.device.list.request", "requestId": "l" });
+    let reply = ask(&mut owner, list.clone()).await.unwrap();
+    assert_eq!(reply["payload"]["devices"][1]["lastSeenAt"], json!(null));
+    let (device, _) = join(&served, "crd_d", "phone").await;
+    let reply = ask(&mut owner, list.clone()).await.unwrap();
+    let hello = reply["payload"]["devices"][1]["lastSeenAt"].clone();
+    let at = |v: &serde_json::Value| push::time::parse_iso_ms(v.as_str().unwrap()).unwrap();
+    assert!((push::time::parse_iso_ms(&now_iso8601()).unwrap() - at(&hello)).abs() < 60_000);
+    // Leaving counts as being seen.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drop(device);
+    for _ in 0..100 {
+        let reply = ask(&mut owner, list.clone()).await.unwrap();
+        let device = &reply["payload"]["devices"][1];
+        if device["connected"] == false && at(&device["lastSeenAt"]) > at(&hello) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("not stamped when it left");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_message_is_taken_and_a_refused_socket_takes_little() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (mut owner, _) = join(&served, "crd_o", "desk").await;
+    let pad = "x".repeat(20 * 1024 * 1024);
+    send(&mut owner, json!({ "type": "ping", "pad": pad })).await;
+    until(&mut owner, |v| v["type"] == "pong").await.unwrap();
+    // A wrong credential gets its reason.
+    let mut stranger = dial(&served, "nobody").await;
+    assert_eq!(until(&mut stranger, |_| true).await.unwrap_err().0, 4401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_device_list_stays_claimed_and_only_lets_the_host_in() {
     let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).unwrap();
@@ -426,7 +505,7 @@ async fn rewinding_a_long_chat_replays_it_to_older_clients_and_keeps_them_connec
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
-    let served = serve_devices(&[("crd_o", "owner"), ("crd_d", "operator")]).await;
+    let served = serve_devices(&[("crd_o", "owner"), ("crd_low", "operator")]).await;
     let home = served.home.clone();
     let served = serve_home_with(home.clone(), |app| {
         app.terminal_registry = Some(terminals::Registry::new(Some(home.clone())));
@@ -435,7 +514,7 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     })
     .await;
     let (mut owner, _) = join(&served, "crd_o", "desk").await;
-    let (mut device, _) = join(&served, "crd_d", "phone").await;
+    let (mut device, _) = join(&served, "crd_low", "phone").await;
     let create = json!({ "type": "create_terminal_request", "requestId": "t",
         "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
     let made = ask(&mut device, create).await.unwrap();
@@ -472,7 +551,7 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     assert!(appears("uploads/upload_u/a.txt", 5_000).await);
 
     let lower = json!({ "type": "auth.device.set_role.request", "requestId": "l",
-        "credentialId": "crd_d", "role": "viewer" });
+        "credentialId": "crd_low", "role": "viewer" });
     let reply = ask(&mut owner, lower).await.unwrap();
     assert_eq!(reply["payload"]["error"], serde_json::Value::Null);
     device.send(typed("after")).await.unwrap();
@@ -494,6 +573,35 @@ async fn a_lowered_device_cannot_type_or_upload_into_what_it_has_open() {
     assert_eq!(told["message"]["payload"]["device"]["role"], "viewer");
     assert!(!appears("after", 1_500).await);
     assert!(!home.join("uploads/upload_u").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_cannot_resize_a_terminal_it_opens() {
+    let served = serve_devices(&[("crd_o", "operator"), ("crd_v", "viewer")]).await;
+    let home = served.home.clone();
+    let registry = terminals::Registry::new(Some(home.clone()));
+    let shared = registry.clone();
+    let served = serve_home_with(home.clone(), |app| {
+        app.terminal_registry = Some(shared);
+        app.native_workspaces = true;
+    })
+    .await;
+    let (mut desk, _) = join(&served, "crd_o", "desk").await;
+    let (mut viewer, _) = join(&served, "crd_v", "phone").await;
+    let create = json!({ "type": "create_terminal_request", "requestId": "t",
+        "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
+    let made = ask(&mut desk, create).await.unwrap();
+    let id = made["payload"]["terminal"]["id"].as_str().unwrap();
+    let session = registry.session(id).unwrap();
+    let before = session.size();
+    let open = json!({ "type": "subscribe_terminal_request", "requestId": "s", "terminalId": id,
+        "restore": { "mode": "visible-snapshot", "size": { "rows": 11, "cols": 33 } } });
+    let seen = ask(&mut viewer, open.clone()).await.unwrap();
+    assert!(seen["payload"]["slot"].is_number(), "{seen}");
+    assert_eq!(session.size(), before);
+    ask(&mut desk, open).await.unwrap();
+    assert_eq!(session.size(), (11, 33));
 }
 
 /// A device event and a client frame that are both waiting when the connection loop wakes.
@@ -538,4 +646,322 @@ fn a_device_event_applies_before_a_frame_that_arrives_with_it() {
     let (tx, rx) = tokio::sync::broadcast::channel(1);
     let _ = (tx.send(1), tx.send(2));
     assert!(!rx.is_empty());
+}
+
+/// A Hub's end of a session with `served`, granted `permissions`.
+async fn hub_session(
+    served: &Served,
+    hub: Arc<agents::Hub>,
+    permissions: watch::Receiver<Vec<String>>,
+) -> (Ws, watch::Sender<bool>) {
+    use tokio_tungstenite::{tungstenite::protocol::Role, MaybeTlsStream, WebSocketStream};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let theirs = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await;
+    let ours = listener.accept().await.unwrap().0;
+    let side = |tcp, role| WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(tcp), role, None);
+    let (stop, stopped) = watch::channel(false);
+    let url = format!("ws://{}/ws", served.addr);
+    let archive: hubexec::executions::ArchiveWorkspace =
+        Arc::new(|_, _| Box::pin(async { Ok(()) }));
+    let ctx = hubexec::link::LinkCtx {
+        hub: hub.clone(),
+        node: None,
+        front: Box::new(move || Some(url.clone())),
+    };
+    hubexec::link::spawn(
+        Arc::new(ctx),
+        hubexec::relationship::Attach {
+            stream: side(ours, Role::Client).await,
+            session_v1: true,
+            daemon_id: "d1".into(),
+            principal_id: "p1".into(),
+            permissions,
+            executions: hubexec::executions::Executions::new("d1", hub, archive),
+            stop: stopped,
+            closed: Box::new(|_| {}),
+        },
+    );
+    (side(theirs.unwrap(), Role::Server).await, stop)
+}
+
+/// With no Node, a Hub is served what its grant covers and refused the rest, always with an
+/// answer (SVC-14).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_is_answered_within_its_grant() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let home = served.home.clone();
+    let project = std::env::temp_dir().join(format!("frogg-hub-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("note.txt"), "hi").unwrap();
+    let hub = agents::Hub::load(&home);
+    let served = serve_home_with(home.clone(), |app| {
+        app.terminal_registry = Some(terminals::Registry::new(Some(home.clone())));
+        app.native_workspaces = true;
+        app.files = Some(Arc::new(files::FilesCtx::for_test(&home)));
+    })
+    .await;
+    let grant = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    let (granted, permissions) = watch::channel(grant(&["hub.execute", "workspace.read"]));
+    let (mut ws, stop) = hub_session(&served, hub, permissions).await;
+    send(&mut ws, hello("hub:d1")).await;
+    let info = until(&mut ws, |v| {
+        v["message"]["payload"]["status"] == "server_info"
+    })
+    .await;
+    let info = info.unwrap()["message"]["payload"].clone();
+    assert_eq!(
+        info["permissions"],
+        json!(["hub.execute", "workspace.read"])
+    );
+    let before = served.devices.list_credentials().len();
+
+    let validate = json!({ "type": "hub.execution.agent.validate.request", "requestId": "v",
+        "provider": "nobody" });
+    let reply = ask(&mut ws, validate).await.unwrap();
+    assert_eq!(reply["type"], "hub.execution.agent.validate.response");
+    assert_eq!(
+        reply["payload"],
+        json!({ "requestId": "v", "valid": false, "error": null, "issues": [
+            { "path": ["provider"], "message": "Provider 'nobody' is not configured" }] })
+    );
+
+    let list = json!({ "type": "file_explorer_request", "requestId": "f", "cwd": project,
+        "path": ".", "mode": "list" });
+    let reply = ask(&mut ws, list).await.unwrap();
+    assert_eq!(reply["type"], "file_explorer_response", "{reply}");
+    assert!(reply.to_string().contains("note.txt"), "{reply}");
+
+    let create = json!({ "type": "create_terminal_request", "requestId": "t",
+        "cwd": home, "workspaceId": "w", "command": "/bin/sh" });
+    for request in [
+        create.clone(),
+        json!({ "type": "device.list.request", "requestId": "d" }),
+        json!({ "type": "get_daemon_config_request", "requestId": "c" }),
+        json!({ "type": "hub.management.daemon.get_status.request", "requestId": "h" }),
+    ] {
+        let reply = ask(&mut ws, request).await.unwrap();
+        assert_eq!(reply["payload"]["code"], "access_denied", "{reply}");
+    }
+    let unknown = json!({ "type": "frobnicate.request", "requestId": "u" });
+    let reply = ask(&mut ws, unknown).await.unwrap();
+    assert_eq!(reply["payload"]["code"], "unknown_schema", "{reply}");
+
+    // More is granted while connected: a terminal, with its input and output.
+    granted
+        .send(grant(&["workspace.read", "workspace.write"]))
+        .unwrap();
+    let made = loop {
+        let made = ask(&mut ws, create.clone()).await.unwrap();
+        if made["type"] == "create_terminal_response" {
+            break made;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    let id = made["payload"]["terminal"]["id"].clone();
+    let open = json!({ "type": "subscribe_terminal_request", "requestId": "s", "terminalId": id });
+    let slot = ask(&mut ws, open).await.unwrap()["payload"]["slot"]
+        .as_u64()
+        .unwrap() as u8;
+    let mut input = vec![frames::TerminalOpcode::Input as u8, slot];
+    input.extend_from_slice(b"echo ab$((1+1))cd\n");
+    ws.send(Tung::Binary(input.into())).await.unwrap();
+    let mut shown = Vec::new();
+    let output = async {
+        while !String::from_utf8_lossy(&shown).contains("ab2cd") {
+            if let Some(Ok(Tung::Binary(bytes))) = ws.next().await {
+                shown.extend_from_slice(&bytes[2..]);
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), output)
+        .await
+        .expect("no terminal output");
+    // A Hub is not one of the paired devices.
+    assert_eq!(served.devices.list_credentials().len(), before);
+    drop(stop);
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[tokio::test]
+async fn a_hub_ticket_cannot_be_made_up() {
+    let served = serve_devices(&[]).await;
+    let mut request = format!("ws://{}/ws", served.addr)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert(proxy::HUB_TICKET_HEADER, "guess".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    assert!(refused.to_string().contains("403"), "{refused}");
+}
+
+/// A client on a Unix socket is on this machine; the port a daemon there keeps for the sessions
+/// it dials into itself serves nobody else (TRN-17).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_socket_serves_local_clients() {
+    let served = serve_devices(&[]).await;
+    let mut state = test_state(hostnames::Hostnames::default());
+    let app = Arc::get_mut(&mut state).unwrap();
+    let auth = daemon_config::load(Some(&served.home)).unwrap().auth;
+    app.auth = daemon_config::AuthStore::new(Some(served.home.clone()), auth);
+    let path = served.home.join("f.sock");
+    let target = listen::Target::Socket(path.clone());
+    let listener = target.bind(false, Default::default()).await.unwrap();
+    let app = build_router(state);
+    let own = listen::serve_own_dials(app.clone()).await.unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(listen::serve(listener, app, async {
+        let _ = stopped.await;
+    }));
+
+    let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let mut request = "ws://localhost/ws".into_client_request().unwrap();
+    let bearer = format!("frogg.bearer.{LOCAL_TOKEN}").parse().unwrap();
+    let headers = request.headers_mut();
+    headers.insert("sec-websocket-protocol", bearer);
+    let (mut ws, _) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .unwrap();
+    let text = Tung::Text(hello("cli").to_string().into());
+    ws.send(text).await.unwrap();
+    let reply = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(reply.contains("server_info"), "{reply}");
+    drop(ws);
+
+    let url = format!("ws://{own}/ws");
+    let refused = tokio_tungstenite::connect_async(&url).await.unwrap_err();
+    assert!(refused.to_string().contains("404"), "{refused}");
+
+    stop.send(()).unwrap();
+    let wait = std::time::Duration::from_secs(10);
+    tokio::time::timeout(wait, serving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!path.exists());
+}
+
+/// TRN-19: what cannot be served is answered, with the codes clients match on.
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_and_unknown_messages_are_answered() {
+    let served = serve_devices(&[("crd_o", "owner")]).await;
+    let (mut ws, _) = join(&served, "crd_o", "c").await;
+    for garbage in ["not json", "{}", r#"{"type":"session"}"#, r#"{"type":"x"}"#] {
+        ws.send(Tung::Text(garbage.into())).await.unwrap();
+        let error = until(&mut ws, |v| v["message"]["payload"]["status"] == "error").await;
+        let error = error.unwrap()["message"]["payload"]["message"].to_string();
+        assert!(error.contains("Invalid message: "), "{garbage}: {error}");
+    }
+    send(&mut ws, json!({ "type": "x", "requestId": "top" })).await;
+    let refused = until(&mut ws, |v| v["message"]["payload"]["requestId"] == "top").await;
+    let refused = &refused.unwrap()["message"]["payload"];
+    assert_eq!(refused["code"], "invalid_message");
+    // Unknown, and known but malformed.
+    for message in [
+        json!({ "type": "frobnicate.request", "requestId": "u" }),
+        json!({ "type": "project.branches.delete.request", "requestId": "m", "ids": [] }),
+    ] {
+        let reply = ask(&mut ws, message).await.unwrap();
+        assert_eq!(reply["type"], "rpc_error");
+        assert_eq!(reply["payload"]["code"], "unknown_schema", "{reply}");
+    }
+}
+
+/// TRN-24: bad agent-tool logins through a trusted proxy count against the client that sent
+/// them, and a client that is no trusted proxy cannot name another address.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_tool_logins_are_throttled_per_client() {
+    async fn call(served: &Served, from: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+        let request = format!(
+            "GET /mcp/agents HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer wrong\r\n\
+             x-forwarded-for: {from}\r\nconnection: close\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).await.unwrap();
+        reply[9..12].parse().unwrap()
+    }
+    for trusted in [true, false] {
+        let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let proxy = if trusted { "127.0.0.1" } else { "192.0.2.1" };
+        let config = json!({ "daemon": { "trustedProxies": [proxy] } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        let local = home.clone();
+        let served = serve_home_with(home, |app| {
+            app.local_mcp = Some(Arc::new(mcp::LocalMcp::load(Some(&local))));
+        })
+        .await;
+        let mut last = 0;
+        for _ in 0..50 {
+            last = call(&served, "203.0.113.7").await;
+        }
+        assert_eq!(last, 429, "trusted: {trusted}");
+        let other = call(&served, "203.0.113.8").await;
+        assert_eq!(other, if trusted { 401 } else { 429 }, "trusted: {trusted}");
+    }
+}
+
+/// TRN-20: every route answers a preflight and carries the CORS headers for an allowed origin,
+/// as 1.7; discovery and the connector keep their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_route_sends_cross_origin_headers_to_allowed_origins() {
+    async fn call(served: &Served, method: &str, path: &str, extra: &str) -> (u16, Vec<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: localhost\r\n{extra}connection: close\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).await.unwrap();
+        let allow = reply
+            .to_ascii_lowercase()
+            .lines()
+            .filter_map(|l| l.strip_prefix("access-control-allow-origin: "))
+            .map(str::to_owned)
+            .collect();
+        (reply[9..12].parse().unwrap(), allow)
+    }
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = json!({ "daemon": { "cors": { "allowedOrigins": ["https://app.example"] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let served = serve_home(home).await;
+    let ours = "origin: https://app.example\r\n";
+    let theirs = "origin: https://evil.example\r\n";
+    let allowed = vec!["https://app.example".to_string()];
+    for path in [
+        "/api/status",
+        "/api/health",
+        "/api/setup/status",
+        "/mcp/agents",
+    ] {
+        let got = call(&served, "OPTIONS", path, ours).await;
+        assert_eq!(got, (204, allowed.clone()), "{path}");
+        let got = call(&served, "OPTIONS", path, theirs).await;
+        assert_eq!(got, (204, vec![]), "{path}");
+        assert_eq!(call(&served, "GET", path, ours).await.1, allowed, "{path}");
+        assert!(
+            call(&served, "GET", path, theirs).await.1.is_empty(),
+            "{path}"
+        );
+    }
+    for method in ["GET", "OPTIONS"] {
+        let (_, allow) = call(&served, method, "/api/identity", ours).await;
+        assert_eq!(allow, ["*"], "{method}");
+    }
+    // Inside the host check: a foreign Host gets no answer to its preflight.
+    let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = format!(
+        "OPTIONS /api/status HTTP/1.1\r\nhost: evil.example\r\n{ours}connection: close\r\n\r\n"
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
 }

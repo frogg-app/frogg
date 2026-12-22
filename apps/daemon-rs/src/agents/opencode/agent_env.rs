@@ -44,6 +44,21 @@ pub fn bind(home: &Path, session: &str, env: Vec<(String, String)>) -> std::io::
     };
     std::fs::create_dir_all(home.join("agent-env"))?;
     let env: Map<String, Value> = env.into_iter().map(|(k, v)| (k, json!(v))).collect();
+    // The agent's own variables may hold secrets.
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(file)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        out.write_all(Value::Object(env).to_string().as_bytes())
+    }
+    #[cfg(not(unix))]
     std::fs::write(file, Value::Object(env).to_string())
 }
 

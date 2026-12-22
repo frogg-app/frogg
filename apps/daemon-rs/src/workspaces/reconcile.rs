@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::json;
 
 use super::git::Ctx;
-use super::placement::{checkout_lite, project_key, project_kind, reconcile_placement, same_path};
+use super::placement::{
+    checkout_lite, project_key, project_kind, reconcile_placement, same_path, CheckoutLite,
+};
 use super::registry::Registry;
 use crate::store::registry::WorkspaceRecord;
 
@@ -97,13 +99,14 @@ pub async fn run(registry: &Registry, ctx: &Ctx, full: bool) -> std::io::Result<
             .await?;
         for id in &archived {
             tracing::info!(workspace = %id, reason = "directory_missing", "workspace archived");
+            super::archive::end_workspace_processes(id).await;
         }
         changes.workspaces.extend(archived.iter().cloned());
         changes.archived = archived;
     }
 
     // Git reads are cached per path for the pass, as `readCheckout` does.
-    let mut reads: Vec<(String, super::placement::CheckoutLite)> = Vec::new();
+    let mut reads = Vec::new();
     let server_id = registry.server_id();
     let now = crate::now_iso8601();
     let mut project_updates = Vec::new();
@@ -112,14 +115,19 @@ pub async fn run(registry: &Registry, ctx: &Ctx, full: bool) -> std::io::Result<
         .iter()
         .filter(|p| inspect(&p.root_path) == DirState::Directory)
     {
-        let root = read(&mut reads, &project.root_path, ctx).await;
+        // Without an answer from git the stored facts stay, for the project and its workspaces.
+        let Some(root) = read(&mut reads, &project.root_path, ctx).await else {
+            continue;
+        };
         let kind = project_kind(&root);
         let key = Some(project_key(&project.root_path, &root, server_id.as_deref()));
         if project.kind != kind || project.project_key != key {
             project_updates.push((project.project_id.clone(), kind, key));
         }
         for workspace in by_project.get(&project.project_id).into_iter().flatten() {
-            let checkout = read(&mut reads, &workspace.cwd, ctx).await;
+            let Some(checkout) = read(&mut reads, &workspace.cwd, ctx).await else {
+                continue;
+            };
             let mut next = workspace.clone();
             if reconcile_placement(&mut next, &checkout, &now) {
                 workspace_updates.push(next);
@@ -176,15 +184,21 @@ pub async fn run(registry: &Registry, ctx: &Ctx, full: bool) -> std::io::Result<
     Ok(changes)
 }
 
+/// None when the git read failed.
 async fn read(
-    reads: &mut Vec<(String, super::placement::CheckoutLite)>,
+    reads: &mut Vec<(String, Option<CheckoutLite>)>,
     cwd: &str,
     ctx: &Ctx,
-) -> super::placement::CheckoutLite {
+) -> Option<CheckoutLite> {
     if let Some((_, c)) = reads.iter().find(|(p, _)| same_path(p, cwd)) {
         return c.clone();
     }
-    let checkout = checkout_lite(cwd, ctx).await;
+    let checkout = checkout_lite(cwd, ctx)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(cwd, %error, "skipped workspace reconciliation after a git read failed")
+        })
+        .ok();
     reads.push((cwd.to_string(), checkout.clone()));
     checkout
 }
@@ -225,9 +239,9 @@ fn roots_fingerprint(registry: &Registry) -> Vec<(String, Option<SystemTime>, bo
 pub fn spawn(registry: Arc<Registry>) {
     tokio::spawn(async move {
         let ctx = Ctx::for_home(registry.home().to_path_buf());
-        // Let the worker come up so the startup pass can publish.
+        // Let the worker, if there is one, come up so the startup pass can publish.
         for _ in 0..60 {
-            if registry.has_node() {
+            if !registry.expects_node() || registry.has_node() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -315,7 +329,49 @@ mod tests {
             registry.workspaces()[0].kind,
             crate::store::registry::WorkspaceKind::LocalCheckout
         );
+
+        // Regression (WSP-19): git failing says nothing about the folder.
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        sh(&root, &["add", "a.txt"]);
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        std::fs::write(root.join(".git/index"), "damaged").unwrap();
+        let before = (registry.projects(), registry.workspaces());
+        assert_eq!(
+            run(&registry, &ctx, true).await.unwrap(),
+            Changes::default()
+        );
+        let error = checkout_lite(&root_s, &ctx).await.unwrap_err();
+        assert!(error.to_string().contains("index"), "{error}");
+        // Opening it anyway keeps what is stored; a folder not known yet is refused.
+        let opened = crate::workspaces::projects::find_or_create_project(&registry, &root_s, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(opened.project_id, "p");
+        crate::workspaces::projects::find_or_create_workspace(&registry, &root_s, &ctx)
+            .await
+            .unwrap();
+        let after = (registry.projects(), registry.workspaces());
+        assert_eq!(format!("{after:?}"), format!("{before:?}"));
+        let other = temp_dir();
+        sh(&other, &["init", "-q", "-b", "main"]);
+        std::fs::write(other.join(".git/index"), "damaged").unwrap();
+        let other_s = other.display().to_string();
+        assert!(
+            crate::workspaces::projects::find_or_create_project(&registry, &other_s, &ctx)
+                .await
+                .is_err()
+        );
+        std::fs::write(root.join(".git/index"), index).unwrap();
+
+        // A folder that is no repository any more is a plain one.
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        run(&registry, &ctx, false).await.unwrap();
+        assert_eq!(
+            registry.projects()[0].kind,
+            crate::store::registry::ProjectKind::NonGit
+        );
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
     }
 }

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 /// `claudeProjectDirSync`.
 #[allow(dead_code)] // For the Claude provider's by-cwd lookup.
 pub fn project_dir(config_dir: &Path, cwd: &str) -> PathBuf {
-    let canonical = std::fs::canonicalize(cwd)
+    let canonical = crate::realpath::canonicalize(cwd)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| cwd.to_string());
     config_dir.join("projects").join(encode(&canonical))
@@ -22,7 +22,7 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".claude"))
+        .unwrap_or_else(|| PathBuf::from(super::user_home()).join(".claude"))
 }
 
 const PROJECT_DIR_LENGTH_CAP: usize = 200;
@@ -153,7 +153,7 @@ fn parse_records(text: &str) -> Vec<Value> {
 }
 
 /// `normalizeProviderReplayTimestamp`.
-fn replay_timestamp(value: Option<&Value>) -> Option<String> {
+pub(super) fn replay_timestamp(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => {
             let text = text.trim();
@@ -174,8 +174,9 @@ fn replay_timestamp(value: Option<&Value>) -> Option<String> {
 
 // ---- task state (`task-state.ts`) --------------------------------------------------------------
 
+/// Claude's to-do list, kept from its task tools.
 #[derive(Default)]
-struct TaskState {
+pub struct TaskState {
     /// Insertion-ordered, as a JS Map.
     tasks: Vec<(String, Value)>,
     calls: HashMap<String, (String, Value)>,
@@ -222,8 +223,20 @@ fn to_task_item(v: &Value) -> Option<Value> {
 }
 
 impl TaskState {
-    /// `ClaudeTaskState.observe`.
-    fn observe(&mut self, message: &Value) -> Option<Value> {
+    /// The list a transcript leaves, for a session that resumes it.
+    pub fn of_transcript(path: &Path) -> Self {
+        let mut tasks = Self::default();
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        for entry in parse_records(&text) {
+            if !truthy(entry.get("isSidechain")) {
+                tasks.observe(&entry);
+            }
+        }
+        tasks
+    }
+
+    /// `ClaudeTaskState.observe`: the list as a `todo` item, when `message` changed it.
+    pub fn observe(&mut self, message: &Value) -> Option<Value> {
         let message = message.as_object()?;
         let content = record(message.get("message")).and_then(|m| m.get("content"));
         let blocks: &[Value] = content
@@ -615,8 +628,78 @@ pub fn record_model_labels(models: &Value) {
     }
 }
 
+/// The ids of the models with a fast mode, once a catalogue has been read.
+static FAST_MODELS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+/// Records the models of a Claude catalogue that have a fast mode, by every id they answer to.
+pub fn record_fast_models(ids: impl IntoIterator<Item = String>) {
+    let mut fast = FAST_MODELS.write().unwrap();
+    fast.get_or_insert_with(Default::default).extend(ids);
+}
+
+/// `claudeModelSupportsFastMode`: the id Claude reported, or that id with a date after it. None
+/// before any catalogue has been read.
+pub fn supports_fast_mode(model: Option<&str>) -> Option<bool> {
+    let fast = FAST_MODELS.read().unwrap();
+    let fast = fast.as_ref()?;
+    let model = model.unwrap_or("").trim();
+    Some(fast.contains(model) || undated(model).is_some_and(|m| fast.contains(m)))
+}
+
+/// `buildClaudeFeatures`.
+pub fn features(config: &Value) -> Value {
+    let model = config.get("model").and_then(Value::as_str);
+    if supports_fast_mode(model) != Some(true) {
+        return serde_json::json!([]);
+    }
+    serde_json::json!([{
+        "type": "toggle", "id": "fast_mode", "label": "Fast",
+        "description": "Lower latency Opus responses at higher token cost",
+        "tooltip": "Toggle fast mode", "icon": "zap",
+        "value": config.pointer("/featureValues/fast_mode") == Some(&Value::Bool(true)),
+    }])
+}
+
+/// `listFeatures`: [`features`], after reading the catalogue with `models` if none was yet.
+pub fn draft_features(
+    models: super::provider::BoxValue,
+    config: &Value,
+) -> super::provider::BoxValue {
+    let config = config.clone();
+    Box::pin(async move {
+        if supports_fast_mode(None).is_none() {
+            models.await?;
+        }
+        Ok(features(&config))
+    })
+}
+
+/// `setFeature`'s checks. `web_access` is a chat's (`chat::features`).
+pub fn check_feature(config: &Value, id: &str, value: &Value) -> Result<(), String> {
+    let model = config.get("model").and_then(Value::as_str);
+    match id {
+        "fast_mode" if value == &Value::Bool(true) && supports_fast_mode(model) == Some(false) => {
+            Err(format!(
+                "Claude fast mode is not available for model '{}'",
+                model.unwrap_or("default")
+            ))
+        }
+        "fast_mode" | "web_access" => Ok(()),
+        other => Err(format!("Unknown Claude feature: {other}")),
+    }
+}
+
 pub fn has_model_labels() -> bool {
     !MODEL_LABELS.read().unwrap().is_empty()
+}
+
+/// The id without a dated suffix, when it has one.
+fn undated(model: &str) -> Option<&str> {
+    model
+        .rsplit_once('-')
+        .filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(base, _)| base)
 }
 
 /// `resolveClaudeModelLabel` (`lookupClaudeModelByAnyId`): exact id, the id
@@ -624,12 +707,8 @@ pub fn has_model_labels() -> bool {
 fn model_label(model: &str) -> String {
     let labels = MODEL_LABELS.read().unwrap();
     let find = |id: &str| labels.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone());
-    let undated = model
-        .rsplit_once('-')
-        .filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
-        .map(|(base, _)| base);
     find(model)
-        .or_else(|| undated.and_then(find))
+        .or_else(|| undated(model).and_then(find))
         .or_else(|| {
             labels
                 .iter()
@@ -2293,7 +2372,28 @@ fn markdown_image_source(path: &str) -> String {
     file_uri(path).replace('\\', "\\\\").replace(')', "\\)")
 }
 
-/// `renderProviderImageOutputAsAssistantMarkdown` for a base64 image.
+/// `renderProviderImageOutputAsAssistantMarkdown`: an image a provider names by path or URL,
+/// else sends as data.
+pub(super) fn image_item(
+    source: Option<&str>,
+    data: Option<&str>,
+    mime: Option<&str>,
+) -> Option<Value> {
+    let source = source.and_then(trimmed_non_empty);
+    let inline = |s: &String| s.to_ascii_lowercase().starts_with("data:image/");
+    match source {
+        Some(source) if !inline(&source) => Some(json!({
+            "type": "assistant_message",
+            "text": format!("![Image]({})", markdown_image_source(&source)),
+        })),
+        source => {
+            let data = data.and_then(trimmed_non_empty).or(source)?;
+            render_image_item(&data, mime)
+        }
+    }
+}
+
+/// The same for a base64 image.
 fn render_image_item(data: &str, mime: Option<&str>) -> Option<Value> {
     let data = trimmed_non_empty(data)?;
     let mime = mime.and_then(trimmed_non_empty);

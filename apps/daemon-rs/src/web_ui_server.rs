@@ -29,6 +29,9 @@ pub type Gate = Arc<
         + Sync,
 >;
 
+/// Whether the browser asked over https, going by a trusted proxy that ends TLS here.
+pub type IsHttps = Arc<dyn Fn(SocketAddr, &HeaderMap) -> bool + Send + Sync>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub start_on_launch: bool,
@@ -45,6 +48,7 @@ pub struct Options {
     /// Set by the daemon's environment or command line, so the app cannot change it.
     pub start_on_launch_pinned: bool,
     pub gate: Option<Gate>,
+    pub is_https: Option<IsHttps>,
     /// Overrides the host's interfaces (tests).
     pub interfaces: Option<Vec<(String, String)>>,
 }
@@ -110,7 +114,79 @@ fn ipv4_interfaces() -> Vec<(String, String)> {
     unsafe { libc::freeifaddrs(head) };
     out
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn ipv4_interfaces() -> Vec<(String, String)> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut out = Vec::new();
+    let mut size: u32 = 16 * 1024;
+    // The list can grow between two calls; Microsoft suggests a few tries.
+    for _ in 0..4 {
+        // u64s, so the records in it are aligned.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let head = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: `head` points at `size` writable bytes, and `size` says so.
+        let status = unsafe {
+            GetAdaptersAddresses(u32::from(AF_INET), flags, std::ptr::null(), head, &mut size)
+        };
+        if status == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if status != NO_ERROR {
+            break;
+        }
+        let mut cursor = head.cast_const();
+        // SAFETY: a list the call above filled, every pointer into `buffer`, which outlives it.
+        while let Some(adapter) = unsafe { cursor.as_ref() } {
+            cursor = adapter.Next;
+            // `os.networkInterfaces()` lists the adapters that are up.
+            if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK || adapter.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // SAFETY: FriendlyName is a NUL-terminated wide string.
+            let name = unsafe { wide_string(adapter.FriendlyName) };
+            let mut unicast = adapter.FirstUnicastAddress.cast_const();
+            // SAFETY: as above.
+            while let Some(entry) = unsafe { unicast.as_ref() } {
+                unicast = entry.Next;
+                let sockaddr = entry.Address.lpSockaddr;
+                // SAFETY: a non-null sockaddr; its family says how to read it.
+                if sockaddr.is_null() || unsafe { (*sockaddr).sa_family } != AF_INET {
+                    continue;
+                }
+                // SAFETY: AF_INET addresses are SOCKADDR_IN; every view of the union is a u32.
+                let raw = unsafe { (*sockaddr.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr };
+                let ip = std::net::Ipv4Addr::from(u32::from_be(raw));
+                out.push((ip.to_string(), name.clone()));
+            }
+        }
+        break;
+    }
+    out
+}
+
+/// # Safety
+/// `text` is null or a NUL-terminated wide string.
+#[cfg(windows)]
+unsafe fn wide_string(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while *text.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn ipv4_interfaces() -> Vec<(String, String)> {
     Vec::new()
 }
@@ -170,8 +246,9 @@ fn with_default_port(host: &str, use_tls: bool) -> String {
 }
 
 /// `injectConnectionHint`: points the page at the daemon's port.
-fn inject_hint(html: &str, host: &str, label: &str) -> String {
-    let hint = json!({ "listen": with_default_port(host, false), "useTls": false, "label": label });
+fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str) -> String {
+    let listen = with_default_port(host, use_tls);
+    let hint = json!({ "listen": listen, "useTls": use_tls, "label": label });
     let script = format!(
         "<script>window.__FROGG_INITIAL_DAEMON_CONNECTION__={}</script>",
         inline_json(&hint)
@@ -188,13 +265,24 @@ async fn serve(
     label: Arc<String>,
     daemon_port: u16,
     gate: Option<Gate>,
+    is_https: Option<IsHttps>,
     peer: SocketAddr,
     request: axum::extract::Request,
 ) -> Response {
     let mut headers = request.headers().clone();
     // The page talks to the daemon, not to this server: point its connection hint (and the
-    // claim page's pairing link) at the daemon's port on the same host name.
-    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
+    // claim page's pairing link) at the daemon's port on the same host name. That port speaks
+    // no TLS, so a page behind an https proxy goes back to the address it came from.
+    let use_tls = is_https.is_some_and(|is_https| is_https(peer, &headers));
+    if use_tls {
+        let forwarded = headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok());
+        let first = forwarded.and_then(|v| v.split(',').next()).map(str::trim);
+        if let Some(Ok(value)) = first.filter(|h| !h.is_empty()).map(str::parse) {
+            headers.insert("host", value);
+        }
+    } else if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
         let name = hostname_of(host);
         let rewritten = if name.contains(':') {
             format!("[{name}]:{daemon_port}")
@@ -229,7 +317,7 @@ async fn serve(
             .get("host")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        inject_hint(&html, host, &label).into_bytes()
+        inject_hint(&html, host, use_tls, &label).into_bytes()
     } else {
         let Ok(bytes) = tokio::fs::read(&resolved.file).await else {
             return StatusCode::NOT_FOUND.into_response();
@@ -344,6 +432,7 @@ impl WebUiServer {
         let label = Arc::new(self.options.label.clone());
         let daemon_port = self.options.daemon_port;
         let gate = self.options.gate.clone();
+        let is_https = self.options.is_https.clone();
         let app = axum::Router::new().fallback(
             move |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
                   request: axum::extract::Request| {
@@ -352,6 +441,7 @@ impl WebUiServer {
                     label.clone(),
                     daemon_port,
                     gate.clone(),
+                    is_https.clone(),
                     peer,
                     request,
                 )
@@ -555,6 +645,7 @@ pub fn options_from(home: &Path, daemon_port: u16, label: String, gate: Option<G
         },
         start_on_launch_pinned: false,
         gate,
+        is_https: None,
         interfaces: None,
     }
 }
@@ -649,6 +740,7 @@ mod tests {
             },
             start_on_launch_pinned: false,
             gate: None,
+            is_https: None,
             interfaces: Some(vec![
                 ("127.0.0.1".into(), "loopback".into()),
                 ("0.0.0.0".into(), "all".into()),
@@ -657,11 +749,16 @@ mod tests {
     }
 
     async fn get(port: u16, path: &str) -> String {
+        get_with(port, path, "").await
+    }
+
+    async fn get_with(port: u16, path: &str, headers: &str) -> String {
         let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
-        let req =
-            format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n\r\n"
+        );
         sock.write_all(req.as_bytes()).await.unwrap();
         let mut out = String::new();
         sock.read_to_string(&mut out).await.unwrap();
@@ -674,7 +771,7 @@ mod tests {
         assert_eq!(hostname_of("Box.lan:9"), "box.lan");
         assert_eq!(with_default_port("box", false), "box:80");
         assert_eq!(with_default_port("[::1]:5", false), "[::1]:5");
-        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", "<x>");
+        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", false, "<x>");
         assert!(
             html.contains("\\u003Cx\\u003E\"}</script></HEAD>"),
             "{html}"
@@ -757,6 +854,32 @@ mod tests {
         assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_page_behind_an_https_proxy_connects_back_through_it() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        std::fs::write(tmp.path().join("index.html"), "<head></head>").unwrap();
+        let port = free_port();
+        let mut s = server(tmp.path(), Some(tmp.path().to_path_buf()), port);
+        s.options.is_https = Some(Arc::new(|_, h| h.contains_key("x-forwarded-proto")));
+        assert_eq!(s.start().await, None);
+        let hint = |page: String| {
+            let from = page.find("CONNECTION__=").unwrap() + "CONNECTION__=".len();
+            let page = page[from..].split("</script>").next().unwrap().to_string();
+            serde_json::from_str::<Value>(&page).unwrap()
+        };
+        let https = "X-Forwarded-Proto: https\r\nX-Forwarded-Host: box.example, inner\r\n";
+        let page = hint(get_with(port, "/", https).await);
+        assert_eq!(page["listen"], "box.example:443");
+        assert_eq!(page["useTls"], true);
+        let page = hint(get_with(port, "/", "X-Forwarded-Proto: https\r\n").await);
+        assert_eq!(page["listen"], format!("localhost:{port}"));
+        // Not from a proxy: the daemon's own port.
+        let page = hint(get_with(port, "/", "X-Forwarded-Host: evil.example\r\n").await);
+        assert_eq!(page["listen"], "localhost:4321");
+        assert_eq!(page["useTls"], false);
+        s.stop().await;
     }
 
     #[tokio::test]

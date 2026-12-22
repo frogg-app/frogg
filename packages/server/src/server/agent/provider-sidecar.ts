@@ -8,13 +8,14 @@
  * `apps/daemon-rs/src/agents/sidecar.rs`.
  *
  * Requests (all keyed by `agentId`):
- *   session.open    { agentId, config, handle?, accountId?, skills? } -> { persistence }
+ *   session.open    { agentId, config, handle?, accountId?, skills?, env?, internal? } -> { persistence }
  *   session.configure { agentId, changes }                    -> { notice }
  *   session.turn    { agentId, prompt }                       -> { turnId }
  *   session.permission { agentId, requestId, response }      -> {}
  *   session.interrupt  { agentId }                            -> {}
  *   session.persistence { agentId }                           -> { persistence }
  *   session.rewind  { ...session.open, messageId, mode }      -> { persistence }
+ *   commands.list   { ...session.open }                       -> { commands }
  *   session.close   { agentId }                               -> {}
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
@@ -35,6 +36,8 @@ import type {
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import { claudeModelSupportsFastMode } from "./providers/claude/feature-definitions.js";
+import { hasClaudeModelCatalog } from "./providers/claude/model-catalog.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema, type ProviderOverride } from "./provider-launch-config.js";
 import { readFileSync } from "node:fs";
@@ -137,7 +140,15 @@ async function applyConfig(
     notice ??= thinkingNotice ?? null;
     requested.thinkingOptionId = changes.thinkingOptionId;
   }
-  for (const [featureId, value] of Object.entries(changes.featureValues ?? {})) {
+  const features = { ...changes.featureValues };
+  if (changes.model !== undefined) {
+    // A model without a feature switched it off; the daemon still has it on for this one.
+    for (const { id, value } of session.features ?? []) {
+      const asked = requested.featureValues?.[id];
+      if (!(id in features) && asked !== undefined && asked !== value) features[id] = asked;
+    }
+  }
+  for (const [featureId, value] of Object.entries(features)) {
     await session.setFeature?.(featureId, value);
     requested.featureValues = { ...requested.featureValues, [featureId]: value };
   }
@@ -258,6 +269,14 @@ export async function runProviderSidecar(
     }
   };
 
+  /** Claude ignores fast mode for a model it does not know to have it, and it learns that here. */
+  const knowModels = async (settings: ConfigChanges) => {
+    if (settings.featureValues?.fast_mode !== true || hasClaudeModelCatalog()) return;
+    await client.fetchCatalog({ scope: "global", force: false }).catch((error: unknown) => {
+      logger.warn({ err: error }, "Could not read the model list; fast mode may stay off");
+    });
+  };
+
   const openSession = async (params: Params, temporary: boolean) => {
     const agentId = String(params.agentId);
     const config = params.config as AgentSessionConfig;
@@ -284,11 +303,13 @@ export async function runProviderSidecar(
       return { persistence: existing.session.describePersistence() };
     }
     const requested = requestedConfig(config);
+    await knowModels(requested);
     // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
     const launch = {
       agentId,
       env: {
         ...accountEnv(params.accountId),
+        ...(params.env as Record<string, string> | undefined),
         FROGG_AGENT_ID: agentId,
         FROGG_AGENT_CWD: config.cwd,
       },
@@ -296,7 +317,12 @@ export async function runProviderSidecar(
     };
     const session = handle
       ? await client.resumeSession(withoutLaunchSettings(handle), config, launch)
-      : await client.createSession(config, launch);
+      : await client.createSession(
+          config,
+          launch,
+          // One of the daemon's own runs (a title, a summary).
+          params.internal === true ? { persistSession: false, tools: false } : undefined,
+        );
     const open: OpenSession = {
       session,
       unsubscribe: () => undefined,
@@ -333,6 +359,7 @@ export async function runProviderSidecar(
     "session.open": async (params) => await openInTurn(params, false),
     "session.configure": async (params) => {
       const agentId = String(params.agentId);
+      await knowModels(params.changes as ConfigChanges);
       await opening.get(agentId)?.catch(() => undefined);
       const open = sessions.get(agentId);
       // Not open: `session.open` brings the stored settings.
@@ -359,16 +386,32 @@ export async function runProviderSidecar(
     "commands.list": async (params) => {
       const open = sessions.get(String(params.agentId ?? ""));
       if (open?.session.listCommands) return { commands: await open.session.listCommands() };
-      const config = params.config as AgentSessionConfig | undefined;
-      if (config && client.listCommands) return { commands: await client.listCommands(config) };
-      return { commands: [] };
+      const config = params.config as AgentSessionConfig;
+      if (client.listCommands) return { commands: await client.listCommands(config) };
+      // Claude lists them only in a session, so open one just to ask.
+      const session = await client.createSession(
+        config,
+        {
+          env: accountEnv(params.accountId),
+          ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
+        },
+        { persistSession: false },
+      );
+      try {
+        return { commands: (await session.listCommands?.()) ?? [] };
+      } finally {
+        await session.close().catch(() => undefined);
+      }
     },
     "models.list": async (params) => {
       const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
       const catalog = await client.fetchCatalog(
         cwd ? { scope: "workspace", cwd, force: false } : { scope: "global", force: false },
       );
-      return { models: catalog.models };
+      const fastModels = catalog.models
+        .flatMap((model) => [model.id, ...(model.aliases ?? [])])
+        .filter((id) => claudeModelSupportsFastMode(id));
+      return { models: catalog.models, fastModels };
     },
     "session.permission": async (params) => {
       await requireSession(params).respondToPermission(

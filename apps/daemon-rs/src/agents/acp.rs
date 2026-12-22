@@ -26,10 +26,15 @@ use serde_json::{json, Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
-use super::provider::{BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput};
+use super::features;
+use super::provider::{
+    handle_account, Background, BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent,
+    TurnInput,
+};
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const PROTOCOL_VERSION: u64 = 1;
+const PERMISSION_METHOD: &str = "session/request_permission";
 /// How long a canceled prompt may take to answer `stopReason: cancelled`.
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,8 +46,106 @@ const COPILOT_AUTOPILOT_MODE_ID: &str =
     "https://agentclientprotocol.com/protocol/session-modes#autopilot";
 const COPILOT_ALLOW_ALL_MODE_ID: &str = "allow-all";
 const COPILOT_ALLOW_ALL_CONFIG_ID: &str = "allow_all";
-/// `ACP_AUTO_ACCEPT_FEATURE_ID`.
-const AUTO_ACCEPT_FEATURE_ID: &str = "auto_accept";
+/// An `ACPConfigFeatureOption`: a config option of the agent shown as a feature.
+#[derive(Debug, PartialEq)]
+pub struct ConfigFeature {
+    id: &'static str,
+    category: Option<&'static str>,
+    label: &'static str,
+    description: &'static str,
+    tooltip: &'static str,
+    icon: Option<&'static str>,
+    /// Names the choice with neither a name nor a value.
+    empty_label: &'static str,
+}
+
+/// `COPILOT_AGENT_FEATURE_OPTION`.
+const COPILOT_AGENT: ConfigFeature = ConfigFeature {
+    id: "agent",
+    category: Some("_agent"),
+    label: "Agent",
+    description: "Use a Copilot custom agent profile",
+    tooltip: "Select Copilot agent",
+    icon: None,
+    empty_label: "Default",
+};
+
+/// `CURSOR_FAST_FEATURE_OPTION`.
+pub(super) const CURSOR_FAST: ConfigFeature = ConfigFeature {
+    id: "fast",
+    category: None,
+    label: "Fast",
+    description: "Cursor fast mode",
+    tooltip: "Select Cursor fast mode",
+    icon: Some("zap"),
+    empty_label: "",
+};
+
+impl ConfigFeature {
+    /// True for the config option this feature sets.
+    fn is(&self, option: &Value) -> bool {
+        str_at(option, "type") == Some("select")
+            && str_at(option, "id") == Some(self.id)
+            && self
+                .category
+                .is_none_or(|c| str_at(option, "category") == Some(c))
+    }
+
+    /// `normalizeConfigFeatureValue`: the choice a stored value names.
+    fn choice(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(value) => Some(value),
+            Value::Null => Some(""),
+            _ => None,
+        }
+    }
+
+    /// `deriveFeaturesFromACP`, None when the agent does not offer it. A value stored in
+    /// `config` that the agent offers shows at once; it is sent before the next prompt.
+    fn describe(&self, options: &[Value], config: &Value) -> Option<Value> {
+        let option = options.iter().find(|o| self.is(o))?;
+        let choices = flatten_select_options(option);
+        let stored = config
+            .get("featureValues")
+            .and_then(|f| f.get(self.id))
+            .and_then(Self::choice)
+            .filter(|v| choices.iter().any(|c| str_at(c, "value") == Some(v)));
+        let value = stored.or_else(|| str_at(option, "currentValue"));
+        let listed: Vec<Value> = choices
+            .iter()
+            .map(|c| {
+                let id = str_at(c, "value").unwrap_or("");
+                let label = match str_at(c, "name").unwrap_or("").trim() {
+                    "" if id.is_empty() => self.empty_label,
+                    "" => id,
+                    name => name,
+                };
+                let mut out = json!({ "id": id, "label": label, "isDefault": Some(id) == value });
+                if let Some(description) = str_at(c, "description") {
+                    out["description"] = json!(description);
+                }
+                if let Some(group) = c.get("group").filter(|g| !g.is_null()) {
+                    out["metadata"] = json!({ "group": group });
+                }
+                out
+            })
+            .collect();
+        let mut feature = json!({
+            "type": "select",
+            "id": self.id,
+            "label": self.label,
+            "description": self.description,
+            "tooltip": self.tooltip,
+            "value": value,
+            "options": listed,
+        });
+        if let Some(icon) = self.icon {
+            feature["icon"] = json!(icon);
+        }
+        Some(feature)
+    }
+}
+
 /// Kiro publishes its slash commands and skills through this extension notification.
 const KIRO_COMMANDS_METHOD: &str = "_kiro.dev/commands/available";
 /// How long Cursor and Kiro may take to publish their first command batch.
@@ -66,12 +169,17 @@ pub fn default_capabilities() -> Value {
     })
 }
 
+/// [`TurnInput::provider_account_id`].
+type Account = Option<Option<String>>;
+
 /// One configured ACP provider (a TS wrapper class).
 #[derive(Debug, Clone)]
 pub struct AcpConfig {
     pub id: String,
     pub command: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Where the sign-in accounts are read.
+    pub frogg_home: Option<std::path::PathBuf>,
     /// `defaultModes`, used until the agent reports its own.
     pub modes: Value,
     pub capabilities: Value,
@@ -86,6 +194,10 @@ pub struct AcpConfig {
     pub wait_for_commands: Option<Duration>,
     /// Kiro's `_kiro.dev/commands/available` extension carries the commands.
     pub kiro_commands: bool,
+    /// Kimi names only the chosen model's effort levels: the catalog chooses each in turn.
+    pub levels_per_model: bool,
+    /// `configFeatureOptions`: what it offers beside Auto Accept.
+    pub feature: Option<&'static ConfigFeature>,
 }
 
 fn default_client_capabilities() -> Value {
@@ -102,6 +214,7 @@ impl AcpConfig {
             id: id.into(),
             command,
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
             modes: json!([]),
             capabilities: default_capabilities(),
             client_meta: None,
@@ -109,6 +222,8 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            levels_per_model: false,
+            feature: None,
         }
     }
 
@@ -120,12 +235,13 @@ impl AcpConfig {
             id: "copilot".into(),
             command: vec!["copilot".into(), "--acp".into()],
             env: Vec::new(),
+            frogg_home: crate::daemon_config::resolve_home(),
             modes: json!([
-                { "id": COPILOT_AGENT_MODE_ID, "label": "Agent",
+                { "id": COPILOT_AGENT_MODE_ID, "label": "Agent", "icon": "Shield", "colorTier": "moderate",
                   "description": "Default agent mode for conversational interactions" },
-                { "id": COPILOT_PLAN_MODE_ID, "label": "Plan",
+                { "id": COPILOT_PLAN_MODE_ID, "label": "Plan", "icon": "ShieldEllipsis", "colorTier": "planning",
                   "description": "Plan mode for creating and executing multi-step plans" },
-                { "id": COPILOT_ALLOW_ALL_MODE_ID, "label": "Allow All",
+                { "id": COPILOT_ALLOW_ALL_MODE_ID, "label": "Allow All", "icon": "ShieldOff", "colorTier": "dangerous",
                   "description": "Automatically approves all Copilot tool, path, and URL requests." },
             ]),
             capabilities: caps,
@@ -134,6 +250,8 @@ impl AcpConfig {
             client_capabilities: default_client_capabilities(),
             wait_for_commands: None,
             kiro_commands: false,
+            levels_per_model: false,
+            feature: Some(&COPILOT_AGENT),
         }
     }
 
@@ -142,6 +260,7 @@ impl AcpConfig {
         Self {
             client_meta: Some(json!({ "parameterizedModelPicker": true })),
             wait_for_commands: Some(INITIAL_COMMANDS_WAIT),
+            feature: Some(&CURSOR_FAST),
             ..Self::generic("cursor", vec!["cursor-agent".into(), "acp".into()])
         }
     }
@@ -171,6 +290,10 @@ impl AcpConfig {
             cfg.kiro_commands = true;
             cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
         }
+        if spec.id == "traecli" && !cfg.copilot {
+            cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
+        }
+        cfg.levels_per_model = spec.id == "kimi" && !cfg.copilot;
         if !cfg.copilot {
             cfg.apply_params(&spec.params);
         }
@@ -388,6 +511,8 @@ struct Inner {
     titles: Mutex<HashMap<String, String>>,
     /// The modes the last catalog probe reported.
     probed_modes: Mutex<Option<Value>>,
+    /// Where what happens between turns goes ([`Provider::watch_background`]).
+    background: Mutex<Option<mpsc::UnboundedSender<Background>>>,
 }
 
 impl AcpProvider {
@@ -398,6 +523,7 @@ impl AcpProvider {
                 sessions: Mutex::default(),
                 titles: Mutex::default(),
                 probed_modes: Mutex::default(),
+                background: Mutex::default(),
             }),
         }
     }
@@ -405,7 +531,12 @@ impl AcpProvider {
 
 struct Session {
     rpc: Arc<RpcProcess>,
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    /// Read by the turn that runs, else by [`Inner::between_turns`].
+    incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+    /// The turns that run or wait for `incoming`.
+    turns: watch::Sender<usize>,
+    /// [`Inner::between_turns`] reads for this session.
+    watched: AtomicBool,
     acp_id: String,
     cwd: String,
     state: Mutex<Translator>,
@@ -414,6 +545,22 @@ struct Session {
     caps: Value,
     /// The agent's `featureValues.auto_accept`, refreshed each turn.
     auto_accept: AtomicBool,
+}
+
+/// Counts one turn in [`Session::turns`].
+struct TurnGuard(Arc<Session>);
+
+impl TurnGuard {
+    fn new(session: &Arc<Session>) -> Self {
+        session.turns.send_modify(|n| *n += 1);
+        Self(session.clone())
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.0.turns.send_modify(|n| *n -= 1);
+    }
 }
 
 impl Session {
@@ -449,13 +596,14 @@ impl Session {
     }
 }
 
+fn permission_options(params: &Value) -> Vec<Value> {
+    let options = params.get("options").and_then(Value::as_array);
+    options.cloned().unwrap_or_default()
+}
+
 /// `isACPAutoAcceptEnabled`.
 fn auto_accept_enabled(config: &Value) -> bool {
-    config
-        .get("featureValues")
-        .and_then(|f| f.get(AUTO_ACCEPT_FEATURE_ID))
-        .and_then(Value::as_bool)
-        == Some(true)
+    features::auto_accept(config) == Some(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1187,6 +1335,23 @@ fn current_config_value(options: &[Value], category: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `decorateModes`: an agent reports no icon or colour for its modes; the provider's own
+/// definition has them.
+fn decorate_modes(mut modes: Value, defined: &Value) -> Value {
+    for mode in modes.as_array_mut().into_iter().flatten() {
+        let known = defined.as_array().into_iter().flatten();
+        let Some(known) = known.into_iter().find(|d| d["id"] == mode["id"]) else {
+            continue;
+        };
+        for key in ["icon", "colorTier"] {
+            if mode[key].is_null() {
+                mode[key] = known[key].clone();
+            }
+        }
+    }
+    modes
+}
+
 /// The mode list and current mode a `mode` select config option exposes.
 fn modes_from_config(options: &[Value]) -> (Option<Vec<Value>>, Option<String>) {
     let Some(option) = find_select_option(options, "mode") else {
@@ -1512,6 +1677,62 @@ async fn serve_client_request(
 // ---------------------------------------------------------------------------
 // Process and session lifecycle.
 
+/// The timeline items of a replayed conversation: chunks joined, each tool call once.
+fn replayed_items(mut translator: Translator, updates: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    let none = |_: &str| None;
+    for update in updates {
+        let new = if str_at(&update, "sessionUpdate") == Some("user_message_chunk") {
+            translator.fallback_message_id = None;
+            let text = content_block_text(update.get("content"));
+            if text.is_empty() {
+                continue;
+            }
+            let mut item = json!({ "type": "user_message", "text": text });
+            if let Some(id) = str_at(&update, "messageId") {
+                item["messageId"] = json!(id);
+            }
+            vec![item]
+        } else {
+            let events = translator.translate(&update, &none).into_iter();
+            events
+                .filter(|e| e["type"] == "timeline")
+                .map(|mut e| e["item"].take())
+                .collect()
+        };
+        for item in new {
+            if item["type"] == "tool_call" {
+                let call = str_at(&item, "callId").unwrap_or("").to_string();
+                match calls.get(&call) {
+                    Some(at) => items[*at] = item,
+                    None => {
+                        calls.insert(call, items.len());
+                        items.push(item);
+                    }
+                }
+                continue;
+            }
+            let streamed = matches!(
+                str_at(&item, "type"),
+                Some("user_message" | "assistant_message" | "reasoning")
+            );
+            match items.last_mut() {
+                Some(last)
+                    if streamed
+                        && last["type"] == item["type"]
+                        && last["messageId"] == item["messageId"] =>
+                {
+                    let joined = [&last["text"], &item["text"]].map(|t| t.as_str().unwrap_or(""));
+                    last["text"] = json!(joined.concat());
+                }
+                _ => items.push(item),
+            }
+        }
+    }
+    items
+}
+
 /// How the agent reopens an earlier session, when it can.
 fn reopen_method(caps: &Value) -> Option<&'static str> {
     if caps.get("loadSession").and_then(Value::as_bool) == Some(true) {
@@ -1540,7 +1761,13 @@ impl Inner {
             Vec::new()
         };
         let (session, fresh, _) = self
-            .new_session(&input.cwd, mcp, input.resume_id(), input.agent_env())
+            .new_session(
+                &input.cwd,
+                mcp,
+                input.resume_id(),
+                &input.provider_account_id,
+                input.agent_env(),
+            )
             .await?;
         session
             .auto_accept
@@ -1548,27 +1775,28 @@ impl Inner {
         Ok((session, fresh))
     }
 
-    /// Spawns and initializes the agent, then reopens `resume_id`, or opens a new
-    /// session when it is empty. Returns the session, whether its id
-    /// differs from `resume_id`, and the session response.
-    async fn new_session(
+    /// Spawns and initializes the agent. Returns what it sends and its `agentCapabilities`.
+    async fn connect(
         &self,
         cwd: &str,
-        mcp: Vec<Value>,
-        resume_id: &str,
+        account: &Account,
         agent_env: Vec<(String, String)>,
-    ) -> Result<(Arc<Session>, bool, Value), String> {
+    ) -> Result<(Arc<RpcProcess>, mpsc::UnboundedReceiver<Incoming>, Value), String> {
         let (command, args) = self
             .cfg
             .command
             .split_first()
             .ok_or_else(|| format!("{} has no command", self.cfg.id))?;
+        let home = self.cfg.frogg_home.as_deref();
+        let account = super::provider_rpc::account_env(home, &self.cfg.id, account)?;
         let launch = Launch {
             command: command.clone(),
             args: args.to_vec(),
             cwd: cwd.into(),
-            env: [self.cfg.env.clone(), agent_env].concat(),
+            // The provider's own env setting wins over the account.
+            env: [account, self.cfg.env.clone(), agent_env].concat(),
             tagged: true,
+            own: false,
         };
         let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
             if !std::path::Path::new(cwd).is_dir() {
@@ -1604,7 +1832,116 @@ impl Inner {
             .get("agentCapabilities")
             .cloned()
             .unwrap_or(Value::Null);
-        let mut incoming = incoming;
+        Ok((rpc, incoming, caps))
+    }
+
+    /// `listImportableSessions`: `session/list`, page by page, when the agent has it.
+    async fn importable_sessions(
+        self: Arc<Self>,
+        cwd: Option<String>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let home = super::user_home();
+        let (rpc, _incoming, caps) = self
+            .connect(cwd.as_deref().unwrap_or(&home), &None, Vec::new())
+            .await?;
+        let lists = caps.pointer("/sessionCapabilities/list");
+        let mut sessions = Vec::new();
+        let mut cursor = Value::Null;
+        while lists.is_some_and(|l| !l.is_null() && *l != json!(false)) {
+            let mut params = json!({});
+            if !cursor.is_null() {
+                params["cursor"] = cursor.clone();
+            }
+            if let Some(cwd) = &cwd {
+                params["cwd"] = json!(cwd);
+            }
+            let page = rpc
+                .request("session/list", params, Some(INIT_TIMEOUT))
+                .await;
+            let page = match page {
+                Ok(page) => page,
+                Err(error) => {
+                    rpc.kill().await;
+                    return Err(error);
+                }
+            };
+            let rows = page["sessions"].as_array().into_iter().flatten();
+            sessions.extend(rows.filter_map(|s| {
+                let at = str_at(s, "updatedAt").and_then(crate::push::time::parse_iso_ms);
+                Some(json!({
+                    "providerHandleId": str_at(s, "sessionId")?,
+                    "cwd": str_at(s, "cwd")?,
+                    "title": str_at(s, "title"),
+                    "lastActivityMs": at.unwrap_or(0),
+                }))
+            }));
+            let next = page["nextCursor"].clone();
+            if str_at(&page, "nextCursor").is_none_or(str::is_empty)
+                || next == cursor
+                || sessions.len() >= limit
+            {
+                break;
+            }
+            cursor = next;
+        }
+        rpc.kill().await;
+        sessions.truncate(limit);
+        Ok(json!(sessions))
+    }
+
+    /// The conversation as the agent replays it on `session/load` (`replayingHistory`). Empty
+    /// for an agent that cannot, and for an agent that has had no session yet.
+    async fn load_history(self: Arc<Self>, persistence: Value) -> Result<Vec<Value>, String> {
+        let stored = str_at(&persistence, "sessionId").unwrap_or("");
+        let id = super::provider::resume_id(Some(&persistence), stored).to_string();
+        if id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cwd = persistence
+            .pointer("/metadata/cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (rpc, mut incoming, caps) = self
+            .connect(cwd, &handle_account(&persistence), Vec::new())
+            .await?;
+        if reopen_method(&caps) != Some("session/load") {
+            rpc.kill().await;
+            return Ok(Vec::new());
+        }
+        let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+        let loaded = rpc
+            .request("session/load", params, Some(INIT_TIMEOUT))
+            .await;
+        rpc.kill().await;
+        loaded.map_err(|e| format!("Failed to load the {} session: {e}", self.cfg.id))?;
+        // Replayed before the answer, so all of it is here.
+        let updates = std::iter::from_fn(|| incoming.try_recv().ok()).filter_map(|m| match m {
+            Incoming::Notification { method, params }
+                if method == "session/update" && str_at(&params, "sessionId") == Some(&id) =>
+            {
+                params.get("update").cloned()
+            }
+            _ => None,
+        });
+        Ok(replayed_items(
+            Translator::new(&self.cfg.id, self.cfg.copilot),
+            updates,
+        ))
+    }
+
+    /// Connects, then reopens `resume_id`, or opens a new
+    /// session when it is empty. Returns the session, whether its id
+    /// differs from `resume_id`, and the session response.
+    async fn new_session(
+        &self,
+        cwd: &str,
+        mcp: Vec<Value>,
+        resume_id: &str,
+        account: &Account,
+        agent_env: Vec<(String, String)>,
+    ) -> Result<(Arc<Session>, bool, Value), String> {
+        let (rpc, mut incoming, caps) = self.connect(cwd, account, agent_env).await?;
         let mut translator = Translator::new(&self.cfg.id, self.cfg.copilot);
         // cwd and mcpServers must be present even when empty (see TS).
         let base = json!({ "cwd": cwd, "mcpServers": mcp });
@@ -1655,7 +1992,9 @@ impl Inner {
         translator.apply_session_state(&response);
         let session = Arc::new(Session {
             rpc,
-            incoming: tokio::sync::Mutex::new(incoming),
+            incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+            turns: watch::channel(0).0,
+            watched: AtomicBool::new(false),
             acp_id: acp_id.clone(),
             cwd: cwd.to_string(),
             state: Mutex::new(translator),
@@ -1698,7 +2037,16 @@ impl Inner {
     /// The commands a session published; waits for the first batch when the
     /// agent publishes it late (`listCommands`).
     async fn session_commands(&self, session: &Session) -> Value {
-        if let Ok(mut incoming) = session.incoming.try_lock() {
+        if session.watched.load(Ordering::Relaxed) {
+            let deadline =
+                tokio::time::Instant::now() + self.cfg.wait_for_commands.unwrap_or_default();
+            while !session.state.lock().unwrap().commands_ready
+                && !session.rpc.exited()
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } else if let Ok(mut incoming) = session.incoming.try_lock() {
             while let Ok(message) = incoming.try_recv() {
                 self.idle_message(session, message).await;
             }
@@ -1716,8 +2064,10 @@ impl Inner {
     }
 
     /// A throwaway session for catalog and draft queries (`PROBE_ENV` session).
-    async fn probe(&self, cwd: &str) -> Result<(Arc<Session>, Value), String> {
-        let (session, _, response) = self.new_session(cwd, Vec::new(), "", Vec::new()).await?;
+    async fn probe(&self, cwd: &str, account: &Account) -> Result<(Arc<Session>, Value), String> {
+        let (session, _, response) = self
+            .new_session(cwd, Vec::new(), "", account, Vec::new())
+            .await?;
         Ok((session, response))
     }
 
@@ -1741,7 +2091,7 @@ impl Inner {
         if agent_id.is_none() && !has_model {
             return Ok(json!([]));
         }
-        let (session, _) = self.probe(&cwd).await?;
+        let (session, _) = self.probe(&cwd, &handle_account(&config)).await?;
         let commands = self.session_commands(&session).await;
         session.shutdown().await;
         Ok(commands)
@@ -1750,12 +2100,81 @@ impl Inner {
     /// `fetchCatalog`: the models a fresh session offers. Its modes are kept for
     /// [`Provider::modes`].
     async fn models(self: Arc<Self>, cwd: String) -> Result<Value, String> {
-        let (session, response) = self.probe(&cwd).await?;
+        let (session, response) = self.probe(&cwd, &None).await?;
         *self.probed_modes.lock().unwrap() = session.reported_modes();
         let options = session.state.lock().unwrap().config_options.clone();
-        let models = derive_models(&self.cfg.id, response.get("models"), &options);
+        let mut models = derive_models(&self.cfg.id, response.get("models"), &options);
+        if self.cfg.levels_per_model {
+            self.resolve_levels(&session, &options, &mut models).await;
+        }
         session.shutdown().await;
         Ok(models)
+    }
+
+    /// `resolveKimiCatalogModels`: each model's own effort levels. A model that cannot be
+    /// chosen keeps what the session began with.
+    async fn resolve_levels(&self, session: &Session, options: &[Value], models: &mut Value) {
+        let Some(models) = models.as_array_mut().filter(|m| m.len() > 1) else {
+            return;
+        };
+        let Some(picker) = find_select_option(options, "model") else {
+            return;
+        };
+        if find_select_option(options, "thought_level").is_none() {
+            return;
+        }
+        for model in models {
+            let request = json!({ "sessionId": session.acp_id, "configId": picker["id"],
+                "value": model["id"] });
+            let answer = session
+                .rpc
+                .request("session/set_config_option", request, Some(INIT_TIMEOUT))
+                .await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(error) => {
+                    tracing::warn!(provider = %self.cfg.id, model = %model["id"], %error,
+                        "could not read a model's effort levels");
+                    continue;
+                }
+            };
+            let options = answer.get("configOptions").and_then(Value::as_array);
+            let levels = selector_options(options.map_or(&[], Vec::as_slice), "thought_level");
+            let Some(model) = model.as_object_mut() else {
+                continue;
+            };
+            model.remove("thinkingOptions");
+            model.remove("defaultThinkingOptionId");
+            if let Some(level) = levels.iter().find(|l| l["isDefault"] == true) {
+                model.insert("defaultThinkingOptionId".into(), level["id"].clone());
+            }
+            if !levels.is_empty() {
+                model.insert("thinkingOptions".into(), json!(levels));
+            }
+        }
+    }
+
+    /// `listFeatures`: Auto Accept, then what a session in this folder offers.
+    async fn draft_features(self: Arc<Self>, cwd: String, config: Value) -> Result<Value, String> {
+        let mut options = Vec::new();
+        if self.cfg.feature.is_some() {
+            let (session, _) = self.probe(&cwd, &handle_account(&config)).await?;
+            options = session.state.lock().unwrap().config_options.clone();
+            session.shutdown().await;
+        }
+        Ok(self.features(&options, &config))
+    }
+
+    fn features(&self, options: &[Value], config: &Value) -> Value {
+        let auto_accept = features::auto_accept_feature("ACP", auto_accept_enabled(config));
+        let own = self.cfg.feature.and_then(|f| f.describe(options, config));
+        json!(std::iter::once(auto_accept).chain(own).collect::<Vec<_>>())
+    }
+
+    fn session_options(&self, agent_id: &str) -> Option<Vec<Value>> {
+        let session = self.sessions.lock().unwrap().get(agent_id).cloned()?;
+        let options = session.state.lock().unwrap().config_options.clone();
+        Some(options)
     }
 
     async fn close(&self, agent_id: &str) {
@@ -1912,24 +2331,12 @@ impl Inner {
             let find = |o: &Value| str_at(o, "category") == Some("thought_level");
             self.write_option(session, "thinking", find, level).await;
         }
-        // `COPILOT_AGENT_FEATURE_OPTION`, `CURSOR_FAST_FEATURE_OPTION`.
-        let feature = match self.cfg.id.as_str() {
-            _ if self.cfg.copilot => Some(("agent", Some("_agent"))),
-            "cursor" => Some(("fast", None)),
-            _ => None,
-        };
-        if let Some((id, category)) = feature {
-            let value = match input.config.pointer(&format!("/featureValues/{id}")) {
-                Some(Value::String(value)) => Some(value.as_str()),
-                Some(Value::Null) => Some(""),
-                _ => None,
-            };
-            if let Some(value) = value {
-                let find = |o: &Value| {
-                    str_at(o, "id") == Some(id)
-                        && category.is_none_or(|c| str_at(o, "category") == Some(c))
-                };
-                self.write_option(session, id, find, value).await;
+        if let Some(feature) = self.cfg.feature {
+            let stored = input.config.get("featureValues");
+            let value = stored.and_then(|f| f.get(feature.id));
+            if let Some(value) = value.and_then(ConfigFeature::choice) {
+                self.write_option(session, feature.id, |o| feature.is(o), value)
+                    .await;
             }
         }
         Ok(events)
@@ -2037,6 +2444,9 @@ impl Provider for AcpProvider {
             .is_none_or(|s| reopen_method(&s.caps).is_some())
     }
 
+    fn launch_command(&self) -> Option<String> {
+        self.inner.cfg.command.first().cloned()
+    }
     fn available(&self) -> bool {
         self.inner
             .cfg
@@ -2051,12 +2461,89 @@ impl Provider for AcpProvider {
 
     fn modes(&self) -> Value {
         let probed = self.inner.probed_modes.lock().unwrap().clone();
-        probed.unwrap_or_else(|| self.inner.cfg.modes.clone())
+        let defined = &self.inner.cfg.modes;
+        probed.map_or_else(|| defined.clone(), |modes| decorate_modes(modes, defined))
+    }
+
+    fn knows_modes(&self) -> bool {
+        self.inner.probed_modes.lock().unwrap().is_some()
     }
 
     fn session_modes(&self, agent_id: &str) -> Option<Value> {
         let session = self.inner.sessions.lock().unwrap().get(agent_id).cloned()?;
-        session.reported_modes()
+        let modes = session.reported_modes()?;
+        Some(decorate_modes(modes, &self.inner.cfg.modes))
+    }
+
+    fn features(&self, agent_id: &str, config: &Value) -> Option<Value> {
+        let options = self.inner.session_options(agent_id).unwrap_or_default();
+        Some(self.inner.features(&options, config))
+    }
+
+    /// `setFeature`.
+    fn check_feature(&self, _config: &Value, id: &str, value: &Value) -> Result<(), String> {
+        if id == features::AUTO_ACCEPT {
+            return Ok(());
+        }
+        if self.inner.cfg.feature.is_none_or(|f| f.id != id) {
+            return Err(format!("Unknown {} feature: {id}", self.id()));
+        }
+        ConfigFeature::choice(value)
+            .map(|_| ())
+            .ok_or_else(|| "ACP feature value must be a string".into())
+    }
+
+    /// Auto Accept counts from the next permission prompt on. The rest is sent before the next
+    /// prompt, but a feature the session does not offer is refused now.
+    fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
+        let refused = self.inner.cfg.feature.and_then(|feature| {
+            let value = changes.get("featureValues")?.get(feature.id)?;
+            let value = ConfigFeature::choice(value)?;
+            let options = self.inner.session_options(agent_id)?;
+            let Some(option) = options.iter().find(|o| feature.is(o)) else {
+                return Some(format!(
+                    "{} does not expose ACP feature '{}'",
+                    self.id(),
+                    feature.id
+                ));
+            };
+            let known = flatten_select_options(option);
+            (!known.iter().any(|c| str_at(c, "value") == Some(value))).then(|| {
+                format!(
+                    "{} feature '{}' does not include option '{value}'",
+                    self.id(),
+                    feature.id
+                )
+            })
+        });
+        if let Some(error) = refused {
+            return Box::pin(async { Err(error) });
+        }
+        if let Some(on) = features::auto_accept(&changes) {
+            if let Some(session) = self.inner.sessions.lock().unwrap().get(agent_id) {
+                session.auto_accept.store(on, Ordering::Relaxed);
+            }
+        }
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        let inner = self.inner.clone();
+        Some(Box::pin(
+            inner.draft_features(cwd.to_string(), config.clone()),
+        ))
+    }
+
+    fn importable_sessions(&self, cwd: Option<String>, limit: usize) -> BoxValue {
+        Box::pin(self.inner.clone().importable_sessions(cwd, limit))
+    }
+
+    fn async_history(&self) -> bool {
+        true
+    }
+
+    fn load_history(&self, persistence: Value) -> BoxHistory {
+        Box::pin(self.inner.clone().load_history(persistence))
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
@@ -2087,6 +2574,10 @@ impl Provider for AcpProvider {
 
     fn models(&self, cwd: &str) -> BoxValue {
         Box::pin(self.inner.clone().models(cwd.to_string()))
+    }
+
+    fn watch_background(&self, sink: mpsc::UnboundedSender<Background>) {
+        *self.inner.background.lock().unwrap() = Some(sink);
     }
 
     fn run_turn(
@@ -2120,6 +2611,9 @@ impl Inner {
                         .lock()
                         .unwrap()
                         .insert(input.agent_id.clone(), session.clone());
+                    if !input.is_internal() {
+                        self.watch(&input.agent_id, &session);
+                    }
                     (session, announce)
                 }
                 Err(error) => {
@@ -2129,6 +2623,7 @@ impl Inner {
                 }
             },
         };
+        let _reading = TurnGuard::new(&session);
         session
             .auto_accept
             .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
@@ -2198,10 +2693,16 @@ impl Inner {
                 result = &mut prompt => {
                     // Updates sent before the response are already queued.
                     while let Ok(message) = incoming.try_recv() {
-                        if let Incoming::Notification { method, params } = message {
-                            for event in self.on_notification(&session, &method, &params, &lookup) {
-                                send(event).await;
+                        match message {
+                            Incoming::Notification { method, params } => {
+                                for event in self.on_notification(&session, &method, &params, &lookup) {
+                                    send(event).await;
+                                }
                             }
+                            Incoming::Request { id, method, params } => {
+                                self.on_request(&session, &out, id, &method, params).await;
+                            }
+                            Incoming::Exit { .. } => self.forget(&input.agent_id, &session),
                         }
                     }
                     break match result {
@@ -2237,6 +2738,89 @@ impl Inner {
             }
         };
         send(terminal).await;
+    }
+
+    /// Starts [`Self::between_turns`] when someone listens.
+    fn watch(self: &Arc<Self>, agent_id: &str, session: &Arc<Session>) {
+        let Some(sink) = self.background.lock().unwrap().clone() else {
+            return;
+        };
+        session.watched.store(true, Ordering::Relaxed);
+        tokio::spawn(self.clone().between_turns(
+            agent_id.to_string(),
+            sink,
+            Arc::downgrade(session),
+            session.incoming.clone(),
+            session.turns.subscribe(),
+        ));
+    }
+
+    /// Reads a session while no turn does: what the agent still says reaches the chat, and what
+    /// it asks gets an answer. `session` is weak, so one nobody keeps still goes away.
+    async fn between_turns(
+        self: Arc<Self>,
+        agent_id: String,
+        sink: mpsc::UnboundedSender<Background>,
+        session: std::sync::Weak<Session>,
+        incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+        mut turns: watch::Receiver<usize>,
+    ) {
+        loop {
+            if turns.wait_for(|n| *n == 0).await.map(|_| ()).is_err() {
+                return;
+            }
+            let mut incoming = incoming.lock().await;
+            let message = tokio::select! {
+                biased;
+                wanted = async { turns.wait_for(|n| *n > 0).await.map(|_| ()) } => match wanted {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                },
+                message = incoming.recv() => message,
+            };
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            match message {
+                // The next message starts the agent again and reopens the session.
+                None | Some(Incoming::Exit { .. }) => return self.forget(&agent_id, &session),
+                Some(Incoming::Notification { method, params }) => {
+                    let terminals = session.terminals.clone();
+                    let lookup = move |id: &str| terminals.lookup(id);
+                    for event in self.on_notification(&session, &method, &params, &lookup) {
+                        let agent_id = agent_id.clone();
+                        let _ = sink.send(Background::Event { agent_id, event });
+                    }
+                }
+                Some(Incoming::Request { id, method, params }) => {
+                    if method != PERMISSION_METHOD || self.auto_answer(&session, &params).is_some()
+                    {
+                        let (out, _) = mpsc::channel(1);
+                        self.on_request(&session, &out, id, &method, params).await;
+                        continue;
+                    }
+                    // Asking the user is a turn of its own, so the chat shows it is waiting.
+                    let (out, events) = mpsc::channel(64);
+                    let (cancel, canceled) = watch::channel(false);
+                    let _ = sink.send(Background::Turn {
+                        agent_id: agent_id.clone(),
+                        events,
+                        cancel,
+                    });
+                    let answered = self.ask(&session, &out, id, params).await;
+                    let provider = self.cfg.id.clone();
+                    tokio::spawn(async move {
+                        let _ = answered.await;
+                        let end = if *canceled.borrow() {
+                            json!({ "type": "turn_canceled", "provider": provider, "reason": "Interrupted" })
+                        } else {
+                            json!({ "type": "turn_completed", "provider": provider })
+                        };
+                        let _ = out.send(ProviderEvent::Stream(end)).await;
+                    });
+                }
+            }
+        }
     }
 
     fn forget(&self, agent_id: &str, session: &Arc<Session>) {
@@ -2322,6 +2906,56 @@ impl Inner {
         events
     }
 
+    /// The answer the auto-accept setting gives a permission request.
+    fn auto_answer(&self, session: &Session, params: &Value) -> Option<Value> {
+        let options = permission_options(params);
+        if !session.auto_accept.load(Ordering::Relaxed) || is_chooser(&options) {
+            return None;
+        }
+        let allow = permission_outcome(&options, &json!({ "behavior": "allow" }));
+        (allow["outcome"]["outcome"] == "selected").then_some(allow)
+    }
+
+    /// Puts a permission request to the user; the task passes the answer on.
+    async fn ask(
+        &self,
+        session: &Session,
+        out: &mpsc::Sender<ProviderEvent>,
+        id: Value,
+        params: Value,
+    ) -> tokio::task::JoinHandle<()> {
+        let options = permission_options(&params);
+        let snapshot = session
+            .state
+            .lock()
+            .unwrap()
+            .permission_snapshot(params.get("toolCall").unwrap_or(&Value::Null));
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let request = permission_request(&self.cfg.id, &request_id, &params, &snapshot);
+        let (reply, answer) = oneshot::channel();
+        // Not sent, it is dropped, which reads as a canceled turn.
+        let _ = out.send(ProviderEvent::Permission { request, reply }).await;
+        let (rpc, acp_id) = (session.rpc.clone(), session.acp_id.clone());
+        tokio::spawn(async move {
+            // Dropped by the manager when the turn is canceled.
+            let response = answer.await.ok();
+            let outcome = response
+                .as_ref()
+                .map(|r| permission_outcome(&options, r))
+                .unwrap_or_else(cancelled_outcome);
+            let _ = rpc.respond(id, outcome).await;
+            let interrupt = response.as_ref().is_some_and(|r| {
+                str_at(r, "behavior") == Some("deny")
+                    && r.get("interrupt").and_then(Value::as_bool) == Some(true)
+            });
+            if interrupt {
+                let _ = rpc
+                    .notify("session/cancel", json!({ "sessionId": acp_id }))
+                    .await;
+            }
+        })
+    }
+
     async fn on_request(
         &self,
         session: &Session,
@@ -2331,54 +2965,15 @@ impl Inner {
         params: Value,
     ) {
         let rpc = session.rpc.clone();
-        if method == "session/request_permission" {
-            let options: Vec<Value> = params
-                .get("options")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if session.auto_accept.load(Ordering::Relaxed) && !is_chooser(&options) {
-                let allow = permission_outcome(&options, &json!({ "behavior": "allow" }));
-                if allow["outcome"]["outcome"] == "selected" {
+        if method == PERMISSION_METHOD {
+            match self.auto_answer(session, &params) {
+                Some(allow) => {
                     let _ = rpc.respond(id, allow).await;
-                    return;
+                }
+                None => {
+                    self.ask(session, out, id, params).await;
                 }
             }
-            let snapshot = session
-                .state
-                .lock()
-                .unwrap()
-                .permission_snapshot(params.get("toolCall").unwrap_or(&Value::Null));
-            let request_id = uuid::Uuid::new_v4().to_string();
-            let request = permission_request(&self.cfg.id, &request_id, &params, &snapshot);
-            let (reply, answer) = oneshot::channel();
-            if out
-                .send(ProviderEvent::Permission { request, reply })
-                .await
-                .is_err()
-            {
-                let _ = rpc.respond(id, cancelled_outcome()).await;
-                return;
-            }
-            let acp_id = session.acp_id.clone();
-            tokio::spawn(async move {
-                // Dropped by the manager when the turn is canceled.
-                let response = answer.await.ok();
-                let outcome = response
-                    .as_ref()
-                    .map(|r| permission_outcome(&options, r))
-                    .unwrap_or_else(cancelled_outcome);
-                let _ = rpc.respond(id, outcome).await;
-                let interrupt = response.as_ref().is_some_and(|r| {
-                    str_at(r, "behavior") == Some("deny")
-                        && r.get("interrupt").and_then(Value::as_bool) == Some(true)
-                });
-                if interrupt {
-                    let _ = rpc
-                        .notify("session/cancel", json!({ "sessionId": acp_id }))
-                        .await;
-                }
-            });
             return;
         }
         let terminals = session.terminals.clone();

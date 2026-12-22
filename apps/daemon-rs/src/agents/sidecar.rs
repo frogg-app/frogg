@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -26,6 +26,8 @@ use super::provider::{
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an interrupted turn may take to end, counted from the interrupt.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
 #[derive(Debug, Clone)]
 pub struct SidecarLaunch {
@@ -111,6 +113,7 @@ impl Router {
                     background: true,
                     token,
                     rx,
+                    stopped: Arc::default(),
                 };
                 if let Some((_, route)) = map.get(agent) {
                     let _ = route.send(event);
@@ -122,7 +125,9 @@ impl Router {
                 });
                 tokio::spawn(turn.run(out, cancel_rx, None));
             }
-            Some("provider_subagent") => {
+            // The timeline: turns another process added to the conversation, a terminal say.
+            // A failure: Claude died between turns, with what it ran in the background.
+            Some("provider_subagent" | "timeline" | "turn_failed") => {
                 let _ = sink.send(Background::Event {
                     agent_id: agent.to_string(),
                     event,
@@ -149,7 +154,7 @@ pub struct SidecarProvider {
     /// Settings changed while an agent's session was still opening, applied as it opens.
     early: Arc<Mutex<HashMap<String, Map<String, Value>>>>,
     /// Each agent's last listed slash commands, answered while its session is unloaded.
-    commands: Arc<Mutex<HashMap<String, Value>>>,
+    commands: Commands,
     capabilities: Value,
     modes: Value,
     /// Claude itself or a config.json provider with `extends: "claude"`: its
@@ -244,11 +249,11 @@ pub(super) fn claude_capabilities() -> Value {
 /// Claude's permission modes, shared with the native provider.
 pub(super) fn claude_modes() -> Value {
     json!([
-        { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits" },
-        { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used" },
-        { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting" },
-        { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically" },
-        { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)" },
+        { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits", "icon": "ShieldEllipsis", "colorTier": "planning" },
+        { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used", "icon": "Shield", "colorTier": "safe" },
+        { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting", "icon": "ShieldPlus", "colorTier": "moderate" },
+        { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically", "icon": "ShieldCheck", "colorTier": "moderate" },
+        { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)", "icon": "ShieldOff", "colorTier": "dangerous" },
     ])
 }
 
@@ -287,6 +292,10 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
     config.insert("provider".into(), json!(provider));
     config.insert("cwd".into(), json!(input.cwd));
     config.remove("providerAccountId");
+    if input.is_internal() {
+        // Nothing is allowed unasked, and one-shot runs refuse whatever is asked.
+        config.insert("modeId".into(), json!("default"));
+    }
     match &input.mcp_servers {
         Some(servers) => config.insert("mcpServers".into(), servers.clone()),
         None => config.remove("mcpServers"),
@@ -294,13 +303,68 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
     config
 }
 
+/// Slash commands by [`commands_key`], and when they were listed.
+pub(super) type Commands = Arc<tokio::sync::Mutex<HashMap<String, (Instant, Value)>>>;
+
+/// How long a list stands in for a chat with no session: skills and commands come and go.
+const COMMANDS_TTL: Duration = Duration::from_secs(600);
+
+/// A launch in `cwd` on `config`, for listing the commands it would have.
+pub(super) fn commands_input(cwd: &str, config: &Value) -> TurnInput {
+    let mut config = config.clone();
+    if let Some(config) = config.as_object_mut() {
+        config.remove("persistence");
+    }
+    let account = config.get("providerAccountId");
+    TurnInput {
+        cwd: cwd.into(),
+        model: config
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        provider_account_id: account.map(|a| a.as_str().map(str::to_owned)),
+        mcp_servers: config.get("mcpServers").cloned(),
+        config,
+        ..Default::default()
+    }
+}
+
+/// Commands depend on the folder, the account and whether it is a chat.
+pub(super) fn commands_key(input: &TurnInput) -> String {
+    let chat = super::chat::enforced(&input.config);
+    json!([input.cwd, input.provider_account_id, chat]).to_string()
+}
+
+pub(super) fn known_commands(
+    cache: &HashMap<String, (Instant, Value)>,
+    key: &str,
+) -> Option<Value> {
+    let (at, commands) = cache.get(key)?;
+    (at.elapsed() < COMMANDS_TTL).then(|| commands.clone())
+}
+
+/// What a `models.list` reply tells about Claude's models.
+fn record_catalog(reply: &Value) {
+    super::claude_history::record_model_labels(&reply["models"]);
+    if let Some(fast) = reply.get("fastModels").and_then(Value::as_array) {
+        let ids = fast.iter().filter_map(Value::as_str).map(str::to_owned);
+        super::claude_history::record_fast_models(ids);
+    }
+}
+
 /// `session.open`'s params, which `session.rewind` takes too.
 fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
     let account = input.provider_account_id.clone().map(|a| json!(a));
     // Chats load no skills.
     let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    let env: Map<String, Value> = input
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
     json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
-            "accountId": account, "skills": skills })
+            "accountId": account, "skills": skills, "env": env,
+            "internal": input.is_internal() })
 }
 
 /// Stops the sidecar (and so every `claude` it held) when no agent has a session open. The
@@ -339,6 +403,7 @@ async fn ensure_process(
         cwd: std::env::temp_dir(),
         env: Vec::new(),
         tagged: true,
+        own: true,
     };
     let (process, mut incoming) = RpcProcess::spawn(&spec)
         .map_err(|e| format!("could not start the {provider} sidecar: {e}"))?;
@@ -387,7 +452,10 @@ async fn ensure_process(
 /// `streamHistory`), or None when no config dir holds it. Config dirs, in order: the daemon's
 /// `$CLAUDE_CONFIG_DIR` (else `~/.claude`), as the sidecar's own env resolves it, then each
 /// stored Claude account's config dir, so a session moved to another account is still found.
-pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
+pub(super) fn claude_native_history(
+    config_dir: Option<PathBuf>,
+    persistence: &Value,
+) -> Option<Vec<Value>> {
     let session = ["nativeHandle", "sessionId"].iter().find_map(|k| {
         persistence
             .get(*k)
@@ -397,7 +465,9 @@ pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
     let cwd = persistence
         .pointer("/metadata/cwd")
         .and_then(Value::as_str)?;
-    let mut dirs = vec![super::claude_history::config_dir()];
+    // The provider's own (`spec_config_dir`), the default one, then every account's.
+    let default = super::claude_history::config_dir();
+    let mut dirs: Vec<PathBuf> = config_dir.into_iter().chain([default]).collect();
     let config = crate::daemon_config::resolve_home()
         .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -430,6 +500,9 @@ impl Provider for SidecarProvider {
     fn unavailable_reason(&self) -> Option<String> {
         self.launch.is_none().then(|| NO_SIDECAR.to_string())
     }
+    fn launch_command(&self) -> Option<String> {
+        self.command.first().cloned()
+    }
     fn available(&self) -> bool {
         self.unavailable_reason().is_none() && super::provider::on_path(&self.command[0])
     }
@@ -459,8 +532,9 @@ impl Provider for SidecarProvider {
         if !self.claude_based {
             return Box::pin(async { Ok(Vec::new()) });
         }
+        let dir = self.config_dir.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || claude_native_history(&persistence))
+            tokio::task::spawn_blocking(move || claude_native_history(dir, &persistence))
                 .await
                 .map(Option::unwrap_or_default)
                 .map_err(|e| e.to_string())
@@ -474,7 +548,7 @@ impl Provider for SidecarProvider {
             self.id.clone(),
             self.routes.clone(),
         );
-        let claude_based = self.claude_based;
+        let (claude_based, dir) = (self.claude_based, self.config_dir.clone());
         let labels_ready = super::claude_history::has_model_labels();
         Box::pin(async move {
             // Claude's transcripts are read natively; Node replays only what isn't on disk.
@@ -486,15 +560,16 @@ impl Provider for SidecarProvider {
                             .request("models.list", json!({}), Some(RPC_TIMEOUT))
                             .await
                         {
-                            super::claude_history::record_model_labels(&reply["models"]);
+                            record_catalog(&reply);
                         }
                     }
                 }
                 let handle = persistence.clone();
-                let native = tokio::task::spawn_blocking(move || claude_native_history(&handle))
-                    .await
-                    .ok()
-                    .flatten();
+                let native =
+                    tokio::task::spawn_blocking(move || claude_native_history(dir, &handle))
+                        .await
+                        .ok()
+                        .flatten();
                 if let Some(items) = native {
                     return Ok(items);
                 }
@@ -544,6 +619,20 @@ impl Provider for SidecarProvider {
                 .await?;
             Ok(reply.get("status").and_then(Value::as_str) == Some("accepted"))
         })
+    }
+    fn features(&self, _agent_id: &str, config: &Value) -> Option<Value> {
+        self.claude_based
+            .then(|| super::claude_history::features(config))
+    }
+    fn check_feature(&self, config: &Value, id: &str, value: &Value) -> Result<(), String> {
+        if !self.claude_based {
+            return Ok(());
+        }
+        super::claude_history::check_feature(config, id, value)
+    }
+    fn draft_features(&self, cwd: &str, config: &Value) -> Option<BoxValue> {
+        self.claude_based
+            .then(|| super::claude_history::draft_features(self.models(cwd), config))
     }
     fn configure(&self, agent_id: &str, changes: Value) -> BoxValue {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
@@ -597,34 +686,35 @@ impl Provider for SidecarProvider {
         })
     }
     fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
-        let slot = self.process_handle();
-        let live = agent_id.is_some_and(|a| self.open.lock().unwrap().contains(a));
+        let (slot, launch, id, routes, open) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+            self.open.clone(),
+        );
+        let live = agent_id.filter(|a| self.open.lock().unwrap().contains(*a));
+        let live = live.map(str::to_owned);
         let cache = self.commands.clone();
-        let mut config = config.as_object().cloned().unwrap_or_default();
-        config.insert("provider".into(), json!(self.id));
-        config.insert("cwd".into(), json!(cwd));
-        let agent = agent_id.map(str::to_owned);
+        let input = commands_input(cwd, &config);
         Box::pin(async move {
-            // Only a live session lists commands: the sidecar answers [] for anything else, so
-            // starting it (or a `claude`) just to ask would leave a process behind for nothing.
-            let process = slot.lock().await.clone().filter(|_| live);
-            let Some(process) = process else {
-                let cached = agent
-                    .as_ref()
-                    .and_then(|a| cache.lock().unwrap().get(a).cloned());
-                return Ok(cached.unwrap_or(json!([])));
-            };
-            let reply = process
-                .request(
-                    "commands.list",
-                    json!({ "agentId": agent, "config": config }),
-                    Some(RPC_TIMEOUT),
-                )
-                .await?;
-            let commands = reply.get("commands").cloned().unwrap_or(json!([]));
-            if let Some(agent) = agent {
-                cache.lock().unwrap().insert(agent, commands.clone());
+            let key = commands_key(&input);
+            let mut cache = cache.lock().await;
+            // A session has its own; for the rest the sidecar opens one just to ask.
+            if live.is_none() {
+                if let Some(known) = known_commands(&cache, &key) {
+                    return Ok(known);
+                }
             }
+            let mut params = open_params(&input, session_config(&id, &input));
+            params["agentId"] = json!(live);
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
+                .request("commands.list", params, Some(RPC_TIMEOUT))
+                .await;
+            stop_if_unused(&slot, &open, &process).await;
+            let commands = reply?.get("commands").cloned().unwrap_or(json!([]));
+            cache.insert(key, (Instant::now(), commands.clone()));
             Ok(commands)
         })
     }
@@ -644,7 +734,7 @@ impl Provider for SidecarProvider {
                 .await?;
             let models = reply.get("models").cloned().unwrap_or(json!([]));
             if claude_based {
-                super::claude_history::record_model_labels(&models);
+                record_catalog(&reply);
             }
             Ok(models)
         })
@@ -742,6 +832,7 @@ impl Provider for SidecarProvider {
                     Some(RPC_TIMEOUT),
                 )
                 .await;
+            let stopped = Arc::new(OnceLock::new());
             let started = match opened {
                 Ok(opened) => {
                     if let Some(handle) = opened.get("persistence").filter(|p| p.is_object()) {
@@ -750,16 +841,20 @@ impl Provider for SidecarProvider {
                             .unwrap()
                             .insert(agent.clone(), handle.clone());
                     }
-                    process
-                        .request(
-                            "session.turn",
-                            json!({ "agentId": agent, "prompt": input.prompt,
-                                    "images": input.images.iter().map(|i| json!({
-                                        "data": i.data, "mimeType": i.mime_type,
-                                    })).collect::<Vec<_>>() }),
-                            Some(RPC_TIMEOUT),
-                        )
-                        .await
+                    let images = input.images.iter();
+                    let images = images.map(|i| json!({ "data": i.data, "mimeType": i.mime_type }));
+                    let params = json!({ "agentId": agent, "prompt": input.prompt,
+                        "images": images.collect::<Vec<_>>() });
+                    // It answers once the conversation is free: another daemon's turn in it may
+                    // take any time, so only a stop ends the wait.
+                    let turn = process.request("session.turn", params, None);
+                    tokio::pin!(turn);
+                    tokio::select! {
+                        started = &mut turn => started,
+                        by = interrupt(&process, &agent, cancel.clone(), &stopped) => {
+                            tokio::time::timeout_at(by, turn).await.unwrap_or(Ok(Value::Null))
+                        }
+                    }
                 }
                 Err(e) => Err(e),
             };
@@ -783,6 +878,7 @@ impl Provider for SidecarProvider {
                 background: false,
                 token,
                 rx,
+                stopped,
             };
             turn.run(out, cancel, Some(handles)).await;
         })
@@ -804,13 +900,41 @@ struct Turn {
     background: bool,
     token: u64,
     rx: mpsc::UnboundedReceiver<Value>,
+    /// When it is given up, set as it is interrupted.
+    stopped: Arc<OnceLock<tokio::time::Instant>>,
+}
+
+/// Waits for a cancel, then tells the session, once per `stopped`. Returns when the turn has to
+/// be over.
+async fn interrupt(
+    process: &Arc<RpcProcess>,
+    agent: &str,
+    mut cancel: watch::Receiver<bool>,
+    stopped: &OnceLock<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    if cancel.wait_for(|c| *c).await.is_err() {
+        // The manager dropped its end: no interrupt can come.
+        std::future::pending::<()>().await;
+    }
+    if let Some(deadline) = stopped.get() {
+        return *deadline;
+    }
+    let deadline = *stopped.get_or_init(|| tokio::time::Instant::now() + INTERRUPT_GRACE);
+    let (process, params) = (process.clone(), json!({ "agentId": agent }));
+    // A task of its own: the turn may end, and this wait with it, before the session answers.
+    let told = tokio::spawn(async move {
+        let timeout = Some(RPC_TIMEOUT);
+        let _ = process.request("session.interrupt", params, timeout).await;
+    });
+    let _ = tokio::time::timeout_at(deadline, told).await;
+    deadline
 }
 
 impl Turn {
     async fn run(
         self,
         out: mpsc::Sender<ProviderEvent>,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
         handles: Option<Arc<Mutex<HashMap<String, Value>>>>,
     ) {
         let Turn {
@@ -822,27 +946,24 @@ impl Turn {
             background,
             token,
             mut rx,
+            stopped,
         } = self;
-        let mut interrupted = false;
-        // The manager dropped its end: no interrupt can come.
-        let mut unwatched = false;
+        let stop = interrupt(&process, &agent, cancel, &stopped);
+        tokio::pin!(stop);
+        let mut told = false;
         loop {
             let event = tokio::select! {
-                event = rx.recv() => event,
-                changed = cancel.changed(), if !interrupted && !unwatched => {
-                    unwatched = changed.is_err();
-                    if *cancel.borrow() {
-                        interrupted = true;
-                        let _ = process
-                            .request("session.interrupt", json!({ "agentId": agent }), Some(RPC_TIMEOUT))
-                            .await;
-                    }
+                biased;
+                _ = &mut stop, if !told => {
+                    told = true;
                     continue;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(15)), if interrupted => {
+                // Before the events, which may go on.
+                _ = async { tokio::time::sleep_until(*stopped.get().unwrap()).await }, if told => {
                     // The session did not settle after an interrupt.
                     Some(json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" }))
                 }
+                event = rx.recv() => event,
             };
             let Some(mut event) = event else { break };
             let kind = event
@@ -893,7 +1014,7 @@ impl Turn {
                 continue;
             }
             // Interrupting its own turn, the session reports it completed.
-            if background && interrupted && kind == "turn_completed" {
+            if background && stopped.get().is_some() && kind == "turn_completed" {
                 event = json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" });
             }
             if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
@@ -1046,6 +1167,68 @@ mod tests {
         assert!(provider.routes.map.lock().unwrap().is_empty());
     }
 
+    /// The conversation was continued in a terminal.
+    #[tokio::test]
+    async fn messages_added_between_turns_reach_the_manager() {
+        let Some(provider) = fake() else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        collect(&provider, input("a1", "then terminal"), None).await;
+        let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
+        let Ok(Some(Background::Event { agent_id, event })) = next.await else {
+            panic!("no event");
+        };
+        assert_eq!(agent_id, "a1");
+        assert_eq!(event["item"]["text"], "from a terminal");
+    }
+
+    /// Another daemon's turn holds the conversation, so the session does not answer yet.
+    #[tokio::test]
+    async fn a_prompt_waiting_for_the_conversation_can_be_stopped() {
+        let Some(provider) = fake() else { return };
+        let started = Instant::now();
+        let events = collect(
+            &provider,
+            input("a1", "lease"),
+            Some(Duration::from_millis(300)),
+        );
+        let events = events.await;
+        assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+        assert!(started.elapsed() < INTERRUPT_GRACE);
+        // The next one starts afresh.
+        let events = collect(&provider, input("a1", "hi"), None).await;
+        assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_a_turn_that_keeps_talking() {
+        let Some(provider) = fake() else { return };
+        let events = collect(
+            &provider,
+            input("a1", "flood"),
+            Some(Duration::from_millis(100)),
+        );
+        let events = tokio::time::timeout(INTERRUPT_GRACE * 3, events).await;
+        let events = events.expect("the turn goes on");
+        assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+    }
+
+    #[tokio::test]
+    async fn claude_dying_between_turns_reaches_the_manager() {
+        let Some(provider) = fake() else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        collect(&provider, input("a1", "then die"), None).await;
+        let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
+        let Ok(Some(Background::Event { agent_id, event })) = next.await else {
+            panic!("no event");
+        };
+        assert_eq!(
+            (agent_id.as_str(), &event["type"]),
+            ("a1", &json!("turn_failed"))
+        );
+    }
+
     /// After a restart or an idle unload the agent has no session: the rewind carries what
     /// opening one takes, and leaves no sidecar running for it.
     #[tokio::test]
@@ -1124,6 +1307,22 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(found[0]["providerHandleId"], "s1");
         assert_eq!(found[0]["title"], "Fix the bug");
+    }
+
+    #[tokio::test]
+    async fn a_chat_with_no_session_has_commands_too() {
+        let Some(provider) = fake() else { return };
+        let config = json!({ "model": "m1", "providerAccountId": "work",
+            "persistence": { "sessionId": "s" } });
+        let listed = provider.list_commands(Some("a1"), "/tmp", config.clone());
+        let listed = listed.await.unwrap();
+        // The fake answers with what it was asked and how often.
+        assert_eq!(listed[0]["name"], "work /tmp m1 1");
+        assert!(provider.process_handle().lock().await.is_none());
+        let again = provider.list_commands(None, "/tmp", config).await.unwrap();
+        assert_eq!(again, listed);
+        let elsewhere = provider.list_commands(None, "/", json!({})).await.unwrap();
+        assert_eq!(elsewhere[0]["name"], "None / None 1");
     }
 
     #[tokio::test]

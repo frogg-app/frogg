@@ -5,6 +5,7 @@
 //! terminal stream frames, and keeps a headless screen so a late subscriber can
 //! be sent a snapshot instead of replaying the whole scrollback.
 
+use crate::term_filter::Filter;
 use crate::term_reflow;
 use crate::term_state::{self, Events, InputModes, Parser, StateOptions};
 use anyhow::{anyhow, Context, Result};
@@ -29,8 +30,11 @@ pub struct Spawn<'a> {
 pub struct Screen {
     pub parser: Parser,
     pub modes: InputModes,
+    filter: Filter,
     /// Sequence number of the last output chunk parsed into this screen.
     pub parsed: u64,
+    /// The last `OSC 633;D` (a command finished): the chunk it ended in, and its exit code text.
+    pub finished: Option<(u64, Vec<u8>)>,
 }
 
 /// An output chunk and its sequence number (1, 2, ...).
@@ -54,7 +58,7 @@ const SCROLLBACK_LINES: usize = 1000;
 
 /// Broadcast depth in chunks (up to 8 KiB each) before a slow subscriber lags.
 /// The ring keeps its newest chunks alive, so this is per-terminal memory.
-const OUTPUT_BACKLOG: usize = 512;
+pub(crate) const OUTPUT_BACKLOG: usize = 512;
 
 /// Chunks the slowest subscriber may trail by before the reader stops reading
 /// the pty, leaving output in the kernel buffer (flow control, as Node pauses
@@ -249,6 +253,9 @@ impl PtySession {
         if let Some(cwd) = spawn.cwd {
             command.cwd(cwd);
         }
+        for key in crate::command::daemon_env() {
+            command.env_remove(key);
+        }
         // Without TERM, curses programs refuse to draw.
         command.env("TERM", "xterm-256color");
         for (k, v) in spawn.env {
@@ -259,6 +266,7 @@ impl PtySession {
             .slave
             .spawn_command(command)
             .context("spawning the child process")?;
+        crate::oom_score::raise_pid(child.process_id());
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -278,7 +286,9 @@ impl PtySession {
                 Events::default(),
             ),
             modes: InputModes::default(),
+            filter: Filter::default(),
             parsed: 0,
+            finished: None,
         }));
         let (title_tx, titles) = watch::channel(None);
         let sent = Arc::new(Mutex::new(0u64));
@@ -300,10 +310,18 @@ impl PtySession {
         std::thread::spawn(move || {
             while let Ok((seq, chunk)) = parse_rx.recv() {
                 let mut screen = lock(&screen);
-                let replies = screen.modes.feed(&chunk);
-                screen.parser.process(&chunk);
+                let Screen {
+                    parser,
+                    modes,
+                    filter,
+                    ..
+                } = &mut *screen;
+                let replies = filter.feed(parser, modes, &chunk);
                 screen.parsed = seq;
                 let title = screen.parser.callbacks_mut().take_title();
+                if let Some(code) = screen.parser.callbacks_mut().take_finished() {
+                    screen.finished = Some((seq, code));
+                }
                 drop(screen);
                 if let Some(title) = title {
                     let _ = title_tx.send(Some(title));
@@ -608,6 +626,20 @@ mod tests {
         assert!(
             wait_for(&session, "GOT:typed"),
             "got: {:?}",
+            session.visible_text()
+        );
+    }
+
+    #[test]
+    fn a_question_is_answered_once_with_nobody_attached() {
+        // Reads until the terminal has been quiet for half a second.
+        let session = sh(
+            "stty raw -echo min 0 time 5; printf 'ab\\033[6n'; a=$(cat | od -An -tx1 | tr -d ' \\n'); \
+             printf \"\\r\\n[$a]\"; sleep 5",
+        );
+        assert!(
+            wait_for(&session, "[1b5b313b3352]"),
+            "{}",
             session.visible_text()
         );
     }

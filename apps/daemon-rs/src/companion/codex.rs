@@ -100,6 +100,7 @@ impl CodexClient {
             // Node unsets it; an empty key is the closest a child launch here can get.
             env: vec![("OPENAI_API_KEY".into(), String::new())],
             tagged: false,
+            own: false,
         };
         let connection = |e: String| TurnError::new("connection", e, None);
         let (rpc, mut incoming) =

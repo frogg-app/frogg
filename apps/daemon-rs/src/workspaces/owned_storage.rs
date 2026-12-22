@@ -12,16 +12,18 @@
 //! just before removal; their branch is deleted only when its patch is already upstream).
 //!
 //! Differences from TS: `daemon.heapUsedBytes` reports the process RSS (there is no JS heap);
-//! the alert push notification is not sent (connected clients still get the status).
+//! a restart does not push an alert phones already had (`storage-alert.json`).
 
 use super::git::{self, Opts};
+use super::host_counters;
 use super::storage::{
     self, default_branch_refs, find_merged_into, inside, last_activity, list_linked, now_ms,
-    resolve, s, Deps,
+    resolve, s, Deps, RawWorktree,
 };
+use crate::push::native::PushService;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const GIT: Opts<'static> = Opts {
@@ -45,6 +47,8 @@ pub const MEASURE_MAX_ENTRIES: usize = 200_000;
 const DEBRIS_STALE_AFTER_MS: i64 = DAY_MS;
 const DEAD_OWNER_GRACE_MS: i64 = 10 * 60 * 1000;
 const CLASSIFY_HOME_MAX_ENTRIES: usize = 1000;
+const SWEEP_INITIAL_DELAY: Duration = Duration::from_secs(5 * 60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const ALERT_INITIAL_DELAY: Duration = Duration::from_secs(5 * 60);
 const ALERT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -178,6 +182,13 @@ const LEGACY_KINDS: [&str; 3] = ["attachments", "pi-mcp", "pi-extension"];
 
 fn alnum6(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// `.frogg-clone-<unique>`, as 1.7 and as `projects.rs` name it.
+fn clone_staging(name: &str) -> bool {
+    let uuid = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    name.strip_prefix(".frogg-clone-")
+        .is_some_and(|unique| alnum6(unique) || uuid(unique))
 }
 
 /// `frogg-<kind>-<pid>-<unique>`: the pid.
@@ -346,7 +357,7 @@ impl DebrisScan {
         parents.dedup();
         for parent in parents {
             for name in names(&parent) {
-                if !name.strip_prefix(".frogg-clone-").is_some_and(alnum6) {
+                if !clone_staging(&name) {
                     continue;
                 }
                 let p = parent.join(&name);
@@ -420,11 +431,20 @@ pub struct StaleEntry {
 }
 
 pub(super) fn retention_days(home: &Path) -> f64 {
-    std::fs::read_to_string(home.join("config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|c| c.pointer("/daemon/worktreeRetentionDays")?.as_f64())
-        .unwrap_or(DEFAULT_RETENTION_DAYS)
+    retention_setting(home).unwrap_or(DEFAULT_RETENTION_DAYS)
+}
+
+/// `daemon.worktreeRetentionDays`; None when it is not known what the owner set.
+fn retention_setting(home: &Path) -> Option<f64> {
+    let text = match std::fs::read_to_string(home.join("config.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(DEFAULT_RETENTION_DAYS),
+        other => other.ok()?,
+    };
+    let config: Value = serde_json::from_str(&text).ok()?;
+    match config.pointer("/daemon/worktreeRetentionDays") {
+        None => Some(DEFAULT_RETENTION_DAYS),
+        Some(days) => days.as_f64().filter(|d| (0.0..=3650.0).contains(d)),
+    }
 }
 
 /// Unknown state counts as dirty; untracked build output does not.
@@ -436,6 +456,7 @@ async fn is_dirty(worktree: &Path) -> bool {
             "status",
             "--porcelain",
             "--untracked-files=normal",
+            "--ignore-submodules=none",
         ],
         GIT,
     )
@@ -446,65 +467,121 @@ async fn is_dirty(worktree: &Path) -> bool {
     }
 }
 
+/// Commits on `head` that no remote has. Unknown counts as unpushed.
+async fn has_unpushed(repo: &Path, head: Option<&str>) -> bool {
+    let Some(head) = head else { return true };
+    let args = ["rev-list", "--count", head, "--not", "--remotes"];
+    match git::run(&s(repo), &args, GIT).await {
+        Ok(o) => o.stdout.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+/// One linked worktree's staleness. Whatever cannot be read keeps it.
+async fn describe(
+    deps: &Deps,
+    repo: &Path,
+    raw: &RawWorktree,
+    siblings: &[RawWorktree],
+    bases: &[String],
+) -> StaleEntry {
+    let retention_ms = (retention_days(&deps.home) * DAY_MS as f64) as i64;
+    let owner = if inside(&deps.worktrees_base, &raw.path) {
+        "frogg"
+    } else {
+        "external"
+    };
+    let mut e = StaleEntry {
+        path: raw.path.clone(),
+        repo_root: repo.to_path_buf(),
+        owner,
+        branch: raw.branch.clone(),
+        missing: false,
+        merged: false,
+        bytes: 0,
+        stale: false,
+    };
+    let kept = raw.locked || deps.in_use(&raw.path);
+    match std::fs::symlink_metadata(&raw.path) {
+        Ok(_) => {}
+        Err(err) => {
+            // Only a folder that is truly gone; one that cannot be looked at may hold work.
+            e.missing = err.kind() == std::io::ErrorKind::NotFound;
+            // The entry of a detached HEAD may be all that keeps its commits.
+            e.stale = e.missing && !kept && raw.branch.is_some();
+            return e;
+        }
+    }
+    if raw.prunable {
+        return e; // the folder is there, but its link to the repository is broken
+    }
+    // Read activity before running git status in the worktree.
+    let idle = now_ms() - last_activity(&raw.path).await;
+    let dirty = is_dirty(&raw.path).await;
+    e.merged = find_merged_into(&s(repo), raw.head.as_deref(), bases)
+        .await
+        .is_some();
+    // Its folder goes with everything inside, another worktree included.
+    let holds_worktree = siblings
+        .iter()
+        .any(|w| w.path != raw.path && inside(&raw.path, &w.path) && w.path.exists());
+    e.stale = !kept
+        && !dirty
+        && !holds_worktree
+        && if e.merged {
+            idle >= MERGED_GRACE_MS
+        } else {
+            retention_ms > 0
+                && idle >= retention_ms
+                // A detached HEAD that is not merged holds commits no branch keeps.
+                && raw.branch.is_some()
+                && !has_unpushed(repo, raw.head.as_deref()).await
+        };
+    e
+}
+
 /// `WorktreeInventory.list`: every linked worktree of a known repository with its staleness.
 /// `measure_all`: size every present tree, else only stale ones.
 pub async fn inventory(deps: &Deps, measure_all: bool) -> Vec<StaleEntry> {
-    let referenced = deps.referenced();
-    let retention_ms = (retention_days(&deps.home) * DAY_MS as f64) as i64;
-    let now = now_ms();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for repo in storage::discover_repo_roots(deps) {
         let bases = default_branch_refs(&s(&repo)).await;
-        for raw in list_linked(&repo).await {
+        let linked = list_linked(&repo).await;
+        for raw in &linked {
             if !seen.insert(raw.path.clone()) {
                 continue;
             }
-            let owner = if inside(&deps.worktrees_base, &raw.path) {
-                "frogg"
-            } else {
-                "external"
-            };
-            let is_ref = referenced.iter().any(|c| inside(&raw.path, c));
-            let mut e = StaleEntry {
-                path: raw.path.clone(),
-                repo_root: repo.clone(),
-                owner,
-                branch: raw.branch.clone(),
-                missing: false,
-                merged: false,
-                bytes: 0,
-                stale: false,
-            };
-            if raw.prunable || std::fs::symlink_metadata(&raw.path).is_err() {
-                e.missing = true;
-                e.stale = !raw.locked;
-            } else {
-                let activity = last_activity(&raw.path).await;
-                let dirty = is_dirty(&raw.path).await;
-                e.merged = find_merged_into(&s(&repo), raw.head.as_deref(), &bases)
-                    .await
-                    .is_some();
-                let idle = now - activity;
-                // A detached HEAD that is not merged holds commits no branch keeps.
-                let unreachable = raw.branch.is_none() && !e.merged;
-                e.stale = !raw.locked
-                    && !is_ref
-                    && !dirty
-                    && !unreachable
-                    && if e.merged {
-                        idle >= MERGED_GRACE_MS
-                    } else {
-                        retention_ms > 0 && idle >= retention_ms
-                    };
-                if measure_all || e.stale {
-                    e.bytes = storage::size_of(&raw.path, false).await;
-                }
+            let mut e = describe(deps, &repo, raw, &linked, &bases).await;
+            if !e.missing && (measure_all || e.stale) {
+                e.bytes = storage::size_of(&raw.path, false).await;
             }
             out.push(e);
         }
     }
     out
+}
+
+/// Looks at one entry of the inventory again, with everything read anew: an agent may have
+/// started or written work since. None keeps it.
+async fn still_stale(deps: &Deps, e: &StaleEntry) -> Option<StaleEntry> {
+    let now = deps.fresh();
+    now.ensure_known().ok()?;
+    let linked = list_linked(&e.repo_root).await;
+    let raw = linked.iter().find(|w| w.path == e.path)?;
+    let bases = default_branch_refs(&s(&e.repo_root)).await;
+    let mut entry = describe(&now, &e.repo_root, raw, &linked, &bases).await;
+    entry.bytes = e.bytes;
+    if !entry.stale || entry.missing != e.missing {
+        return None;
+    }
+    // The history checks above take seconds in a large repository, so what can change by the
+    // second is read last.
+    let now = deps.fresh();
+    let free = now.ensure_known().is_ok()
+        && !now.in_use(&e.path)
+        && (entry.missing || !is_dirty(&e.path).await);
+    free.then_some(entry)
 }
 
 fn is_protected_branch(b: &str) -> bool {
@@ -552,34 +629,106 @@ async fn delete_merged_branch(e: &StaleEntry) {
     }
 }
 
+/// Whether the periodic sweep may remove anything: not when the owner turned it off, and not
+/// while their setting cannot be read.
+fn sweep_enabled(home: &Path) -> bool {
+    retention_setting(home).is_some_and(|days| days > 0.0)
+}
+
+/// One pass of `startStaleWorktreeSweep`: the paths removed.
+async fn sweep_stale(deps: &Deps) -> Vec<PathBuf> {
+    if !sweep_enabled(&deps.home) {
+        return Vec::new();
+    }
+    let _guard = queue().lock().await;
+    let mut removed = Vec::new();
+    for owner in ["frogg", "external"] {
+        let (bytes_freed, paths) = remove_stale_if(deps, owner, || sweep_enabled(&deps.home)).await;
+        if !paths.is_empty() {
+            tracing::info!(owner, bytes_freed, ?paths, "Removed stale worktrees");
+        }
+        removed.extend(paths);
+    }
+    if !removed.is_empty() {
+        *cache().lock().unwrap() = None;
+    }
+    removed
+}
+
+/// Removes the scratch files earlier daemons left behind, once (`sweepFroggDebris`).
+pub fn start_debris_sweep() {
+    // Never in the temp folder or home of whoever runs the tests.
+    if cfg!(test) {
+        return;
+    }
+    tokio::task::spawn_blocking(|| sweep_debris(&DebrisScan::live(&Deps::live())));
+}
+
+fn sweep_debris(scan: &DebrisScan) {
+    let found = scan.find();
+    let (removed, bytes_freed) = remove_paths(&found);
+    if !found.is_empty() {
+        let failed = found.len() as u64 - removed;
+        tracing::info!(
+            removed,
+            failed,
+            bytes_freed,
+            "removed stale Frogg scratch files"
+        );
+    }
+}
+
+/// Removes stale worktrees shortly after start, then every few hours (no Node worker: with one,
+/// Node does).
+pub fn start_stale_sweep() {
+    // Never against the home of whoever runs the tests.
+    if cfg!(test) {
+        return;
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(SWEEP_INITIAL_DELAY).await;
+        loop {
+            sweep_stale(&Deps::live()).await;
+            tokio::time::sleep(SWEEP_INTERVAL).await;
+        }
+    });
+}
+
 /// `removeStale(owner)`: (bytes freed, removed count).
 pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
-    let (mut freed, mut count) = (0, 0);
-    if let Err(error) = crate::store::registry::ensure_readable(&deps.home) {
+    let (freed, removed) = remove_stale_if(deps, owner, || true).await;
+    (freed, removed.len() as u64)
+}
+
+/// [`remove_stale`] for as long as `allowed` says so: (bytes freed, the paths removed).
+async fn remove_stale_if(
+    deps: &Deps,
+    owner: &str,
+    allowed: impl Fn() -> bool,
+) -> (u64, Vec<PathBuf>) {
+    let (mut freed, mut removed) = (0, Vec::new());
+    if let Err(error) = deps.ensure_known() {
         tracing::warn!(%error, "stale worktrees stay: what is in use is unknown");
-        return (freed, count);
+        return (freed, removed);
     }
     for e in inventory(deps, false).await {
         if !e.stale || e.owner != owner {
             continue;
         }
-        // Frogg-owned removal forces past git's checks: re-verify just before deleting.
-        if !e.missing {
-            let referenced = deps.referenced();
-            if referenced.iter().any(|c| inside(&e.path, c)) || is_dirty(&e.path).await {
-                continue;
-            }
+        // Frogg-owned removal forces past git's own checks.
+        let Some(e) = still_stale(deps, &e).await else {
+            continue;
+        };
+        if !allowed() {
+            break;
         }
         let repo = s(&e.repo_root);
-        let res = if e.missing {
-            git::run(&repo, &["worktree", "prune"], git::WRITE)
-                .await
-                .map(|_| ())
-        } else if e.owner == "frogg" {
+        let res = if !e.missing && e.owner == "frogg" {
             super::archive_disk::delete_worktree(Some(&repo), &s(&e.path), None, &deps.ctx, &[])
                 .await
         } else {
-            // No --force: git re-checks cleanliness and the lock.
+            // No --force: git re-checks cleanliness and the lock. For a missing folder this
+            // drops its entry only, where a prune would drop every other missing one too.
             git::run(&repo, &["worktree", "remove", &s(&e.path)], git::WRITE)
                 .await
                 .map(|_| ())
@@ -590,14 +739,14 @@ pub async fn remove_stale(deps: &Deps, owner: &str) -> (u64, u64) {
                     delete_merged_branch(&e).await;
                 }
                 freed += e.bytes;
-                count += 1;
+                removed.push(e.path);
             }
             Err(err) => {
                 tracing::warn!(error = %err, path = %e.path.display(), "Failed to remove stale worktree")
             }
         }
     }
-    (freed, count)
+    (freed, removed)
 }
 
 // ---- categories --------------------------------------------------------------
@@ -885,6 +1034,80 @@ fn alert_level() -> &'static Mutex<Option<String>> {
     L.get_or_init(Mutex::default)
 }
 
+static PUSH: std::sync::OnceLock<Arc<PushService>> = std::sync::OnceLock::new();
+
+/// The level phones were last told about, kept across restarts.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PushedLevel {
+    level: String,
+}
+
+const PUSHED_FILE: &str = "storage-alert.json";
+
+/// `isAtOrAbove`'s order.
+fn rank(level: &str) -> u8 {
+    match level {
+        "critical" => 2,
+        "warn" => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a level change is worth a push: it rises, over what phones already heard before a
+/// restart too, and reaches the level the owner asked to hear about.
+fn alert_pushes(level: &str, previous: &str, told: &str, notify_at: &str) -> bool {
+    rank(level) > rank(previous).max(rank(told)) && rank(level) >= rank(notify_at)
+}
+
+/// `formatStorageAlertNotification`.
+fn alert_notification(alert: &Value, host: &str) -> (String, String) {
+    let gib = |k: &str| {
+        let bytes = alert[k].as_u64().unwrap_or(0);
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    };
+    let what = if alert["level"] == "critical" {
+        "very large"
+    } else {
+        "growing"
+    };
+    let body = if alert["reclaimableBytes"].as_u64().unwrap_or(0) > 0 {
+        format!(
+            "{} in use, {} of it reclaimable by clearing stale worktrees and agent storage.",
+            gib("totalBytes"),
+            gib("reclaimableBytes")
+        )
+    } else {
+        format!("{} in use.", gib("totalBytes"))
+    };
+    (format!("Storage is {what} on {host}"), body)
+}
+
+/// Tells phones about a risen level (`broadcastStorageAlert`).
+fn push_alert(home: &Path, alert: &Value, previous: &str) {
+    let level = alert["level"].as_str().unwrap_or("ok");
+    let file = home.join(PUSHED_FILE);
+    let told = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<PushedLevel>(&b).ok())
+        .map_or_else(String::new, |p| p.level);
+    let config = alerts_config(home);
+    let notify_at = config["notifyAt"].as_str().unwrap_or("warn");
+    if alert_pushes(level, previous, &told, notify_at) {
+        if let Some(push) = PUSH.get() {
+            let (title, body) = alert_notification(alert, &crate::hostname());
+            push.push_kind("storage_alert", &title, &body);
+        }
+    } else if rank(level) >= rank(&told) {
+        return; // nothing new was said, and the level did not fall
+    }
+    let saved = json!(PushedLevel {
+        level: level.to_string(),
+    });
+    if let Err(e) = std::fs::write(&file, saved.to_string()) {
+        tracing::warn!(error = %e, "could not save the pushed storage level");
+    }
+}
+
 /// `StorageAlertMonitor.check`: measures and broadcasts a level change.
 async fn check_alert(deps: &Deps, refresh: bool) {
     let Some(previous) = alert_level().lock().unwrap().clone() else {
@@ -894,6 +1117,7 @@ async fn check_alert(deps: &Deps, refresh: bool) {
     let alert = evaluate_alert(&report, &alerts_config(&deps.home));
     let level = alert["level"].as_str().unwrap_or("ok").to_string();
     *alert_level().lock().unwrap() = Some(level.clone());
+    push_alert(&deps.home, &alert, &previous);
     if level != previous {
         crate::fanout::send(
             json!({ "type": "session", "message": { "type": "status", "payload": {
@@ -904,7 +1128,10 @@ async fn check_alert(deps: &Deps, refresh: bool) {
 }
 
 /// Starts the hourly growing-storage check (no Node worker: this front broadcasts).
-pub fn start_alert_monitor() {
+pub fn start_alert_monitor(push: Option<Arc<PushService>>) {
+    if let Some(push) = push {
+        let _ = PUSH.set(push);
+    }
     *alert_level().lock().unwrap() = Some("ok".into());
     tokio::spawn(async {
         tokio::time::sleep(ALERT_INITIAL_DELAY).await;
@@ -920,60 +1147,21 @@ pub fn start_alert_monitor() {
 #[derive(Clone, Copy)]
 struct Counters {
     at: Instant,
-    idle: u64,
-    total: u64,
-    process_ticks: u64,
+    cpu: host_counters::CpuTimes,
+    process_secs: f64,
 }
 
 fn read_counters() -> Counters {
-    let (mut idle, mut total, mut process_ticks) = (0, 0, 0);
-    if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
-        if let Some(line) = stat.lines().find(|l| l.starts_with("cpu ")) {
-            let v: Vec<u64> = line
-                .split_whitespace()
-                .skip(1)
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            // user nice system idle iowait irq (as os.cpus: user+nice+sys+idle+irq)
-            if v.len() >= 6 {
-                idle = v[3];
-                total = v[0] + v[1] + v[2] + v[3] + v[5];
-            }
-        }
-    }
-    if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
-        if let Some(rest) = stat.rsplit(')').next() {
-            let f: Vec<&str> = rest.split_whitespace().collect();
-            // fields after the comm: state is f[0]; utime f[11], stime f[12]
-            if f.len() > 12 {
-                process_ticks =
-                    f[11].parse::<u64>().unwrap_or(0) + f[12].parse::<u64>().unwrap_or(0);
-            }
-        }
-    }
     Counters {
         at: Instant::now(),
-        idle,
-        total,
-        process_ticks,
+        cpu: host_counters::cpu_times(),
+        process_secs: host_counters::process_cpu_secs(),
     }
 }
 
 fn last_counters() -> &'static Mutex<Option<Counters>> {
     static L: std::sync::OnceLock<Mutex<Option<Counters>>> = std::sync::OnceLock::new();
     L.get_or_init(Mutex::default)
-}
-
-fn meminfo() -> (u64, u64) {
-    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kb = |key: &str| {
-        text.lines()
-            .find(|l| l.starts_with(key))
-            .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .unwrap_or(0)
-            * 1024
-    };
-    (kb("MemTotal:"), kb("MemFree:"))
 }
 
 fn round1(v: f64) -> f64 {
@@ -1001,46 +1189,19 @@ pub async fn sample_metrics(home: &Path) -> Value {
     };
     let current = read_counters();
     *last_counters().lock().unwrap() = Some(current);
-    let total = current.total.saturating_sub(previous.total);
+    let total = current.cpu.total.saturating_sub(previous.cpu.total);
     let usage = (total > 0).then(|| {
-        let busy = total.saturating_sub(current.idle.saturating_sub(previous.idle));
+        let busy = total.saturating_sub(current.cpu.idle.saturating_sub(previous.cpu.idle));
         round1((busy as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
     });
-    // SAFETY: sysconf has no preconditions.
-    #[cfg(unix)]
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-    #[cfg(not(unix))]
-    let hz = 100.0;
     let elapsed = current.at.duration_since(previous.at).as_secs_f64();
     let process_cpu = (elapsed > 0.0).then(|| {
-        let secs = current.process_ticks.saturating_sub(previous.process_ticks) as f64 / hz;
+        let secs = (current.process_secs - previous.process_secs).max(0.0);
         round1(secs / elapsed * 100.0)
     });
-    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    let model = cpuinfo
-        .lines()
-        .find(|l| l.starts_with("model name"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, m)| m.trim().to_string())
-        .filter(|m| !m.is_empty());
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let load: Option<Vec<f64>> = std::fs::read_to_string("/proc/loadavg").ok().map(|t| {
-        t.split_whitespace()
-            .take(3)
-            .map(|x| x.parse().unwrap_or(0.0))
-            .collect()
-    });
-    let uptime = std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
-        .unwrap_or(0.0)
-        .round();
-    let (mem_total, mem_free) = meminfo();
-    let rss = std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|t| t.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .unwrap_or(0)
-        * 4096;
+    let (mem_total, mem_free) = host_counters::memory();
+    let rss = host_counters::rss();
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -1056,9 +1217,9 @@ pub async fn sample_metrics(home: &Path) -> Value {
         "hostname": crate::hostname(),
         "platform": platform,
         "arch": arch,
-        "uptimeSeconds": uptime,
-        "cpu": { "cores": cores, "model": model, "usagePercent": usage,
-                 "loadAverage": if cfg!(windows) { Value::Null } else { json!(load) } },
+        "uptimeSeconds": host_counters::uptime_secs().round(),
+        "cpu": { "cores": cores, "model": host_counters::cpu_model(), "usagePercent": usage,
+                 "loadAverage": host_counters::load_average() },
         "memory": { "totalBytes": mem_total, "freeBytes": mem_free,
                     "usedBytes": mem_total.saturating_sub(mem_free) },
         "daemon": { "pid": std::process::id(), "rssBytes": rss, "heapUsedBytes": rss,
@@ -1071,7 +1232,7 @@ pub async fn sample_metrics(home: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspaces::testutil::temp_dir;
+    use crate::workspaces::testutil::{sh, sh_out, temp_dir, temp_repo};
 
     #[test]
     fn temp_names_match_the_ts_patterns() {
@@ -1100,6 +1261,17 @@ mod tests {
         for d in [&dead, &live, &other] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // Interrupted clones, 1.7's and this daemon's, beside folders of the user.
+        let parent = temp_dir();
+        let uuid = uuid::Uuid::new_v4().simple();
+        let clones = [
+            parent.join(".frogg-clone-aB3dE9"),
+            parent.join(format!(".frogg-clone-{uuid}")),
+        ];
+        let kept = [parent.join(".frogg-clone-mine"), parent.join("app")];
+        for d in clones.iter().chain(&kept) {
+            std::fs::create_dir_all(d.join("sub")).unwrap();
+        }
         let target = temp_dir();
         std::os::unix::fs::symlink(&target, tmp.join("frogg-stt-999998-link")).unwrap();
         std::fs::create_dir_all(home.join("frogg-classify-home-abc123/x")).unwrap();
@@ -1108,7 +1280,7 @@ mod tests {
         let scan = DebrisScan {
             tmp_root: tmp.clone(),
             home_dir: home.clone(),
-            staging_parents: Vec::new(),
+            staging_parents: vec![parent.clone()],
             // Everything is old enough.
             now: now_ms() + DAY_MS * 2,
             alive: |pid| pid == std::process::id(),
@@ -1117,10 +1289,22 @@ mod tests {
         let mut found = scan.find();
         found.sort();
         let mut want = vec![dead.clone(), home.join("frogg-classify-home-abc123")];
+        want.extend(clones);
         want.sort();
         assert_eq!(found, want);
-        let (n, _) = remove_paths(&found);
-        assert_eq!(n, 2);
+        // Nothing goes while it may still be in use.
+        let young = DebrisScan {
+            now: now_ms(),
+            ..scan
+        };
+        assert_eq!(young.find(), [home.join("frogg-classify-home-abc123")]);
+        let scan = DebrisScan {
+            now: now_ms() + DAY_MS * 2,
+            ..young
+        };
+        sweep_debris(&scan);
+        assert!(found.iter().all(|p| !p.exists()));
+        assert!(kept.iter().all(|p| p.join("sub").exists()));
         assert!(live.exists() && other.exists() && target.exists());
     }
 
@@ -1144,6 +1328,33 @@ mod tests {
         assert_eq!(off["level"], "ok");
     }
 
+    #[test]
+    fn a_risen_level_is_pushed_once() {
+        // Rising, and high enough for the owner's setting.
+        assert!(alert_pushes("warn", "ok", "", "warn"));
+        assert!(alert_pushes("critical", "warn", "warn", "critical"));
+        assert!(!alert_pushes("warn", "ok", "", "critical"));
+        // Falling.
+        assert!(!alert_pushes("warn", "critical", "critical", "warn"));
+        // After a restart the monitor starts at ok again: phones know already.
+        assert!(!alert_pushes("warn", "ok", "warn", "warn"));
+        assert!(alert_pushes("critical", "ok", "warn", "warn"));
+
+        let home = temp_dir();
+        let told = || std::fs::read_to_string(home.join(PUSHED_FILE)).unwrap_or_default();
+        let at = |level: &str| json!({ "level": level });
+        push_alert(&home, &at("warn"), "ok");
+        assert_eq!(told(), r#"{"level":"warn"}"#);
+        push_alert(&home, &at("ok"), "warn");
+        assert_eq!(told(), r#"{"level":"ok"}"#, "the next rise is news again");
+
+        let alert = json!({ "level": "critical", "totalBytes": 55u64 << 30,
+            "reclaimableBytes": 3u64 << 29 });
+        let (title, body) = alert_notification(&alert, "box");
+        assert_eq!(title, "Storage is very large on box");
+        assert!(body.starts_with("55.0 GiB in use, 1.5 GiB of it reclaimable"));
+    }
+
     #[tokio::test]
     async fn list_and_clean_logs_and_tts_cache() {
         let home = temp_dir();
@@ -1162,6 +1373,10 @@ mod tests {
             live_ids: Default::default(),
             docker: false,
             account_dirs: Vec::new(),
+            busy: Vec::new(),
+            terminals: Vec::new(),
+            unknown: None,
+            reload: None,
         };
         let report = list(&deps, true).await;
         let cats = report["categories"].as_array().unwrap();
@@ -1197,5 +1412,307 @@ mod tests {
                 .unwrap()
                 > 0
         );
+    }
+
+    /// A pushed repository with one Frogg worktree on branch `feat`, a commit ahead of main,
+    /// pushed, untouched for a month. Everything is in temp folders.
+    struct Old {
+        home: PathBuf,
+        repo: PathBuf,
+        wt: PathBuf,
+        deps: Deps,
+    }
+
+    fn age(wt: &Path) {
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        let git_dir = storage::read_git_dir(wt).unwrap();
+        for p in [
+            wt.to_path_buf(),
+            git_dir.join("HEAD"),
+            git_dir.join("index"),
+        ] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+    }
+
+    fn old_commit(wt: &Path, file: &str) {
+        std::fs::write(wt.join(file), file).unwrap();
+        sh(wt, &["add", "."]);
+        let out = std::process::Command::new("git")
+            .args(["commit", "-qm", file, "--date=2020-01-01T00:00:00Z"])
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .current_dir(wt)
+            .status();
+        assert!(out.unwrap().success());
+    }
+
+    fn old_worktree() -> Old {
+        let home = temp_dir().canonicalize().unwrap();
+        let repo = temp_repo().canonicalize().unwrap();
+        let top = repo.parent().unwrap();
+        sh(top, &["init", "-q", "--bare", "origin.git"]);
+        let origin = s(&top.join("origin.git"));
+        sh(&repo, &["remote", "add", "origin", &origin]);
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        let wt = home.join("worktrees/abcd1234/feat");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        sh(&repo, &["worktree", "add", "-q", "-b", "feat", &s(&wt)]);
+        old_commit(&wt, "b.txt");
+        sh(&wt, &["push", "-q", "origin", "feat"]);
+        age(&wt);
+        let ctx = git::Ctx::for_home(home.clone());
+        let deps = Deps {
+            home: home.clone(),
+            worktrees_base: ctx.worktrees_root.clone(),
+            ctx: std::sync::Arc::new(ctx),
+            projects: vec![storage::Project {
+                project_id: "p".into(),
+                root: s(&repo),
+                name: "p".into(),
+                archived: false,
+            }],
+            workspaces: Vec::new(),
+            agents: Vec::new(),
+            live_ids: Default::default(),
+            docker: false,
+            account_dirs: Vec::new(),
+            busy: Vec::new(),
+            terminals: Vec::new(),
+            unknown: None,
+            reload: None,
+        };
+        Old {
+            home,
+            repo,
+            wt,
+            deps,
+        }
+    }
+
+    fn workspace(cwd: &Path, open: bool, pinned: bool) -> storage::Workspace {
+        storage::Workspace {
+            workspace_id: "w".into(),
+            cwd: s(cwd),
+            worktree_root: None,
+            title: None,
+            display_name: "w".into(),
+            base_branch: None,
+            main_repo_root: None,
+            open,
+            pinned,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_pushed_worktree_goes_and_its_branch_stays() {
+        let mut o = old_worktree();
+        // An archived workspace alone does not keep it.
+        o.deps.workspaces.push(workspace(&o.wt, false, false));
+        assert_eq!(remove_stale(&o.deps, "external").await.1, 0);
+        assert!(o.wt.exists());
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        assert!(!o.wt.exists());
+        sh(&o.repo, &["rev-parse", "--verify", "refs/heads/feat"]);
+    }
+
+    #[tokio::test]
+    async fn external_worktrees_of_an_archived_project_are_listed_and_cleaned() {
+        let mut o = old_worktree();
+        let outside = o.home.join("outside");
+        sh(&o.repo, &["worktree", "move", &s(&o.wt), &s(&outside)]);
+        age(&outside);
+        o.deps.projects[0].archived = true;
+        let found = inventory(&o.deps, true).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].owner, found[0].stale), ("external", true));
+        assert_eq!(remove_stale(&o.deps, "external").await.1, 1);
+        assert!(!outside.exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_in_the_old_layout_is_cleaned_like_any_other() {
+        let o = old_worktree();
+        let flat = o.home.join("worktrees/feat");
+        sh(&o.repo, &["worktree", "move", &s(&o.wt), &s(&flat)]);
+        std::fs::write(flat.join("new.txt"), "x").unwrap();
+        age(&flat);
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0, "it holds work");
+        std::fs::remove_file(flat.join("new.txt")).unwrap();
+        age(&flat);
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        assert!(!flat.exists());
+    }
+
+    #[tokio::test]
+    async fn worktrees_with_work_or_a_user_are_kept() {
+        type Change = fn(&mut Old);
+        let cases: &[(&str, Change)] = &[
+            ("untracked file", |o| {
+                std::fs::write(o.wt.join("new.txt"), "x").unwrap();
+                age(&o.wt);
+            }),
+            ("uncommitted change", |o| {
+                std::fs::write(o.wt.join("a.txt"), "changed").unwrap();
+                age(&o.wt);
+            }),
+            ("unpushed commit", |o| {
+                old_commit(&o.wt, "c.txt");
+                age(&o.wt);
+            }),
+            ("detached unmerged head", |o| {
+                sh(&o.wt, &["checkout", "-q", "--detach"]);
+                age(&o.wt);
+            }),
+            ("locked", |o| sh(&o.repo, &["worktree", "lock", &s(&o.wt)])),
+            ("recent", |o| {
+                std::fs::File::open(&o.wt)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now())
+                    .unwrap();
+            }),
+            ("open workspace", |o| {
+                o.deps
+                    .workspaces
+                    .push(workspace(&o.wt.join("sub"), true, false))
+            }),
+            ("pinned archived workspace", |o| {
+                o.deps.workspaces.push(workspace(&o.wt, false, true))
+            }),
+            ("agent or setup", |o| o.deps.busy.push(o.wt.join("sub"))),
+            ("terminal", |o| o.deps.terminals.push(o.wt.clone())),
+            ("agent through a link", |o| {
+                let link = o.home.join("link");
+                std::os::unix::fs::symlink(&o.wt, &link).unwrap();
+                o.deps.busy.push(link);
+            }),
+            ("project root", |o| o.deps.projects[0].root = s(&o.wt)),
+            ("archived project root", |o| {
+                o.deps.projects.push(storage::Project {
+                    project_id: "archived".into(),
+                    root: s(&o.wt),
+                    name: "archived".into(),
+                    archived: true,
+                })
+            }),
+            ("another worktree inside", |o| {
+                std::fs::write(o.repo.join(".git/info/exclude"), "inner\n").unwrap();
+                let inner = s(&o.wt.join("inner"));
+                sh(&o.repo, &["worktree", "add", "-q", "-b", "inner", &inner]);
+                age(&o.wt);
+            }),
+            ("unknown agents", |o| o.deps.unknown = Some("x".into())),
+            ("unreadable status", |o| {
+                let index = storage::read_git_dir(&o.wt).unwrap().join("index");
+                std::fs::write(index, "broken").unwrap();
+                age(&o.wt);
+            }),
+            ("unreadable registry", |o| {
+                let file = crate::store::Layout::new(&o.home).workspaces_file();
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "{").unwrap();
+            }),
+            ("retention off", |o| {
+                std::fs::write(
+                    o.home.join("config.json"),
+                    r#"{"daemon":{"worktreeRetentionDays":0}}"#,
+                )
+                .unwrap();
+            }),
+        ];
+        for (name, change) in cases {
+            let mut o = old_worktree();
+            change(&mut o);
+            assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0, "{name}");
+            assert!(o.wt.join("b.txt").exists(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_started_during_the_clean_keeps_its_worktree() {
+        let mut o = old_worktree();
+        // Free when the clean began and at the first look; the agent is there at the last one.
+        let (calls, base, wt) = (
+            std::sync::atomic::AtomicUsize::new(0),
+            o.deps.clone(),
+            o.wt.clone(),
+        );
+        o.deps.reload = Some(std::sync::Arc::new(move || {
+            let mut now = base.clone();
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                now.busy.push(wt.clone());
+            }
+            now
+        }));
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0);
+        assert!(o.wt.exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_worktree_loses_only_its_own_entry() {
+        let mut o = old_worktree();
+        let other = o.home.join("worktrees/abcd1234/other");
+        sh(
+            &o.repo,
+            &["worktree", "add", "-q", "-b", "other", &s(&other)],
+        );
+        for wt in [&o.wt, &other] {
+            std::fs::remove_dir_all(wt).unwrap();
+        }
+        o.deps.workspaces.push(workspace(&other, true, false));
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        let left = list_linked(&o.repo).await;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, other);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_follows_the_retention_setting() {
+        let mut o = old_worktree();
+        let outside = o.repo.parent().unwrap().join("outside");
+        sh(
+            &o.repo,
+            &["worktree", "add", "-q", "-b", "outside", &s(&outside)],
+        );
+        old_commit(&outside, "o.txt");
+        sh(&outside, &["push", "-q", "origin", "outside"]);
+        age(&outside);
+        let config = o.home.join("config.json");
+        // Off, unreadable or senseless: nothing goes. Neither does what is younger than the setting.
+        for text in [
+            r#"{"daemon":{"worktreeRetentionDays":0}}"#,
+            "{",
+            r#"{"daemon":{"worktreeRetentionDays":"7"}}"#,
+            r#"{"daemon":{"worktreeRetentionDays":-1}}"#,
+            r#"{"daemon":{"worktreeRetentionDays":60}}"#,
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert!(sweep_stale(&o.deps).await.is_empty(), "{text}");
+        }
+        // The default applies when nothing is set, to worktrees of every origin but those in use.
+        std::fs::write(&config, "{}").unwrap();
+        o.deps.workspaces.push(workspace(&o.wt, true, false));
+        assert_eq!(sweep_stale(&o.deps).await, [outside.clone()]);
+        assert!(o.wt.exists() && !outside.exists());
+        o.deps.workspaces.clear();
+        assert_eq!(sweep_stale(&o.deps).await, [o.wt.clone()]);
+        assert!(!o.wt.exists() && o.repo.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_merged_worktree_goes_after_a_day_with_its_branch() {
+        let o = old_worktree();
+        sh(&o.repo, &["merge", "-q", "feat"]);
+        let hours = |h: u64| {
+            let at = std::time::SystemTime::now() - Duration::from_secs(h * 3600);
+            std::fs::File::open(&o.wt)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        hours(23);
+        assert!(sweep_stale(&o.deps).await.is_empty());
+        hours(25);
+        assert_eq!(sweep_stale(&o.deps).await, [o.wt.clone()]);
+        assert_eq!(sh_out(&o.repo, &["branch", "--list", "feat"]), "");
     }
 }

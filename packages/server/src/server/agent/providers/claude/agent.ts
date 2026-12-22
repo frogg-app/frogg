@@ -436,6 +436,7 @@ interface ClaudeAgentSessionOptions {
   launchEnv?: Record<string, string>;
   skills?: SkillLaunchPolicy;
   persistSession?: boolean;
+  tools?: boolean;
   logger: Logger;
   queryFactory?: ClaudeQueryFactory;
   resolveBinary: () => Promise<string>;
@@ -1583,6 +1584,7 @@ export class ClaudeAgentClient implements AgentClient {
       launchEnv: launchContext?.env,
       skills: launchContext?.skills,
       persistSession: options?.persistSession,
+      tools: options?.tools,
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
@@ -2172,6 +2174,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly persistSession?: boolean;
+  private readonly tools?: boolean;
   private transcriptFollower: TranscriptFollower | null = null;
   private turnLease: TurnLease | null = null;
   private readonly logger: Logger;
@@ -2269,6 +2272,7 @@ class ClaudeAgentSession implements AgentSession {
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
     this.persistSession = options.persistSession;
+    this.tools = options.tools;
     this.logger = options.logger.child({ agentId: this.agentId });
     this.queryFactory = options.queryFactory;
     this.resolveBinary = options.resolveBinary;
@@ -3575,14 +3579,16 @@ class ClaudeAgentSession implements AgentSession {
         ...this.runtimeSettings.disallowedTools,
       ];
     }
+    const noTools = this.tools === false ? { tools: [], strictMcpConfig: true } : {};
     if (this.config.chat) {
       return {
         ...base,
         ...buildClaudeChatOptions(this.config),
         canUseTool: this.handleChatPermissionRequest,
+        ...noTools,
       };
     }
-    return base;
+    return { ...base, ...noTools };
   }
 
   private buildSettingsOptions(

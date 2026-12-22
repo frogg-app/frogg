@@ -196,6 +196,73 @@ async fn pi_turn_maps_timeline_and_persists_session() {
     let _ = std::fs::remove_file(file);
 }
 
+/// What `BetweenTurns` reports until a turn completes with `last`, as `kind:text`.
+async fn idle_until(idle: &mut mpsc::UnboundedReceiver<Background>, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let text = |e: &Value| e["item"]["text"].as_str().unwrap_or_default().to_owned();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), idle.recv());
+        match next
+            .await
+            .unwrap_or_else(|_| panic!("only {seen:?}"))
+            .unwrap()
+        {
+            Background::Event { event, .. } => seen.push(format!("event:{}", text(&event))),
+            Background::Turn { mut events, .. } => {
+                let mut said = String::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        ProviderEvent::Permission { request, reply } => {
+                            seen.push(format!("ask:{}", request["title"].as_str().unwrap()));
+                            let yes = json!({ "answers": { "Response": "Yes" } });
+                            reply
+                                .send(json!({ "behavior": "allow", "updatedInput": yes }))
+                                .unwrap();
+                        }
+                        ProviderEvent::Stream(event) => {
+                            said.push_str(&text(&event));
+                            if event["type"] == "turn_completed" {
+                                seen.push(format!("turn:{said}"));
+                            }
+                        }
+                        ProviderEvent::DeferredPermission { .. } => {}
+                    }
+                }
+                if said == last {
+                    return seen;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn pi_between_turns_reaches_the_chat() {
+    let Some((provider, _dir)) = fake(false) else {
+        return;
+    };
+    let (sink, mut idle) = mpsc::unbounded_channel();
+    provider.watch_background(sink);
+    let events = collect(&provider, input("b1", "later"), Value::Null, None).await;
+    assert_eq!(types(&events).last().unwrap(), "turn_completed");
+    let seen = idle_until(&mut idle, "confirmed True").await;
+    assert_eq!(
+        seen,
+        [
+            "event:a note",
+            "ask:Go on?\n\nReally",
+            "turn:",
+            "turn:confirmed True"
+        ]
+    );
+    // The next turn reads again, and /compact keeps what an extension says meanwhile.
+    let events = collect(&provider, input("b1", "/compact chatty"), Value::Null, None).await;
+    assert_eq!(events[0]["item"]["text"], "packing", "{events:?}");
+    let events = collect(&provider, input("b1", "hi"), Value::Null, None).await;
+    assert_eq!(types(&events)[0], "thread_started");
+    assert_eq!(types(&events).last().unwrap(), "turn_completed");
+}
+
 #[tokio::test]
 async fn pi_confirm_permission_and_cancel() {
     let Some((provider, _dir)) = fake(false) else {
@@ -641,6 +708,86 @@ async fn omp_commands_subagents_todos_and_notices() {
     provider.close("x1").await.unwrap();
 }
 
+#[tokio::test]
+async fn omp_starts_again_when_its_approval_mode_changes() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    let ids = |modes: Value| -> Vec<String> {
+        let modes = modes.as_array().unwrap().iter();
+        modes.map(|m| m["id"].as_str().unwrap().into()).collect()
+    };
+    assert_eq!(ids(provider.modes()), ["full", "write", "ask"]);
+    assert!(ids(PiProvider::new(PiFlavor::pi()).modes()).is_empty());
+    let mut files = Vec::new();
+    for (mode, flag) in [
+        (None, "yolo"),
+        (Some("full"), "yolo"),
+        (Some("ask"), "always-ask"),
+        (Some("write"), "write"),
+    ] {
+        let mut turn = input("mode", "launch");
+        turn.mode_id = mode.map(str::to_owned);
+        let reply = launch_reply(&collect(&provider, turn, Value::Null, None).await);
+        let argv = reply["argv"].as_array().unwrap();
+        let at = argv.iter().position(|a| a == "--approval-mode").unwrap();
+        assert_eq!(argv[at + 1], flag);
+        let handle = provider.persistence_handle("mode").unwrap();
+        assert_eq!(handle["metadata"]["modeId"], mode.unwrap_or("full"));
+        files.push(handle["nativeHandle"].clone());
+    }
+    files.dedup();
+    assert_eq!(files.len(), 1, "one conversation throughout: {files:?}");
+    // A mode it does not have is an error, never another mode.
+    let mut turn = input("mode", "launch");
+    turn.mode_id = Some("plan".into());
+    let events = collect(&provider, turn, Value::Null, None).await;
+    assert_eq!(types(&events), ["turn_failed"]);
+    let unknown = provider.configure("mode", json!({ "modeId": "plan" }));
+    assert!(unknown.await.is_err());
+    provider.close("mode").await.unwrap();
+}
+
+#[tokio::test]
+async fn omp_uses_the_frogg_tools_through_its_host() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    // The daemon's MCP endpoint, which answers as an event stream.
+    let answer = |headers: axum::http::HeaderMap, body: String| async move {
+        assert_eq!(headers["authorization"], "Bearer agent-token");
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let result = match request["method"].as_str() {
+            Some("tools/list") => json!({ "tools": [{ "name": "list_agents", "title": "Agents",
+                "description": "Lists agents", "inputSchema": { "type": "object" } }] }),
+            _ => json!({ "content": [{ "type": "text", "text": request["params"].to_string() }],
+                "structuredContent": { "n": 2 } }),
+        };
+        let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+        format!("event: message\ndata: {reply}\n\n")
+    };
+    let app = axum::Router::new().route("/mcp", axum::routing::post(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let mut turn = input("tools", "hosttool");
+    turn.mcp_servers = Some(json!({ "frogg": { "type": "http", "url": url,
+        "headers": { "Authorization": "Bearer agent-token" } } }));
+    let reply = launch_reply(&collect(&provider, turn, Value::Null, None).await);
+    let tool = &reply["tools"][0];
+    assert_eq!(tool["name"], "list_agents");
+    assert_eq!(tool["label"], "Agents");
+    assert_eq!(tool["parameters"], json!({ "type": "object" }));
+    let result = &reply["result"]["result"];
+    let called = result["content"][0]["text"].as_str().unwrap();
+    let called: Value = serde_json::from_str(called).unwrap();
+    let expected = json!({ "name": "list_agents", "arguments": { "x": 1 } });
+    assert_eq!(called, expected);
+    assert_eq!(result["details"], json!({ "n": 2 }));
+    provider.close("tools").await.unwrap();
+}
+
 #[test]
 fn from_spec_merges_env() {
     let spec = crate::agents::provider::ProviderSpec {
@@ -809,6 +956,21 @@ async fn steer_into_turn(omp: bool) {
         .steer("st", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
+    // They run beside the turn.
+    assert!(provider.out_of_band("st", "compact").is_none());
+    assert!(provider.out_of_band("st", "/review it").is_none());
+    let compacted = provider.out_of_band("st", "/compact").unwrap();
+    assert_eq!(compacted.await.unwrap(), Vec::<Value>::new());
+    let refused = provider.out_of_band("st", "/compact boom").unwrap();
+    assert_eq!(
+        refused.await.unwrap()[0]["item"]["text"],
+        "[Error] Failed to compact context: nothing to compact"
+    );
+    let set = provider.out_of_band("st", "/autocompact off").unwrap();
+    assert_eq!(
+        set.await.unwrap()[0]["item"]["text"],
+        "Auto-compaction disabled."
+    );
     assert!(provider
         .steer("st", "also this".into(), vec![], None, true)
         .await
@@ -818,6 +980,8 @@ async fn steer_into_turn(omp: bool) {
     }
     turn.await.unwrap();
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
+    let compactions = events.iter().filter(|e| e["item"]["type"] == "compaction");
+    assert_eq!(compactions.count(), 4);
     assert!(
         events.iter().any(|e| e["item"]["text"]
             .as_str()
@@ -981,4 +1145,76 @@ fn user_ids_pair_from_the_end() {
     attach_user_ids(&mut items, &entries);
     assert_eq!(items[1]["messageId"], "b");
     assert_eq!(items[2]["messageId"], "c");
+}
+
+#[tokio::test]
+async fn a_chat_runs_on_the_account_chosen_for_it() {
+    let Some((mut provider, dir)) = fake(false) else {
+        return;
+    };
+    let config = json!({ "providerAccounts": { "pi": { "enabled": true, "accounts": [
+        { "id": "work", "name": "Work", "provider": "pi", "configDir": "/acc/work" },
+    ] } } });
+    std::fs::write(dir.0.join("config.json"), config.to_string()).unwrap();
+    provider.flavor.frogg_home = Some(dir.0.clone());
+    let on = |agent: &str, account: &str| TurnInput {
+        provider_account_id: Some(Some(account.into())),
+        ..input(agent, "launch")
+    };
+    let events = collect(&provider, on("a", "work"), Value::Null, None).await;
+    assert_eq!(launch_reply(&events)["account"], "/acc/work");
+    let events = collect(&provider, on("b", "deleted"), Value::Null, None).await;
+    let failed = events.last().unwrap();
+    assert_eq!(failed["type"], "turn_failed");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("no longer exists"));
+    // The provider's own setting wins.
+    provider
+        .flavor
+        .env
+        .push(("PI_CONFIG_DIR".into(), "/set".into()));
+    let events = collect(&provider, on("c", "work"), Value::Null, None).await;
+    assert_eq!(launch_reply(&events)["account"], "/set");
+}
+
+#[tokio::test]
+async fn the_params_of_a_provider_reach_the_program_and_the_import_list() {
+    for omp in [false, true] {
+        let Some((base, dir)) = fake(omp) else { return };
+        let sessions = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let spec = super::super::provider::ProviderSpec {
+            id: "mine".into(),
+            extends: if omp { "omp" } else { "pi" }.into(),
+            command: Some(base.flavor.command.clone()),
+            env: base.flavor.env.iter().cloned().collect(),
+            params: json!({ "sessionDir": sessions, "rpcTimeoutMs": 7000,
+                "extensionTimeoutMs": 8000, "smolModel": "tiny", "planModel": "big" }),
+            ..Default::default()
+        };
+        let provider = PiProvider::from_spec(&spec);
+        let flavor = &provider.flavor;
+        let extension = Duration::from_secs(if omp { 30 } else { 8 });
+        assert_eq!(flavor.timeouts.rpc, Duration::from_secs(7));
+        assert_eq!(flavor.timeouts.extension, extension);
+        let launch = Launch {
+            approval: omp.then_some("yolo"),
+            ..Default::default()
+        };
+        let argv = launch_argv(flavor, &input("p", "hi"), &launch).join(" ");
+        assert_eq!(argv.contains("--smol tiny --plan big"), omp, "{argv}");
+        let key = flavor.layout().session_dir_env;
+        let set: Vec<_> = flavor.env.iter().filter(|(k, _)| k == key).collect();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set[0].1, sessions.to_string_lossy());
+
+        let header = json!({ "type": "session", "id": "s1", "cwd": dir.0 });
+        let said = json!({ "type": "message", "message": { "role": "user", "content": "hello" } });
+        std::fs::write(sessions.join("a.jsonl"), format!("{header}\n{said}\n")).unwrap();
+        let cwd = dir.0.to_string_lossy().into_owned();
+        let found = provider.importable_sessions(Some(cwd), 5).await.unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    }
 }

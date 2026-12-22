@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::auto_cut::Trigger;
 use super::{now, Agent, EventKind, Hub};
 
 pub const DEFAULT_IDLE_UNLOAD_MINUTES: f64 = 0.0;
@@ -74,7 +75,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn iso(ms: i64) -> String {
+pub(super) fn iso(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -105,6 +106,21 @@ impl Hub {
             .agents
             .values()
             .any(|a| a.status == "running" || a.active_turn.is_some())
+    }
+
+    /// Folders of the agents that are not archived or still have a process.
+    pub fn held_cwds(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .values()
+            .filter(|a| {
+                a.process_live
+                    || a.active_turn.is_some()
+                    || !a.record.get("archivedAt").is_some_and(Value::is_string)
+            })
+            .filter_map(|a| a.record.get("cwd")?.as_str().map(str::to_owned))
+            .collect()
     }
 }
 
@@ -376,6 +392,13 @@ impl Hub {
 
     async fn resume_turn(self: &Arc<Self>, id: String) -> Option<String> {
         self.ensure_history(&id).await;
+        let interrupted_at = {
+            let state = self.state.lock().unwrap();
+            let flag = state.agents.get(&id)?.record.get("interruptedTurn")?;
+            flag["at"].as_str().and_then(super::idle::parse_iso_ms)
+        };
+        self.auto_clean_cut(&id, interrupted_at, Trigger::DaemonRestart)
+            .await;
         {
             let mut state = self.state.lock().unwrap();
             let agent = state.agents.get_mut(&id)?;
@@ -437,6 +460,10 @@ mod tests {
             Box::pin(async move {
                 if changes["modeId"] == "nope" {
                     return Err("Invalid mode".into());
+                }
+                if changes["modeId"] == "slow" {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    return Err("No answer".into());
                 }
                 Ok(Value::Null)
             })
@@ -622,6 +649,66 @@ mod tests {
         let config = hub.state.lock().unwrap().agents[&id].record["config"].clone();
         assert_eq!(config["modeId"], "plan");
         assert_eq!(config["model"], "m2");
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_mode_is_not_shown() {
+        let home = home();
+        let lc = Arc::new(Lc::default());
+        let hub = Hub::load_with(&home, vec![lc.clone()]);
+        let id = agent(&hub, &home).await;
+        let set = |mode: &str| {
+            json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": mode })
+        };
+        let shown = || {
+            let state = hub.state.lock().unwrap();
+            hub.snapshot(&state.agents[&id])["currentModeId"].clone()
+        };
+        call(&hub, set("ask")).await;
+        send(&hub, &id, "block").await;
+        until(|| !lc.prompts.lock().unwrap().is_empty()).await;
+        // Two changes the session refuses, one on top of the other.
+        let (a, b) = (set("slow"), set("nope"));
+        let first = call(&hub, a);
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(shown(), "ask");
+            let refused = call(&hub, b).await;
+            assert_eq!(shown(), "ask");
+            refused
+        };
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first["payload"]["accepted"], false);
+        assert_eq!(second["payload"]["accepted"], false);
+        let stored = |hub: &Hub| hub.state.lock().unwrap().agents[&id].record["config"].clone();
+        assert_eq!(stored(&hub)["modeId"], "ask");
+        assert_eq!(shown(), "ask");
+        call(&hub, set("plan")).await;
+        assert_eq!(shown(), "plan");
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
+    async fn the_mode_before_plan_mode_is_known_without_a_session() {
+        let home = home();
+        let hub = Hub::load_with(&home, vec![Arc::new(Lc::default())]);
+        let id = agent(&hub, &home).await;
+        let set = |mode: &str| {
+            json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": mode })
+        };
+        let before = || {
+            let state = hub.state.lock().unwrap();
+            hub.launch_input(&state.agents[&id], &id).mode_before_plan
+        };
+        call(&hub, set("plan")).await;
+        assert_eq!(before(), None);
+        for mode in ["bypassPermissions", "plan", "plan"] {
+            call(&hub, set(mode)).await;
+        }
+        assert_eq!(before().as_deref(), Some("bypassPermissions"));
         std::fs::remove_dir_all(home).ok();
     }
 

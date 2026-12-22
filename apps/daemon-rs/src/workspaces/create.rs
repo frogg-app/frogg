@@ -165,7 +165,8 @@ pub async fn create_worktree_workspace(
     let source_root = git::worktree_root(&input_cwd)
         .await
         .unwrap_or_else(|| input_cwd.clone());
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+    let real =
+        |p: &str| crate::realpath::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
     let relative = real(&input_cwd)
         .strip_prefix(real(&source_root))
         .map(Path::to_path_buf)
@@ -284,6 +285,7 @@ pub fn spawn_setup(registry: Arc<Registry>, job: setup::Job, push: Push, conn: S
 
 /// `archiveWorkspaceRecord` for a worktree whose setup could not start.
 async fn archive_record(registry: &Registry, workspace_id: &str) {
+    super::archive::end_workspace_processes(workspace_id).await;
     let now = crate::now_iso8601();
     let changed = registry
         .mutate_workspaces(|records| {
@@ -303,15 +305,19 @@ async fn archive_record(registry: &Registry, workspace_id: &str) {
     }
 }
 
+/// Records the setup as running (`beginWorktreeSetupStatus`), so call it before an agent can
+/// launch in the worktree.
 pub fn setup_job(made: &CreatedWorktree) -> setup::Job {
-    setup::Job {
+    let job = setup::Job {
         workspace_id: made.workspace.workspace_id.clone(),
         repo_root: made.created.repo_root.clone(),
         worktree_path: made.created.worktree_path.clone(),
         branch_name: made.created.branch_name.clone(),
         workspace_cwd: made.workspace.cwd.clone(),
         should_bootstrap: true,
-    }
+    };
+    super::setup_status::begin(&job);
+    job
 }
 
 /// Creates the worktree workspace, has Node publish it, and starts setup.
@@ -987,6 +993,7 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
         };
         let empty = setup::setup_detail(&job.worktree_path, &job.branch_name, &[]);
         if !hub.append_timeline_item(&agent_id, setup_item("running", empty.clone(), Value::Null)) {
+            super::setup_status::finish(&job.worktree_path, "failed");
             return;
         }
         let env = setup::runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root).ok();
@@ -1254,7 +1261,7 @@ pub async fn import_workspace(
     let registry = super::registry::global()
         .ok_or_else(|| "The workspace service is unavailable".to_string())?;
     let ctx = Ctx::load();
-    let canon = |p: &str| std::fs::canonicalize(provision::resolve(p)).ok();
+    let canon = |p: &str| crate::realpath::canonicalize(provision::resolve(p)).ok();
     if let Some(id) = requested {
         let workspace = provision::active_workspace(&registry, id)
             .ok_or_else(|| format!("Workspace not found: {id}"))?;

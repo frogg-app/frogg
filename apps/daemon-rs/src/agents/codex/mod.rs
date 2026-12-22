@@ -27,8 +27,9 @@
 //! and auto-review version gating.
 
 pub mod commands;
+pub mod history;
 pub mod mapper;
-pub mod subagents;
+mod subagents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -117,13 +118,33 @@ fn mode_preset(mode: &str) -> (&'static str, &'static str, Option<&'static str>)
     }
 }
 
-/// `toSandboxPolicy`.
-fn sandbox_policy(kind: &str, workspace_write: &Value) -> Value {
+/// The sandbox Codex itself settled on, from the user's Codex config.
+#[derive(Default, Clone)]
+struct ResolvedSandbox {
+    /// `sandbox` of `thread/start` or `thread/resume` (`resolvedSandboxPolicy`).
+    policy: Option<Value>,
+    /// `sandbox_workspace_write` of `config/read`.
+    workspace_write: Option<Value>,
+}
+
+/// `toSandboxPolicy`: the user's Codex settings, with the provider options over them.
+fn sandbox_policy(kind: &str, options: &Value, resolved: &ResolvedSandbox) -> Value {
+    let native = match kind {
+        "read-only" => "readOnly",
+        "danger-full-access" => "dangerFullAccess",
+        _ => "workspaceWrite",
+    };
+    let settled = resolved.policy.as_ref().filter(|p| p["type"] == native);
+    if let (Some(policy), true) = (settled, native != "workspaceWrite") {
+        return policy.clone();
+    }
     let pick = |snake: &str, camel: &str| {
-        workspace_write
-            .get(snake)
-            .or_else(|| workspace_write.get(camel))
-            .cloned()
+        let sources = [Some(options), settled, resolved.workspace_write.as_ref()];
+        let mut found = sources
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get(snake).or_else(|| s.get(camel)));
+        found.find(|v| !v.is_null()).cloned()
     };
     match kind {
         "read-only" => json!({ "type": "readOnly" }),
@@ -147,7 +168,8 @@ struct Policy {
     /// MCP servers and the tool policy, passed through as `config`.
     config: Option<Value>,
     workspace_write: Value,
-    /// `config.systemPrompt` as `developerInstructions`.
+    resolved: ResolvedSandbox,
+    /// `agent_system_prompt` as `developerInstructions`.
     developer: Option<String>,
     /// `collaborationMode` for `turn/start`.
     collab: Option<Value>,
@@ -270,8 +292,9 @@ fn policy(input: &TurnInput) -> Policy {
         sandbox,
         reviewer: preset.and_then(|p| p.2),
         workspace_write: opt("sandbox_workspace_write").unwrap_or(json!({})),
+        resolved: ResolvedSandbox::default(),
         config: inner_config(input, None),
-        developer: compose(&[input.config.get("systemPrompt").and_then(Value::as_str)]),
+        developer: Some(super::agent_system_prompt(&input.config)),
         collab: None,
         items: None,
     }
@@ -321,9 +344,12 @@ fn collab_mode(modes: &[Value], plan: bool, input: &TurnInput) -> Option<Value> 
     if let Some(e) = effort {
         settings.insert("reasoning_effort".into(), json!(e));
     }
+    // Without instructions of anyone's Codex uses the mode's own, so nothing else goes here.
+    let config_str = |k: &str| input.config.get(k).and_then(Value::as_str);
     if let Some(d) = compose(&[
         str_of("developer_instructions"),
-        input.config.get("systemPrompt").and_then(Value::as_str),
+        config_str("systemPrompt"),
+        config_str("daemonAppendSystemPrompt"),
     ]) {
         settings.insert("developer_instructions".into(), json!(d));
     }
@@ -408,6 +434,65 @@ fn thread_start_params(input: &TurnInput, policy: &Policy) -> Value {
     Value::Object(p)
 }
 
+/// `normalizeCodexOutputSchema`: Codex wants every object closed and all its properties required.
+fn strict_schema(schema: &Value) -> Result<Value, String> {
+    let schema = strict_node(schema, "$")?;
+    if !is_object_schema(&schema) {
+        return Err("Codex structured outputs require a root object schema.".into());
+    }
+    Ok(schema)
+}
+
+fn is_object_schema(node: &Value) -> bool {
+    let named = match &node["type"] {
+        Value::Array(types) => types.iter().any(|t| t == "object"),
+        kind => kind == "object",
+    };
+    named || node["properties"].is_object()
+}
+
+fn strict_node(node: &Value, path: &str) -> Result<Value, String> {
+    let fields = match node {
+        Value::Array(items) => {
+            let items = items.iter().enumerate();
+            let items = items.map(|(i, item)| strict_node(item, &format!("{path}[{i}]")));
+            return items.collect::<Result<_, _>>().map(Value::Array);
+        }
+        Value::Object(fields) => fields,
+        _ => return Ok(node.clone()),
+    };
+    let mut strict = json!({});
+    for (key, value) in fields {
+        strict[key] = strict_node(value, &format!("{path}.{key}"))?;
+    }
+    if !is_object_schema(&strict) {
+        return Ok(strict);
+    }
+    match strict.get("additionalProperties") {
+        None => strict["additionalProperties"] = json!(false),
+        Some(Value::Bool(false)) => {}
+        Some(_) => {
+            return Err(format!(
+                "Codex structured outputs require {path} to set additionalProperties to false for object schemas."
+            ))
+        }
+    }
+    if let Some(properties) = strict["properties"].as_object() {
+        let listed = strict["required"].as_array().into_iter().flatten();
+        let mut required: Vec<String> = Vec::new();
+        for name in listed
+            .filter_map(Value::as_str)
+            .chain(properties.keys().map(String::as_str))
+        {
+            if !required.iter().any(|r| r == name) {
+                required.push(name.into());
+            }
+        }
+        strict["required"] = json!(required);
+    }
+    Ok(strict)
+}
+
 fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Value {
     let mut p = Map::new();
     p.insert("threadId".into(), json!(thread_id));
@@ -421,7 +506,7 @@ fn turn_start_params(input: &TurnInput, policy: &Policy, thread_id: &str) -> Val
     if let Some(sb) = &policy.sandbox {
         p.insert(
             "sandboxPolicy".into(),
-            sandbox_policy(sb, &policy.workspace_write),
+            sandbox_policy(sb, &policy.workspace_write, &policy.resolved),
         );
     }
     if let Some(r) = policy.reviewer {
@@ -810,6 +895,9 @@ impl TurnMapper {
             }
         }
         out.push(self.timeline(row));
+        for image in mapper::tool_result_images(item) {
+            out.push(self.timeline(image));
+        }
         if kind == "assistant_message" {
             self.boundary = true;
         }
@@ -840,6 +928,64 @@ struct Session {
     active_turn: Mutex<Option<String>>,
     /// Launched with `--enable goals`.
     goals: bool,
+    sandbox: Mutex<ResolvedSandbox>,
+    /// What Codex waits for the user to answer, by its request id.
+    questions: Mutex<HashMap<String, Question>>,
+}
+
+/// An [`ask_permission`] that still runs.
+struct Question {
+    /// The thread that asked, when Codex named it.
+    thread: Option<String>,
+    withdraw: oneshot::Sender<()>,
+}
+
+impl Session {
+    /// Runs [`ask_permission`] so that Codex can take the question back.
+    fn ask(
+        &self,
+        provider: String,
+        out: mpsc::Sender<ProviderEvent>,
+        id: Value,
+        params: &Value,
+        asked: (Value, PermissionKind),
+    ) -> tokio::task::JoinHandle<()> {
+        let (withdraw, withdrawn) = oneshot::channel();
+        let thread = params.get("threadId").and_then(Value::as_str);
+        let question = Question {
+            thread: thread.map(str::to_owned),
+            withdraw,
+        };
+        let mut questions = self.questions.lock().unwrap();
+        questions.retain(|_, q| !q.withdraw.is_closed());
+        questions.insert(id.to_string(), question);
+        let rpc = self.rpc.clone();
+        tokio::spawn(ask_permission(provider, rpc, out, id, asked, withdrawn))
+    }
+
+    /// `serverRequest/resolved`: Codex no longer waits for this answer.
+    fn note_resolved(&self, method: &str, params: &Value) {
+        if method != "serverRequest/resolved" {
+            return;
+        }
+        let id = params.get("requestId").unwrap_or(&Value::Null).to_string();
+        if let Some(question) = self.questions.lock().unwrap().remove(&id) {
+            let _ = question.withdraw.send(());
+        }
+    }
+
+    /// Takes back what the ended turn of `thread` asked. A sub-agent that still runs keeps its
+    /// own questions, unless `all` of Codex is gone.
+    fn end_questions(&self, thread: &str, all: bool) {
+        let mut questions = self.questions.lock().unwrap();
+        for (id, question) in std::mem::take(&mut *questions) {
+            if all || question.thread.as_deref().map_or(true, |t| t == thread) {
+                let _ = question.withdraw.send(());
+            } else {
+                questions.insert(id, question);
+            }
+        }
+    }
 }
 
 /// Counts one of the manager's turns in [`Session::turns`].
@@ -973,15 +1119,18 @@ pub fn account_env(
             .and_then(Value::as_str)
             .and_then(dir_of)
     };
+    let primary = || {
+        let dir = PathBuf::from(super::user_home()).join(".codex");
+        Some(dir.to_string_lossy().into_owned())
+    };
     let dir = match account {
         None => active(),
-        Some(None) => std::env::var("HOME").ok().map(|h| {
-            PathBuf::from(h)
-                .join(".codex")
-                .to_string_lossy()
-                .into_owned()
+        Some(None) => primary(),
+        // The default account is not stored; a deleted one falls back to the active account.
+        Some(Some(id)) => dir_of(id).or_else(|| match id == "default:codex" {
+            true => primary(),
+            false => active(),
         }),
-        Some(Some(id)) => dir_of(id).or_else(active),
     };
     dir.map(|d| vec![("CODEX_HOME".to_string(), d)])
         .unwrap_or_default()
@@ -1064,6 +1213,7 @@ async fn probe_version(launch: &CodexLaunch, env: &[(String, String)]) -> Option
         .envs(env.iter().cloned())
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    crate::command::without_daemon_env(&mut command);
     let output = tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .ok()?
@@ -1125,6 +1275,7 @@ async fn connect(
         },
         env: env.clone(),
         tagged: false,
+        own: false,
     };
     let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -1181,6 +1332,8 @@ async fn connect(
         subs: Mutex::default(),
         active_turn: Mutex::default(),
         goals,
+        sandbox: Mutex::default(),
+        questions: Mutex::default(),
     })
 }
 
@@ -1196,6 +1349,21 @@ fn is_unarchived_error(message: &str, thread: &str) -> bool {
     message.contains(&format!("no archived rollout found for thread id {thread}"))
 }
 
+async fn set_archived(rpc: &RpcProcess, thread: &str, archived: bool) -> Result<(), String> {
+    let params = json!({ "threadId": thread });
+    let ask = |method| rpc.request(method, params.clone(), Some(REQUEST_TIMEOUT));
+    if archived {
+        return ask("thread/archive").await.map(|_| ());
+    }
+    match ask("thread/unarchive").await {
+        // It was not archived, unless there is no such thread at all.
+        Err(error) if is_unarchived_error(&error, thread) => {
+            ask("thread/read").await.map(|_| ()).map_err(|_| error)
+        }
+        done => done.map(|_| ()),
+    }
+}
+
 /// Resumes the agent's thread, or starts one when it has none. A thread that cannot be resumed
 /// is an error: a new one in its place would silently lose the conversation.
 async fn ensure_thread(
@@ -1208,23 +1376,30 @@ async fn ensure_thread(
     }
     let rpc = &session.rpc;
     let thread = input.resume_id();
+    // `loadResolvedWorkspaceWrite`; older builds lack it.
+    let config = rpc
+        .request(
+            "config/read",
+            json!({ "cwd": input.cwd }),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await
+        .ok();
+    let workspace_write = config
+        .as_ref()
+        .and_then(|c| c.pointer("/config/sandbox_workspace_write"))
+        .cloned();
     let mut resume = json!({ "threadId": thread });
     if let Some(c) = &policy.config {
         resume["config"] = c.clone();
     }
-    let id = if thread.is_empty() {
-        let response = rpc
-            .request(
-                "thread/start",
-                thread_start_params(input, policy),
-                Some(REQUEST_TIMEOUT),
-            )
-            .await?;
-        response
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .ok_or("Codex app-server did not return thread id")?
-            .to_string()
+    let response = if thread.is_empty() {
+        rpc.request(
+            "thread/start",
+            thread_start_params(input, policy),
+            Some(REQUEST_TIMEOUT),
+        )
+        .await?
     } else {
         let mut resumed = rpc
             .request("thread/resume", resume.clone(), Some(REQUEST_TIMEOUT))
@@ -1245,12 +1420,17 @@ async fn ensure_thread(
                 }
             };
         }
-        resumed
-            .map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .unwrap_or(thread)
-            .to_string()
+        resumed.map_err(|e| format!("Failed to resume Codex thread {thread}: {e}"))?
+    };
+    let id = response
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .or(Some(thread).filter(|t| !t.is_empty()))
+        .ok_or("Codex app-server did not return thread id")?
+        .to_string();
+    *session.sandbox.lock().unwrap() = ResolvedSandbox {
+        policy: response.get("sandbox").filter(|s| s.is_object()).cloned(),
+        workspace_write,
     };
     *session.thread_id.lock().unwrap() = Some(id.clone());
     Ok(id)
@@ -1373,8 +1553,8 @@ async fn ask_permission(
     rpc: Arc<RpcProcess>,
     out: mpsc::Sender<ProviderEvent>,
     id: Value,
-    request: Value,
-    kind: PermissionKind,
+    (request, kind): (Value, PermissionKind),
+    withdrawn: oneshot::Receiver<()>,
 ) {
     {
         let (tx, rx) = oneshot::channel();
@@ -1397,14 +1577,27 @@ async fn ask_permission(
                 reply: tx,
             })
             .await;
+        let gone = || json!({ "behavior": "deny", "interrupt": true });
+        let mut taken_back = false;
         // A dropped reply means the turn was canceled.
         let answer = match asked {
-            Ok(()) => rx.await.ok(),
+            Ok(()) => tokio::select! {
+                biased;
+                answer = rx => answer.ok(),
+                Ok(()) = withdrawn => {
+                    taken_back = true;
+                    let resolved = json!({ "type": "permission_resolved", "provider": provider,
+                        "requestId": request_id, "resolution": gone() });
+                    let _ = out.send(ProviderEvent::Stream(resolved)).await;
+                    None
+                }
+            },
             Err(_) => None,
         }
-        .unwrap_or_else(|| json!({ "behavior": "deny", "interrupt": true }));
+        .unwrap_or_else(gone);
         let allowed = answer.get("behavior").and_then(Value::as_str) == Some("allow");
-        if !allowed && matches!(kind, PermissionKind::Command | PermissionKind::File) {
+        if !allowed && !taken_back && matches!(kind, PermissionKind::Command | PermissionKind::File)
+        {
             // `emitDeniedToolCallTimelineEvent`.
             let name = if matches!(kind, PermissionKind::Command) {
                 "shell"
@@ -1482,7 +1675,9 @@ async fn ask_permission(
                 }
             }
         };
-        let _ = rpc.respond(id, result).await;
+        if !taken_back {
+            let _ = rpc.respond(id, result).await;
+        }
     }
 }
 
@@ -1583,6 +1778,47 @@ async fn run_goal(rpc: &RpcProcess, thread_id: &str, goal: commands::Goal) -> St
     }
 }
 
+/// A command's status line (`formatOutOfBandStatusMessage`).
+fn status_line(provider: &str, text: &str) -> Value {
+    let text = format!("{}\n\n", text.trim_end_matches('\n'));
+    timeline(
+        provider,
+        json!({ "type": "assistant_message", "text": text }),
+    )
+}
+
+/// The agent's app-server with its thread loaded; a turn that just began may still be at it.
+async fn loaded_session(
+    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+    agent_id: &str,
+) -> Result<(Arc<Session>, String), String> {
+    let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    loop {
+        if let Some(session) = live_session(sessions, agent_id) {
+            let thread = session.thread_id.lock().unwrap().clone();
+            if let Some(thread) = thread {
+                return Ok((session, thread));
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err("Codex thread is not available".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `executeCompactCommand`: asks for the compaction; Codex reports it as items.
+async fn start_compact(rpc: &RpcProcess, thread_id: &str) -> Result<(), String> {
+    rpc.request(
+        "thread/compact/start",
+        json!({ "threadId": thread_id }),
+        Some(REQUEST_TIMEOUT),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("Failed to compact context: {e}"))
+}
+
 /// `isDefinitiveCodexSteerRejection`, by message (codes are not kept).
 fn steer_rejected(message: &str) -> bool {
     let expected = message
@@ -1604,6 +1840,26 @@ async fn until_wanted(turns: &mut Option<watch::Receiver<usize>>) {
             let _ = turns.wait_for(|n| *n > 0).await.map(|_| ());
         }
         None => std::future::pending().await,
+    }
+}
+
+/// Answers what Codex asks during a turn, or asks the user.
+async fn answer_request(
+    session: &Session,
+    out: &mpsc::Sender<ProviderEvent>,
+    provider: &str,
+    id: Value,
+    method: &str,
+    params: &Value,
+    cwd: &str,
+) {
+    if let Some(result) = auto_response(method, params) {
+        let _ = session.rpc.respond(id, result).await;
+    } else if let Some(asked) = permission_request(provider, method, params, cwd) {
+        session.ask(provider.to_string(), out.clone(), id, params, asked);
+    } else {
+        let error = format!("Unsupported request: {method}");
+        let _ = session.rpc.respond_error(id, -32601, &error).await;
     }
 }
 
@@ -1656,6 +1912,7 @@ async fn drive(
         };
         match message {
             Some(Incoming::Notification { method, params }) => {
+                session.note_resolved(&method, &params);
                 let mut events = Vec::new();
                 let outcome = mapper.on_notification(&method, &params, &mut events);
                 let terminal = match outcome {
@@ -1694,25 +1951,7 @@ async fn drive(
                 }
             }
             Some(Incoming::Request { id, method, params }) => {
-                if let Some(result) = auto_response(&method, &params) {
-                    let _ = session.rpc.respond(id, result).await;
-                } else if let Some((request, kind)) =
-                    permission_request(&provider, &method, &params, cwd)
-                {
-                    tokio::spawn(ask_permission(
-                        provider.clone(),
-                        session.rpc.clone(),
-                        out.clone(),
-                        id,
-                        request,
-                        kind,
-                    ));
-                } else {
-                    let _ = session
-                        .rpc
-                        .respond_error(id, -32601, &format!("Unsupported request: {method}"))
-                        .await;
-                }
+                answer_request(session, out, &provider, id, &method, &params, cwd).await;
             }
             Some(Incoming::Exit { status, stderr }) => {
                 drop_session();
@@ -1738,63 +1977,101 @@ async fn drive(
     }
 }
 
-/// `/compact`: `thread/compact/start`, then the compaction's own items.
+/// `/compact`: `thread/compact/start`, then the compaction's own items. Codex runs it as a turn,
+/// which a stop interrupts.
 async fn compact(
     session: &Session,
     mapper: &mut TurnMapper,
     out: &mpsc::Sender<ProviderEvent>,
+    cancel: &mut watch::Receiver<bool>,
+    cwd: &str,
     thread_id: &str,
 ) {
     let provider = mapper.provider.clone();
-    let started = session
-        .rpc
-        .request(
-            "thread/compact/start",
-            json!({ "threadId": thread_id }),
-            Some(REQUEST_TIMEOUT),
-        )
-        .await;
+    let canceled =
+        json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" });
+    let mut ended = event(&provider, "turn_completed");
+    let started = {
+        let mut cancel = cancel.clone();
+        tokio::select! {
+            started = start_compact(&session.rpc, thread_id) => started,
+            _ = async {
+                until_canceled(&mut cancel).await;
+                tokio::time::sleep(INTERRUPT_GRACE).await;
+            } => {
+                let _ = out.send(ProviderEvent::Stream(canceled)).await;
+                return;
+            }
+        }
+    };
     if let Err(e) = started {
-        let text = format!(
-            "Failed to compact context: {}\n\n",
-            e.trim_end_matches('\n')
-        );
-        let row = json!({ "type": "assistant_message", "text": text });
         let _ = out
-            .send(ProviderEvent::Stream(timeline(&provider, row)))
+            .send(ProviderEvent::Stream(status_line(&provider, &e)))
             .await;
     } else {
         let mut incoming = session.incoming.lock().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
-        while let Ok(Some(message)) = tokio::time::timeout_at(deadline, incoming.recv()).await {
+        let deadline = tokio::time::sleep(Duration::from_secs(300));
+        tokio::pin!(deadline);
+        let mut interrupted = false;
+        let mut told = false;
+        loop {
+            // Its turn may have no id yet when the stop comes.
+            if let Some(turn) = mapper.turn_id.clone().filter(|_| interrupted && !told) {
+                told = true;
+                let params = json!({ "threadId": thread_id, "turnId": turn });
+                let timeout = Some(INTERRUPT_TIMEOUT);
+                let _ = session.rpc.request("turn/interrupt", params, timeout).await;
+            }
+            let message = tokio::select! {
+                _ = until_canceled(cancel), if !interrupted => {
+                    interrupted = true;
+                    ended = canceled.clone();
+                    let grace = tokio::time::Instant::now() + INTERRUPT_GRACE;
+                    deadline.as_mut().reset(grace);
+                    continue;
+                }
+                _ = &mut deadline => break,
+                message = incoming.recv() => message,
+            };
+            let Some(message) = message else { break };
             match message {
                 Incoming::Notification { method, params } => {
-                    let done = method == "thread/compacted"
-                        || method == "item/completed"
+                    session.note_resolved(&method, &params);
+                    // Stopped, it is over with its turn: a later end would be taken for the
+                    // next one's.
+                    let turn_over = method == "turn/completed"
+                        && params.get("threadId").and_then(Value::as_str) == Some(thread_id);
+                    let settles = !interrupted || mapper.turn_id.is_none();
+                    let done = turn_over
+                        || settles && method == "thread/compacted"
+                        || settles
+                            && method == "item/completed"
                             && params.pointer("/item/type").and_then(Value::as_str)
                                 == Some("contextCompaction");
                     let mut events = Vec::new();
                     mapper.on_notification(&method, &params, &mut events);
                     for e in events {
+                        if turn_over && crate::agents::provider::is_terminal(&e) {
+                            if !interrupted {
+                                ended = e;
+                            }
+                            continue;
+                        }
                         let _ = out.send(ProviderEvent::Stream(e)).await;
                     }
                     if done {
                         break;
                     }
                 }
-                Incoming::Request { id, method, .. } => {
-                    let _ = session
-                        .rpc
-                        .respond_error(id, -32601, &format!("Unsupported request: {method}"))
-                        .await;
+                Incoming::Request { id, method, params } => {
+                    answer_request(session, out, &provider, id, &method, &params, cwd).await;
                 }
                 Incoming::Exit { .. } => break,
             }
         }
     }
-    let _ = out
-        .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
-        .await;
+    session.end_questions(thread_id, false);
+    let _ = out.send(ProviderEvent::Stream(ended)).await;
 }
 
 /// The enabled skills `skills/list` reports for `cwd`, or None when it fails.
@@ -1849,7 +2126,7 @@ async fn run(
                     .unwrap()
                     .insert(input.agent_id.clone(), s.clone());
                 let sink = ctx.background.lock().unwrap().clone();
-                if let Some(sink) = sink.filter(|_| !input.agent_id.starts_with("internal-")) {
+                if let Some(sink) = sink.filter(|_| !input.is_internal()) {
                     let idle = BetweenTurns {
                         sink,
                         session: Arc::downgrade(&s),
@@ -1881,6 +2158,7 @@ async fn run(
             return fail(e).await;
         }
     };
+    policy.resolved = session.sandbox.lock().unwrap().clone();
     let mut started = event(&provider, "thread_started");
     started["sessionId"] = json!(thread_id);
     let _ = out.send(ProviderEvent::Stream(started)).await;
@@ -1913,16 +2191,15 @@ async fn run(
     {
         if name == "compact" {
             let mut mapper = new_mapper(false, std::mem::take(&mut *session.subs.lock().unwrap()));
-            compact(&session, &mut mapper, &out, &thread_id).await;
+            compact(&session, &mut mapper, &out, &mut cancel, &cwd, &thread_id).await;
             *session.subs.lock().unwrap() = mapper.subs;
             return;
         }
         if name == "goal" && session.goals {
             let goal = commands::parse_goal(args.as_deref());
             let status = run_goal(&session.rpc, &thread_id, goal).await;
-            let row = json!({ "type": "assistant_message", "text": format!("{}\n\n", status.trim_end_matches('\n')) });
             let _ = out
-                .send(ProviderEvent::Stream(timeline(&provider, row)))
+                .send(ProviderEvent::Stream(status_line(&provider, &status)))
                 .await;
             let _ = out
                 .send(ProviderEvent::Stream(event(&provider, "turn_completed")))
@@ -1959,14 +2236,19 @@ async fn run(
         plan_mode,
         std::mem::take(&mut *session.subs.lock().unwrap()),
     );
-    let response = session
-        .rpc
-        .request(
-            "turn/start",
-            turn_start_params(&input, &policy, &thread_id),
-            Some(TURN_START_TIMEOUT),
-        )
-        .await;
+    let mut params = turn_start_params(&input, &policy, &thread_id);
+    let response = match input.output_schema.as_ref().map(strict_schema).transpose() {
+        Ok(schema) => {
+            if let Some(schema) = schema {
+                params["outputSchema"] = schema;
+            }
+            let start = session
+                .rpc
+                .request("turn/start", params, Some(TURN_START_TIMEOUT));
+            start.await
+        }
+        Err(refused) => Err(refused),
+    };
     match response {
         Ok(r) => {
             if let Some(id) = r.pointer("/turn/id").and_then(Value::as_str) {
@@ -2005,6 +2287,7 @@ async fn run(
     )
     .await;
     *session.active_turn.lock().unwrap() = None;
+    session.end_questions(&thread_id, matches!(driven, Driven::Stopped));
     *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
     report_end(driven, &provider, &out).await;
 }
@@ -2082,11 +2365,15 @@ impl BetweenTurns {
             };
             let thread = session.thread_id.lock().unwrap().clone();
             match message {
-                None | Some(Incoming::Exit { .. }) => return self.forget(&session),
+                None | Some(Incoming::Exit { .. }) => {
+                    session.end_questions("", true);
+                    return self.forget(&session);
+                }
                 Some(Incoming::Request { id, method, params }) => {
                     self.request(&session, id, &method, &params).await;
                 }
                 Some(Incoming::Notification { method, params }) => {
+                    session.note_resolved(&method, &params);
                     let Some(thread) = thread else { continue };
                     if mapper.thread_id != thread {
                         mapper = self.mapper(&session, &thread);
@@ -2179,6 +2466,8 @@ impl BetweenTurns {
         *session.subs.lock().unwrap() = std::mem::take(&mut mapper.subs);
         if matches!(driven, Driven::Yielded) {
             *session.handover.lock().unwrap() = Some(mapper);
+        } else {
+            session.end_questions(&thread, matches!(driven, Driven::Stopped));
         }
         report_end(driven, &self.provider, &out).await;
     }
@@ -2191,7 +2480,7 @@ impl BetweenTurns {
             return;
         }
         let asked = permission_request(&self.provider, method, params, &self.cwd);
-        let Some((request, kind)) = asked else {
+        let Some(asked) = asked else {
             let _ = session
                 .rpc
                 .respond_error(id, -32601, &format!("Unsupported request: {method}"))
@@ -2199,9 +2488,10 @@ impl BetweenTurns {
             return;
         };
         let (out, canceled) = self.open();
-        let (provider, rpc) = (self.provider.clone(), session.rpc.clone());
+        let provider = self.provider.clone();
+        let answered = session.ask(provider.clone(), out.clone(), id, params, asked);
         tokio::spawn(async move {
-            ask_permission(provider.clone(), rpc, out.clone(), id, request, kind).await;
+            let _ = answered.await;
             let end = if *canceled.borrow() {
                 json!({ "type": "turn_canceled", "provider": provider, "reason": "interrupted" })
             } else {
@@ -2323,54 +2613,43 @@ async fn rewind_thread(
 }
 
 /// `thread/read` through a short-lived app-server, given up on when Codex does not answer.
-async fn read_history(launch: CodexLaunch, thread_id: String) -> Result<Vec<Value>, String> {
+async fn read_history(
+    launch: CodexLaunch,
+    thread_id: String,
+    account: Option<Option<String>>,
+    sub_agents: bool,
+) -> Result<Vec<Value>, String> {
     // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
     // thread ids are v7, so only those are worth an app-server round trip.
     let fresh = uuid::Uuid::parse_str(&thread_id).is_ok_and(|u| u.get_version_num() == 4);
     if thread_id.is_empty() || fresh {
         return Ok(Vec::new());
     }
-    let env = launch_env(&launch, &None);
+    let env = launch_env(&launch, &account);
     let session = tokio::time::timeout(HISTORY_TIMEOUT, connect(&launch, "", env, false))
         .await
         .map_err(|_| "Codex app-server did not start in time")??;
-    let response = session
-        .rpc
-        .request(
-            "thread/read",
-            json!({ "threadId": thread_id, "includeTurns": true }),
-            Some(HISTORY_TIMEOUT),
-        )
-        .await;
+    let items = history::load(&session.rpc, &launch, &thread_id, sub_agents).await;
     session.rpc.kill().await;
-    Ok(history_items(&response?))
+    items
 }
-/// `loadCodexThreadHistoryTimeline` without sub-agent folding.
-pub fn history_items(response: &Value) -> Vec<Value> {
-    let turns = response
-        .pointer("/thread/turns")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    turns
-        .iter()
-        .flat_map(|turn| {
-            turn.get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|item| mapper::thread_item_to_timeline(&item, true, None))
-        .collect()
-}
-
 /// A short-lived app-server for one-off requests (models, draft commands).
 async fn with_scratch<T>(
     launch: &CodexLaunch,
     cwd: &str,
     f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
 ) -> Result<T, String> {
-    let session = connect(launch, cwd, launch_env(launch, &None), false).await?;
+    scratch(launch, cwd, &None, f).await
+}
+
+/// [`with_scratch`] signed in with `account`.
+async fn scratch<T>(
+    launch: &CodexLaunch,
+    cwd: &str,
+    account: &Option<Option<String>>,
+    f: impl for<'a> FnOnce(&'a Session) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+) -> Result<T, String> {
+    let session = connect(launch, cwd, launch_env(launch, account), false).await?;
     let result = f(&session).await;
     session.rpc.kill().await;
     Ok(result)
@@ -2381,6 +2660,9 @@ impl Provider for CodexProvider {
         self.launch.provider_id()
     }
 
+    fn launch_command(&self) -> Option<String> {
+        Some(self.launch.command.clone())
+    }
     fn available(&self) -> bool {
         crate::agents::provider::on_path(&self.launch.command)
     }
@@ -2546,6 +2828,34 @@ impl Provider for CodexProvider {
         })
     }
 
+    /// `/compact` and `/goal`. Codex runs a compaction asked for now after the turn, and
+    /// reports it like one it began by itself.
+    fn out_of_band(&self, agent_id: &str, prompt: &str) -> Option<super::provider::BoxHistory> {
+        let (name, args) = commands::parse_slash(prompt)?;
+        let goal = match name.as_str() {
+            "compact" => None,
+            "goal" if self.goals.get() == Some(&true) => {
+                Some(commands::parse_goal(args.as_deref()))
+            }
+            _ => return None,
+        };
+        let (sessions, agent_id) = (self.sessions.clone(), agent_id.to_string());
+        let provider = self.launch.provider_id().to_string();
+        Some(Box::pin(async move {
+            let loaded = loaded_session(&sessions, &agent_id).await;
+            let status = match (loaded, goal) {
+                (Ok((session, thread)), Some(goal)) => run_goal(&session.rpc, &thread, goal).await,
+                (Ok((session, thread)), None) => match start_compact(&session.rpc, &thread).await {
+                    Ok(()) => return Ok(Vec::new()),
+                    Err(error) => error,
+                },
+                (Err(e), Some(_)) => format!("Failed to update goal: {e}"),
+                (Err(e), None) => format!("Failed to compact context: {e}"),
+            };
+            Ok(vec![status_line(&provider, &status)])
+        }))
+    }
+
     /// `revertConversation`: fork the thread before the target turn
     /// (paginated history), or fork and roll the fork back (legacy history).
     /// File edits stay; Codex rewinds the conversation only.
@@ -2614,11 +2924,11 @@ impl Provider for CodexProvider {
     /// `CODEX_MODES`.
     fn modes(&self) -> Value {
         json!([
-            { "id": "auto", "label": "Default Permissions",
+            { "id": "auto", "label": "Default Permissions", "icon": "Shield", "colorTier": "moderate",
               "description": "Edit files and run commands with Codex's default approval flow." },
-            { "id": "auto-review", "label": "Auto-review",
+            { "id": "auto-review", "label": "Auto-review", "icon": "ShieldCheck", "colorTier": "moderate",
               "description": "Same workspace-write permissions as Default, but eligible `on-request` approvals are routed through the auto-reviewer subagent." },
-            { "id": "full-access", "label": "Full Access",
+            { "id": "full-access", "label": "Full Access", "icon": "ShieldOff", "colorTier": "dangerous",
               "description": "Edit files, run commands, and access the network without additional prompts." },
         ])
     }
@@ -2626,12 +2936,13 @@ impl Provider for CodexProvider {
     fn stored_history(&self, persistence: Value) -> super::provider::BoxHistory {
         let launch = self.launch.clone();
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        let account = super::provider::handle_account(&persistence);
         Box::pin(async move {
             // v4 ids are the manager's own, for agents that never ran (see `read_history`).
             if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
                 return Ok(Vec::new());
             }
-            read_history(launch, thread).await
+            read_history(launch, thread, account, false).await
         })
     }
 
@@ -2639,9 +2950,24 @@ impl Provider for CodexProvider {
         true
     }
 
+    /// `updateNativeThreadArchiveState`.
+    fn archive_native(&self, persistence: Value, archived: bool) -> Option<BoxResult> {
+        let launch = self.launch.clone();
+        let account = super::provider::handle_account(&persistence);
+        let id = |key: &str| persistence[key].as_str().filter(|id| !id.is_empty());
+        let thread = id("nativeHandle").or(id("sessionId"))?.to_owned();
+        Some(Box::pin(async move {
+            let done = scratch(&launch, "", &account, move |s| {
+                Box::pin(async move { set_archived(&s.rpc, &thread, archived).await })
+            });
+            done.await?
+        }))
+    }
+
     fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
-        Box::pin(read_history(self.launch.clone(), thread))
+        let account = super::provider::handle_account(&persistence);
+        Box::pin(read_history(self.launch.clone(), thread, account, true))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {
@@ -2757,7 +3083,7 @@ impl Provider for CodexProvider {
             let sessions = ctx.sessions.clone();
             run(ctx, input, out, cancel).await;
             // One-shot internal turns get a fresh agent id each time: reap them.
-            if agent.starts_with("internal-") {
+            if crate::agents::provider::is_internal(&agent) {
                 let session = sessions.lock().unwrap().remove(&agent);
                 if let Some(s) = session {
                     s.rpc.kill().await;
@@ -2807,7 +3133,7 @@ mod skills_tests {
 /// `thread/list` rows as importable descriptors, kept to `cwd` when given
 /// (`filterCodexThreadsByCwd`: a row without a cwd never matches).
 pub fn importable_threads(response: &Value, cwd: Option<&str>, limit: usize) -> Vec<Value> {
-    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let canon = |p: &str| crate::realpath::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     let wanted = cwd.map(canon);
     let daemon_cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())

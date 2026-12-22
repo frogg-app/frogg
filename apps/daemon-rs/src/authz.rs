@@ -106,6 +106,73 @@ pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
     ]
 };
 
+/// Frames a client gets without asking that a viewer must not see, with the permission each
+/// needs (`operation-permissions.ts`). Everything not listed is for every role. Sorted by type.
+const UNASKED: &[(&str, Permission)] = {
+    use Permission::{AccessManage, DaemonManage, HubExecute, WorkspaceWrite};
+    &[
+        ("audio_output", WorkspaceWrite),
+        ("auth.pairing_request.update", AccessManage),
+        ("browser.automation.execute.request", WorkspaceWrite),
+        ("companion.audio.output", WorkspaceWrite),
+        ("companion.input.state", WorkspaceWrite),
+        ("companion.job.update", WorkspaceWrite),
+        ("companion.reply", WorkspaceWrite),
+        ("companion.transcript", WorkspaceWrite),
+        ("daemon.storage.cleanup_progress", WorkspaceWrite),
+        ("daemon.update.progress", DaemonManage),
+        ("daemon.update.run.progress", DaemonManage),
+        ("dictation_stream_ack", WorkspaceWrite),
+        ("dictation_stream_error", WorkspaceWrite),
+        ("dictation_stream_final", WorkspaceWrite),
+        ("dictation_stream_finish_accepted", WorkspaceWrite),
+        ("dictation_stream_partial", WorkspaceWrite),
+        ("hub.execution.agent.stream", HubExecute),
+        ("hub.execution.agent.update", HubExecute),
+        ("transcription_result", WorkspaceWrite),
+        ("voice_input_state", WorkspaceWrite),
+    ]
+};
+
+/// `requiredRoleForOutbound` for a frame the client did not ask for: the least role it is for.
+pub fn outbound_role(frame: &str) -> Role {
+    #[derive(serde::Deserialize)]
+    struct Frame<'a> {
+        #[serde(borrow, default)]
+        message: Option<Message<'a>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: std::borrow::Cow<'a, str>,
+        #[serde(borrow, default)]
+        payload: Option<&'a serde_json::value::RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Status {
+        status: String,
+    }
+    let Some(message) = serde_json::from_str::<Frame>(frame)
+        .ok()
+        .and_then(|f| f.message)
+    else {
+        return Role::Viewer;
+    };
+    if message.kind == "status" {
+        // `STATUS_ROLE_OVERRIDES`: `status` frames share one type.
+        let status = message
+            .payload
+            .and_then(|p| serde_json::from_str::<Status>(p.get()).ok());
+        return match status.as_ref().map(|s| s.status.as_str()) {
+            Some("daemon_config_changed" | "storage_alert") => Role::Developer,
+            _ => Role::Viewer,
+        };
+    }
+    UNASKED
+        .binary_search_by(|(kind, _)| (*kind).cmp(&message.kind))
+        .map_or(Role::Viewer, |i| UNASKED[i].1.min_role())
+}
+
 /// The permission and role an inbound session message type requires, or None for
 /// a type the protocol does not define.
 pub fn requirement(message_type: &str) -> Option<(Permission, Role)> {
@@ -152,6 +219,15 @@ impl SessionAuthorization {
             Some((permission, role)) => self.permissions.contains(&permission) && self.role >= role,
             None => false,
         }
+    }
+
+    /// `allowsOutbound` for an owner session with a narrowed grant (a Hub). Types without a
+    /// row are not for it.
+    pub fn allows_outbound(&self, message_type: &str) -> bool {
+        let table = crate::authz_table::OUTBOUND;
+        table
+            .binary_search_by(|(op, _)| (*op).cmp(message_type))
+            .is_ok_and(|i| table[i].1.is_none_or(|p| self.permissions.contains(&p)))
     }
 
     pub fn allows_permission(&self, permission: Permission) -> bool {
@@ -234,6 +310,8 @@ mod tests {
             let ops: Vec<_> = table.iter().map(|r| r.0).collect();
             assert!(ops.windows(2).all(|w| w[0] < w[1]));
         }
+        let outbound = crate::authz_table::OUTBOUND;
+        assert!(outbound.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     /// Every request the identity handlers claim has a row, so none is served unchecked.
@@ -278,6 +356,20 @@ mod tests {
             .iter()
             .map(|(op, _, r)| (op.to_string(), role_name(*r)))
             .collect();
+        let outbound = ts_table(
+            include_str!(
+                "../../../packages/server/src/server/authorization/operation-permissions.ts"
+            ),
+            "OUTBOUND_PERMISSION",
+        );
+        let rust_outbound: BTreeSet<_> = crate::authz_table::OUTBOUND
+            .iter()
+            .map(|(op, p)| (op.to_string(), p.map_or("null", |p| p.as_str()).to_string()))
+            .collect();
+        assert_eq!(
+            rust_outbound, outbound,
+            "run apps/daemon-rs/scripts/gen-authz-table.py"
+        );
         assert_eq!(
             rust_perms, perms,
             "run apps/daemon-rs/scripts/gen-authz-table.py"
@@ -352,5 +444,42 @@ mod tests {
             v["message"]["payload"]["error"],
             "Session is not authorized for shutdown_server_request"
         );
+    }
+
+    #[test]
+    fn unasked_frames_need_the_role_node_asks_for() {
+        assert!(UNASKED.windows(2).all(|w| w[0].0 < w[1].0), "sorted");
+        let role = |message: Value| {
+            outbound_role(&json!({ "type": "session", "message": message }).to_string())
+        };
+        for status in ["storage_alert", "daemon_config_changed"] {
+            let frame = json!({ "type": "status", "payload": { "status": status, "x": {} } });
+            assert_eq!(role(frame), Role::Developer);
+        }
+        assert_eq!(
+            role(json!({ "type": "daemon.update.run.progress" })),
+            Role::Owner
+        );
+        assert_eq!(
+            role(json!({ "type": "daemon.update.progress" })),
+            Role::Owner
+        );
+        assert_eq!(
+            role(json!({ "type": "companion.job.update" })),
+            Role::Developer
+        );
+        // What a read-only view needs stays.
+        for kind in [
+            "plugins.event",
+            "plugins.changed",
+            "script_status_update",
+            "project.branches.prompt",
+            "agent_update",
+        ] {
+            assert_eq!(role(json!({ "type": kind, "payload": {} })), Role::Viewer);
+        }
+        let info = json!({ "type": "status", "payload": { "status": "server_info" } });
+        assert_eq!(role(info), Role::Viewer);
+        assert_eq!(outbound_role(crate::fanout::LAGGED), Role::Viewer);
     }
 }

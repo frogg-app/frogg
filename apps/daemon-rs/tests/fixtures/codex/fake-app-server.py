@@ -104,6 +104,12 @@ def steer_turn(thread, turn):
             send({"id": frame["id"], "result": {}})
             note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "interrupted"}})
             return
+        if str(frame.get("method")).startswith("thread/goal/"):
+            send({"id": frame["id"], "result": {}})
+        if frame.get("method") == "thread/compact/start":
+            send({"id": frame["id"], "result": {}})
+            note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
+            note("item/completed", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
 
 
 def spawn_turn(thread, turn):
@@ -136,6 +142,19 @@ def hang_turn(thread, turn):
 def text_turn(thread, turn, text):
     note("turn/started", {"threadId": thread, "turn": {"id": turn}})
     note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-" + turn, "delta": text})
+    note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+
+
+def withdrawn_turn(thread, turn, resolves):
+    note("turn/started", {"threadId": thread, "turn": {"id": turn}})
+    send({"id": 903, "method": "mcpServer/elicitation/request",
+          "params": {"threadId": thread, "turnId": turn, "serverName": "asker", "mode": "form",
+                     "message": "Which one?", "requestedSchema": {"type": "object", "properties": {}}}})
+    time.sleep(0.3)
+    if resolves:
+        note("serverRequest/resolved", {"threadId": thread, "requestId": 903})
+        time.sleep(0.6)
+    note("item/agentMessage/delta", {"threadId": thread, "itemId": "m-w", "delta": "went on"})
     note("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": "completed"}})
 
 
@@ -179,6 +198,21 @@ while True:
         send({"id": fid, "result": {"data": [{"cwd": "/", "skills": [
             {"name": "review", "description": "Review code", "path": "/skills/review/SKILL.md"},
             {"name": "off", "description": "Disabled", "path": "/x", "enabled": False}]}]}})
+    elif method == "thread/compact/start" and os.environ.get("FAKE_CODEX_COMPACT") == "slow":
+        # As the real one does it: a turn of its own, here until it is interrupted.
+        send({"id": fid, "result": {}})
+        thread = params.get("threadId")
+        note("turn/started", {"threadId": thread, "turn": {"id": "compact-1"}})
+        note("item/started", {"threadId": thread, "item": {"type": "contextCompaction", "id": "cc-1"}})
+        ask(910, thread, "compact-1")
+        while True:
+            frame = read()
+            if frame.get("method") == "turn/interrupt":
+                assert frame["params"]["turnId"] == "compact-1"
+                send({"id": frame["id"], "result": {}})
+                time.sleep(0.3)
+                note("turn/completed", {"threadId": thread, "turn": {"id": "compact-1", "status": "interrupted"}})
+                break
     elif method == "thread/compact/start":
         send({"id": fid, "result": {}})
         thread = params.get("threadId")
@@ -194,10 +228,13 @@ while True:
             send({"id": fid, "result": {"thread": {"id": params["threadId"]}}})
         else:
             send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
+    elif method == "thread/archive":
+        ARCHIVED.add(params["threadId"])
+        send({"id": fid, "result": {}})
     elif method == "thread/unarchive":
         tid = params.get("threadId")
         ARCHIVED.discard(tid)
-        if tid == "thread-archived-raced":
+        if tid in ("thread-archived-raced", "gone"):
             send({"id": fid, "error": {"code": -32600, "message": "no archived rollout found for thread id " + tid}})
         else:
             send({"id": fid, "result": {}})
@@ -218,6 +255,22 @@ while True:
         send({"id": fid, "result": {"thread": {"id": params.get("threadId")}}})
     elif method in ("thread/goal/set", "thread/goal/clear"):
         send({"id": fid, "result": {}})
+    elif method == "thread/read" and str(params.get("threadId")).startswith("spawned"):
+        items = {
+            "spawned": [
+                {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "spawn"}]},
+                {"type": "collabAgentToolCall", "id": "sa-1", "tool": "spawnAgent", "status": "completed",
+                 "prompt": "Fix tests", "receiverThreadIds": ["spawned-1", "gone"]}],
+            "spawned-1": [
+                {"type": "agentMessage", "id": "c1", "text": "child"},
+                {"type": "collabAgentToolCall", "id": "sa-2", "tool": "spawnAgent", "status": "completed",
+                 "prompt": "Deeper", "receiverThreadIds": ["spawned-2"]}],
+            "spawned-2": [{"type": "agentMessage", "id": "c2", "text": "grandchild"}],
+        }[params["threadId"]]
+        send({"id": fid, "result": {"thread": {"id": params["threadId"], "turns": [
+            {"id": "t1", "startedAt": 1767225600, "completedAt": 1767225660, "items": items}]}}})
+    elif method == "thread/read" and params.get("threadId") == "gone":
+        send({"id": fid, "error": {"code": -32600, "message": "no rollout found"}})
     elif method == "thread/read":
         send({"id": fid, "result": {"thread": {"id": params.get("threadId"), "turns": [{"id": "t1", "items": [
             {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hi"}]},
@@ -242,6 +295,8 @@ while True:
             approval_turn(thread, turn)
         elif text.startswith("steer"):
             steer_turn(thread, turn)
+        elif text.startswith("withdraw") or text.startswith("moves-on"):
+            withdrawn_turn(thread, turn, text.startswith("withdraw"))
         elif text.startswith("hang"):
             hang_turn(thread, turn)
         else:

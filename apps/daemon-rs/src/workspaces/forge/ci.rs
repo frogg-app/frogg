@@ -251,10 +251,12 @@ impl Repo {
     }
 
     /// `loadGitHubRunsShared`: a recent or running fetch's answer, else `load`'s. After a rate
-    /// limit the last runs stand in for five minutes.
+    /// limit the last runs stand in for five minutes. That there are none is not taken from an
+    /// answer older than `changed`.
     async fn shared<F: Future<Output = Result<Vec<Value>, String>>>(
         &self,
         head_sha: Option<&str>,
+        changed: Option<Instant>,
         load: impl FnOnce() -> F,
     ) -> Result<Vec<Value>, String> {
         let asked = Instant::now();
@@ -262,7 +264,12 @@ impl Repo {
         let mut last = slot.lock().await;
         if let Some((at, result)) = &last.done {
             // Fetched while this request waited, or shortly before.
-            if *at >= asked || (result.is_ok() && at.elapsed() < SHARED_FOR) {
+            let recent = at.elapsed() < SHARED_FOR
+                && match result {
+                    Ok(runs) => !runs.is_empty() || changed.is_none_or(|changed| *at >= changed),
+                    Err(_) => false,
+                };
+            if *at >= asked || recent {
                 return result.clone();
             }
         }
@@ -335,17 +342,19 @@ fn repo_key(cwd: &str) -> String {
 }
 
 /// A repository's runs, or those of one commit, through what its other askers know.
+/// `changed`: when something happened that may have started runs.
 pub(super) async fn list_actions_runs(
     gh: &str,
     cwd: &str,
     head_sha: Option<&str>,
+    changed: Option<Instant>,
 ) -> Result<Vec<Value>, String> {
     static REPOS: OnceLock<Mutex<HashMap<String, Arc<Repo>>>> = OnceLock::new();
     let repo = {
         let mut repos = REPOS.get_or_init(Mutex::default).lock().unwrap();
         repos.entry(repo_key(cwd)).or_default().clone()
     };
-    repo.shared(head_sha, || fetch_actions_runs(gh, cwd, head_sha))
+    repo.shared(head_sha, changed, || fetch_actions_runs(gh, cwd, head_sha))
         .await
 }
 
@@ -819,7 +828,7 @@ pub async fn list_runs(gh: Option<&str>, cwd: &str, reply_cwd: &str, request_id:
     }
     let github_task = async {
         match github {
-            Some(gh) => Some(list_actions_runs(gh, cwd, None).await),
+            Some(gh) => Some(list_actions_runs(gh, cwd, None, None).await),
             None => None,
         }
     };
@@ -916,7 +925,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     answer.map(|n| vec![json!(n)]).map_err(str::to_owned)
                 };
-                repo.shared(sha, load).await
+                repo.shared(sha, None, load).await
             }
         };
         let count = || calls.load(std::sync::atomic::Ordering::SeqCst);

@@ -123,6 +123,9 @@ pub struct HubSession<'a> {
 /// Marks a relay session the front dialled into itself; it can only withdraw trust.
 pub const RELAY_SESSION_HEADER: &str = "x-frogg-relay-session";
 
+/// The one-time ticket of a Hub session the front dialled into itself.
+pub const HUB_TICKET_HEADER: &str = "x-frogg-hub-ticket";
+
 impl Upstream {
     /// Dials the Node daemon.
     ///
@@ -273,6 +276,25 @@ impl Upstream {
         let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
             .await
             .with_context(|| format!("dialing upstream daemon at {url}"))?;
+        Ok(Self { stream, tap: None })
+    }
+
+    /// Dials this front's own `/ws` for the Hub session it opened, when no Node runs. The
+    /// one-time `ticket` (`hubexec::link::redeem`) admits it with the relationship's grant.
+    pub async fn connect_hub_loopback(url: &str, ticket: &str) -> Result<Self> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url
+            .into_client_request()
+            .with_context(|| format!("building Hub loopback request for {url}"))?;
+        request
+            .headers_mut()
+            .insert(HUB_TICKET_HEADER, ticket.parse()?);
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = None;
+        config.max_frame_size = None;
+        let stream = dial_bounded(request, config)
+            .await
+            .with_context(|| format!("dialing the front at {url}"))?;
         Ok(Self { stream, tap: None })
     }
 

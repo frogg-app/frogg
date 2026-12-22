@@ -247,6 +247,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // changes through `set_daemon_config`.
     on("daemonStatusRpc", true);
     on("relayConfig", true);
+    // `daemon.config.reload` (daemon_config_store.rs).
+    on("daemonConfigReload", true);
     on("relayEndpointConfig", true);
     // presence.report / presence.get / presence.update (session_presence.rs), set up at the
     // native hello this server_info answers.
@@ -270,6 +272,10 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("pluginLogs", n.plugins);
     on("workspaceCreatedAt", n.workspaces);
     on("providersSnapshot", n.agents);
+    // A null provider entry in `set_daemon_config` (daemon_config_store.rs).
+    on("providerRemoval", n.agents);
+    // `import_agent_request` with a workspaceId (agents/mod.rs `import_workspace`).
+    on("importSessionWorkspaceTarget", n.agents && n.workspaces);
     // diagnostics.request (agents/diagnostics.rs).
     on("daemonDiagnostics", n.agents);
     // Claude Code's own MCP and plugin files (agents/account_mcp.rs, agents/marketplace.rs).
@@ -284,6 +290,10 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("ciJobLogTail", n.workspaces);
     // workspaces/forge.rs and streams.rs.
     on("forgeSearch", n.workspaces);
+    // GitLab and Gitea (workspaces/forge/).
+    on("forgeProviders", n.workspaces);
+    // workspaces/forge/repo_search.rs.
+    on("workspaceGithubRepositorySearch", n.workspaces);
     on("forgeCheckDetails", n.workspaces);
     on("githubCheckDetails", n.workspaces);
     on("checkoutForgeSetAutoMerge", n.workspaces);
@@ -396,6 +406,25 @@ mod tests {
                 .code,
             CLOSE_INVALID_HELLO
         );
+    }
+
+    #[test]
+    fn announces_what_the_native_handlers_serve() {
+        let native = Native {
+            agents: true,
+            workspaces: true,
+            ..Native::default()
+        };
+        let on = features(&native, Role::Owner, false);
+        for flag in [
+            "daemonConfigReload",
+            "forgeProviders",
+            "importSessionWorkspaceTarget",
+            "providerRemoval",
+            "workspaceGithubRepositorySearch",
+        ] {
+            assert_eq!(on.get(flag), Some(&json!(true)), "{flag}");
+        }
     }
 
     #[test]

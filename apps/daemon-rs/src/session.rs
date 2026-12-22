@@ -63,6 +63,11 @@ impl SessionState {
         }
     }
 
+    /// An owner session with only the named permissions (a Hub relationship's grant).
+    pub fn set_permissions(&mut self, permissions: &[String]) {
+        self.authorization = Some(crate::hubexec::link::authorization(permissions));
+    }
+
     /// `session.setRole`: a re-roled credential's live session takes the new role.
     pub fn set_role(&mut self, role: Role) {
         if self.authorization.is_some() {
@@ -84,6 +89,13 @@ impl SessionState {
     #[allow(dead_code)]
     pub fn client(&self) -> Option<&ClientInfo> {
         self.client.as_ref()
+    }
+
+    /// Whether the connection may open a terminal, and so run commands on this host.
+    pub fn may_use_terminals(&self) -> bool {
+        self.authorization
+            .as_ref()
+            .is_some_and(|a| a.allows_inbound("create_terminal_request"))
     }
 
     /// `session.allowsPermission`; false when the front did not authorize the connection.
@@ -230,6 +242,9 @@ mod tests {
             Admission::Allowed
         );
         let viewer = SessionState::new(Some(Role::Viewer));
+        assert!(!viewer.may_use_terminals());
+        assert!(SessionState::new(Some(Role::Developer)).may_use_terminals());
+        assert!(!SessionState::new(None).may_use_terminals());
         assert_eq!(
             viewer.admit(r#"{"type":"brand_new_request"}"#),
             Admission::Allowed
@@ -242,14 +257,19 @@ mod tests {
         owner.workerless = true;
         match owner.admit(r#"{"type":"brand_new_request","requestId":"r"}"#) {
             Admission::Denied(Some(err)) => {
-                assert_eq!(err["message"]["payload"]["code"], "unsupported")
+                // The code 1.7 sends for a type outside its schema.
+                assert_eq!(err["message"]["payload"]["code"], "unknown_schema")
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
-        assert_eq!(
-            owner.admit(r#"{"type":"brand_new_event"}"#),
-            Admission::Denied(None)
-        );
+        // With no request to answer, 1.7 sends an error status.
+        match owner.admit(r#"{"type":"brand_new_event"}"#) {
+            Admission::Denied(Some(err)) => {
+                assert_eq!(err["message"]["type"], "status");
+                assert_eq!(err["message"]["payload"]["status"], "error");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
         assert_eq!(
             owner.admit(r#"{"type":"device.set_level.request","requestId":"r"}"#),
             Admission::Allowed

@@ -22,8 +22,12 @@ Prompts:
 - contains "omp subagents": a task whose subagent streams lifecycle, progress
   and transcript (`subagent_event`) frames, then completes; with "hang" it
   waits for abort instead and ends aborted.
+- contains "later": ends its turn, then an extension says something, asks a
+  confirm and starts a run of its own that reports the answer.
 - contains "steerable": streams one chunk, waits for a `steer`, then answers
   "steered <message> <image count>".
+- contains "hosttool": calls the first host tool and answers with the tools it was
+  given and the result.
 - "/hello": a slash command that prints output and runs no turn, without
   saying so in its ack.
 - anything else: reasoning, two text chunks, a bash tool call, then agent_end.
@@ -34,6 +38,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 
 args = sys.argv[1:]
 
@@ -191,11 +196,29 @@ def run_prompt(cmd):
         send({"type": "agent_end", "messages": [user, done]})
         save([user, done])
         return
+    if "later" in prompt:
+        finish(user, "done")
+        time.sleep(0.3)
+        send({"type": "message_end", "message": {"role": "custom", "content": "a note"}})
+        send({"type": "extension_ui_request", "id": "ui-9", "method": "confirm",
+              "title": "Go on?", "message": "Really"})
+        answer = wait_for("extension_ui_response")
+        send({"type": "agent_start"})
+        send({"type": "turn_start"})
+        finish(user, "confirmed " + str(answer.get("confirmed")))
+        return
+    if "hosttool" in prompt:
+        tools = state.get("host_tools", [])
+        send({"type": "host_tool_call", "id": "h1", "toolCallId": "t1",
+              "toolName": tools[0]["name"], "arguments": {"x": 1}})
+        finish(user, json.dumps({"tools": tools, "result": wait_for("host_tool_result")}))
+        return
     if "launch" in prompt:
         mcp_path = flag("--mcp-config")
         mcp = json.load(open(mcp_path)) if mcp_path else None
         ext = flag("--extension")
         finish(user, json.dumps({"argv": args, "mcp": mcp, "agent": os.environ.get("FROGG_AGENT_ID"),
+                                 "account": os.environ.get("PI_CONFIG_DIR"),
                                  "extension": bool(ext and os.path.exists(ext)),
                                  "message": prompt, "images": cmd.get("images"),
                                  "steers": state["steers"]}, sort_keys=True))
@@ -360,6 +383,8 @@ def handle(cmd):
         respond(cmd, {"tokens": {"input": 10, "output": 5, "cacheRead": 2}, "cost": 0.5,
                       "contextUsage": {"tokens": 17, "contextWindow": 1000}})
     elif kind == "compact":
+        if cmd.get("customInstructions") == "chatty":
+            send({"type": "message_end", "message": {"role": "custom", "content": "packing"}})
         send({"type": "compaction_start", "reason": "manual"})
         send({"type": "compaction_end", "reason": "manual"})
         if cmd.get("customInstructions") == "boom":
@@ -372,6 +397,9 @@ def handle(cmd):
     elif kind == "set_subagent_subscription":
         state.setdefault("subscriptions", []).append(cmd["level"])
         respond(cmd)
+    elif kind == "set_host_tools":
+        state["host_tools"] = cmd["tools"]
+        respond(cmd, {"toolNames": [t["name"] for t in cmd["tools"]]})
     elif kind in ("steer", "follow_up"):
         state["steers"].append(kind + ":" + cmd["message"])
         if mode == "rpc" and "id" in cmd:

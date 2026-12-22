@@ -545,6 +545,10 @@ impl Provider for MockProvider {
             ]))
         })
     }
+    fn import_config(&self, handle: &str, _cwd: &str) -> super::provider::BoxValue {
+        let config = json!({ "title": format!("Imported {handle}"), "modeId": "always-ask" });
+        Box::pin(async move { Ok(config) })
+    }
     fn start_error(&self, record: &serde_json::Map<String, Value>) -> Option<String> {
         (record.get("title").and_then(Value::as_str) == Some("Start failure agent"))
             .then(|| "Initial turn failed to start".to_string())

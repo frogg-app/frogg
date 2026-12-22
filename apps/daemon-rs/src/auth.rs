@@ -426,8 +426,7 @@ fn split_authority(value: &str, default_port: &str) -> (String, String) {
 /// `createFixedAllowedOrigins`: the brand's Electron scheme, stock and Frogg Next renderers, the
 /// Tauri shells (WebKit `tauri://localhost`, WebView2 `http(s)://tauri.localhost`) and the
 /// listener's own http origins.
-pub fn fixed_allowed_origins(scheme: &str, listen: &std::net::SocketAddr) -> Vec<String> {
-    let port = listen.port();
+pub fn fixed_allowed_origins(scheme: &str, listen: &crate::listen::Target) -> Vec<String> {
     let mut origins = vec![
         format!("{scheme}://app"),
         "frogg://app".to_string(),
@@ -435,10 +434,12 @@ pub fn fixed_allowed_origins(scheme: &str, listen: &std::net::SocketAddr) -> Vec
         "tauri://localhost".to_string(),
         "http://tauri.localhost".to_string(),
         "https://tauri.localhost".to_string(),
-        format!("http://{listen}"),
-        format!("http://localhost:{port}"),
-        format!("http://127.0.0.1:{port}"),
     ];
+    if let Some(port) = listen.port() {
+        origins.push(format!("http://{listen}"));
+        origins.push(format!("http://localhost:{port}"));
+        origins.push(format!("http://127.0.0.1:{port}"));
+    }
     origins.dedup();
     origins
 }
@@ -654,7 +655,7 @@ mod tests {
 
     #[test]
     fn fixed_origins_admit_every_shipped_client() {
-        let listen: std::net::SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        let listen = crate::listen::Target::parse("127.0.0.1:9999").unwrap();
         let allowed = fixed_allowed_origins("frogg", &listen);
         for origin in [
             "frogg://app",

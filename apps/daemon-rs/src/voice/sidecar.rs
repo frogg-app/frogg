@@ -21,7 +21,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::native_speech::NativeSpeech;
+use super::native_speech::{Endpointing, NativeSpeech};
 use crate::agents::rpc::{Incoming, Launch, RpcProcess};
 
 /// Long enough for a cold model load (the worker's own cold-start grace is 60 s).
@@ -177,6 +177,7 @@ impl Sidecar {
             cwd,
             env: Vec::new(),
             tagged: false,
+            own: true,
         };
         let (process, mut incoming) = RpcProcess::spawn(&spec)
             .map_err(|e| format!("Failed to start the speech sidecar: {e}"))?;
@@ -317,24 +318,25 @@ impl Sidecar {
     }
 
     /// Opens a session (`kind`: "vad", "voiceStt" or "dictationStt"); events arrive on the
-    /// returned channel. Returns the session id and the sample rate it needs.
+    /// returned channel. Returns the session id and the sample rate it needs. `endpointing`
+    /// replaces a "vad" session's default timing.
     pub async fn open_session(
         self: &Arc<Self>,
         config: &Value,
         kind: &str,
+        endpointing: Option<Endpointing>,
     ) -> Result<(String, u32, mpsc::UnboundedReceiver<SessionEvent>), String> {
         if let Some(native) = self.native().filter(|_| kind == "vad") {
-            return native.open_session(config, kind).await;
+            return native.open_session(config, kind, endpointing).await;
         }
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::unbounded_channel();
         self.listeners.lock().unwrap().insert(id.clone(), tx);
-        let result = self
-            .request(
-                "session.create",
-                json!({ "config": config, "sessionId": id, "kind": kind }),
-            )
-            .await;
+        let mut params = json!({ "config": config, "sessionId": id, "kind": kind });
+        if let Some(e) = endpointing {
+            params["endpointing"] = json!({ "confirmMs": e.confirm_ms, "silenceMs": e.silence_ms });
+        }
+        let result = self.request("session.create", params).await;
         match result {
             Ok(v) => {
                 let rate = v
@@ -504,7 +506,7 @@ mod tests {
             .unwrap();
         assert_eq!(t["text"], "local transcript");
 
-        let (id, rate, mut events) = sc.open_session(&json!({}), "vad").await.unwrap();
+        let (id, rate, mut events) = sc.open_session(&json!({}), "vad", None).await.unwrap();
         assert_eq!(rate, 16_000);
         // Loud audio starts speech; silence stops it.
         sc.append(&id, &[0x00, 0x40].repeat(1600)).await.unwrap();

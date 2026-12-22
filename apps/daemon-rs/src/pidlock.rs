@@ -50,18 +50,23 @@ pub struct PidLock {
     pid: u32,
 }
 
-fn pid_running(pid: i64) -> bool {
+/// Whether the process a lock names still runs. `uid` is the user the lock says it runs as.
+fn pid_running(pid: i64, uid: Option<u64>) -> bool {
     if pid <= 0 || pid > i32::MAX as i64 {
         return false;
     }
     #[cfg(unix)]
     {
-        // Signal 0 probes existence; EPERM still means the process exists.
+        // Signal 0 probes existence. EPERM means it exists but is another user's: a daemon of
+        // our own is gone and its number was given out again.
         let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        rc == 0
+            || (std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+                && uid != Some(current_uid() as u64))
     }
     #[cfg(windows)]
     {
+        let _ = uid;
         crate::winproc::pid_running(pid as u32)
     }
 }
@@ -121,7 +126,7 @@ impl PidLock {
                 return Err(LockError::ForeignProduct);
             }
             let owner = lock["pid"].as_i64().unwrap_or(0);
-            let running = pid_running(owner);
+            let running = pid_running(owner, lock["uid"].as_u64());
             if owner == pid as i64 && running {
                 let _ = touch(&path);
                 return Ok(Self { path, pid });
@@ -240,6 +245,22 @@ mod tests {
         std::fs::write(home.join("frogg.pid"), dead.to_string()).unwrap();
         let lock = PidLock::acquire(&home, "127.0.0.1:1").unwrap();
         lock.release();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reused_pid_of_another_user_does_not_hold_our_lock() {
+        // As root there is no EPERM to tell them apart.
+        if current_uid() == 0 {
+            return;
+        }
+        let home = temp_home("reused");
+        let brand =
+            json!({ "id": crate::branding::ID, "applicationId": crate::branding::APPLICATION_ID });
+        let lock = json!({ "brand": brand, "pid": 1, "startedAt": "x", "hostname": "h",
+            "uid": current_uid(), "listen": null });
+        std::fs::write(home.join("frogg.pid"), lock.to_string()).unwrap();
+        PidLock::acquire(&home, "127.0.0.1:1").unwrap().release();
     }
 
     #[test]

@@ -11,7 +11,7 @@
  *   probe            {}                                   -> { localRuntimeAvailable }
  *   tts.synthesize   { config, text }                     -> { audio, format }
  *   stt.transcribe   { config, model, audio, format }     -> TranscriptionResult
- *   session.create   { config, sessionId, kind }          -> { requiredSampleRate }
+ *   session.create   { config, sessionId, kind, endpointing? } -> { requiredSampleRate }
  *   session.append   { sessionId, audio }                 -> {}
  *   session.commit | session.clear | session.flush | session.reset | session.close
  *                    { sessionId }                        -> {}
@@ -153,7 +153,11 @@ export function runSpeechSidecar(options: SpeechSidecarOptions = {}): void {
             error: error?.message ?? String(error),
           }),
         );
-        const created = await client.createSession(kind, emitter);
+        const created = await client.createSession(
+          kind,
+          emitter,
+          params.endpointing as { confirmMs?: number; silenceMs?: number } | undefined,
+        );
         sessions.set(external, { client, workerId: created.sessionId });
         return { requiredSampleRate: created.requiredSampleRate };
       }

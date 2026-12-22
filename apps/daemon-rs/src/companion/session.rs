@@ -19,6 +19,7 @@ use super::model::{self, ModelConfig};
 use super::orchestrator::{Orchestrator, TurnEvent};
 use super::text::{to_spoken_text, Conversation, SegmentCutter};
 use super::{fillers, notebook, Runtime};
+use crate::voice::native_speech::Endpointing;
 use crate::voice::openai::STT_SAMPLE_RATE;
 use crate::voice::resample::{parse_pcm_rate_from_format, Pcm16MonoResampler};
 use crate::voice::sidecar::{b64, unb64, SessionEvent};
@@ -101,6 +102,27 @@ struct Inner {
 /// A connection's Companion; dropping it ends the conversation.
 pub struct Session {
     inner: Arc<Inner>,
+    audio: mpsc::UnboundedSender<Chunk>,
+}
+
+/// Microphone audio on its way to the conversation it was recorded for.
+struct Chunk {
+    generation: u64,
+    audio: String,
+    format: String,
+}
+
+/// Adds the audio in the order it came. What a stopped conversation left behind is dropped.
+async fn take_audio(inner: Weak<Inner>, mut chunks: mpsc::UnboundedReceiver<Chunk>) {
+    while let Some(chunk) = chunks.recv().await {
+        let Some(inner) = inner.upgrade() else { return };
+        if !inner.current(chunk.generation) {
+            continue;
+        }
+        if let Err(error) = inner.audio_chunk(&chunk.audio, &chunk.format).await {
+            tracing::warn!(%error, "Companion audio chunk failed");
+        }
+    }
 }
 
 impl Drop for Session {
@@ -117,18 +139,19 @@ fn frame(kind: &str, payload: Value) -> String {
 impl Session {
     /// `emit` takes whole client frames.
     pub fn new(rt: Arc<Runtime>, emit: mpsc::Sender<String>) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                rt,
-                emit,
-                owner: uuid::Uuid::new_v4().to_string(),
-                st: Mutex::new(St {
-                    session_id: uuid::Uuid::new_v4().to_string(),
-                    ..Default::default()
-                }),
-                turns: tokio::sync::Mutex::new(()),
+        let inner = Arc::new(Inner {
+            rt,
+            emit,
+            owner: uuid::Uuid::new_v4().to_string(),
+            st: Mutex::new(St {
+                session_id: uuid::Uuid::new_v4().to_string(),
+                ..Default::default()
             }),
-        }
+            turns: tokio::sync::Mutex::new(()),
+        });
+        let (audio, chunks) = mpsc::unbounded_channel();
+        tokio::spawn(take_audio(Arc::downgrade(&inner), chunks));
+        Self { inner, audio }
     }
 
     /// Serves one claimed message; long work runs on its own task.
@@ -159,11 +182,10 @@ impl Session {
                 });
             }
             "companion.audio.chunk" => {
-                let (audio, format) = (s("audio"), s("format"));
-                tokio::spawn(async move {
-                    if let Err(error) = inner.audio_chunk(&audio, &format).await {
-                        tracing::warn!(%error, "Companion audio chunk failed");
-                    }
+                let _ = self.audio.send(Chunk {
+                    generation: inner.st.lock().unwrap().generation,
+                    audio: s("audio"),
+                    format: s("format"),
                 });
             }
             "companion.audio.played" => inner.audio_played(&s("id")),
@@ -302,6 +324,8 @@ impl Inner {
             .pointer("/voiceTransport/sdp")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // The native voice talks for itself.
+        let fillers = sdp.is_none() && self.conversation().acknowledge_tasks;
         self.start_session(request_id, sdp).await;
         let started = {
             let mut st = self.st.lock().unwrap();
@@ -315,6 +339,12 @@ impl Inner {
             }
             drop(st);
             self.release();
+        } else if fillers {
+            let rt = self.rt.clone();
+            tokio::spawn(async move {
+                let speech = crate::voice::service::shared();
+                rt.fillers.prewarm(&speech).await;
+            });
         }
     }
 
@@ -1064,7 +1094,14 @@ impl Inner {
             .cloned()
             .ok_or("Companion turn detection is not configured")?;
         let local = speech.config().local.to_json();
-        let (session, rate, mut events) = sidecar.open_session(&local, "vad").await?;
+        let conversation = self.conversation();
+        let endpointing = Endpointing {
+            confirm_ms: conversation.interrupt_delay_ms.unwrap_or(120),
+            silence_ms: conversation.pause_ms,
+        };
+        let (session, rate, mut events) = sidecar
+            .open_session(&local, "vad", Some(endpointing))
+            .await?;
         let input = crate::voice::mode::DEFAULT_INPUT_RATE;
         self.st.lock().unwrap().vad = Some(Vad {
             session: session.clone(),
@@ -1294,6 +1331,61 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn microphone_audio_is_taken_in_order() {
+        use base64::Engine;
+        let home = std::env::temp_dir().join(format!("frogg-companion-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mcp: crate::companion::McpCall = Arc::new(|_| Box::pin(async { None }));
+        let rt = Runtime::load(&home, crate::agents::Hub::load(&home), mcp);
+        let session = Session::new(Arc::new(rt), mpsc::channel(8).0);
+        session.inner.st.lock().unwrap().vad = Some(Vad {
+            session: "v".into(),
+            vad_rate: STT_SAMPLE_RATE,
+            input_rate: STT_SAMPLE_RATE,
+            to_vad: Pcm16MonoResampler::new(STT_SAMPLE_RATE, STT_SAMPLE_RATE),
+            to_stt: Pcm16MonoResampler::new(STT_SAMPLE_RATE, STT_SAMPLE_RATE),
+            capturing: true,
+            capture: Vec::new(),
+            preroll: Default::default(),
+        });
+        let chunk = |n: i16| {
+            let audio = base64::engine::general_purpose::STANDARD.encode(n.to_le_bytes());
+            json!({ "type": "companion.audio.chunk", "audio": audio,
+                "format": format!("audio/pcm;rate={STT_SAMPLE_RATE}") })
+        };
+        for n in 0..500 {
+            session.handle(&chunk(n));
+        }
+        let heard = || {
+            let st = session.inner.st.lock().unwrap();
+            let bytes = &st.vad.as_ref().unwrap().capture;
+            let samples = bytes.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]));
+            samples.collect::<Vec<_>>()
+        };
+        for _ in 0..400 {
+            if heard().len() == 499 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The resampler keeps the newest sample back.
+        assert_eq!(heard(), (0..499).collect::<Vec<i16>>());
+        // Audio from before a stop is not heard in the conversation after it.
+        session.handle(&chunk(1));
+        session.inner.st.lock().unwrap().generation += 1;
+        session.handle(&chunk(2));
+        session.handle(&chunk(3));
+        for _ in 0..400 {
+            if heard().len() == 501 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(heard()[499..], [499, 2]);
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn failure_lines_match_node() {

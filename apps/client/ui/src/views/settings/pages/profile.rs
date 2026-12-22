@@ -72,7 +72,7 @@ pub fn identifiers(data: &Value) -> Vec<Ident> {
         .unwrap_or_default()
 }
 
-/// The email identifier, if any.
+/// The email identifier, if any: the one still to be confirmed comes first.
 pub fn email_ident(data: &Value) -> Option<Ident> {
     identifiers(data).into_iter().find(|i| i.kind == "email")
 }
@@ -104,6 +104,15 @@ pub fn changed_fields(data: &Value, name: &str, email: &str, device: &str) -> Ma
         }
     }
     out
+}
+
+/// The confirmed address a new one is about to replace.
+pub fn email_in_use(data: &Value) -> Option<String> {
+    let mut emails = identifiers(data).into_iter().filter(|i| i.kind == "email");
+    let first = emails.next()?;
+    emails
+        .find(|e| e.verified() && !first.verified())
+        .map(|e| e.value)
 }
 
 /// The line after saving, from `emailVerification`.
@@ -154,7 +163,22 @@ pub fn Profile() -> impl IntoView {
     view! {
         <Lede>"Sent to this host when you save. Each host gets it from your app; hosts never share it with each other. Everything here is optional."</Lede>
         {move || match data.get() {
-            None => view! { <Section title="You"><Block><span class="set-row-hint">"Loading your profile…"</span></Block></Section> }.into_any(),
+            None => view! {
+                <Section title="You">
+                    {move || match store.error.get() {
+                        Some(e) => view! {
+                            <div class="set-status">
+                                <span class="set-status-err">{format!("Couldn’t load your profile: {e}")}</span>
+                                <Button label="Retry" on_press=Callback::new(move |_| {
+                                    store.error.set(None);
+                                    store.refresh();
+                                }) />
+                            </div>
+                        }.into_any(),
+                        None => view! { <Block><span class="set-row-hint">"Loading your profile…"</span></Block> }.into_any(),
+                    }}
+                </Section>
+            }.into_any(),
             Some(d) => view! { <ProfileForm data=d form=form /> }.into_any(),
         }}
         <Section title="This device">
@@ -289,8 +313,13 @@ fn ProfileForm(data: Value, form: FormState) -> impl IntoView {
         );
     });
     let delivery = data.get("emailDelivery") == Some(&Value::Bool(true));
+    let in_use = email_in_use(&data);
     let email_hint = match &email {
         Some(e) if e.verified() => "Verified. Used for one-time codes and notifications".to_owned(),
+        Some(_) if in_use.is_some() => format!(
+            "Unverified. {} stays in use until you confirm it",
+            in_use.unwrap_or_default()
+        ),
         Some(_) if !delivery => "No mailer on this host: email stays unverified".to_owned(),
         Some(_) => "Unverified. Send a code to confirm it".to_owned(),
         None => "Optional. Lets this host send you codes and notifications".to_owned(),
@@ -537,6 +566,18 @@ mod tests {
         assert!(can_verify(&p, "discord"));
         assert!(!can_verify(&p, "github"));
         assert!(!can_verify(&json!({}), "discord"));
+    }
+
+    #[test]
+    fn a_confirmed_email_is_named_while_its_replacement_waits() {
+        let mut p = profile();
+        assert_eq!(email_in_use(&p), None);
+        p["identifiers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "i3", "kind": "email", "value": "old@x.io", "state": "verified" }));
+        assert_eq!(email_ident(&p).unwrap().value, "ada@x.io");
+        assert_eq!(email_in_use(&p).as_deref(), Some("old@x.io"));
     }
 
     #[test]

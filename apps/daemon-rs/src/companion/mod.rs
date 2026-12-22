@@ -83,6 +83,8 @@ pub struct Runtime {
     refreshed: tokio::sync::Mutex<Option<(Instant, Option<String>)>>,
     /// Node's gated capability from the last `server_info` (the plugin gate).
     gate: Mutex<Option<Value>>,
+    /// The native plugin service's gate (unlocked, plugin source); it wins over Node's.
+    plugin_gate: Mutex<Option<(bool, Option<Value>)>>,
     /// The connection that holds the one conversation (`activeSession`).
     pub active: Mutex<Option<String>>,
     changed: broadcast::Sender<()>,
@@ -98,22 +100,7 @@ pub fn runtime() -> Option<Arc<Runtime>> {
 pub fn install(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Arc<Runtime> {
     RUNTIME
         .get_or_init(|| {
-            let dir = home.join("companion");
-            let runner = tools::subagent_runner(hub.clone(), home.display().to_string());
-            let rt = Arc::new(Runtime {
-                home: home.to_path_buf(),
-                hub: hub.clone(),
-                mcp,
-                notebook: Arc::new(Store::new(home)),
-                jobs: Jobs::load(Some(dir.join("jobs.json")), runner),
-                receipts: Arc::new(Receipts::load(dir.join("messages.json"))),
-                fillers: Arc::new(fillers::FillerBank::new(home)),
-                resolved: Mutex::new(resolve(home, false, false)),
-                refreshed: tokio::sync::Mutex::new(None),
-                gate: Mutex::new(None),
-                active: Mutex::new(None),
-                changed: broadcast::channel(16).0,
-            });
+            let rt = Arc::new(Runtime::load(home, hub, mcp));
             rt.spawn_observer();
             rt
         })
@@ -144,6 +131,26 @@ fn resolve(home: &Path, claude_cli: bool, codex_cli: bool) -> Resolved {
 }
 
 impl Runtime {
+    fn load(home: &Path, hub: Arc<crate::agents::Hub>, mcp: McpCall) -> Self {
+        let dir = home.join("companion");
+        let runner = tools::subagent_runner(hub.clone(), home.display().to_string());
+        Self {
+            home: home.to_path_buf(),
+            hub,
+            mcp,
+            notebook: Arc::new(Store::new(home)),
+            jobs: Jobs::load(Some(dir.join("jobs.json")), runner),
+            receipts: Arc::new(Receipts::load(dir.join("messages.json"))),
+            fillers: Arc::new(fillers::FillerBank::new(home)),
+            resolved: Mutex::new(resolve(home, false, false)),
+            refreshed: tokio::sync::Mutex::new(None),
+            gate: Mutex::new(None),
+            plugin_gate: Mutex::new(None),
+            active: Mutex::new(None),
+            changed: broadcast::channel(16).0,
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.changed.subscribe()
     }
@@ -202,9 +209,27 @@ impl Runtime {
         }
     }
 
-    /// The advertised capability: Node's plugin lock wins, else this runtime's own.
+    /// The plugin service's word on whether the Companion plugin is active, and where to install
+    /// it. Clients hear of a change through a new `server_info`.
+    pub fn set_plugin_gate(&self, unlocked: bool, source: Option<Value>) {
+        let next = Some((unlocked, source));
+        let changed = {
+            let mut gate = self.plugin_gate.lock().unwrap();
+            let changed = *gate != next;
+            *gate = next;
+            changed
+        };
+        if changed {
+            let _ = self.changed.send(());
+        }
+    }
+
+    /// The advertised capability: the plugin lock wins, else this runtime's own.
     pub fn capability(&self) -> Value {
         let base = self.resolved().base;
+        if let Some((unlocked, source)) = self.plugin_gate.lock().unwrap().clone() {
+            return model::apply_plugin_gate(base, unlocked, source);
+        }
         match self.gate.lock().unwrap().as_ref() {
             Some(node) => {
                 let locked = node.get("enabled") == Some(&json!(false))

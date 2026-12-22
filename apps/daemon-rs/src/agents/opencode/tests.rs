@@ -15,7 +15,20 @@ fn launch() -> OpenCodeLaunch {
         )],
         home: std::env::temp_dir().join("frogg-rs-opencode-test"),
         env: Vec::new(),
+        frogg_home: None,
     }
+}
+
+/// The server for OpenCode's own sign-in.
+async fn own_server(provider: &OpenCodeProvider) -> Option<Arc<Server>> {
+    let slot = provider
+        .servers
+        .slots
+        .lock()
+        .unwrap()
+        .get(&Vec::new())
+        .cloned();
+    slot?.lock().await.clone()
 }
 
 fn input(agent: &str, session: &str, prompt: &str) -> TurnInput {
@@ -25,7 +38,7 @@ fn input(agent: &str, session: &str, prompt: &str) -> TurnInput {
         prompt: prompt.into(),
         session_id: session.into(),
         model: Some("anthropic/claude-test".into()),
-        mode_id: Some("full-access".into()),
+        mode_id: Some("build".into()),
         thinking_option_id: Some("high".into()),
         provider_options: None,
         provider_account_id: None,
@@ -112,6 +125,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     own.home = std::env::temp_dir().join(format!("fake-opencode-{}", uuid::Uuid::new_v4()));
     let home = own.home.clone();
     let provider = OpenCodeProvider::new(own);
+    // Reads the context windows, which a turn does beside its work.
+    provider.models("").await.unwrap();
     let events = turn(&provider, input("a1", "made-up-uuid", "hello"), None, None).await;
 
     let started = events
@@ -140,6 +155,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     let done = last(&events);
     assert_eq!(done["type"], "turn_completed");
     assert_eq!(done["usage"]["inputTokens"], 10.0);
+    assert_eq!(done["usage"]["contextWindowUsedTokens"], 17.0);
+    assert_eq!(done["usage"]["contextWindowMaxTokens"], 200000.0);
 
     // The prompt carried model, agent and variant.
     let entries: Vec<Value> = std::fs::read_to_string(&log)
@@ -263,9 +280,41 @@ async fn missing_binary_fails_the_turn() {
         args: Vec::new(),
         home: std::env::temp_dir(),
         env: Vec::new(),
+        frogg_home: None,
     });
     let events = turn(&provider, input("m1", "", "hello"), None, None).await;
     assert_eq!(last(&events)["type"], "turn_failed");
+}
+
+#[test]
+fn a_prompt_carries_every_part_of_the_system_prompt() {
+    let input = TurnInput {
+        prompt: "hi".into(),
+        output_schema: Some(json!({ "type": "object" })),
+        config: json!({ "systemPrompt": " Be brief. ", "daemonAppendSystemPrompt": "House rules." }),
+        ..Default::default()
+    };
+    let body = prompt_body(&input);
+    let system = body["system"].as_str().unwrap();
+    assert!(
+        system.starts_with("Be brief.\n\nHouse rules.\n\n"),
+        "{system}"
+    );
+    let format = json!({ "type": "json_schema", "schema": { "type": "object" } });
+    assert_eq!(body["format"], format);
+}
+
+#[test]
+fn event_records_survive_any_chunking() {
+    let stream =
+        "data: {\"t\":\"h\u{e9}llo \u{1f438}\"}\r\n\r\n: ping\n\ndata: {\"n\":\ndata: 2}\n\n";
+    let expected = [json!({ "t": "h\u{e9}llo \u{1f438}" }), json!({ "n": 2 })];
+    for size in 1..=stream.len() {
+        let mut records = SseRecords::default();
+        let chunks = stream.as_bytes().chunks(size);
+        let got: Vec<Value> = chunks.flat_map(|c| records.push(c)).collect();
+        assert_eq!(got, expected, "chunks of {size}");
+    }
 }
 
 #[test]
@@ -399,7 +448,7 @@ async fn registers_mcp_servers_once() {
         ),
         json!({ "type": "local", "command": ["srv", "-v"], "environment": { "A": "1" }, "enabled": true })
     );
-    let server = provider.server.lock().await.clone().unwrap();
+    let server = own_server(&provider).await.unwrap();
     assert!(server.mcp_agents.lock().unwrap().contains("mcp1"));
 }
 
@@ -599,7 +648,7 @@ async fn close_releases_sessions_and_stops_the_server() {
     let provider = OpenCodeProvider::new(launch());
     turn(&provider, input("x1", "", "hello"), None, None).await;
     turn(&provider, input("internal-x2", "", "hello"), None, None).await;
-    let server = provider.server.lock().await.clone().unwrap();
+    let server = own_server(&provider).await.unwrap();
     let internal = provider.sessions.lock().unwrap()["internal-x2"].clone();
     provider.close("internal-x2").await.unwrap();
     let (status, _) = server
@@ -610,7 +659,7 @@ async fn close_releases_sessions_and_stops_the_server() {
     assert_eq!(status, 404, "internal sessions are deleted");
     assert!(server.alive().await, "x1 still holds the server");
     provider.close("x1").await.unwrap();
-    assert!(provider.server.lock().await.is_none());
+    assert!(own_server(&provider).await.is_none());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!server.alive().await);
     provider.close("x1").await.unwrap();
@@ -873,4 +922,221 @@ fn unreverted_drops_messages_from_the_revert_point() {
         )),
         3
     );
+}
+
+/// What reaches the chat between turns, until a turn that said `last`. Requests are allowed.
+async fn idle_until(idle: &mut mpsc::UnboundedReceiver<Background>, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), idle.recv());
+        let next = next.await.unwrap_or_else(|_| panic!("only {seen:?}"));
+        match next.unwrap() {
+            Background::Event { event, .. } => seen.push(format!("event:{}", event["type"])),
+            Background::Turn { mut events, .. } => {
+                let mut said = Vec::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        ProviderEvent::Permission { request, reply } => {
+                            seen.push(format!("ask:{}", request["title"].as_str().unwrap()));
+                            reply.send(json!({ "behavior": "allow" })).unwrap();
+                        }
+                        ProviderEvent::Stream(event) => said.push(event),
+                        ProviderEvent::DeferredPermission { .. } => {}
+                    }
+                }
+                assert!(crate::agents::provider::is_terminal(said.last().unwrap()));
+                seen.push(format!("turn:{}", texts(&said)));
+                if texts(&said) == last {
+                    return seen;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_opencode_does_between_turns_reaches_the_chat() {
+    let provider = OpenCodeProvider::new(launch());
+    let (sink, mut idle) = mpsc::unbounded_channel();
+    provider.watch_background(sink);
+    let events = turn(&provider, input("w1", "", "wake"), None, None).await;
+    assert_eq!(texts(&events), "ok");
+    assert_eq!(
+        idle_until(&mut idle, "woke once").await,
+        ["ask:Run shell command", "turn:", "turn:woke once"]
+    );
+    // The next turn does not end with what is left of the one before.
+    let session = session_of(&events);
+    for prompt in ["hello", "again"] {
+        let events = turn(&provider, input("w1", &session, prompt), None, None).await;
+        assert_eq!(last(&events)["type"], "turn_completed");
+        let said = if prompt == "hello" {
+            "Hello there"
+        } else {
+            "ok"
+        };
+        assert_eq!(texts(&events), said);
+    }
+    assert!(idle.try_recv().is_err());
+    // A closed agent is not read any more.
+    let followed = Arc::downgrade(&provider.followed.lock().unwrap()["w1"]);
+    provider.close("w1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(followed.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn a_dropped_event_stream_is_caught_up_with() {
+    let provider = OpenCodeProvider::new(launch());
+    let allow = Some(json!({ "behavior": "allow" }));
+    for (prompt, said, end) in [
+        ("drop", "one two three", "turn_completed"),
+        ("drop-late", "one two three", "turn_completed"),
+        ("drop-ask", "one reply once", "turn_completed"),
+        ("drop-fail", "one ", "turn_failed"),
+    ] {
+        let events = turn(&provider, input(prompt, "", prompt), allow.clone(), None).await;
+        assert_eq!(texts(&events), said, "{prompt}: {events:#?}");
+        assert_eq!(last(&events)["type"], end, "{prompt}");
+        let asked = events.iter().filter(|e| e["type"] == "permission").count();
+        assert_eq!(asked, usize::from(prompt == "drop-ask"), "{prompt}");
+        let echoes = items(&events)
+            .iter()
+            .filter(|i| i["type"] == "user_message")
+            .count();
+        assert_eq!(echoes, 1, "{prompt}");
+        if end == "turn_failed" {
+            assert_eq!(last(&events)["error"], "it broke");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dead_server_fails_the_turn() {
+    let provider = Arc::new(OpenCodeProvider::new(launch()));
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let handle = tokio::spawn(provider.run_turn(input("z1", "", "hang"), tx, cancel));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !provider.running.lock().unwrap().contains_key("z1") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let server = own_server(&provider).await.unwrap();
+    server.child.lock().await.kill().await.unwrap();
+    let mut end = Value::Null;
+    while let Ok(Some(ProviderEvent::Stream(e))) =
+        tokio::time::timeout(Duration::from_secs(20), rx.recv()).await
+    {
+        end = e;
+    }
+    handle.await.unwrap();
+    assert_eq!(end["type"], "turn_failed");
+    assert_eq!(end["error"], "OpenCode event stream closed");
+    let events = turn(&provider, input("z1", "", "hello"), None, None).await;
+    assert_eq!(last(&events)["type"], "turn_completed");
+}
+
+#[tokio::test]
+async fn auto_accept_is_a_feature_and_the_old_full_access_mode_means_it() {
+    let provider = OpenCodeProvider::new(OpenCodeLaunch::from_env());
+    let on = |config: Value| provider.features("a", &config).unwrap()[0]["value"].clone();
+    assert_eq!(on(json!({})), false);
+    assert_eq!(on(json!({ "modeId": "full-access" })), true);
+    let off = json!({ "modeId": "full-access", "featureValues": { "auto_accept": false } });
+    assert_eq!(on(off.clone()), false);
+    let toggled = json!({ "modeId": "plan", "featureValues": { "auto_accept": true } });
+    assert_eq!(on(toggled.clone()), true);
+    let draft = provider.draft_features("", &toggled).unwrap().await;
+    assert_eq!(draft.unwrap()[0]["value"], true);
+    assert!(provider.check_feature(&off, "warp", &json!(true)).is_err());
+    assert!(!auto_accept(&off, Some("full-access")));
+    assert!(auto_accept(&json!({}), Some("full-access")));
+    let policy = json!({ "toolPolicy": {}, "featureValues": { "auto_accept": true } });
+    assert!(!auto_accept(&policy, None));
+}
+
+#[tokio::test]
+async fn lists_past_sessions_and_what_they_ran_with() {
+    let provider = OpenCodeProvider::new(launch());
+    let listed = provider.importable_sessions(Some("/a b".into()), 20).await;
+    let listed = listed.unwrap();
+    assert_eq!(listed[0]["providerHandleId"], "ses_past");
+    assert_eq!(listed[0]["cwd"], "/a b");
+    assert_eq!(listed[0]["title"], "Past chat");
+    assert_eq!(listed[0]["lastActivityMs"], 2000);
+    assert_eq!(listed[1]["title"], Value::Null);
+    assert_eq!(listed[1]["lastActivityMs"], 500);
+
+    let messages = json!([
+        { "info": { "role": "user", "agent": "plan",
+                    "model": { "providerID": "a", "modelID": "x/y" } } },
+        { "info": { "role": "assistant", "agent": "build", "providerID": "b", "modelID": "z" } },
+    ]);
+    let known = import_config(&json!({ "title": "T" }), &messages);
+    let expected = json!({ "title": "T", "model": "a/x/y", "modeId": "plan" });
+    assert_eq!(known, expected);
+    let session = json!({ "agent": "build", "model": { "providerID": "c", "id": "m" } });
+    let known = import_config(&session, &messages);
+    assert_eq!(known, json!({ "model": "c/m", "modeId": "build" }));
+}
+
+#[tokio::test]
+async fn each_account_has_its_own_server() {
+    let home = std::env::temp_dir().join(format!("frogg-oc-acc-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = json!({ "providerAccounts": { "opencode": { "enabled": true, "accounts": [
+        { "id": "work", "name": "Work", "provider": "opencode", "configDir": "/acc/work" },
+    ] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let mut own = launch();
+    own.frogg_home = Some(home.clone());
+    let provider = OpenCodeProvider::new(own);
+    let on = |agent: &str, account: Option<&str>| TurnInput {
+        provider_account_id: Some(account.map(str::to_owned)),
+        ..input(agent, "", "hello")
+    };
+    turn(&provider, on("own", None), None, None).await;
+    turn(&provider, on("work", Some("work")), None, None).await;
+    let key = vec![("OPENCODE_CONFIG_DIR".to_string(), "/acc/work".to_string())];
+    let slot = provider.servers.slots.lock().unwrap()[&key].clone();
+    let work = slot.lock().await.clone().unwrap();
+    let own = own_server(&provider).await.unwrap();
+    assert_ne!(own.http.base, work.http.base);
+    #[cfg(target_os = "linux")]
+    for (server, expected) in [(&own, false), (&work, true)] {
+        let pid = server.child.lock().await.id().unwrap();
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let env = String::from_utf8_lossy(&env).into_owned();
+        assert_eq!(env.contains("OPENCODE_CONFIG_DIR=/acc/work"), expected);
+    }
+
+    let events = turn(&provider, on("gone", Some("deleted")), None, None).await;
+    assert_eq!(last(&events)["type"], "turn_failed");
+    let error = last(&events)["error"].as_str().unwrap();
+    assert!(error.contains("no longer exists"), "{error}");
+
+    provider.close("work").await.unwrap();
+    assert!(slot.lock().await.is_none());
+    assert!(own.alive().await, "the other account's server goes on");
+    provider.close("own").await.unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn archiving_a_chat_archives_its_session() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("arc", "", "hello"), None, None).await;
+    let started = events.iter().find(|e| e["type"] == "thread_started");
+    let session = started.unwrap()["sessionId"].clone();
+    let chat = json!({ "sessionId": session, "metadata": { "cwd": "/tmp" } });
+    for archived in [true, false] {
+        let set = provider.archive_native(chat.clone(), archived).unwrap();
+        set.await.unwrap();
+    }
+    let gone = json!({ "sessionId": "ses_gone", "metadata": { "cwd": "/tmp" } });
+    assert!(provider.archive_native(gone, true).unwrap().await.is_err());
+    provider.close("arc").await.unwrap();
 }

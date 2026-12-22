@@ -30,10 +30,11 @@ pub enum WorkspaceKind {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRecord {
     pub project_id: String,
+    #[serde(deserialize_with = "crate::realpath::stored")]
     pub root_path: String,
     pub kind: ProjectKind,
     pub display_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::realpath::stored_opt")]
     pub project_key: Option<String>,
     #[serde(default)]
     pub custom_name: Option<String>,
@@ -50,6 +51,7 @@ pub struct ProjectRecord {
 pub struct WorkspaceRecord {
     pub workspace_id: String,
     pub project_id: String,
+    #[serde(deserialize_with = "crate::realpath::stored")]
     pub cwd: String,
     pub kind: WorkspaceKind,
     pub display_name: String,
@@ -57,13 +59,13 @@ pub struct WorkspaceRecord {
     pub title: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::realpath::stored_opt")]
     pub worktree_root: Option<String>,
     #[serde(default)]
     pub base_branch: Option<String>,
     #[serde(default)]
     pub is_frogg_owned_worktree: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::realpath::stored_opt")]
     pub main_repo_root: Option<String>,
     pub created_at: String,
     pub updated_at: String,

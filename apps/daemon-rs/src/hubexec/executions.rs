@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use super::remote::BoxFuture;
 use crate::agents::Hub;
 
-type SharedResult<T> = Shared<BoxFuture<Result<T, String>>>;
+type SharedResult<T, E = String> = Shared<BoxFuture<Result<T, E>>>;
 
 /// Archives a workspace for an `archive` control (`archiveWorkspaceByIdExternal`).
 pub type ArchiveWorkspace =
@@ -22,7 +22,7 @@ pub type ArchiveWorkspace =
 struct Inner {
     retired: bool,
     generation: u64,
-    creates: HashMap<String, SharedResult<Value>>,
+    creates: HashMap<String, SharedResult<Value, CreateError>>,
     controls: HashMap<String, SharedResult<()>>,
     lanes: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
@@ -38,6 +38,17 @@ pub struct Executions {
 }
 
 const AUTHORITY_INACTIVE: &str = "Hub relationship authority is no longer active";
+
+/// `HubExecutionAgentCreateError`: `code`, `message` and, for a refused configuration, the
+/// provider and its issues.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateError(Value);
+
+impl From<String> for CreateError {
+    fn from(message: String) -> Self {
+        Self(json!({ "code": "create_failed", "message": message }))
+    }
+}
 
 impl Executions {
     pub fn new(daemon_id: &str, hub: Arc<Hub>, archive: ArchiveWorkspace) -> Arc<Self> {
@@ -94,7 +105,7 @@ impl Executions {
     }
 
     /// Create (or find) the execution's agent; the snapshot on success.
-    pub fn create(self: &Arc<Self>, input: Value) -> BoxFuture<Result<Value, String>> {
+    pub fn create(self: &Arc<Self>, input: Value) -> BoxFuture<Result<Value, CreateError>> {
         let execution_id = input
             .get("executionId")
             .and_then(Value::as_str)
@@ -102,7 +113,7 @@ impl Executions {
             .to_string();
         let mut inner = self.inner.lock().unwrap();
         if inner.retired {
-            return Box::pin(async { Err(AUTHORITY_INACTIVE.to_string()) });
+            return Box::pin(async { Err(AUTHORITY_INACTIVE.to_string().into()) });
         }
         if let Some(pending) = inner.creates.get(&execution_id) {
             return Box::pin(pending.clone());
@@ -110,7 +121,7 @@ impl Executions {
         let generation = inner.generation;
         let this = self.clone();
         let key = execution_id.clone();
-        let work: BoxFuture<Result<Value, String>> = Box::pin(async move {
+        let work: BoxFuture<Result<Value, CreateError>> = Box::pin(async move {
             let result = this.create_or_resolve(&key, input, generation).await;
             this.inner.lock().unwrap().creates.remove(&key);
             result
@@ -125,20 +136,23 @@ impl Executions {
         execution_id: &str,
         input: Value,
         generation: u64,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CreateError> {
         if let Some(existing) = self.hub.find_owned(&self.daemon_id, execution_id) {
             require_workspace(&existing.id, existing.workspace_id.as_deref())?;
             self.require_authority(generation, "agent creation")?;
             return self
                 .hub
                 .agent_snapshot(&existing.id)
-                .ok_or_else(|| format!("Agent {} not found", existing.id));
+                .ok_or_else(|| format!("Agent {} not found", existing.id).into());
         }
         self.require_authority(generation, "agent creation")?;
         require_hub_mcp_namespace(input.get("mcpServers"))?;
         require_tool_policy_servers(input.get("toolPolicy"), input.get("mcpServers"))?;
 
         let message = create_agent_message(&input, self.owner(execution_id));
+        if let Some(refused) = self.hub.refuse_owned(&message["config"]) {
+            return Err(CreateError(refused));
+        }
         let conn = self.conn.lock().unwrap().clone();
         let reply = self.hub.create_owned(message, conn).await;
         let payload = reply.get("payload").cloned().unwrap_or(Value::Null);
@@ -147,7 +161,8 @@ impl Executions {
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("Failed to create agent")
-                .to_string());
+                .to_string()
+                .into());
         }
         let agent_id = payload
             .get("agentId")
@@ -169,7 +184,7 @@ impl Executions {
             self.hub.interrupt_agent(&agent_id).ok();
             self.hub.discard_agent(&agent_id);
         }
-        checked
+        Ok(checked?)
     }
 
     /// Interrupt or archive the execution's agent, one action at a time per
@@ -318,6 +333,9 @@ pub fn create_agent_message(input: &Value, owner: Value) -> Value {
     if let Some(worktree) = input.get("worktree").filter(|v| v.is_object()) {
         message["worktree"] = worktree.clone();
     }
+    if let Some(env) = input.get("env").filter(|v| v.is_object()) {
+        message["env"] = env.clone();
+    }
     message
 }
 
@@ -351,7 +369,7 @@ pub async fn create_response(executions: Arc<Executions>, message: Value) -> Val
     let tool_policy = message.get("toolPolicy").is_some_and(|p| !p.is_null());
     let result = match checked {
         Ok(()) => executions.create(message).await,
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     };
     match result {
         Ok(agent) => {
@@ -367,9 +385,18 @@ pub async fn create_response(executions: Arc<Executions>, message: Value) -> Val
         }
         Err(error) => json!({ "type": "hub.execution.agent.create.response", "payload": {
             "requestId": request_id, "executionId": execution_id, "agentId": null, "agent": null,
-            "success": false, "error": { "code": "create_failed", "message": error },
+            "success": false, "error": error.0,
         }}),
     }
+}
+
+/// `hub.execution.agent.validate.request` → its response message.
+pub async fn validate_response(hub: Arc<Hub>, message: Value) -> Value {
+    let issues = hub.validate_configuration(&message).await;
+    json!({ "type": "hub.execution.agent.validate.response", "payload": {
+        "requestId": message["requestId"], "valid": issues.is_empty(), "issues": issues,
+        "error": null,
+    }})
 }
 
 /// `hub.execution.control.request` → its response message.
@@ -474,6 +501,14 @@ mod tests {
             reply["payload"]["error"]["message"],
             json!("Hub execution MCP server name \"frogg\" is reserved by the daemon")
         );
+        let mut options = create_request("e1", &home);
+        options["provider"] = json!("claude");
+        options["providerOptions"] = json!({ "allowedTools": [1] });
+        let reply = create_response(exec.clone(), options).await;
+        let error = &reply["payload"]["error"];
+        assert_eq!(error["code"], "provider_options_invalid", "{reply}");
+        assert_eq!(error["provider"], "claude");
+        assert_eq!(error["issues"][0]["path"], json!(["allowedTools", 0]));
         let mut grant = create_request("e1", &home);
         grant["toolPolicy"] = json!({ "preapproved": [{ "server": "s", "tool": "t" }] });
         let reply = create_response(exec, grant).await;
@@ -526,7 +561,8 @@ mod tests {
         // Without Node there is no workspace, which a Hub execution requires; the
         // half-made agent is discarded, and both callers see the one failure.
         assert_eq!(a, b);
-        assert!(a.unwrap_err().contains("has no workspaceId"));
+        let error = a.unwrap_err().0;
+        assert!(error.to_string().contains("has no workspaceId"), "{error}");
         assert!(hub.find_owned("daemon-1", "e1").is_none());
     }
 
@@ -572,7 +608,7 @@ mod tests {
         exec.invalidate_authority().await;
         assert_eq!(
             exec.create(create_request("e1", &home)).await.unwrap_err(),
-            AUTHORITY_INACTIVE
+            CreateError::from(AUTHORITY_INACTIVE.to_string())
         );
         assert_eq!(
             exec.control("r", "e1", "interrupt").await.unwrap_err(),

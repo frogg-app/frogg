@@ -125,8 +125,9 @@ fn shell_send(cmd: &str) -> Option<OutgoingSend> {
     })
 }
 
-/// Splits a command on whitespace, honouring single and double quotes and backslashes.
-fn shell_words(cmd: &str) -> Vec<String> {
+/// Splits a command on whitespace, honouring single and double quotes. A backslash escapes a quote,
+/// a space or a backslash, and is kept before anything else, so `C:\tools\x` survives.
+pub fn shell_words(cmd: &str) -> Vec<String> {
     let (mut out, mut cur, mut quote, mut any) = (Vec::new(), String::new(), None, false);
     let mut chars = cmd.chars();
     while let Some(c) = chars.next() {
@@ -136,11 +137,13 @@ fn shell_words(cmd: &str) -> Vec<String> {
                 any = true;
             }
             (Some(q), c) if c == q => quote = None,
-            (Some('"') | None, '\\') => {
-                if let Some(n) = chars.next() {
+            (Some('"') | None, '\\') => match chars.clone().next() {
+                Some(n) if matches!(n, '\'' | '"' | '\\') || n.is_whitespace() => {
                     cur.push(n);
+                    chars.next();
                 }
-            }
+                _ => cur.push('\\'),
+            },
             (None, c) if c.is_whitespace() => {
                 if any || !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));

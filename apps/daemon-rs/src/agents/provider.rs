@@ -68,6 +68,9 @@ pub struct TurnInput {
     pub session_id: String,
     pub model: Option<String>,
     pub mode_id: Option<String>,
+    /// The mode the agent was in before plan mode, when it is in that one: approving a plan can
+    /// go back to it.
+    pub mode_before_plan: Option<String>,
     /// `config.thinkingOptionId` (reasoning effort).
     pub thinking_option_id: Option<String>,
     /// `config.providerOptions` (e.g. `approval_policy`).
@@ -84,49 +87,71 @@ pub struct TurnInput {
     pub images: Vec<ImageInput>,
     /// The client's `messageId` of the prompt, when it sent one (rewind targets).
     pub message_id: Option<String>,
+    /// The JSON schema this turn's answer must follow (`outputSchema`): Codex and OpenCode.
+    pub output_schema: Option<Value>,
     /// The MCP servers for this agent (`McpServerConfig` map): the stored
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
     pub mcp_servers: Option<Value>,
+    /// Variables given when the agent was created. They may hold secrets: never store them.
+    pub env: Vec<(String, String)>,
 }
 
 impl TurnInput {
-    /// What tells a command the agent runs whose it is (`buildLaunchContext`); the CLI links an
-    /// agent it starts to this one. Empty outside an agent.
+    /// What the agent was created with, and what tells a command it runs whose it is
+    /// (`buildLaunchContext`); the CLI links an agent it starts to this one. Empty outside an
+    /// agent.
     pub fn agent_env(&self) -> Vec<(String, String)> {
         if self.agent_id.is_empty() {
             return Vec::new();
         }
-        vec![
-            ("FROGG_AGENT_ID".into(), self.agent_id.clone()),
-            ("FROGG_AGENT_CWD".into(), self.cwd.clone()),
-        ]
+        let mut env = self.env.clone();
+        env.retain(|(k, _)| k != "FROGG_AGENT_ID" && k != "FROGG_AGENT_CWD");
+        env.push(("FROGG_AGENT_ID".into(), self.agent_id.clone()));
+        env.push(("FROGG_AGENT_CWD".into(), self.cwd.clone()));
+        env
+    }
+
+    /// One of the daemon's own runs (a title, a summary): it leaves no conversation behind and
+    /// uses no tools.
+    pub fn is_internal(&self) -> bool {
+        is_internal(&self.agent_id)
     }
 
     /// The conversation to reopen, empty when there is none yet. The manager makes up a v4 id
     /// for a new agent; the provider's own comes with a `nativeHandle`.
     pub fn resume_id(&self) -> &str {
-        let reported = self
-            .persistence
-            .as_ref()
-            .and_then(|p| p.get("nativeHandle"))
-            .and_then(Value::as_str)
-            .is_some_and(|h| !h.is_empty());
-        let made_up =
-            || uuid::Uuid::parse_str(&self.session_id).is_ok_and(|u| u.get_version_num() == 4);
-        if reported || !made_up() {
-            &self.session_id
-        } else {
-            ""
-        }
+        resume_id(self.persistence.as_ref(), &self.session_id)
     }
 }
+
+/// [`TurnInput::resume_id`] of a stored handle.
+pub fn resume_id<'a>(persistence: Option<&Value>, session_id: &'a str) -> &'a str {
+    let reported = persistence
+        .and_then(|p| p.get("nativeHandle"))
+        .and_then(Value::as_str)
+        .is_some_and(|h| !h.is_empty());
+    let made_up = || uuid::Uuid::parse_str(session_id).is_ok_and(|u| u.get_version_num() == 4);
+    if reported || !made_up() {
+        session_id
+    } else {
+        ""
+    }
+}
+
+/// `Hub::one_shot` names its runs so.
+pub fn is_internal(agent_id: &str) -> bool {
+    agent_id.starts_with(INTERNAL_PREFIX)
+}
+
+pub const INTERNAL_PREFIX: &str = "internal-";
 
 pub enum ProviderEvent {
     /// An `AgentStreamEvent` (`timeline`, `turn_*`, `thread_started`, ...).
     Stream(Value),
     /// An `AgentPermissionRequest`; the turn waits for the client's
-    /// `AgentPermissionResponse` on `reply` (dropped when the turn is canceled).
+    /// `AgentPermissionResponse` on `reply` (dropped when the turn is canceled). A
+    /// `permission_resolved` stream event with its `requestId` takes the request back.
     Permission {
         request: Value,
         reply: oneshot::Sender<Value>,
@@ -164,8 +189,25 @@ pub enum Background {
         events: mpsc::Receiver<ProviderEvent>,
         cancel: watch::Sender<bool>,
     },
-    /// A `provider_subagent` event outside any turn.
+    /// A `provider_subagent` or `timeline` event outside any turn, or a `turn_failed` when the
+    /// session died between turns.
     Event { agent_id: String, event: Value },
+}
+
+/// A persistence handle that also names the account its conversation is under, for
+/// [`Provider::load_history`]. `account` is a chat's `providerAccountId`: absent, null or an id.
+pub fn with_account(mut handle: Value, account: Option<&Value>) -> Value {
+    if let (Some(handle), Some(account)) = (handle.as_object_mut(), account) {
+        handle.insert("providerAccountId".into(), account.clone());
+    }
+    handle
+}
+
+/// The account [`with_account`] put on a handle, as [`TurnInput::provider_account_id`].
+pub fn handle_account(handle: &Value) -> Option<Option<String>> {
+    handle
+        .get("providerAccountId")
+        .map(|v| v.as_str().map(str::to_owned))
 }
 
 pub trait Provider: Send + Sync {
@@ -188,6 +230,10 @@ pub trait Provider: Send + Sync {
     /// `AgentMode[]` the agent can switch between.
     fn modes(&self) -> Value {
         json!([])
+    }
+    /// The program it starts, by name or path, for the provider's diagnostic.
+    fn launch_command(&self) -> Option<String> {
+        None
     }
     /// The modes an agent's live session reported, when they can differ from
     /// [`Provider::modes`].
@@ -226,12 +272,18 @@ pub trait Provider: Send + Sync {
     fn importable_sessions(&self, _cwd: Option<String>, _limit: usize) -> BoxValue {
         Box::pin(async { Ok(json!([])) })
     }
+    /// What an imported session last ran with, for the new agent's config: `title`, `model`,
+    /// `modeId`, `thinkingOptionId`, each only when known.
+    fn import_config(&self, _handle: &str, _cwd: &str) -> BoxValue {
+        Box::pin(async { Ok(json!({})) })
+    }
     /// True when history must be loaded with [`Provider::load_history`] (it
     /// needs a process or I/O) rather than [`Provider::history`].
     fn async_history(&self) -> bool {
         false
     }
-    /// Timeline items of a stored conversation, from its persistence handle.
+    /// Timeline items of a stored conversation, from its persistence handle, which also names
+    /// the chat's account ([`with_account`]).
     /// It may also yield `provider_subagent` stream events (OMP's sub-agent
     /// descriptors and transcripts): the manager applies those to its subagent
     /// store instead of the timeline. An error is retried the next time the history is
@@ -316,6 +368,11 @@ pub trait Provider: Send + Sync {
     ) -> BoxSteer {
         Box::pin(async { Ok(false) })
     }
+    /// `tryHandleOutOfBand`: a slash command that runs beside the agent's running turn instead of
+    /// ending it (`/compact`, `/goal`). Yields the events to show. None when `prompt` is not one.
+    fn out_of_band(&self, _agent_id: &str, _prompt: &str) -> Option<BoxHistory> {
+        None
+    }
     /// Releases what the provider holds for an agent (its process, session or
     /// server-side state). Called when the agent is deleted or archived, and
     /// after internal one-shot turns. Idempotent.
@@ -325,6 +382,16 @@ pub trait Provider: Send + Sync {
     }
     fn close(&self, _agent_id: &str) -> BoxResult {
         Box::pin(async { Ok(()) })
+    }
+    /// `archiveNativeSession` / `unarchiveNativeSession`: marks a stored conversation, and only
+    /// that one, in the provider's own list. `persistence` names the chat's account
+    /// ([`with_account`]). None when the provider has no such mark.
+    fn archive_native(&self, _persistence: Value, _archived: bool) -> Option<BoxResult> {
+        None
+    }
+    /// False while [`Provider::modes`] is only a guess, before the provider reported its own.
+    fn knows_modes(&self) -> bool {
+        true
     }
     /// `AgentSlashCommand[]` for an agent (`agent_id` set; its stored config and
     /// `persistence` in `config`) or a draft config (`listCommands` /

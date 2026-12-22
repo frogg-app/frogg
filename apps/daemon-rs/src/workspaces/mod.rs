@@ -24,8 +24,10 @@ pub mod directory;
 pub mod forge;
 pub mod git;
 pub mod git_guard;
+pub mod git_limits;
 pub mod git_metadata;
 pub mod git_runtime;
+mod host_counters;
 pub mod https;
 pub mod icons;
 pub mod labels;
@@ -43,6 +45,7 @@ pub mod recovery;
 pub mod registry;
 pub mod runtime_env;
 pub mod setup;
+pub mod setup_status;
 pub mod stash;
 pub mod storage;
 pub mod streams;
@@ -127,9 +130,10 @@ impl Session {
         self
     }
 
-    pub fn handle_ctx(&self) -> HandleCtx {
+    /// For `message`; called in the order messages arrive.
+    pub fn handle_ctx(&self, message: &Value) -> HandleCtx {
         (
-            self.diffs.clone(),
+            self.diffs.arrived(message),
             self.push.clone(),
             self.generator.clone(),
             self.conn.clone(),
@@ -272,9 +276,13 @@ pub async fn handle(
     if archived_chats::claims(message) {
         let message = message.clone();
         let home = git::Ctx::load().home;
-        return tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
+        return match tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
             .await
-            .ok();
+        {
+            Ok(outcome) => Some(outcome),
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => None,
+        };
     }
     if project_import::claims(message) {
         return project_import::handle(message, archive_deps(generator, conn)?).await;
@@ -431,13 +439,13 @@ mod tests {
     fn heartbeats_set_the_focused_agent_for_later_handlers() {
         let (tx, _rx) = mpsc::channel(1);
         let s = Session::new(tx);
-        assert_eq!(s.handle_ctx().4, None);
+        assert_eq!(s.handle_ctx(&Value::Null).4, None);
         s.observe(&json!({"type":"client_heartbeat","focusedAgentId":" a1 ","appVisible":true}));
-        assert_eq!(s.handle_ctx().4.as_deref(), Some("a1"));
+        assert_eq!(s.handle_ctx(&Value::Null).4.as_deref(), Some("a1"));
         s.observe(&json!({"type":"fetch_agents_request","focusedAgentId":"x"}));
-        assert_eq!(s.handle_ctx().4.as_deref(), Some("a1"));
+        assert_eq!(s.handle_ctx(&Value::Null).4.as_deref(), Some("a1"));
         s.observe(&json!({"type":"client_heartbeat","focusedAgentId":null}));
-        assert_eq!(s.handle_ctx().4, None);
+        assert_eq!(s.handle_ctx(&Value::Null).4, None);
     }
 
     #[test]

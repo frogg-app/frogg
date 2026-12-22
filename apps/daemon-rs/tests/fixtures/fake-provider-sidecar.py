@@ -2,19 +2,34 @@
 """A stand-in for provider-sidecar.js speaking its JSON-RPC protocol (sidecar.rs tests)."""
 import json
 import sys
+import threading
+import time
+
+
+lock = threading.Lock()
 
 
 def send(frame):
     frame["jsonrpc"] = "2.0"
-    sys.stdout.write(json.dumps(frame) + "\n")
-    sys.stdout.flush()
+    with lock:
+        sys.stdout.write(json.dumps(frame) + "\n")
+        sys.stdout.flush()
 
 
 def event(agent, ev):
     send({"method": "session.event", "params": {"agentId": agent, "event": ev}})
 
 
+def flood(agent):
+    while True:
+        event(agent, {"type": "timeline", "provider": "claude",
+                      "item": {"type": "assistant_message", "text": "more"}})
+        time.sleep(0.05)
+
+
 config = {}
+asked = 0
+waiting = None
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -29,6 +44,9 @@ for line in sys.stdin:
         else:
             text = json.dumps(params["changes"], separators=(",", ":"))
             send({"id": rid, "result": {"notice": {"type": "info", "message": text}}})
+    elif method == "session.turn" and params["prompt"] == "lease":
+        event(agent, {"type": "turn_started", "provider": "claude"})
+        waiting = rid
     elif method == "session.turn":
         if "background" in params.get("prompt", ""):
             # A background sub-agent opened a turn of its own; the new prompt closes it.
@@ -40,10 +58,18 @@ for line in sys.stdin:
                           "request": {"id": "p1", "provider": "claude", "name": "Bash", "kind": "tool"}})
         elif "hang" in params.get("prompt", ""):
             pass
+        elif params["prompt"] == "flood":
+            threading.Thread(target=flood, args=(agent,), daemon=True).start()
         else:
             event(agent, {"type": "timeline", "provider": "claude",
                           "item": {"type": "assistant_message", "text": json.dumps(config) if params.get("prompt") == "config" else "hi"}})
             event(agent, {"type": "turn_completed", "provider": "claude"})
+            if "terminal" in params.get("prompt", ""):
+                time.sleep(0.3)
+                event(agent, {"type": "timeline", "provider": "claude",
+                              "item": {"type": "user_message", "text": "from a terminal"}})
+            if "die" in params.get("prompt", ""):
+                event(agent, {"type": "turn_failed", "provider": "claude", "error": "Claude stopped unexpectedly"})
             if "wake" in params.get("prompt", ""):
                 # A sub-agent finished: the session answers in a turn of its own.
                 event(agent, {"type": "turn_started", "provider": "claude", "turnId": "auto-2"})
@@ -57,7 +83,12 @@ for line in sys.stdin:
         event(agent, {"type": "turn_completed", "provider": "claude"})
     elif method == "session.interrupt":
         send({"id": rid, "result": {}})
+        if threading.active_count() > 1:
+            continue
         event(agent, {"type": "turn_canceled", "provider": "claude", "reason": "interrupted"})
+        if waiting is not None:
+            send({"id": waiting, "result": {"turnId": "t1"}})
+            waiting = None
     elif method == "session.persistence":
         send({"id": rid, "result": {"persistence": {"provider": "claude", "sessionId": "real-1",
                                                     "metadata": {"cwd": "/tmp"}}}})
@@ -69,6 +100,12 @@ for line in sys.stdin:
                 "provider": "claude", "sessionId": session, "metadata": {"cwd": "/tmp"}}}})
         else:
             send({"id": rid, "error": {"code": -32000, "message": "Cannot open the session"}})
+    elif method == "commands.list":
+        asked += 1
+        c = params["config"]
+        assert "persistence" not in c and agent is None
+        name = f"{params['accountId']} {c['cwd']} {c.get('model')} {asked}"
+        send({"id": rid, "result": {"commands": [{"name": name}]}})
     elif method == "history.load":
         send({"id": rid, "result": {"items": [{"type": "user_message", "text": "earlier"}]}})
     else:

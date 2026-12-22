@@ -250,8 +250,13 @@ impl Uploads {
                 None
             }
             Ok(true) => {
+                // A failed write shows only on the next call: for the last chunk, that is this.
                 if let Some(mut file) = upload.file.take() {
-                    let _ = file.flush().await;
+                    if let Err(error) = file.flush().await {
+                        drop(file);
+                        self.discard(upload).await;
+                        return Some(response(request_id, Value::Null, Some(error.to_string())));
+                    }
                 }
                 if upload.received != upload.size {
                     let error = format!(
@@ -315,6 +320,27 @@ mod tests {
     fn req(id: &str, name: &str, size: u64) -> Value {
         json!({ "type": "file.upload.request", "fileName": name, "mimeType": "text/plain",
             "size": size, "modifiedAt": "2026-01-01T00:00:00.000Z", "requestId": id })
+    }
+
+    /// `/dev/full` takes no byte: every write to it fails as on a full disk.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_last_write_fails_the_upload() {
+        let home = home();
+        let mut store = Uploads::new(&home);
+        store.begin(&req("r1", "a.txt", 5)).await;
+        send(&mut store, frame(FILE_BEGIN, "r1", b"")).await;
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        store.pending.get_mut("r1").unwrap().file = Some(tokio::fs::File::from_std(full.unwrap()));
+        assert!(send(&mut store, frame(FILE_CHUNK, "r1", b"hello"))
+            .await
+            .is_none());
+        let reply = send(&mut store, frame(FILE_END, "r1", b"")).await.unwrap();
+        let payload = &reply["message"]["payload"];
+        assert_eq!(payload["file"], Value::Null, "{payload}");
+        assert!(payload["error"].is_string());
+        assert_eq!(std::fs::read_dir(home.join("uploads")).unwrap().count(), 0);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]

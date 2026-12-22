@@ -7,7 +7,7 @@ use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption};
-use crate::state::config::{self, call, ns, provider_label, s, Action};
+use crate::state::config::{self, ns, provider_label, s, Action};
 use crate::state::hosts::Host;
 use crate::state::signin::{open_sign_in, SignInTarget};
 use crate::state::Conn;
@@ -103,15 +103,7 @@ async fn load_accounts(c: DaemonClient) -> config::Answer {
     }
     // Model catalogue per provider, for the default-model and model-access pickers.
     let mut models = serde_json::Map::new();
-    if let Ok(snap) = call(
-        &c,
-        "get_providers_snapshot_request",
-        json!({}),
-        "get_providers_snapshot_response",
-        None,
-    )
-    .await
-    {
+    if let Ok(snap) = crate::state::config::settled_snapshot(&c).await {
         for e in entries(&Some(snap)) {
             if let Some(m) = e.get("models") {
                 models.insert(s(&e, "provider"), m.clone());

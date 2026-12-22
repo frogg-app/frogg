@@ -68,6 +68,28 @@ pub async fn ns(client: &DaemonClient, req_type: &str, fields: Value) -> Answer 
     call(client, req_type, fields, &resp, None).await
 }
 
+/// The host-wide providers snapshot once no provider in it is still being asked, for a view
+/// that reads it a single time. The host gives up on a provider that hangs by itself.
+pub async fn settled_snapshot(client: &DaemonClient) -> Answer {
+    loop {
+        let snap = call(
+            client,
+            "get_providers_snapshot_request",
+            json!({}),
+            "get_providers_snapshot_response",
+            None,
+        )
+        .await?;
+        let loading = snap["entries"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|e| e["status"] == "loading"));
+        if !loading {
+            return Ok(snap);
+        }
+        crate::plugins::sandbox::sleep(1_000).await;
+    }
+}
+
 /// The active host's client, or the error a page shows when there is none.
 pub fn need() -> Result<DaemonClient, String> {
     super::get()

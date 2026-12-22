@@ -111,6 +111,43 @@ fn maps_a_turn_of_notifications() {
 }
 
 #[test]
+fn the_users_codex_sandbox_settings_reach_the_turn() {
+    let sent = |mode: &str, options: Option<Value>, resolved: ResolvedSandbox| {
+        let mut i = input("a", "s", "p", Some(mode));
+        i.provider_options = options;
+        let mut policy = policy(&i);
+        policy.resolved = resolved;
+        turn_start_params(&i, &policy, "t")["sandboxPolicy"].clone()
+    };
+    let config = || ResolvedSandbox {
+        policy: None,
+        workspace_write: Some(json!({ "network_access": true, "writable_roots": ["/extra"] })),
+    };
+    let from_config = sent("auto", None, config());
+    assert_eq!(from_config["networkAccess"], true);
+    assert_eq!(from_config["writableRoots"], json!(["/extra"]));
+    assert_eq!(from_config["excludeSlashTmp"], false);
+    // A provider option wins over it.
+    let option = json!({ "sandbox_workspace_write": { "network_access": false } });
+    let narrowed = sent("auto", Some(option), config());
+    assert_eq!(narrowed["networkAccess"], false);
+    assert_eq!(narrowed["writableRoots"], json!(["/extra"]));
+    // What the thread started with is newer than the config file.
+    let thread = |policy: Value| ResolvedSandbox {
+        policy: Some(policy),
+        ..config()
+    };
+    let workspace = json!({ "type": "workspaceWrite", "writableRoots": ["/thread"] });
+    let kept = sent("auto", None, thread(workspace.clone()));
+    assert_eq!(kept["writableRoots"], json!(["/thread"]));
+    // The mode decides the kind; the thread's sandbox never loosens it.
+    let read_only = sent("read-only", None, thread(workspace));
+    assert_eq!(read_only, json!({ "type": "readOnly" }));
+    let full = thread(json!({ "type": "dangerFullAccess" }));
+    assert_eq!(sent("auto", None, full)["type"], "workspaceWrite");
+}
+
+#[test]
 fn mode_table_drives_turn_params() {
     let full = input("a", "s", "p", Some("full-access"));
     let params = turn_start_params(&full, &policy(&full), "t");
@@ -134,6 +171,25 @@ fn mode_table_drives_turn_params() {
     let params = turn_start_params(&opts, &policy(&opts), "t");
     assert!(params.get("approvalPolicy").is_none());
     assert_eq!(params["config"], json!({ "approval_policy": "untrusted" }));
+}
+
+#[test]
+fn an_output_schema_is_made_strict() {
+    let schema = json!({ "type": "object", "required": ["b"], "properties": {
+        "a": { "type": "array", "items": { "properties": { "c": { "type": "string" } } } },
+        "b": { "type": "string" } } });
+    let strict = strict_schema(&schema).unwrap();
+    assert_eq!(strict["additionalProperties"], false);
+    assert_eq!(strict["required"], json!(["b", "a"]));
+    let nested = &strict["properties"]["a"]["items"];
+    assert_eq!(nested["additionalProperties"], false);
+    assert_eq!(nested["required"], json!(["c"]));
+
+    assert!(strict_schema(&json!({ "type": "string" })).is_err());
+    let open = json!({ "type": "object", "additionalProperties": true });
+    assert!(strict_schema(&open)
+        .unwrap_err()
+        .contains("require $ to set"));
 }
 
 async fn collect(
@@ -187,11 +243,9 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
     // Full turn: unknown session -> thread/start, real id reported.
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel) = watch::channel(false);
-    let turn = provider.run_turn(
-        input("agent-1", &session, "hello", Some("auto")),
-        tx,
-        cancel,
-    );
+    let mut first = input("agent-1", &session, "hello", Some("auto"));
+    first.output_schema = Some(json!({ "type": "object" }));
+    let turn = provider.run_turn(first, tx, cancel);
     let handle = tokio::spawn(turn);
     let events = collect(&mut rx, |_| None).await;
     handle.await.unwrap();
@@ -281,6 +335,8 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
     );
     assert!(init.get("jsonrpc").is_none());
     let start = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+    let schema = json!({ "type": "object", "additionalProperties": false });
+    assert_eq!(start["params"]["outputSchema"], schema);
     assert_eq!(start["params"]["model"], "gpt-test");
     assert_eq!(start["params"]["approvalPolicy"], "on-request");
     assert_eq!(start["params"]["threadId"], "thread-new");
@@ -348,8 +404,78 @@ fn accounts_pick_codex_home() {
         vec![("CODEX_HOME".into(), "/acct/one".into())]
     );
     assert!(env(Some(None))[0].1.ends_with(".codex"));
+    assert_eq!(env(Some(Some("default:codex"))), env(Some(None)));
     assert!(account_env(None, &None).is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn history_is_read_on_the_chats_account() {
+    if !has_python() {
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("frogg-codex-acct-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let account = |id: &str| json!({ "id": id, "provider": "codex", "configDir": home.join(id) });
+    let config = json!({ "providerAccounts": { "codex": { "activeAccountId": "a1",
+        "accounts": [account("a1"), account("a2")] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let (mut provider, log) = logged("codex", &[]);
+    provider.launch.frogg_home = Some(home.clone());
+    let handle = json!({ "sessionId": "thread-known" });
+    for account in [Some(json!("a2")), None] {
+        let handle = crate::agents::provider::with_account(handle.clone(), account.as_ref());
+        assert_eq!(provider.load_history(handle).await.unwrap().len(), 2);
+        let read = frames(&log);
+        let env = read.iter().rev().find(|f| f.get("env").is_some()).unwrap();
+        let expected = home.join(if account.is_some() { "a2" } else { "a1" });
+        assert_eq!(env["env"]["CODEX_HOME"], json!(expected));
+    }
+    std::fs::remove_dir_all(home).ok();
+    std::fs::remove_file(log).ok();
+}
+
+#[tokio::test]
+async fn history_brings_times_and_sub_agents() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let handle = json!({ "sessionId": "spawned" });
+    let history = provider.load_history(handle.clone()).await.unwrap();
+    let (subs, rows): (Vec<Value>, Vec<Value>) = history
+        .into_iter()
+        .partition(|i| i["type"] == "provider_subagent");
+    let ended = "2026-01-01T00:01:00.000Z";
+    assert_eq!(rows[0]["_ts"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(rows[1]["_ts"], ended);
+    let said: Vec<(&str, &str)> = subs
+        .iter()
+        .map(|e| &e["event"])
+        .filter(|e| e["item"]["type"] == "assistant_message" && e["timestamp"] == ended)
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap(),
+                e["item"]["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(said, [("spawned-1", "child"), ("spawned-2", "grandchild")]);
+    let opened: Vec<_> = subs
+        .iter()
+        .map(|e| &e["event"])
+        .filter(|e| e["type"] == "upsert")
+        .map(|e| (e["id"].as_str().unwrap(), e["toolCallId"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            ("spawned-1", "sa-1"),
+            ("gone", "sa-1"),
+            ("spawned-2", "sa-2")
+        ]
+    );
+    std::fs::remove_file(log).ok();
 }
 
 /// A provider on the fixture that logs to its own file (through the launch
@@ -406,7 +532,8 @@ async fn turn(
 
 fn plan_input(agent: &str, prompt: &str) -> TurnInput {
     let mut i = input(agent, "", prompt, Some("auto"));
-    i.config = json!({ "featureValues": { "plan_mode": true }, "systemPrompt": "Be brief." });
+    i.config = json!({ "featureValues": { "plan_mode": true }, "systemPrompt": "Be brief.",
+        "daemonAppendSystemPrompt": "House rules." });
     i
 }
 
@@ -448,9 +575,10 @@ async fn plan_mode_ends_the_turn_with_a_deferred_approval_card() {
     assert_eq!(starts[0]["collaborationMode"]["mode"], "plan");
     assert_eq!(
         starts[0]["collaborationMode"]["settings"]["developer_instructions"],
-        "Plan first.\n\nBe brief."
+        "Plan first.\n\nBe brief.\n\nHouse rules."
     );
-    assert_eq!(starts[0]["developerInstructions"], "Be brief.");
+    let sent = starts[0]["developerInstructions"].as_str().unwrap();
+    assert!(sent.starts_with("Be brief.\n\nHouse rules.\n\n"), "{sent}");
     // The follow-up turn the manager runs has plan mode off in its config.
     let mut next = plan_input("plan-a", prompt);
     next.config["featureValues"]["plan_mode"] = json!(false);
@@ -542,6 +670,15 @@ async fn steer_reaches_the_running_turn() {
         .steer("steer-a", "/compact".into(), vec![], None, true)
         .await
         .unwrap());
+    // They run beside the turn.
+    assert!(provider.out_of_band("steer-a", "/review").is_none());
+    let goal = provider.out_of_band("steer-a", "/goal ship it").unwrap();
+    assert_eq!(
+        goal.await.unwrap()[0]["item"]["text"],
+        "Goal set: ship it\n\n"
+    );
+    let compacted = provider.out_of_band("steer-a", "/compact").unwrap();
+    assert_eq!(compacted.await.unwrap(), Vec::<Value>::new());
     assert!(provider
         .steer(
             "steer-a",
@@ -560,6 +697,11 @@ async fn steer_reaches_the_running_turn() {
         .map(|i| i["text"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(text, "steered=also this");
+    let compactions = items(&events)
+        .into_iter()
+        .filter(|i| i["type"] == "compaction");
+    assert_eq!(compactions.count(), 2);
+    assert!(!frames(&log).iter().any(|f| f["method"] == "turn/interrupt"));
     assert_eq!(events.last().unwrap()["type"], "turn_completed");
     let steer = frames(&log)
         .into_iter()
@@ -1132,4 +1274,65 @@ async fn a_dead_app_server_is_replaced_and_the_thread_resumed() {
     assert_eq!(last(&send("hello").await), "turn_completed");
     assert_eq!(resumes(), 3);
     let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn a_compaction_can_be_stopped() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[("FAKE_CODEX_COMPACT", "slow")]);
+    let (tx, mut rx) = mpsc::channel(64);
+    let (cancel_tx, cancel) = watch::channel(false);
+    let compaction = input("compact-a", "", "/compact", None);
+    let handle = tokio::spawn(provider.run_turn(compaction, tx, cancel));
+    let mut asked = 0;
+    let events = collect(&mut rx, |_| {
+        asked += 1;
+        let cancel_tx = cancel_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel_tx.send(true).unwrap();
+        });
+        Some(json!({ "behavior": "allow" }))
+    });
+    let events = events.await;
+    handle.await.unwrap();
+    assert_eq!(asked, 1);
+    assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+    assert!(frames(&log).iter().any(|f| f["method"] == "turn/interrupt"));
+    // Its end does not count for the next turn.
+    let events = turn(&provider, input("compact-a", "", "hello", None), |_| None).await;
+    let texts = items(&events);
+    assert!(texts.iter().any(|i| i["type"] == "assistant_message"));
+    assert_eq!(events.last().unwrap()["type"], "turn_completed");
+}
+
+#[tokio::test]
+async fn archiving_a_chat_archives_its_thread() {
+    if !has_python() {
+        return;
+    }
+    let (provider, log) = logged("codex", &[]);
+    let thread = json!({ "sessionId": "thread-x", "nativeHandle": "thread-x" });
+    let asked = || {
+        let all = frames(&log).into_iter();
+        all.filter(|f| f["params"]["threadId"] == "thread-x")
+            .map(|f| f["method"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let set = |archived| provider.archive_native(thread.clone(), archived).unwrap();
+    set(true).await.unwrap();
+    set(false).await.unwrap();
+    assert_eq!(asked(), ["thread/archive", "thread/unarchive"]);
+    // Already active, and lost altogether.
+    let active = json!({ "sessionId": "thread-archived-raced" });
+    provider
+        .archive_native(active, false)
+        .unwrap()
+        .await
+        .unwrap();
+    let nowhere = json!({ "sessionId": "gone" });
+    let failed = provider.archive_native(nowhere, false).unwrap().await;
+    assert!(failed.unwrap_err().contains("no archived rollout found"));
 }

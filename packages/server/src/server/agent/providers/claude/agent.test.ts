@@ -2021,12 +2021,16 @@ describe("ClaudeAgentSession context window usage", () => {
         cwd: process.cwd(),
       },
       undefined,
-      { persistSession: false },
+      { persistSession: false, tools: false },
     );
     await nonPersistedSession.run("turn");
     await nonPersistedSession.close();
 
     expect(nonPersistedQueryFactory.mock.calls[0]?.[0].options.persistSession).toBe(false);
+    expect(nonPersistedQueryFactory.mock.calls[0]?.[0].options).toMatchObject({
+      tools: [],
+      strictMcpConfig: true,
+    });
 
     const persistedQueryFactory = createQueryFactoryForTurns([createResultTurn("session-2")]);
     const persistedClient = new ClaudeAgentClient({
@@ -2046,6 +2050,7 @@ describe("ClaudeAgentSession context window usage", () => {
     await persistedSession.close();
 
     expect(persistedQueryFactory.mock.calls[0]?.[0].options.persistSession).toBe(true);
+    expect(persistedQueryFactory.mock.calls[0]?.[0].options.tools).toBeUndefined();
   });
 
   test("classifies Claude root-only commands separately from inline skills", async () => {

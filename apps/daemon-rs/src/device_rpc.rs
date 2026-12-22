@@ -48,18 +48,31 @@ pub fn events() -> &'static broadcast::Sender<DeviceEvent> {
 static CONNECTED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
 /// Marks a credential connected while the guard lives (`listConnectedDeviceIds`).
-pub struct Connected(String);
+pub struct Connected(String, Option<std::path::PathBuf>);
+
+impl Connected {
+    /// Stamps the device's last seen time when the connection ends: a phone connected for days
+    /// was seen today, not when it said hello.
+    pub fn stamping(mut self, home: Option<&Path>) -> Self {
+        self.1 = home.map(Path::to_path_buf);
+        self
+    }
+}
 
 pub fn connect(credential_id: &str) -> Connected {
     let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());
     *map.get_or_insert_with(HashMap::new)
         .entry(credential_id.to_string())
         .or_default() += 1;
-    Connected(credential_id.to_string())
+    Connected(credential_id.to_string(), None)
 }
 
 impl Drop for Connected {
     fn drop(&mut self) {
+        let home = self.1.as_deref();
+        if let Some(store) = home.and_then(crate::identity::IdentityStore::shared) {
+            store.touch(&self.0);
+        }
         let mut map = CONNECTED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = map.as_mut() {
             if let Some(n) = map.get_mut(&self.0) {
@@ -153,6 +166,12 @@ impl Ctx<'_> {
         let id = device["id"].as_str().unwrap_or("").to_string();
         device["current"] = json!(self.caller == Some(id.as_str()));
         device["connected"] = json!(is_connected(&id));
+        // Stamped in the identity store, in milliseconds.
+        let seen = crate::identity::IdentityStore::shared(self.home)
+            .and_then(|store| store.device(&id)?.last_seen_at);
+        if let Some(seen) = seen {
+            device["lastSeenAt"] = json!(crate::push::time::format_iso_ms(seen));
+        }
         device
     }
 
@@ -349,6 +368,8 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
                 };
                 devices.writable().map_err(Denied)?;
                 let parsed = parse_role(role).ok_or_else(|| Denied("Invalid role".into()))?;
+                // 1.7 reads only the old names in principals.json.
+                let role = parsed.as_legacy();
                 if role != "owner" && devices.is_last_owner(id) {
                     return deny(LAST_OWNER_ERROR);
                 }
@@ -362,10 +383,9 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         }
         "auth.pairing_code.create.request" => (|| {
             let devices = ctx.require_writable()?;
-            let role = str_field(message, "role").unwrap_or("operator");
-            if parse_role(role).is_none() {
-                return deny("Invalid role");
-            }
+            let role = parse_role(str_field(message, "role").unwrap_or("operator"))
+                .ok_or_else(|| Denied("Invalid role".into()))?
+                .as_legacy();
             if role == "owner" {
                 ctx.require_owner()?;
             }
@@ -411,7 +431,14 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         "auth.pairing_request.decide.request" => (|| {
             let devices = ctx.require_writable()?;
             let approve = str_field(message, "decision") == Some("approve");
-            let role = str_field(message, "role");
+            let role = match str_field(message, "role") {
+                Some(role) => Some(
+                    parse_role(role)
+                        .ok_or_else(|| Denied("Invalid role".into()))?
+                        .as_legacy(),
+                ),
+                None => None,
+            };
             if approve {
                 if role.unwrap_or("operator") == "owner" {
                     ctx.require_owner()?;
@@ -714,6 +741,51 @@ mod tests {
             json!({ "type": "auth.device.set_role.request", "requestId": "r", "credentialId": "crd_x", "role": "owner" }),
         );
         assert_eq!(p["error"], "Unknown device credential");
+    }
+
+    /// 1.7 refuses the whole file over a role named "developer".
+    #[test]
+    fn the_new_role_name_is_stored_as_the_old_one() {
+        let (home, devices) = setup(&[("crd_a", "owner"), ("crd_b", "viewer")]);
+        let ask = |message: Value| run(&devices, &home, Some("crd_a"), message);
+        let p = ask(
+            json!({ "type": "auth.device.set_role.request", "requestId": "r", "credentialId": "crd_b", "role": "developer" }),
+        );
+        assert_eq!(p["role"], "operator");
+        assert_eq!(devices.credential("crd_b").unwrap()["role"], "operator");
+        let p = ask(
+            json!({ "type": "auth.pairing_code.create.request", "requestId": "r", "role": "developer" }),
+        );
+        assert_eq!(p["role"], "operator");
+        let auth = AuthConfig::default();
+        let code = json!({ "op": "code", "pairingCode": p["code"], "deviceName": "Tab" });
+        assert_eq!(devices.op(&code, &auth).unwrap().1["role"], "operator");
+        let (_, created) = devices
+            .op(&json!({ "op": "request", "deviceName": "Laptop" }), &auth)
+            .unwrap();
+        let list = json!({ "type": "auth.pairing_request.list.request", "requestId": "r" });
+        let id = ask(list)["requests"][0]["id"].clone();
+        let decide = |role: &str| {
+            ask(
+                json!({ "type": "auth.pairing_request.decide.request", "requestId": "r", "pairingRequestId": id, "decision": "approve", "role": role }),
+            )
+        };
+        assert_eq!(decide("admin")["error"], "Invalid role");
+        assert_eq!(decide("developer")["error"], Value::Null);
+        let (_, polled) = devices
+            .op(&json!({ "op": "poll", "pollId": created["pollId"] }), &auth)
+            .unwrap();
+        assert_eq!(polled["result"]["role"], "operator");
+    }
+
+    #[test]
+    fn a_stored_new_role_name_is_rewritten_at_start() {
+        let (home, _) = setup(&[("crd_a", "owner"), ("crd_b", "developer")]);
+        let raw = std::fs::read_to_string(home.join("principals.json")).unwrap();
+        assert!(
+            raw.contains("operator") && !raw.contains("developer"),
+            "{raw}"
+        );
     }
 
     #[test]

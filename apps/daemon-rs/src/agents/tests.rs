@@ -372,6 +372,8 @@ async fn clean_cut_summarises_and_primes_next_prompt() {
     let last = agent.timeline.rows.last().unwrap();
     assert_eq!(last.item["type"], "compaction");
     assert!(last.item["cleanCut"]["summary"].as_str().is_some());
+    let usage = &last.item["cleanCut"]["summaryUsage"];
+    assert!(usage["inputTokens"].is_number(), "{}", last.item);
     assert!(pending_clean_cut_summary(&agent.timeline.rows).is_some());
     drop(state);
     // A second cut with nothing new and no move is refused.
@@ -424,6 +426,51 @@ async fn usage_limit_queues_auto_resume_and_cancel_clears_it() {
 }
 
 #[tokio::test]
+async fn an_automatic_resume_cuts_a_cold_chat_first() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let hour = 60 * 60 * 1000;
+    let settings = |auto: bool| {
+        let clean_cut = json!({ "auto": { "usageLimit": auto },
+            "providers": { "mock": { "idleThresholdMinutes": 30 } } });
+        let config = json!({ "daemon": { "cleanCut": clean_cut } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    };
+    for (idle, auto, cuts) in [(0, true, 0), (hour, false, 0), (hour, true, 1)] {
+        settings(auto);
+        let id = create(&hub, home.to_str().unwrap()).await;
+        let send = json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": "Respond with exactly: ONE" });
+        call(&hub, &c, send).await;
+        finished(&hub, &id).await;
+        let at = usage_limit::now_ms() - idle;
+        hub.state
+            .lock()
+            .unwrap()
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .auto_resume = Some(AutoResume {
+            resume_at: at,
+            resets_at: None,
+            detected_at: at,
+            timer: tokio::spawn(async {}),
+        });
+        hub.fire_auto_resume(&id).await;
+        finished(&hub, &id).await;
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&id].timeline.rows;
+        let markers: Vec<&Value> = rows.iter().filter_map(|r| r.item.get("cleanCut")).collect();
+        assert_eq!(markers.len(), cuts, "{idle} {auto}");
+        assert!(markers.iter().all(|m| m["reason"] == "cold-cache"));
+        // Resumed either way.
+        assert_ne!(rows.last().unwrap().item["type"], "compaction");
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn account_transfer_and_unsupported_rewind() {
     let home = temp_home();
     let hub = Hub::load(&home);
@@ -462,6 +509,9 @@ struct Probe {
 impl Provider for Probe {
     fn id(&self) -> &str {
         self.named.unwrap_or("probe")
+    }
+    fn knows_modes(&self) -> bool {
+        false
     }
     fn capabilities(&self) -> Value {
         json!({ "supportsChatProfile": self.chats })
@@ -548,6 +598,182 @@ async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
     )
     .await;
     assert_eq!(done["payload"]["status"], "idle", "{done}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_setup_that_starts_or_ends_does_not_reopen_a_live_session() {
+    use crate::workspaces::{setup, setup_status};
+    let home = temp_home();
+    let worktree = home.join("worktree");
+    std::fs::create_dir_all(worktree.join(".git/frogg")).unwrap();
+    std::fs::write(
+        worktree.join("frogg.json"),
+        r#"{"worktree":{"setup":["npm ci"]}}"#,
+    )
+    .unwrap();
+    let cwd = worktree.to_str().unwrap();
+    let job = setup::Job {
+        workspace_id: "wks_note".into(),
+        repo_root: cwd.into(),
+        worktree_path: cwd.into(),
+        branch_name: "note".into(),
+        workspace_cwd: cwd.into(),
+        should_bootstrap: true,
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake-claude-stream-json.py")
+        .display()
+        .to_string();
+    // Reopens the session when the system prompt changes, as the default Claude path does.
+    let claude = Arc::new(claude_native::ClaudeNativeProvider::from_spec(
+        &provider::ProviderSpec {
+            id: "fake-claude".into(),
+            extends: "claude".into(),
+            command: Some(vec!["python3".into(), script]),
+            ..Default::default()
+        },
+    ));
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone(), claude.clone()]);
+    let on_claude = json!({ "config": { "provider": "fake-claude", "cwd": cwd } });
+    let told = || {
+        let input = probe.inputs.lock().unwrap().pop().unwrap();
+        let prompt = input.config["daemonAppendSystemPrompt"].as_str();
+        prompt.is_some_and(|p| p.contains("- `npm ci`"))
+    };
+    let hi = || json!({ "text": "say hi" });
+
+    let before = probe_agent(&hub, cwd, json!({})).await;
+    let claude_before = probe_agent(&hub, cwd, on_claude.clone()).await;
+    run(&hub, &before, hi()).await;
+    assert!(!told());
+    run(&hub, &claude_before, hi()).await;
+    let pid_before = claude.process_id(&claude_before);
+    assert!(pid_before.is_some());
+
+    setup_status::begin(&job);
+    run(&hub, &before, hi()).await;
+    assert!(!told());
+    run(&hub, &claude_before, hi()).await;
+    assert_eq!(claude.process_id(&claude_before), pid_before);
+    let during = probe_agent(&hub, cwd, json!({})).await;
+    let claude_during = probe_agent(&hub, cwd, on_claude).await;
+    run(&hub, &during, hi()).await;
+    assert!(told());
+    run(&hub, &claude_during, hi()).await;
+    let pid_during = claude.process_id(&claude_during);
+    assert!(pid_during.is_some());
+
+    setup_status::finish(cwd, "completed");
+    run(&hub, &during, hi()).await;
+    assert!(told());
+    run(&hub, &claude_during, hi()).await;
+    assert_eq!(claude.process_id(&claude_during), pid_during);
+
+    // A new session is told how things are now.
+    if let Some(agent) = hub.state.lock().unwrap().agents.get_mut(&during) {
+        agent.process_closed();
+    }
+    run(&hub, &during, hi()).await;
+    assert!(!told());
+    for id in [&claude_before, &claude_during] {
+        claude.close(id).await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_command_runs_beside_the_agent_and_its_output_goes_along_next() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    let send = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+        "agentId": id, "text": text, "_shell": true })
+    };
+    // Not from a device that may use terminals, whatever it claims: plain text.
+    call(&hub, &conn(), send("!echo no")).await;
+    finished(&hub, &id).await;
+    assert_eq!(
+        probe.inputs.lock().unwrap().pop().unwrap().prompt,
+        "!echo no"
+    );
+
+    let c = conn();
+    c.lock().unwrap().shell = true;
+    let sent = call(&hub, &c, send("!pwd; echo oops >&2; exit 2")).await;
+    assert_eq!(sent["payload"]["accepted"], true, "{sent}");
+    let last = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert_eq!(agent.status, "idle");
+        agent.timeline.rows.last().unwrap().item.clone()
+    };
+    while last()["status"] != "failed" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let shown = last();
+    assert_eq!(shown["detail"]["type"], "shell");
+    assert_eq!(shown["detail"]["exitCode"], 2);
+    assert!(probe.inputs.lock().unwrap().is_empty());
+
+    run(&hub, &id, json!({ "text": "/compact" })).await;
+    assert_eq!(
+        probe.inputs.lock().unwrap().pop().unwrap().prompt,
+        "/compact"
+    );
+    run(&hub, &id, json!({ "text": "why?" })).await;
+    let prompt = probe.inputs.lock().unwrap().pop().unwrap().prompt;
+    assert!(prompt.starts_with("<bash-input>pwd; echo oops"), "{prompt}");
+    assert!(
+        prompt.contains("<bash-stderr>oops\n</bash-stderr>\n\nwhy?"),
+        "{prompt}"
+    );
+    run(&hub, &id, json!({ "text": "again" })).await;
+    assert_eq!(probe.inputs.lock().unwrap().pop().unwrap().prompt, "again");
+}
+
+#[tokio::test]
+async fn what_a_terminal_adds_to_a_chat_is_shown() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let mut events = hub.subscribe();
+    for (kind, text) in [
+        ("user_message", "from a terminal"),
+        ("assistant_message", "ok"),
+    ] {
+        let item = json!({ "type": kind, "text": text });
+        hub.apply_stream(&id, "", json!({ "type": "timeline", "item": item }));
+        let frame = events.recv().await.unwrap().frame.to_string();
+        assert!(frame.contains(text) && !frame.contains("turnId"), "{frame}");
+    }
+    let state = hub.state.lock().unwrap();
+    assert_eq!(state.agents[&id].timeline.rows.len(), 2);
+    assert_eq!(state.agents[&id].turn_text, "");
+}
+
+#[tokio::test]
+async fn variables_given_at_creation_reach_the_provider_and_are_not_stored() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let env = json!({ "PROBE_X": "secret-1", "FROGG_AGENT_ID": "someone-else" });
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({ "env": env })).await;
+    for _ in 0..2 {
+        run(&hub, &id, json!({ "text": "hi" })).await;
+        let input = probe.inputs.lock().unwrap().pop().unwrap();
+        let env = input.agent_env();
+        assert!(env.contains(&("PROBE_X".into(), "secret-1".into())));
+        let ids: Vec<_> = env.iter().filter(|(k, _)| k == "FROGG_AGENT_ID").collect();
+        assert_eq!(ids, [&("FROGG_AGENT_ID".to_string(), id.clone())]);
+    }
+    let state = hub.state.lock().unwrap();
+    let agent = &state.agents[&id];
+    assert!(!json!(agent.record).to_string().contains("secret-1"));
+    assert!(!hub.snapshot(agent).to_string().contains("secret-1"));
 }
 
 #[tokio::test]
@@ -1199,6 +1425,13 @@ impl Provider for Steerable {
     fn supports_steer(&self) -> bool {
         true
     }
+    fn out_of_band(&self, _agent: &str, prompt: &str) -> Option<provider::BoxHistory> {
+        let said = prompt.strip_prefix("/goal ")?.to_string();
+        let item = json!({ "type": "assistant_message", "text": format!("Goal set: {said}") });
+        Some(Box::pin(async move {
+            Ok(vec![json!({ "type": "timeline", "item": item })])
+        }))
+    }
     fn steer(
         &self,
         _agent: &str,
@@ -1264,6 +1497,8 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // A command the provider runs beside its turn leaves the turn alone.
+    call(&hub, &conn(), send("/goal ship")).await;
     call(&hub, &conn(), send("also this")).await;
     let done = call(
         &hub,
@@ -1284,7 +1519,92 @@ async fn a_message_mid_turn_steers_instead_of_interrupting() {
         .filter(|r| r.item["type"] == "user_message")
         .map(|r| r.item["text"].as_str().unwrap())
         .collect();
-    assert_eq!(users, ["first", "also this"]);
+    assert_eq!(users, ["first", "/goal ship", "also this"]);
+    assert!(rows.iter().any(|r| r.item["text"] == "Goal set: ship"));
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Refuses a steered message once the turn is stopped, as a provider that notices in time does.
+struct Late(Arc<tokio::sync::Notify>, Arc<Mutex<Vec<String>>>);
+
+impl Provider for Late {
+    fn id(&self) -> &str {
+        "late"
+    }
+    fn supports_steer(&self) -> bool {
+        true
+    }
+    fn steer(
+        &self,
+        _agent: &str,
+        _prompt: String,
+        _images: Vec<provider::ImageInput>,
+        _message_id: Option<String>,
+        _clear_permissions: bool,
+    ) -> provider::BoxSteer {
+        let stopped = self.0.clone();
+        Box::pin(async move {
+            stopped.notified().await;
+            Ok(false)
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.1.lock().unwrap().push(input.prompt);
+        let stopped = self.0.clone();
+        Box::pin(async move {
+            let _ = cancel.wait_for(|c| *c).await;
+            let ended = json!({ "type": "turn_canceled", "reason": "interrupted" });
+            let _ = out.send(ProviderEvent::Stream(ended)).await;
+            stopped.notify_one();
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_message_overtaken_by_stop_does_not_run() {
+    let home = temp_home();
+    let prompts = Arc::<Mutex<Vec<String>>>::default();
+    let hub = Hub::load_with(&home, vec![Arc::new(Late(Arc::default(), prompts.clone()))]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "late", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let send = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+                "agentId": id, "text": text })
+    };
+    call(&hub, &conn(), send("first")).await;
+    for _ in 0..200 {
+        if !prompts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call(&hub, &conn(), send("second")).await;
+    hub.cancel(&id).unwrap();
+    let shown = || {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&id].timeline.rows;
+        rows.iter().any(|r| r.item["message"] == NOT_DELIVERED)
+    };
+    for _ in 0..200 {
+        if shown() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(shown());
+    assert_eq!(*prompts.lock().unwrap(), ["first"]);
+    assert_eq!(hub.state.lock().unwrap().agents[&id].status, "idle");
     std::fs::remove_dir_all(home).ok();
 }
 
@@ -1920,33 +2240,48 @@ async fn provider_catalog_and_import_answer_natively() {
             .any(|p| p["provider"] == "claude" && p["available"] == true),
         "{available}"
     );
-    let snapshot = call(
-        &hub,
-        &conn(),
-        json!({ "type": "get_providers_snapshot_request", "requestId": "s", "cwd": cwd }),
-    )
-    .await;
+    // The first read of a folder starts the checks; one that waits sees them done.
+    let read = json!({ "type": "get_providers_snapshot_request", "requestId": "s", "cwd": cwd });
+    let first = call(&hub, &conn(), read.clone()).await;
+    let entries = first["payload"]["entries"].as_array().unwrap();
+    let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
+    assert_eq!(claude["status"], "loading", "{claude}");
+    hub.provider_snapshot(cwd, None).await;
+    let snapshot = call(&hub, &conn(), read).await;
     assert_eq!(snapshot["type"], "get_providers_snapshot_response");
     let entries = snapshot["payload"]["entries"].as_array().unwrap();
     let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
     assert_eq!(claude["status"], "ready", "{claude}");
     assert!(entries.iter().any(|e| e["provider"] == "codex"));
 
+    let mut events = hub.subscribe();
     let frames = hub
         .handle(
             &json!({ "type": "refresh_providers_snapshot_request", "requestId": "r", "cwd": cwd }),
             &conn(),
         )
         .await;
-    assert_eq!(frames.len(), 2);
-    let update = &frames[0]["message"];
-    assert_eq!(update["type"], "providers_snapshot_update");
-    assert!(update["payload"]["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["provider"] == "claude"));
-    let ack = &frames[1]["message"];
+    assert_eq!(frames.len(), 1);
+    let kind = EventKind::Providers {
+        custom_icons: true,
+        compact: false,
+    };
+    // Everyone is told that it is being asked again, then what it said.
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.kind != kind {
+            continue;
+        }
+        let update: Value = serde_json::from_str(&event.frame).unwrap();
+        let payload = &update["message"]["payload"];
+        assert_eq!(payload["cwd"], cwd);
+        let entries = payload["entries"].as_array().unwrap();
+        let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
+        statuses.push(claude["status"].as_str().unwrap().to_string());
+    }
+    statuses.dedup();
+    assert_eq!(statuses, ["loading", "ready"]);
+    let ack = &frames[0]["message"];
     assert_eq!(ack["type"], "refresh_providers_snapshot_response");
     assert_eq!(ack["payload"]["acknowledged"], true);
     assert_eq!(ack["payload"]["requestId"], "r");
@@ -1986,6 +2321,10 @@ async fn provider_catalog_and_import_answer_natively() {
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;
     assert_eq!(imported["payload"]["status"], "agent_resumed", "{imported}");
+    // With what the session last ran with.
+    let agent = &imported["payload"]["agent"];
+    assert_eq!(agent["title"], "Imported sess-1", "{agent}");
+    assert_eq!(agent["currentModeId"], "always-ask", "{agent}");
     let id = imported["payload"]["agentId"].as_str().unwrap().to_string();
     let again = call(&hub, &conn(), import.clone()).await;
     assert_eq!(again["payload"]["status"], "agent_create_failed");
@@ -2474,6 +2813,8 @@ async fn provider_diagnostic_answers_natively() {
     assert_eq!(reply["type"], "provider_diagnostic_response");
     assert_eq!(reply["payload"]["requestId"], "d");
     let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    assert!(text.contains("  Binary: claude\n"), "{text}");
+    assert!(text.contains("  Modes: "), "{text}");
     assert!(text.contains("  Models: "), "{text}");
     assert!(text.contains("  Status: "), "{text}");
     let unknown = call(
@@ -2715,6 +3056,20 @@ async fn account_transfer_relocates_the_claude_transcript() {
 }
 
 #[tokio::test]
+async fn an_unknown_agent_is_reported_the_way_clients_expect() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let ask = |kind: &str| json!({ "type": kind, "requestId": "r", "agentId": "gone" });
+    let archived = call(&hub, &conn(), ask("archive_agent_request")).await;
+    assert_eq!(archived["type"], "rpc_error", "{archived}");
+    assert_eq!(archived["payload"]["error"], "Agent not found: gone");
+    let deleted = call(&hub, &conn(), ask("delete_agent_request")).await;
+    assert_eq!(deleted["type"], "agent_deleted", "{deleted}");
+    assert_eq!(deleted["payload"]["agentId"], "gone");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn records_in_the_old_layout_move_and_stay_deleted() {
     let home = temp_home();
     let agents = home.join("agents");
@@ -2894,6 +3249,28 @@ impl Provider for SlowHistory {
     }
 }
 
+#[tokio::test]
+async fn an_output_schema_binds_the_first_turn_only() {
+    let home = std::env::temp_dir().join(format!("frogg-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let schema = json!({ "type": "object" });
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "initialPrompt": "first", "outputSchema": schema,
+        "config": { "provider": "probe", "cwd": home.to_str().unwrap(), "title": "T" } });
+    let reply = call(&hub, &conn(), create).await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    finished(&hub, &id).await;
+    run(&hub, &id, json!({ "text": "second" })).await;
+    let inputs = probe.inputs.lock().unwrap();
+    let mut turns = inputs.iter().filter(|i| i.agent_id == id);
+    assert_eq!(turns.next().unwrap().output_schema, Some(schema));
+    assert_eq!(turns.next().unwrap().output_schema, None);
+    drop(inputs);
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// An agent with one finished turn, its provider, and a hub restarted since.
 pub(crate) async fn restarted_slow_agent(
     home: &std::path::Path,
@@ -2969,6 +3346,25 @@ async fn a_chat_resumed_after_a_restart_keeps_its_earlier_messages() {
     let (_, prompts) = shown_prompts(&hub, &id).await;
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert_eq!(prompts[0], "first");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_restart_cuts_a_cold_chat_before_it_goes_on() {
+    let home = temp_home();
+    let config = json!({ "daemon": { "cleanCut": {
+        "providers": { "slow": { "idleThresholdMinutes": 30 } } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hour_ago = lifecycle::iso(lifecycle::now_ms() - 60 * 60 * 1000);
+    let flag = json!({ "interruptedTurn": { "at": hour_ago, "reason": "daemon_restart" } });
+    let (provider, hub, id) = restarted_slow_agent(&home, flag).await;
+    let resumed = hub.resume_interrupted(lifecycle::now_ms()).await;
+    assert_eq!(resumed, [id.clone()]);
+    finished(&hub, &id).await;
+    let sent = provider.stored.lock().unwrap().clone();
+    let last = sent.iter().rfind(|i| i["type"] == "user_message").unwrap();
+    let last = last["text"].as_str().unwrap();
+    assert!(last.starts_with("<clean_cut_summary>"), "{last}");
     std::fs::remove_dir_all(home).ok();
 }
 
@@ -3081,12 +3477,12 @@ async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
         "auto"
     );
     let (id, mode) = start(
-        json!({ "provider": "claude", "cwd": cwd, "modeId": "acceptEdits",
+        json!({ "provider": "claude", "cwd": cwd, "modeId": "always-ask",
         "thinkingOptionId": "high", "featureValues": { "fast_mode": true },
         "providerOptions": { "a": 1 } }),
     )
     .await;
-    assert_eq!(mode, "acceptEdits");
+    assert_eq!(mode, "always-ask");
     let cut = |extra: Value| {
         let mut cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
         cut.as_object_mut()
@@ -3101,7 +3497,7 @@ async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
     };
     // On the same provider the settings stay.
     let config = cut(json!({ "model": "m" })).await;
-    assert_eq!(config["modeId"], "acceptEdits");
+    assert_eq!(config["modeId"], "always-ask");
     assert_eq!(config["thinkingOptionId"], "high");
     let config = cut(json!({ "provider": "codex" })).await;
     assert_eq!(config["modeId"], "auto-review");
@@ -3244,6 +3640,54 @@ async fn a_session_keeps_its_account_when_the_active_one_changes() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_codex_takes_back_leaves_the_chat() {
+    let home = temp_home();
+    let (provider, log) = codex::tests::logged("codex", &[]);
+    let hub = Hub::load_with(&home, vec![Arc::new(provider)]);
+    let cwd = home.to_str().unwrap();
+    // Codex says so, or just ends the turn.
+    for prompt in ["withdraw", "moves-on"] {
+        let config = json!({ "provider": "codex", "cwd": cwd });
+        let id = probe_agent(&hub, cwd, json!({ "config": config })).await;
+        let mut events = hub.subscribe();
+        let state = || {
+            let state = hub.state.lock().unwrap();
+            let agent = &state.agents[&id];
+            (agent.permissions.len(), agent.status)
+        };
+        let sent = json!({ "type": "send_agent_message_request", "requestId": "s",
+            "agentId": id, "text": prompt });
+        call(&hub, &conn(), sent).await;
+        let reached = |wanted: (usize, &'static str)| {
+            let state = &state;
+            async move {
+                for _ in 0..200 {
+                    if state() == wanted {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                panic!("{prompt}: {:?} instead of {wanted:?}", state());
+            }
+        };
+        reached((1, "running")).await;
+        if prompt == "withdraw" {
+            // The card goes while the turn runs on.
+            reached((0, "running")).await;
+        }
+        reached((0, "idle")).await;
+        let mut resolved = false;
+        while let Ok(event) = events.try_recv() {
+            resolved |= event.frame.contains("\"agent_permission_resolved\"");
+        }
+        assert!(resolved, "{prompt}");
+    }
+    std::fs::remove_file(log).ok();
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_codex_starts_by_itself_shows_in_the_chat() {
     let home = temp_home();
     let (provider, log) = codex::tests::logged("codex", &[]);
@@ -3358,7 +3802,7 @@ async fn a_provider_config_change_applies_without_a_restart_and_keeps_live_sessi
         "an unchanged one stays"
     );
     let pushed = events.recv().await.unwrap();
-    assert_eq!(pushed.kind, EventKind::Providers { custom_icons: true });
+    assert!(matches!(pushed.kind, EventKind::Providers { .. }));
     assert!(
         pushed.frame.contains("providers_snapshot_update") && pushed.frame.contains("\"mine\"")
     );
@@ -3539,9 +3983,466 @@ async fn session_lists_page_with_a_cursor() {
 
     let synced = ask(kind, json!({ "sync": {}, "page": { "limit": 2 } })).await;
     assert_eq!(ids(&synced).len(), 5);
+
+    // One in a project of its own, another that thinks harder.
+    {
+        let mut state = hub.state.lock().unwrap();
+        let other = state.agents.get_mut(&all[1]).unwrap();
+        other.record.remove("workspaceId");
+        other.record.insert("cwd".into(), json!("/elsewhere/tool"));
+        other.record.insert("title".into(), json!("Alpha beta 3"));
+        let config = &mut state.agents.get_mut(&all[2]).unwrap().record["config"];
+        config["thinkingOptionId"] = json!("high");
+    }
+    let filtered = |filter: Value| json!({ "filter": filter });
+    for kind in ["fetch_agents_request", "fetch_agent_history_request"] {
+        let only = filtered(json!({ "projectKeys": ["/elsewhere/tool"] }));
+        assert_eq!(ids(&ask(kind, only).await), [all[1].clone()]);
+        let only = filtered(json!({ "thinkingOptionId": "high" }));
+        assert_eq!(ids(&ask(kind, only).await), [all[2].clone()]);
+        let rest = filtered(json!({ "thinkingOptionId": null, "statuses": [] }));
+        assert_eq!(ids(&ask(kind, rest).await).len(), 4);
+    }
+    for query in ["3 alpha", "beta tool", "aplha"] {
+        let found = ask("fetch_agent_history_request", json!({ "search": query })).await;
+        assert_eq!(ids(&found), [all[1].clone()], "{query}");
+        assert!(found["payload"]["entries"][0]["searchScore"].is_number());
+    }
+
+    // `scope: "active"` leaves out what sits in an archived workspace.
+    let layout = store::Layout::new(&home);
+    std::fs::create_dir_all(layout.workspaces_file().parent().unwrap()).unwrap();
+    let project = json!([{ "projectId": "p", "rootPath": "/r", "kind": "non_git",
+        "displayName": "r", "createdAt": "c", "updatedAt": "u", "archivedAt": null }]);
+    std::fs::write(layout.projects_file(), project.to_string()).unwrap();
+    let workspace = |id: &str, archived: Value| {
+        json!({ "workspaceId": id, "projectId": "p", "cwd": "/r", "kind": "directory",
+            "displayName": "r", "createdAt": "c", "updatedAt": "u", "archivedAt": archived })
+    };
+    let workspaces = json!([
+        workspace("open", Value::Null),
+        workspace("gone", json!("u"))
+    ]);
+    std::fs::write(layout.workspaces_file(), workspaces.to_string()).unwrap();
+    for (n, id) in [(3, "open"), (4, "gone")] {
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&all[n]).unwrap().record;
+        record.insert("workspaceId".into(), json!(id));
+    }
+    assert!(ids(&ask(kind, json!({})).await).contains(&all[4]));
+    let active = ids(&ask(kind, json!({ "scope": "active" })).await);
+    assert!(active.contains(&all[3]) && !active.contains(&all[4]));
+
     let found = json!({ "search": "chat", "page": { "limit": 2 } });
     let found = ask("fetch_agent_history_request", found).await;
     assert_eq!(found["payload"]["searchTruncated"], true);
     assert_eq!(found["payload"]["pageInfo"]["hasMore"], false);
     std::fs::remove_dir_all(home).ok();
+}
+
+/// Turns that fail, ask twice, or run until they are stopped.
+#[derive(Default)]
+struct Trouble {
+    sink: Mutex<Option<mpsc::UnboundedSender<provider::Background>>>,
+}
+
+impl Provider for Trouble {
+    fn id(&self) -> &str {
+        "trouble"
+    }
+    fn watch_background(&self, sink: mpsc::UnboundedSender<provider::Background>) {
+        *self.sink.lock().unwrap() = Some(sink);
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            if input.prompt == "ask" {
+                let mut replies = Vec::new();
+                for id in ["p1", "p2"] {
+                    let (reply, answer) = oneshot::channel();
+                    let request = json!({ "id": id, "name": "Bash", "kind": "tool" });
+                    replies.push(answer);
+                    let asked = ProviderEvent::Permission { request, reply };
+                    out.send(asked).await.ok().unwrap();
+                }
+                let _ = cancel.wait_for(|c| *c).await;
+                // It ends as if nothing had stopped it.
+                let done = json!({ "type": "turn_completed" });
+                let _ = out.send(ProviderEvent::Stream(done)).await;
+                return;
+            }
+            let failed = json!({ "type": "turn_failed", "error": "boom", "code": "3" });
+            let _ = out.send(ProviderEvent::Stream(failed)).await;
+        })
+    }
+}
+
+fn last_texts(hub: &Arc<Hub>, id: &str) -> Vec<String> {
+    let state = hub.state.lock().unwrap();
+    let rows = state.agents[id].timeline.rows.iter();
+    rows.filter(|r| r.item["type"] == "assistant_message")
+        .map(|r| r.item["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failure_stays_in_the_chat_and_is_the_answer_to_a_wait() {
+    let home = temp_home();
+    let provider = Arc::new(Trouble::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let id = idle_agent(&hub, "trouble", home.to_str().unwrap()).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "go" });
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    call(&hub, &conn(), send).await;
+    let done = call(&hub, &conn(), wait).await;
+    assert_eq!(done["payload"]["status"], "error");
+    assert_eq!(done["payload"]["error"], "boom");
+    assert_eq!(done["payload"]["lastMessage"], Value::Null);
+    assert_eq!(last_texts(&hub, &id), ["[System Error] boom\n\ncode: 3"]);
+
+    // The session dies between turns.
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "idle";
+    let event = json!({ "type": "turn_failed", "error": "Claude stopped unexpectedly" });
+    let died = |agent_id: &str| provider::Background::Event {
+        agent_id: agent_id.into(),
+        event: event.clone(),
+    };
+    let sink = provider.sink.lock().unwrap().clone().unwrap();
+    sink.send(died(&id)).ok().unwrap();
+    until_status(&hub, &id, "error").await;
+    let texts = last_texts(&hub, &id);
+    assert_eq!(texts[1], "[System Error] Claude stopped unexpectedly");
+    let state = hub.state.lock().unwrap();
+    let record = &state.agents[&id].record;
+    assert_eq!(record["lastError"], "Claude stopped unexpectedly");
+    assert_eq!(record["attentionReason"], "error");
+    drop(state);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn an_archived_chat_asks_for_nothing_and_several_questions_notify_once() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Trouble::default())]);
+    let mut attention = hub.attention.subscribe();
+    let id = idle_agent(&hub, "trouble", home.to_str().unwrap()).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "ask" });
+    call(&hub, &conn(), send).await;
+    for _ in 0..500 {
+        if hub.state.lock().unwrap().agents[&id].permissions.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(attention.try_recv().unwrap().reason, "permission");
+    assert!(attention.try_recv().is_err());
+
+    hub.archive(&id).unwrap();
+    let marked = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        let marked = agent.record["requiresAttention"] == true
+            || !agent.record["attentionReason"].is_null()
+            || !agent.record["attentionTimestamp"].is_null();
+        marked || !agent.permissions.is_empty()
+    };
+    assert!(!marked());
+    until_status(&hub, &id, "idle").await;
+    assert!(!marked());
+    assert!(attention.try_recv().is_err());
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Records what is archived in its own store, and refuses to unarchive while `broken`.
+#[derive(Default)]
+struct Archivist {
+    calls: Arc<Mutex<Vec<String>>>,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl Provider for Archivist {
+    fn id(&self) -> &str {
+        "keeper"
+    }
+    fn modes(&self) -> Value {
+        json!([{ "id": "ask" }, { "id": "auto" }])
+    }
+    fn close(&self, _agent_id: &str) -> provider::BoxResult {
+        self.calls.lock().unwrap().push("close".into());
+        Box::pin(async { Ok(()) })
+    }
+    fn archive_native(&self, handle: Value, archived: bool) -> Option<provider::BoxResult> {
+        let call = format!("{} {archived}", handle["sessionId"].as_str().unwrap());
+        self.calls.lock().unwrap().push(call);
+        let broken = !archived && self.broken.load(std::sync::atomic::Ordering::SeqCst);
+        Some(Box::pin(async move {
+            broken.then(|| Err("no store".into())).unwrap_or(Ok(()))
+        }))
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.calls.lock().unwrap().push("turn".into());
+        Box::pin(async move {
+            let done = json!({ "type": "turn_completed" });
+            let _ = out.send(ProviderEvent::Stream(done)).await;
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_archive_reaches_the_providers_own_store() {
+    let home = temp_home();
+    let keeper = Arc::new(Archivist::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let cwd = home.to_str().unwrap();
+    let handle = json!({ "provider": "keeper", "sessionId": "s1", "nativeHandle": "s1",
+        "metadata": { "cwd": cwd } });
+    let resume = |overrides: Value| {
+        json!({ "type": "resume_agent_request", "requestId": "r", "handle": handle,
+            "overrides": overrides })
+    };
+    let resumed = call(&hub, &conn(), resume(json!({}))).await;
+    let id = resumed["payload"]["agentId"].as_str().unwrap().to_string();
+    let until = |wanted: &'static [&'static str]| {
+        let calls = keeper.calls.clone();
+        async move {
+            for _ in 0..500 {
+                if *calls.lock().unwrap() == wanted {
+                    return calls.lock().unwrap().clear();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{wanted:?}, got {:?}", calls.lock().unwrap());
+        }
+    };
+    let archived = || hub.state.lock().unwrap().agents[&id].is_archived();
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+
+    // The same conversation again is the same chat, unarchived.
+    let again = call(&hub, &conn(), resume(json!({ "modeId": "ask" }))).await;
+    assert_eq!(again["payload"]["status"], "agent_resumed", "{again}");
+    assert_eq!(again["payload"]["agentId"], id.as_str());
+    assert_eq!(again["payload"]["agent"]["currentModeId"], "ask");
+    assert!(!archived());
+    until(&["s1 false"]).await;
+
+    // Unarchived by a prompt: before its turn.
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "go" });
+    call(&hub, &conn(), send).await;
+    until(&["s1 false", "turn"]).await;
+    until_status(&hub, &id, "idle").await;
+
+    // A failure is reported, and the chat stays archived.
+    hub.archive(&id).unwrap();
+    until(&["close", "s1 true"]).await;
+    let broken = std::sync::atomic::Ordering::SeqCst;
+    keeper.broken.store(true, broken);
+    let refresh = json!({ "type": "refresh_agent_request", "requestId": "f", "agentId": id });
+    let refused = call(&hub, &conn(), refresh).await;
+    let error = refused["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("no store"), "{refused}");
+    assert!(archived());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_new_chat_refuses_a_mode_that_does_not_exist() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Archivist::default())]);
+    let create = |mode: &str| {
+        json!({ "type": "create_agent_request", "requestId": "c", "config": {
+            "provider": "keeper", "cwd": home.to_str().unwrap(), "modeId": mode, "model": "own" } })
+    };
+    let refused = call(&hub, &conn(), create("nonsense")).await;
+    assert_eq!(
+        refused["payload"]["error"],
+        "Invalid mode 'nonsense' for provider 'keeper'. Available modes: ask, auto"
+    );
+    let made = call(&hub, &conn(), create("auto")).await;
+    assert_eq!(made["payload"]["status"], "agent_created");
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Has the features "a" and "b"; what reached a live session is kept.
+#[derive(Default)]
+struct Picky(Arc<Mutex<Vec<Value>>>);
+
+impl Provider for Picky {
+    fn id(&self) -> &str {
+        "picky"
+    }
+    fn check_feature(&self, _config: &Value, id: &str, _value: &Value) -> Result<(), String> {
+        let known = ["a", "b"].contains(&id);
+        known.then_some(()).ok_or(format!("Unknown feature {id}"))
+    }
+    fn configure(&self, _agent_id: &str, changes: Value) -> provider::BoxValue {
+        self.0.lock().unwrap().push(changes);
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            let say = |text: &str| json!({ "type": "timeline", "item": { "type": "assistant_message", "text": text } });
+            let tool = json!({ "type": "timeline", "item": { "type": "reasoning", "text": "hm" } });
+            let done = json!({ "type": "turn_completed" });
+            for event in [say("Looking."), tool, say("**All** "), say("done"), done] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_agent_tools_apply_features_whole_and_hide_internal_agents() {
+    let home = temp_home();
+    let picky = Arc::new(Picky::default());
+    let hub = Hub::load_with(&home, vec![picky.clone()]);
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "initialPrompt": "\n  Fix   the bug\nin a.rs",
+        "config": { "provider": "picky", "cwd": home.to_str().unwrap() } });
+    let created = call(&hub, &conn(), create).await;
+    let agent = &created["payload"]["agent"];
+    assert_eq!(agent["title"], "Fix the bug", "named by its prompt at once");
+    let id = agent["id"].as_str().unwrap().to_string();
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    let finished = call(&hub, &conn(), wait).await;
+    assert_eq!(finished["payload"]["final"]["lastReplyPreview"], "All done");
+
+    let services = crate::mcp::Services {
+        agents: Some(hub.clone()),
+        ..Default::default()
+    };
+    let tool = |name: &'static str, args: Value| {
+        let services = services.clone();
+        async move {
+            let proxy = crate::http_proxy::HttpProxy::new();
+            let params = json!({ "name": name, "arguments": args });
+            crate::mcp::call_tool_without_caller(&services, &proxy, None, None, &params).await
+        }
+    };
+    let features = || {
+        let state = hub.state.lock().unwrap();
+        state.agents[&id].record["config"]["featureValues"].clone()
+    };
+    let update = |features: Value| json!({ "agentId": id, "settings": { "features": features } });
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .process_live = true;
+    picky.0.lock().unwrap().clear();
+    let refused = tool("update_agent", update(json!({ "a": true, "nope": true }))).await;
+    assert!(
+        format!("{refused:?}").contains("Unknown feature nope"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (features(), picky.0.lock().unwrap().len()),
+        (Value::Null, 0)
+    );
+    tool("update_agent", update(json!({ "a": true, "b": 1 }))).await;
+    assert_eq!(features(), json!({ "a": true, "b": 1 }));
+    assert_eq!(
+        *picky.0.lock().unwrap(),
+        [json!({ "featureValues": { "a": true, "b": 1 } })]
+    );
+
+    // The preview outlives a restart.
+    let again = Hub::load_with(&home, vec![picky.clone()]);
+    assert_eq!(
+        again.agent_snapshot(&id).unwrap()["lastReplyPreview"],
+        "All done"
+    );
+
+    let listed = tool("list_agents", json!({ "statuses": [] })).await;
+    assert!(format!("{listed:?}").contains(&id), "{listed:?}");
+    hub.mutate(&id, |agent| {
+        agent.record.insert("internal".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    assert!(hub.agent_snapshots().is_empty());
+}
+
+#[test]
+fn a_provisional_title_is_open_until_someone_names_the_chat() {
+    let open = |record: Value| auto_title::untitled(record.as_object().unwrap());
+    assert!(open(json!({ "title": null })));
+    assert!(open(
+        json!({ "title": "Fix it", "provisionalTitle": "Fix it" })
+    ));
+    assert!(!open(
+        json!({ "title": "Mine", "provisionalTitle": "Fix it" })
+    ));
+    assert!(!open(json!({ "title": "Mine" })));
+    let long = auto_title::provisional_title(&"é".repeat(80)).unwrap();
+    assert_eq!(long.chars().count(), 60);
+    assert_eq!(auto_title::provisional_title(" \n "), None);
+}
+
+#[test]
+fn summary_usage_adds_up_over_the_attempts() {
+    let mut total = Map::new();
+    add_usage(&mut total, None);
+    assert!(total.is_empty());
+    let usage = json!({ "inputTokens": 5, "totalCostUsd": 0.5, "contextWindowUsedTokens": 9 });
+    add_usage(&mut total, Some(&usage));
+    add_usage(&mut total, Some(&usage));
+    assert_eq!(
+        json!(total),
+        json!({ "inputTokens": 10, "totalCostUsd": 1.0 })
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_diagnostic_names_the_configured_program_and_hides_its_settings() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home();
+    let program = home.join("my-agent");
+    std::fs::write(&program, "#!/bin/sh\necho 1.2.3\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = json!({ "agents": { "providers": { "mine": { "extends": "acp", "label": "Mine",
+        "command": [program, "--key", "hidden-arg"], "env": { "MY_KEY": "hidden-env" } } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hub = Hub::load(&home);
+    let ask =
+        json!({ "type": "provider_diagnostic_request", "requestId": "d", "provider": "mine" });
+    let reply = call(&hub, &conn(), ask).await;
+    let text = reply["payload"]["diagnostic"].as_str().unwrap();
+    let path = program.display();
+    assert!(
+        text.contains(&format!("  Resolved path: {path}\n")),
+        "{text}"
+    );
+    assert!(text.contains("  Version: 1.2.3\n"), "{text}");
+    assert!(!text.contains("hidden"), "{text}");
 }

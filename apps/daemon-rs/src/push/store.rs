@@ -1,6 +1,7 @@
 //! `push/token-store.ts`: Expo push tokens with a renewable lease, kept in
 //! `$FROGG_HOME/push-tokens.json` in the same format Node writes, so either daemon reads the
-//! other's file.
+//! other's file. Each token also carries the paired device that registered it (`deviceId`, absent when
+//! unknown and in Node's file), so a notification for one person reaches only their devices.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,12 +11,20 @@ use serde_json::{json, Value};
 /// `PUSH_TOKEN_LEASE_MS`: a token not renewed (heartbeat or registration) in 48 hours lapses.
 pub const LEASE_MS: i64 = 48 * 60 * 60 * 1000;
 
+#[derive(Debug, Clone, PartialEq)]
+struct Lease {
+    /// Epoch ms.
+    expires: i64,
+    /// The paired device the token belongs to; None when it is not known.
+    device: Option<String>,
+}
+
 pub struct TokenStore {
     path: PathBuf,
     lease_ms: i64,
-    /// token -> expiry (epoch ms). Ordered by insertion in Node; sorted here (order is not
-    /// observable beyond the file).
-    subscriptions: BTreeMap<String, i64>,
+    /// By token. Ordered by insertion in Node; sorted here (order is not observable beyond the
+    /// file).
+    subscriptions: BTreeMap<String, Lease>,
 }
 
 impl TokenStore {
@@ -44,7 +53,13 @@ impl TokenStore {
                 .and_then(Value::as_str)
                 .and_then(super::time::parse_iso_ms);
             if let (Some(token), Some(expires)) = (token.filter(|t| !t.is_empty()), expires) {
-                store.subscriptions.insert(token.to_string(), expires);
+                let device = entry
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                store
+                    .subscriptions
+                    .insert(token.to_string(), Lease { expires, device });
             }
         }
         // Legacy `{ tokens: [...] }`: migrated with a fresh lease.
@@ -60,7 +75,13 @@ impl TokenStore {
         if !legacy.is_empty() {
             let mut next = store.subscriptions.clone();
             for token in legacy {
-                next.insert(token, now_ms + store.lease_ms);
+                next.insert(
+                    token,
+                    Lease {
+                        expires: now_ms + store.lease_ms,
+                        device: None,
+                    },
+                );
             }
             store.commit(next);
         }
@@ -68,19 +89,45 @@ impl TokenStore {
         store
     }
 
-    pub fn renew(&mut self, token: &str, now_ms: i64) {
+    /// Renews the token's lease for `device`, the paired device it came in from now.
+    pub fn renew(&mut self, token: &str, device: Option<&str>, now_ms: i64) {
         let token = token.trim();
         if token.is_empty() {
             return;
         }
-        if let Some(expiry) = self.subscriptions.get(token) {
-            if expiry - now_ms > self.lease_ms / 2 {
+        if let Some(lease) = self.subscriptions.get(token) {
+            if lease.expires - now_ms > self.lease_ms / 2 && lease.device.as_deref() == device {
                 return;
             }
         }
         let mut next = self.subscriptions.clone();
-        next.insert(token.to_string(), now_ms + self.lease_ms);
+        next.insert(
+            token.to_string(),
+            Lease {
+                expires: now_ms + self.lease_ms,
+                device: device.map(str::to_owned),
+            },
+        );
         self.commit(next);
+    }
+
+    /// Drops every token of the devices `gone` names.
+    pub fn revoke_devices(&mut self, gone: impl Fn(&str) -> bool) {
+        let mut next = self.subscriptions.clone();
+        next.retain(|_, lease| !lease.device.as_deref().is_some_and(&gone));
+        if next.len() != self.subscriptions.len() {
+            self.commit(next);
+        }
+    }
+
+    /// Unexpired tokens of the devices `of` names. A token of no known device is never among them.
+    pub fn active_of(&self, of: impl Fn(&str) -> bool, now_ms: i64) -> Vec<String> {
+        self.subscriptions
+            .iter()
+            .filter(|(_, lease)| lease.expires > now_ms)
+            .filter(|(_, lease)| lease.device.as_deref().is_some_and(&of))
+            .map(|(token, _)| token.clone())
+            .collect()
     }
 
     pub fn revoke(&mut self, token: &str) {
@@ -95,11 +142,11 @@ impl TokenStore {
 
     /// Unexpired tokens; expired ones are pruned from the file.
     pub fn active(&mut self, now_ms: i64) -> Vec<String> {
-        let active: BTreeMap<String, i64> = self
+        let active: BTreeMap<String, Lease> = self
             .subscriptions
             .iter()
-            .filter(|(_, expiry)| **expiry > now_ms)
-            .map(|(t, e)| (t.clone(), *e))
+            .filter(|(_, lease)| lease.expires > now_ms)
+            .map(|(t, l)| (t.clone(), l.clone()))
             .collect();
         let tokens = active.keys().cloned().collect();
         if active.len() != self.subscriptions.len() {
@@ -109,12 +156,18 @@ impl TokenStore {
     }
 
     /// Persists, then adopts `next`; a failed write keeps the previous state, as in Node.
-    fn commit(&mut self, next: BTreeMap<String, i64>) {
+    fn commit(&mut self, next: BTreeMap<String, Lease>) {
         let body = json!({
-            "subscriptions": next.iter().map(|(token, expiry)| json!({
-                "token": token,
-                "expiresAt": super::time::format_iso_ms(*expiry),
-            })).collect::<Vec<_>>(),
+            "subscriptions": next.iter().map(|(token, lease)| {
+                let mut entry = json!({
+                    "token": token,
+                    "expiresAt": super::time::format_iso_ms(lease.expires),
+                });
+                if let Some(device) = &lease.device {
+                    entry["deviceId"] = json!(device);
+                }
+                entry
+            }).collect::<Vec<_>>(),
         });
         let text = crate::store::atomic::to_json_pretty(&body) + "\n";
         match crate::store::atomic::write_private_atomic(&self.path, text.as_bytes()) {
@@ -138,8 +191,8 @@ mod tests {
     fn renews_revokes_and_expires_like_node() {
         let path = temp_file();
         let mut store = TokenStore::load(path.clone(), 0);
-        store.renew(" a ", 1_000);
-        store.renew("b", 1_000);
+        store.renew(" a ", None, 1_000);
+        store.renew("b", None, 1_000);
         assert_eq!(store.active(2_000), vec!["a", "b"]);
         store.revoke("b");
         let reloaded = TokenStore::load(path.clone(), 2_000);
@@ -151,6 +204,26 @@ mod tests {
             "1970-01-03T00:00:01.000Z"
         );
         assert!(store.active(1_000 + LEASE_MS).is_empty());
+    }
+
+    #[test]
+    fn a_token_belongs_to_the_device_that_registered_it_last() {
+        let path = temp_file();
+        let mut store = TokenStore::load(path.clone(), 0);
+        store.renew("a", Some("d1"), 1_000);
+        store.renew("b", Some("d2"), 1_000);
+        store.renew("c", None, 1_000);
+        // Read back from the file, and nothing for a device nobody registered.
+        let mut store = TokenStore::load(path.clone(), 1_000);
+        assert_eq!(store.active_of(|d| d == "d1", 2_000), vec!["a"]);
+        assert_eq!(store.active_of(|_| true, 2_000), vec!["a", "b"]);
+        assert!(store.active_of(|_| true, 1_000 + LEASE_MS).is_empty());
+        // The lease is young, but the phone paired again as another device.
+        store.renew("a", Some("d3"), 1_001);
+        assert!(store.active_of(|d| d == "d1", 2_000).is_empty());
+        store.revoke_devices(|d| d == "d3");
+        assert_eq!(store.active(2_000), vec!["b", "c"]);
+        assert_eq!(TokenStore::load(path, 2_000).subscriptions.len(), 2);
     }
 
     #[test]

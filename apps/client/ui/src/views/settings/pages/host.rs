@@ -880,13 +880,7 @@ pub fn generation_patch(value: &str) -> Value {
 fn GenerationModel() -> impl IntoView {
     let cfg = config::get();
     let snap = config::use_rpc(
-        |c: DaemonClient| async move {
-            let s = c
-                .get_providers_snapshot(None, None)
-                .await
-                .map_err(|e| e.to_string())?;
-            serde_json::to_value(&s).map_err(|e| e.to_string())
-        },
+        |c: DaemonClient| async move { config::settled_snapshot(&c).await },
         Signal::derive(|| true),
         None,
     );

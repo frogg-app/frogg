@@ -4,8 +4,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use base64::Engine;
+
+use crate::voice::{alerts, models::Use, service::Speech};
+
+const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub const FILLERS: [&str; 6] = [
     "one sec",
@@ -38,6 +43,7 @@ pub struct Filler {
 pub struct FillerBank {
     home: PathBuf,
     last: Mutex<Option<&'static str>>,
+    prewarming: tokio::sync::Mutex<()>,
     pick: Box<dyn Fn(usize) -> usize + Send + Sync>,
 }
 
@@ -53,7 +59,53 @@ impl FillerBank {
         Self {
             home: home.to_path_buf(),
             last: Mutex::new(None),
+            prewarming: tokio::sync::Mutex::new(()),
             pick,
+        }
+    }
+
+    /// Makes the lines that are not cached yet, in the voice of the conversation. For a
+    /// conversation that may use them: with a paid voice each one costs something. Models that
+    /// are not on this host are left alone.
+    pub async fn prewarm(&self, speech: &Speech) {
+        self.prewarm_with(|text| async move {
+            if speech.models_blocked(&[Use::Tts]).is_some() {
+                return Err("the voice is not ready".into());
+            }
+            let route = speech.servable(speech.config().voice_tts_route());
+            let route = route.ok_or("no voice")?;
+            tokio::time::timeout(SYNTHESIS_TIMEOUT, speech.synthesize(&route, text))
+                .await
+                .map_err(|_| "timed out".to_string())?
+        })
+        .await;
+    }
+
+    /// Stops at the first failure: the next conversation tries again.
+    async fn prewarm_with<F>(&self, synthesize: impl Fn(&'static str) -> F)
+    where
+        F: std::future::Future<Output = Result<(Vec<u8>, String), String>>,
+    {
+        // One at a time; a second conversation finds the lines of the first.
+        let Ok(_running) = self.prewarming.try_lock() else {
+            return;
+        };
+        for text in FILLERS {
+            let id = format!("{CACHE_PREFIX}{text}");
+            if alerts::cached(&self.home, &id).is_some() {
+                continue;
+            }
+            let made = synthesize(text).await.and_then(|(audio, format)| {
+                if audio.is_empty() {
+                    return Err("no audio".into());
+                }
+                let (bytes, mime) = alerts::to_cache_entry(audio, &format);
+                alerts::put(&self.home, &id, &bytes, mime).map_err(|e| e.to_string())
+            });
+            if let Err(error) = made {
+                tracing::warn!(%error, text, "Companion filler synthesis failed");
+                return;
+            }
         }
     }
 
@@ -66,8 +118,7 @@ impl FillerBank {
             .filter(|t| Some(*t) != *last)
             .collect();
         let text = candidates[(self.pick)(candidates.len()).min(candidates.len() - 1)];
-        let (path, mime) =
-            crate::voice::alerts::cached(&self.home, &format!("{CACHE_PREFIX}{text}"))?;
+        let (path, mime) = alerts::cached(&self.home, &format!("{CACHE_PREFIX}{text}"))?;
         let bytes = std::fs::read(path).ok()?;
         *last = Some(text);
         Some(Filler {
@@ -115,6 +166,29 @@ mod tests {
         // Index 0 again, but "one sec" was just spoken.
         assert_eq!(bank.take().unwrap().text, "let me have a look");
         assert_eq!(bank.take().unwrap().text, "one sec");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_lines_are_made_once_and_then_spoken() {
+        let home = std::env::temp_dir().join(format!("companion-fill-{}", uuid::Uuid::new_v4()));
+        let bank = FillerBank::with_pick(&home, Box::new(|_| 0));
+        cache(&home, FILLERS[1], b"already there");
+        let asked = Mutex::new(Vec::new());
+        let voice = |text: &'static str| {
+            asked.lock().unwrap().push(text);
+            async move { Ok((text.as_bytes().to_vec(), "pcm;rate=24000".to_string())) }
+        };
+        // Failing leaves the rest for the next conversation.
+        let failing = |_| async { Err("offline".to_string()) };
+        bank.prewarm_with(failing).await;
+        assert!(bank.take().is_none());
+        bank.prewarm_with(voice).await;
+        bank.prewarm_with(voice).await;
+        let made = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(made.len(), 5);
+        assert!(!made.contains(&FILLERS[1]));
+        assert_eq!(bank.take().unwrap().text, FILLERS[0]);
         std::fs::remove_dir_all(home).unwrap();
     }
 

@@ -1390,3 +1390,887 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Developer,
     ),
 ];
+
+/// (outbound session message type, permission it needs, None for any session), sorted by type.
+pub const OUTBOUND: &[(&str, Option<Permission>)] = &[
+    ("activity_log", Some(Permission::WorkspaceRead)),
+    (
+        "agent.cancel_auto_resume.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("agent.clean_cut.response", Some(Permission::WorkspaceWrite)),
+    (
+        "agent.config.apply.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("agent.detach.response", Some(Permission::WorkspaceWrite)),
+    (
+        "agent.fork_context.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.processes.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.processes.unload_idle.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("agent.processes.warning", Some(Permission::WorkspaceRead)),
+    (
+        "agent.provider_account.transfer.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "agent.provider_definitions.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.provider_subagents.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.provider_subagents.timeline.get.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.provider_subagents.update",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("agent.rewind.response", Some(Permission::WorkspaceWrite)),
+    (
+        "agent.timeline.list_prompts.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.timeline.replacement",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "agent.timeline.set_subscription.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("agent_archived", Some(Permission::WorkspaceRead)),
+    ("agent_attention_required", Some(Permission::WorkspaceRead)),
+    ("agent_deleted", Some(Permission::WorkspaceRead)),
+    ("agent_permission_request", Some(Permission::WorkspaceRead)),
+    (
+        "agent_permission_resolved",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("agent_status", Some(Permission::WorkspaceRead)),
+    ("agent_stream", Some(Permission::WorkspaceRead)),
+    ("agent_update", Some(Permission::WorkspaceRead)),
+    (
+        "archive.chats.get_transcript.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "archive.chats.search.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "archive_workspace_response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("artifact", Some(Permission::WorkspaceRead)),
+    ("assistant_chunk", Some(Permission::WorkspaceRead)),
+    ("audio_output", Some(Permission::WorkspaceWrite)),
+    ("auth.device.list.response", Some(Permission::AccessManage)),
+    (
+        "auth.device.rename.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.device.revoke.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.device.set_role.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.pairing_code.create.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.pairing_request.decide.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.pairing_request.list.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "auth.pairing_request.update",
+        Some(Permission::AccessManage),
+    ),
+    ("auth.password.set.response", Some(Permission::AccessManage)),
+    ("auth.settings.get.response", Some(Permission::AccessManage)),
+    (
+        "auth.settings.update.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "branch_suggestions_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "browser.automation.execute.request",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("cancel_agent_response", Some(Permission::WorkspaceWrite)),
+    ("capture_terminal_response", Some(Permission::WorkspaceRead)),
+    ("chat/create/response", Some(Permission::WorkspaceWrite)),
+    ("chat/delete/response", Some(Permission::WorkspaceWrite)),
+    ("chat/inspect/response", Some(Permission::WorkspaceRead)),
+    ("chat/list/response", Some(Permission::WorkspaceRead)),
+    ("chat/post/response", Some(Permission::WorkspaceWrite)),
+    ("chat/read/response", Some(Permission::WorkspaceRead)),
+    ("chat/wait/response", Some(Permission::WorkspaceRead)),
+    (
+        "checkout.ci.download_job_log.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout.ci.get_job_log_tail.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.ci.list_runs.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.ci.unwatch_runs.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.ci.watch_runs.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.ci.watched_runs.update",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.commits.file_diff.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.commits.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.discard_changes.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout.forge.get_check_details.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.forge.set_auto_merge.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout.github.get_check_details.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "checkout.github.set_auto_merge.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("checkout.refresh.response", Some(Permission::WorkspaceRead)),
+    (
+        "checkout.rename_branch.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout.streams.get_graph.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("checkout_commit_response", Some(Permission::WorkspaceWrite)),
+    ("checkout_diff_update", Some(Permission::WorkspaceRead)),
+    (
+        "checkout_merge_from_base_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("checkout_merge_response", Some(Permission::WorkspaceWrite)),
+    (
+        "checkout_pr_create_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout_pr_merge_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "checkout_pr_status_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("checkout_pull_response", Some(Permission::WorkspaceWrite)),
+    ("checkout_push_response", Some(Permission::WorkspaceWrite)),
+    ("checkout_status_response", Some(Permission::WorkspaceRead)),
+    ("checkout_status_update", Some(Permission::WorkspaceRead)),
+    (
+        "checkout_switch_branch_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "clear_agent_attention_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("close_items_response", Some(Permission::WorkspaceManage)),
+    ("companion.audio.output", Some(Permission::WorkspaceWrite)),
+    ("companion.input.state", Some(Permission::WorkspaceWrite)),
+    ("companion.job.update", Some(Permission::WorkspaceWrite)),
+    (
+        "companion.message.send.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "companion.notebook.fetch.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("companion.notebook.update", Some(Permission::WorkspaceRead)),
+    ("companion.reply", Some(Permission::WorkspaceWrite)),
+    (
+        "companion.session.start.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "companion.session.stop.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("companion.transcript", Some(Permission::WorkspaceWrite)),
+    (
+        "create_frogg_worktree_response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("create_terminal_response", Some(Permission::WorkspaceWrite)),
+    (
+        "daemon.config.reload.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.connector.get_status.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "daemon.connector.update.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "daemon.dev_daemon.get_status.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.dev_daemon.rebuild.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.dev_daemon.start.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.dev_daemon.stop.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.get_pairing_offer.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "daemon.get_security_posture.response",
+        Some(Permission::AccessManage),
+    ),
+    ("daemon.get_status.response", Some(Permission::DaemonRead)),
+    (
+        "daemon.host.get_metrics.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "daemon.service.get_status.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.service.install.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.set_security_finding_acknowledged.response",
+        Some(Permission::AccessManage),
+    ),
+    (
+        "daemon.skills.get_content.response",
+        Some(Permission::DaemonRead),
+    ),
+    ("daemon.skills.list.response", Some(Permission::DaemonRead)),
+    (
+        "daemon.skills.set_enabled.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.storage.clean.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "daemon.storage.cleanup_progress",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "daemon.storage.get_status.response",
+        Some(Permission::DaemonRead),
+    ),
+    ("daemon.storage.list.response", Some(Permission::DaemonRead)),
+    (
+        "daemon.storage.list_dir.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "daemon.storage.preview_cleanup.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "daemon.storage.run_cleanup.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("daemon.storage.scan.response", Some(Permission::DaemonRead)),
+    ("daemon.storage.scan_progress", Some(Permission::DaemonRead)),
+    (
+        "daemon.update.check.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.update.get_status.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("daemon.update.progress", Some(Permission::DaemonManage)),
+    ("daemon.update.response", Some(Permission::DaemonManage)),
+    ("daemon.update.run.progress", Some(Permission::DaemonManage)),
+    (
+        "daemon.update.start.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.web_ui.get_status.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.web_ui.start.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.web_ui.stop.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "daemon.web_ui.update.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("diagnostics.response", Some(Permission::DaemonRead)),
+    ("dictation_stream_ack", Some(Permission::WorkspaceWrite)),
+    ("dictation_stream_error", Some(Permission::WorkspaceWrite)),
+    ("dictation_stream_final", Some(Permission::WorkspaceWrite)),
+    (
+        "dictation_stream_finish_accepted",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("dictation_stream_partial", Some(Permission::WorkspaceWrite)),
+    (
+        "directory_suggestions_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "fetch_agent_history_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("fetch_agent_response", Some(Permission::WorkspaceRead)),
+    (
+        "fetch_agent_timeline_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("fetch_agents_response", Some(Permission::WorkspaceRead)),
+    (
+        "fetch_recent_provider_sessions_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("fetch_workspaces_response", Some(Permission::WorkspaceRead)),
+    ("file.upload.response", Some(Permission::WorkspaceWrite)),
+    (
+        "file_download_token_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("file_explorer_response", Some(Permission::WorkspaceRead)),
+    ("forge.search.response", Some(Permission::WorkspaceRead)),
+    (
+        "frogg_worktree_archive_response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "frogg_worktree_list_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("fs.directory.zip.response", Some(Permission::WorkspaceRead)),
+    ("fs.entry.create.response", Some(Permission::WorkspaceWrite)),
+    ("fs.entry.delete.response", Some(Permission::WorkspaceWrite)),
+    (
+        "fs.entry.duplicate.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("fs.entry.rename.response", Some(Permission::WorkspaceWrite)),
+    (
+        "fs.file.subscribe.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "fs.file.unsubscribe.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("fs.file.update", Some(Permission::WorkspaceRead)),
+    ("fs.file.write.response", Some(Permission::WorkspaceWrite)),
+    ("get_daemon_config_response", Some(Permission::DaemonRead)),
+    (
+        "get_providers_snapshot_response",
+        Some(Permission::DaemonRead),
+    ),
+    ("github_search_response", Some(Permission::WorkspaceRead)),
+    (
+        "hub.execution.agent.create.response",
+        Some(Permission::HubExecute),
+    ),
+    ("hub.execution.agent.stream", Some(Permission::HubExecute)),
+    ("hub.execution.agent.update", Some(Permission::HubExecute)),
+    (
+        "hub.execution.agent.validate.response",
+        Some(Permission::HubExecute),
+    ),
+    (
+        "hub.execution.control.response",
+        Some(Permission::HubExecute),
+    ),
+    (
+        "hub.management.daemon.connect.response",
+        Some(Permission::TunnelManage),
+    ),
+    (
+        "hub.management.daemon.disconnect.response",
+        Some(Permission::TunnelManage),
+    ),
+    (
+        "hub.management.daemon.get_status.response",
+        Some(Permission::TunnelManage),
+    ),
+    (
+        "hub.management.daemon.permissions.update.response",
+        Some(Permission::AccessManage),
+    ),
+    ("kill_terminal_response", Some(Permission::WorkspaceWrite)),
+    (
+        "list_available_editors_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "list_available_providers_response",
+        Some(Permission::DaemonRead),
+    ),
+    ("list_commands_response", Some(Permission::DaemonRead)),
+    (
+        "list_provider_features_response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "list_provider_models_response",
+        Some(Permission::DaemonRead),
+    ),
+    ("list_provider_modes_response", Some(Permission::DaemonRead)),
+    ("list_terminals_response", Some(Permission::WorkspaceRead)),
+    ("loop/inspect/response", Some(Permission::AutomationManage)),
+    ("loop/list/response", Some(Permission::AutomationManage)),
+    ("loop/logs/response", Some(Permission::AutomationManage)),
+    ("loop/run/response", Some(Permission::AutomationManage)),
+    ("loop/stop/response", Some(Permission::AutomationManage)),
+    (
+        "notification.audio.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("open_in_editor_response", Some(Permission::WorkspaceRead)),
+    ("open_project_response", Some(Permission::WorkspaceManage)),
+    ("plugins.changed", Some(Permission::DaemonRead)),
+    ("plugins.dev.link.response", Some(Permission::DaemonManage)),
+    (
+        "plugins.dev.set_enabled.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "plugins.dev.unlink.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("plugins.event", Some(Permission::DaemonRead)),
+    ("plugins.get_catalog.response", Some(Permission::DaemonRead)),
+    (
+        "plugins.get_contributions.response",
+        Some(Permission::DaemonRead),
+    ),
+    ("plugins.get_logs.response", Some(Permission::DaemonManage)),
+    ("plugins.install.response", Some(Permission::DaemonManage)),
+    ("plugins.list.response", Some(Permission::DaemonRead)),
+    ("plugins.notify", Some(Permission::DaemonRead)),
+    (
+        "plugins.policy.set.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("plugins.repos.add.response", Some(Permission::DaemonManage)),
+    ("plugins.repos.list.response", Some(Permission::DaemonRead)),
+    (
+        "plugins.repos.remove.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "plugins.rpc.call.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "plugins.set_enabled.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "plugins.set_remote_control.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "plugins.settings.get.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "plugins.settings.set.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("plugins.uninstall.response", Some(Permission::DaemonManage)),
+    ("plugins.update.response", Some(Permission::DaemonManage)),
+    ("pong", Some(Permission::DaemonRead)),
+    ("presence.get.response", Some(Permission::WorkspaceRead)),
+    (
+        "presence.list_connections.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("presence.report.response", Some(Permission::WorkspaceRead)),
+    ("presence.update", Some(Permission::WorkspaceRead)),
+    ("project.add.response", Some(Permission::WorkspaceManage)),
+    (
+        "project.branches.delete.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "project.branches.get_report.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("project.branches.prompt", Some(Permission::WorkspaceRead)),
+    (
+        "project.branches.report_progress",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "project.branches.update_settings.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "project.create_directory.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.github.clone.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("project.icon.get.response", Some(Permission::WorkspaceRead)),
+    (
+        "project.icon.set.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.cancel.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.commit.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.list.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.prepare.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.preview.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.read.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.import.upload.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("project.list.response", Some(Permission::WorkspaceRead)),
+    (
+        "project.marketplace.add.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "project.marketplace.list.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "project.marketplace.set_installed.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("project.remove.response", Some(Permission::WorkspaceManage)),
+    ("project.rename.response", Some(Permission::WorkspaceManage)),
+    ("project.todo.changed", Some(Permission::WorkspaceRead)),
+    (
+        "project.todo.create.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.todo.delete.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("project.todo.get.response", Some(Permission::WorkspaceRead)),
+    (
+        "project.todo.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "project.todo.release.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.todo.set_status.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.todo.unsubscribe.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "project.todo.update.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "project.todo.update_plan.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("project.update", Some(Permission::WorkspaceRead)),
+    ("project_icon_response", Some(Permission::WorkspaceRead)),
+    (
+        "provider.account.create.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.delete.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.export.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.import.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.list.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "provider.account.rename.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.set_active.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.set_allowed_models.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.set_enabled.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.set_preferences.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.account.sign_out.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.claude_plugins.list.response",
+        Some(Permission::DaemonRead),
+    ),
+    ("provider.mcp.add.response", Some(Permission::DaemonManage)),
+    ("provider.mcp.list.response", Some(Permission::DaemonRead)),
+    (
+        "provider.mcp.remove.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.update.check.response",
+        Some(Permission::DaemonRead),
+    ),
+    (
+        "provider.update.install.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
+        "provider.update.set_preferences.response",
+        Some(Permission::DaemonManage),
+    ),
+    ("provider.usage.list.response", Some(Permission::DaemonRead)),
+    ("provider_diagnostic_response", Some(Permission::DaemonRead)),
+    ("providers_snapshot_update", Some(Permission::DaemonRead)),
+    (
+        "pull_request_timeline_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("push.unregister.response", Some(Permission::WorkspaceRead)),
+    (
+        "read_project_config_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "refresh_providers_snapshot_response",
+        Some(Permission::DaemonRead),
+    ),
+    ("rpc_error", None),
+    ("script_status_update", Some(Permission::WorkspaceRead)),
+    (
+        "send_agent_message_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "set_agent_feature_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("set_agent_mode_response", Some(Permission::WorkspaceWrite)),
+    ("set_agent_model_response", Some(Permission::WorkspaceWrite)),
+    (
+        "set_agent_thinking_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("set_daemon_config_response", Some(Permission::DaemonManage)),
+    ("set_voice_mode_response", Some(Permission::WorkspaceWrite)),
+    (
+        "start_workspace_script_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    ("stash_list_response", Some(Permission::WorkspaceRead)),
+    ("stash_pop_response", Some(Permission::WorkspaceRead)),
+    ("stash_save_response", Some(Permission::WorkspaceRead)),
+    ("status", Some(Permission::DaemonRead)),
+    (
+        "subscribe_checkout_diff_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "subscribe_terminal_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("terminal.rename.response", Some(Permission::WorkspaceWrite)),
+    (
+        "terminal_attention_required",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("terminal_stream_exit", Some(Permission::WorkspaceRead)),
+    ("terminals_changed", Some(Permission::WorkspaceRead)),
+    ("transcription_result", Some(Permission::WorkspaceWrite)),
+    ("update_agent_response", Some(Permission::WorkspaceWrite)),
+    ("validate_branch_response", Some(Permission::WorkspaceRead)),
+    ("voice_input_state", Some(Permission::WorkspaceWrite)),
+    ("wait_for_finish_response", Some(Permission::WorkspaceRead)),
+    (
+        "workspace.archive.apply.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.archive.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.clear_attention.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "workspace.create.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.github.search_repositories.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.label.assignment.set.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.label.delete.inspect.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.label.delete.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.label.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("workspace.label.update", Some(Permission::WorkspaceRead)),
+    (
+        "workspace.label.update.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.pin.set.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.recovery.inspect.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.recovery.restore.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.script.list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.script.start.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "workspace.script.stop.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "workspace.title.set.response",
+        Some(Permission::WorkspaceManage),
+    ),
+    ("workspace_setup_progress", Some(Permission::WorkspaceRead)),
+    (
+        "workspace_setup_status_response",
+        Some(Permission::WorkspaceRead),
+    ),
+    ("workspace_update", Some(Permission::WorkspaceRead)),
+    (
+        "write_project_config_response",
+        Some(Permission::WorkspaceWrite),
+    ),
+];

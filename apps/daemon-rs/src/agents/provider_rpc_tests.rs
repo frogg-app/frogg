@@ -236,7 +236,7 @@ async fn account_rename_materialises_default() {
     let (r, _) = d
         .rpc(
             json!({ "type": "provider.account.rename.request", "requestId": "r",
-            "accountId": "default:claude", "name": "two words" }),
+            "accountId": "default:claude", "name": "two\nlines" }),
         )
         .await;
     assert!(r["payload"]["error"]
@@ -262,6 +262,21 @@ async fn account_sign_out_removes_credentials() {
         r["payload"]["error"],
         "Account \"work\" is not signed in to provider \"claude\"."
     );
+}
+
+#[tokio::test]
+async fn account_names_may_have_spaces() {
+    let d = Dirs::new();
+    let id = create(&d, "work").await;
+    let rename = |name: &str| {
+        json!({ "type": "provider.account.rename.request", "requestId": "r",
+            "accountId": id, "name": name })
+    };
+    let p = d.ok(rename("Peter's Work Laptop")).await;
+    assert_eq!(account(&p, "Peter's Work Laptop")["id"], id.as_str());
+    for bad in ["a\nb", "a\0b"] {
+        assert!(d.rpc(rename(bad)).await.0["payload"]["error"].is_string());
+    }
 }
 
 #[tokio::test]
@@ -570,6 +585,67 @@ async fn update_install_self_updates_and_reports_errors() {
     assert_eq!(r["error"], "Unknown provider: nope");
 }
 
+/// An npm registry whose packages are all at 0.2.0.
+#[cfg(unix)]
+async fn registry() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let body = r#"{"dist-tags":{"latest":"0.2.0"}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(format!("{head}{body}").as_bytes()).await;
+        }
+    });
+    url
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_update_installs_newer_releases_of_what_is_there() {
+    let d = Dirs::new();
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, old) in [
+        ("codex", "0.1.0"),
+        ("claude", "0.1.0"),
+        ("copilot", "0.2.0"),
+    ] {
+        let marker = d.root.join(name);
+        let script = format!(
+            "if [ \"$1\" = update ]; then touch '{m}'; exit 0; fi\nif [ -e '{m}' ]; then echo 0.2.0; else echo {old}; fi",
+            m = marker.display()
+        );
+        fake_cli(&bin, name, &script);
+    }
+    let mut env = test_env(&d, &bin);
+    env.registry = registry().await;
+    let ignoring = json!({ "ignoredProviders": ["claude"] });
+    let done = updates::auto_update(&env, &ignoring).await;
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["provider"], "codex");
+    assert_eq!(done[0]["installedVersion"], "0.2.0");
+    assert!(updates::auto_update(&env, &ignoring).await.is_empty());
+}
+
+#[test]
+fn auto_update_runs_only_when_asked_to() {
+    let due = |check: bool, auto: bool, minutes: Option<u64>| {
+        let wanted =
+            json!({ "checkEnabled": check, "autoUpdate": auto, "checkIntervalMinutes": 720 });
+        let since = minutes.map(|m| std::time::Duration::from_secs(m * 60));
+        updates::auto_update_due(&wanted, since)
+    };
+    assert!(due(true, true, None) && due(true, true, Some(720)));
+    assert!(!due(true, true, Some(719)) && !due(true, false, None) && !due(false, true, None));
+}
+
 #[test]
 fn account_launch_matches_resolve_provider_account_env_by_id() {
     let home = std::env::temp_dir().join(format!("frogg-launch-{}", uuid::Uuid::new_v4()));
@@ -656,4 +732,30 @@ fn system_prompt_parts_join_in_order() {
         crate::agents::join_system_prompt_parts(&[" daemon ", "", "  ", "account", "connectors\n"]),
         "daemon\n\naccount\n\nconnectors"
     );
+}
+
+#[test]
+fn an_account_that_cannot_be_used_is_an_error() {
+    let d = Dirs::new();
+    let write = |enabled: bool| {
+        let config = json!({ "providerAccounts": { "copilot": { "enabled": enabled,
+            "activeAccountId": "work", "accounts": [{ "id": "work", "name": "Work",
+                "provider": "copilot", "configDir": "/acc/work" }] } } });
+        std::fs::write(d.home.join("config.json"), config.to_string()).unwrap();
+    };
+    let get = |provider: &str, id| account_env(Some(&d.home), provider, &id);
+    let some = |id: &str| Some(Some(id.to_string()));
+    let work = vec![("COPILOT_CONFIG_DIR".to_string(), "/acc/work".to_string())];
+    write(true);
+    assert_eq!(get("copilot", None), Ok(work.clone()));
+    assert_eq!(get("copilot", some("work")), Ok(work));
+    assert_eq!(get("copilot", Some(None)), Ok(vec![]));
+    assert_eq!(get("copilot", some("default:copilot")), Ok(vec![]));
+    assert!(get("copilot", some("gone")).is_err());
+    assert!(get("pi", some("work")).is_err());
+    assert_eq!(get("pi", None), Ok(vec![]));
+    assert_eq!(get("my-acp", None), Ok(vec![]));
+    write(false);
+    assert_eq!(get("copilot", None), Ok(vec![]));
+    assert!(get("copilot", some("work")).is_err());
 }

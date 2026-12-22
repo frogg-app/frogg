@@ -250,7 +250,7 @@ fn slug(name: &str) -> Option<String> {
 fn display_name(name: &str) -> Option<String> {
     let t = name.trim();
     let len = t.encode_utf16().count();
-    if len == 0 || len > 64 || t.contains(['\r', '\n', '\t', ' ']) {
+    if len == 0 || len > 64 || t.contains(['\r', '\n', '\t', '\0']) {
         return None;
     }
     Some(t.to_string())
@@ -403,6 +403,58 @@ pub fn transfer_config_dirs(
     Ok((resolve(from), resolve(Some(to))))
 }
 
+/// `resolveAgentProviderAccountEnv` for one process of `provider`: what points its CLI at
+/// `account` (None: the active one, Some(None): the provider's own sign-in). An account that
+/// cannot be used is an error, never another account's sign-in. This may set HOME, so it goes on
+/// that process only.
+pub fn account_env(
+    home: Option<&Path>,
+    provider: &str,
+    account: &Option<Option<String>>,
+) -> Res<Vec<(String, String)>> {
+    let named = account.as_ref().and_then(Option::as_deref);
+    let named = named.filter(|id| parse_default_id(id) != Some(provider));
+    if account.is_some() && named.is_none() {
+        return Ok(Vec::new());
+    }
+    let unusable = |why: &str| {
+        let id = named.unwrap_or_default();
+        format!("The account \"{id}\" chosen for {provider} cannot be used: {why}. Choose another account for this chat.")
+    };
+    let Some(home) = home else {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("there is no Frogg folder"))
+        });
+    };
+    let store = Store {
+        home: home.to_path_buf(),
+        user: PathBuf::new(),
+    };
+    let Some(cap) = store.capability(provider) else {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("this provider has no accounts"))
+        });
+    };
+    let entry = store.read_for_change()?.remove(provider);
+    if cap["enabled"] != true {
+        return named.map_or(Ok(Vec::new()), |_| {
+            Err(unusable("accounts are turned off for this provider"))
+        });
+    }
+    let active = store.active_ids().remove(provider);
+    let Some(id) = named.or(active.as_ref().and_then(Value::as_str)) else {
+        return Ok(Vec::new());
+    };
+    let accounts = entry.as_ref().map(accounts_of).unwrap_or_default();
+    let dir = accounts
+        .iter()
+        .find(|a| a["id"] == id)
+        .and_then(|a| a["configDir"].as_str())
+        .ok_or_else(|| unusable("it no longer exists"))?;
+    let key = cap["configDirEnv"].as_str().unwrap_or_default();
+    Ok(vec![(key.to_string(), dir.to_string())])
+}
+
 /// The account a session of `provider` without one runs on: the active one, Some(None) for the
 /// primary dir. None when the provider has no accounts, or config.json cannot be read.
 pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<Option<String>> {
@@ -416,6 +468,14 @@ pub fn active_account(home: &Path, user_home: &Path, provider: &str) -> Option<O
     }
     let active = store.active_ids().remove(provider);
     Some(active.and_then(|id| id.as_str().map(str::to_owned)))
+}
+
+/// Whether the account new sessions of `provider` run on has credentials on this host. None
+/// for a provider Frogg keeps no accounts for.
+pub fn signed_in(home: &Path, user_home: &Path, provider: &str) -> Option<bool> {
+    let active = active_account(home, user_home, provider).flatten();
+    let account = account_of(home, user_home, provider, Some(active))?;
+    Some(authenticated(&account, None))
 }
 
 fn account_of(
@@ -1526,7 +1586,7 @@ fn claude_plugin_sources(store: &Store) -> Vec<Value> {
     let mut groups: Vec<(PathBuf, Value)> = Vec::new();
     for (dir, id, name) in dirs {
         let plugins_dir = dir.join("plugins");
-        let key = std::fs::canonicalize(&plugins_dir).unwrap_or(plugins_dir);
+        let key = crate::realpath::canonicalize(&plugins_dir).unwrap_or(plugins_dir);
         let index = match groups.iter().position(|g| g.0 == key) {
             Some(i) => i,
             None => {
@@ -1585,6 +1645,8 @@ pub fn claude_account_dirs(home: &Path, user_home: &Path) -> Vec<(String, String
 
 // ---- provider.update.* ----
 
+pub use updates::{native_bin_dirs, spawn_auto_update};
+
 mod updates {
     use super::*;
 
@@ -1639,6 +1701,11 @@ mod updates {
         Descriptor { provider: "pi", binary: "pi", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },
         Descriptor { provider: "omp", binary: "omp", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },
     ];
+
+    /// Where the native installers put their binaries, below the user's home.
+    pub fn native_bin_dirs() -> impl Iterator<Item = &'static str> {
+        DESCRIPTORS.iter().flat_map(|d| d.bin_dirs.iter().copied())
+    }
 
     fn native_script(d: &Descriptor) -> Option<&'static str> {
         if cfg!(windows) {
@@ -1864,6 +1931,73 @@ mod updates {
         }
     }
 
+    /// The first look waits until the daemon has settled (`INITIAL_DELAY_MS`).
+    const FIRST_CHECK: Duration = Duration::from_secs(30);
+    /// How often the settings are read; an interval is not shorter.
+    const SETTINGS_TICK: Duration = Duration::from_secs(60);
+
+    /// `ProviderAutoUpdater`: keeps the provider CLIs of this host current while
+    /// `providerUpdates.autoUpdate` is on. Off, there is nothing to look for: clients ask for
+    /// the versions they show.
+    pub fn spawn_auto_update(home: PathBuf, user_home: PathBuf) {
+        tokio::spawn(async move {
+            tokio::time::sleep(FIRST_CHECK).await;
+            let mut last: Option<Instant> = None;
+            loop {
+                let wanted = preferences(&home);
+                if auto_update_due(&wanted, last.map(|at| at.elapsed())) {
+                    last = Some(Instant::now());
+                    auto_update(&Env::host(&home, &user_home), &wanted).await;
+                }
+                tokio::time::sleep(SETTINGS_TICK).await;
+            }
+        });
+    }
+
+    /// True when `preferences` ask for an update run, `since` the last one.
+    pub fn auto_update_due(preferences: &Value, since: Option<Duration>) -> bool {
+        let minutes = preferences["checkIntervalMinutes"].as_f64().unwrap_or(0.0);
+        preferences["checkEnabled"] == true
+            && preferences["autoUpdate"] == true
+            && since.is_none_or(|since| since.as_secs_f64() >= minutes * 60.0)
+    }
+
+    /// Updates the installed CLIs that have a newer release, less the ignored ones. Returns
+    /// the results.
+    pub async fn auto_update(env: &Env, preferences: &Value) -> Vec<Value> {
+        let ignored = |d: &&Descriptor| {
+            preferences["ignoredProviders"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|p| p == d.provider))
+        };
+        // The registry is only asked about what is on this host.
+        let wanted = DESCRIPTORS
+            .iter()
+            .filter(|d| d.kind == "npm" && !ignored(d) && resolve(env, d).is_some());
+        let entries = futures_util::future::join_all(wanted.map(|d| check_one(env, d))).await;
+        let mut results = Vec::new();
+        for entry in entries {
+            if entry["status"] != "update-available" {
+                if !entry["error"].is_null() {
+                    tracing::warn!(provider = %entry["provider"], error = %entry["error"],
+                        "provider update check failed");
+                }
+                continue;
+            }
+            let result = install(env, entry["provider"].as_str().unwrap_or("")).await;
+            if result["error"].is_null() {
+                tracing::info!(provider = %result["provider"], from = %result["previousVersion"],
+                    to = %result["installedVersion"], updated = %result["updated"],
+                    "auto-updated provider");
+            } else {
+                tracing::warn!(provider = %result["provider"], error = %result["error"],
+                    "provider auto-update failed");
+            }
+            results.push(result);
+        }
+        results
+    }
+
     async fn check_one(env: &Env, d: &Descriptor) -> Value {
         let binary = resolve(env, d);
         let (installed, installed_err) = match &binary {
@@ -1929,7 +2063,8 @@ mod updates {
         .read_full();
         let p = &config["providerUpdates"];
         json!({
-            "checkEnabled": p["checkEnabled"].as_bool().unwrap_or(true),
+            "checkEnabled": p["checkEnabled"].as_bool()
+                .unwrap_or(crate::branding::DEFAULT_PROVIDER_UPDATE_CHECKS),
             "autoUpdate": p["autoUpdate"].as_bool().unwrap_or(false),
             "checkIntervalMinutes": p.get("checkIntervalMinutes").filter(|v| v.is_number()).cloned().unwrap_or(json!(720)),
             "ignoredProviders": p.get("ignoredProviders").filter(|v| v.is_array()).cloned().unwrap_or(json!([])),
@@ -2005,6 +2140,9 @@ mod updates {
     /// `ProviderUpdateService.update`: runs the same npm / self-update / native
     /// installer commands the Node service does.
     pub async fn install(env: &Env, provider: &str) -> Value {
+        // One at a time: the user can ask for one while the background run is at it.
+        static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _installing = INSTALLING.lock().await;
         let Some(d) = DESCRIPTORS.iter().find(|d| d.provider == provider) else {
             return result(
                 provider,
@@ -2042,7 +2180,7 @@ mod updates {
             run_script(script).await
         } else {
             let npm_managed = binary.as_ref().is_some_and(|b| {
-                std::fs::canonicalize(b)
+                crate::realpath::canonicalize(b)
                     .unwrap_or_else(|_| b.clone())
                     .components()
                     .any(|c| c.as_os_str() == "node_modules")

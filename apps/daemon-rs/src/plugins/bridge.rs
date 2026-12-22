@@ -19,6 +19,17 @@ pub struct Services {
     pub conn: ConnRef,
     /// `$FROGG_HOME`, for reading the registry files when Node still writes them.
     pub home: Option<std::path::PathBuf>,
+    /// Client presence, for `clientActive` of an attention event.
+    pub push: Option<Arc<crate::push::native::PushService>>,
+}
+
+impl Services {
+    /// Whether someone is using an app now, so an attention event needs no relaying.
+    pub fn client_active(&self, agent_id: &str) -> bool {
+        self.push
+            .as_ref()
+            .is_some_and(|p| p.client_active(agent_id))
+    }
 }
 
 fn err(code: &str, message: impl Into<String>) -> Value {

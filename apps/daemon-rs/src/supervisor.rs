@@ -362,7 +362,8 @@ impl Supervisor {
         let listen = format!("127.0.0.1:{port}");
         let channel = channel::Pending::new()?;
 
-        let mut command = crate::command::hidden(&self.spec.node);
+        let mut command: tokio::process::Command =
+            crate::command::daemon_std(&self.spec.node).into();
         command
             .args(&self.spec.node_args)
             .arg(&self.spec.entry)
