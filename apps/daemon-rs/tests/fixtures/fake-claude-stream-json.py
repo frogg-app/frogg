@@ -4,7 +4,7 @@
 Speaks the Agent SDK control protocol: answers `initialize`, `set_permission_mode`,
 `set_model`, `interrupt` and `rewind_files`, asks `can_use_tool`, and streams partials.
 Prompts pick the scenario: "say hi", "run tool", "plan", "run task", "hang", "crash", "/compact",
-"/usage", "task create", "task finish", "then wake", "then ask", "echo answer", "after notice",
+"/usage", "task create", "task finish", "ask me", "then wake", "then ask", "echo answer", "after notice",
 "echo state", "echo agent", "echo args", "echo uuid", "echo content". Frames follow what the real CLI (2.1.x) sends:
 `message_start` / `message_delta` usage, `modelUsage` and `iterations` on the result, `status`
 frames carrying `permissionMode`, a `hook_callback` before each `can_use_tool`, and `task_*`
@@ -17,6 +17,8 @@ import threading
 import time
 
 argv = sys.argv[1:]
+# How it behaves whatever the prompt: "refuse mode" or "ignore mode".
+scenario = os.environ.get("FAKE_CLAUDE_SCENARIO", "")
 state = {"mode": None, "model": None, "resume": None}
 for i, a in enumerate(argv):
     if a == "--permission-mode":
@@ -132,6 +134,13 @@ def handle_user(msg):
               "tool_use_result": answer, "message": {"role": "user", "content": [
                   {"type": "tool_result", "tool_use_id": "tu-" + name, "content": "ok"}]}})
         text_turn("Done", "msg-2")
+        return
+    if "ask me" in prompt:
+        # Says back the input it is given.
+        questions = [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
+                      "options": [{"label": "Red"}, {"label": "Blue"}]}]
+        ask("AskUserQuestion", {"questions": questions}, "tu-q",
+            lambda result: text_turn(json.dumps(result.get("updatedInput")), "msg-2"))
         return
     if "run tool" in prompt:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
@@ -272,6 +281,11 @@ for line in sys.stdin:
                                  "resolvedModel": "claude-opus-9", "supportsEffort": True,
                                  "supportsAdaptiveThinking": True,
                                  "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}]})
+        elif sub == "set_permission_mode" and "refuse mode" in scenario:
+            send({"type": "control_response", "response": {
+                "subtype": "error", "request_id": rid, "error": "not allowed here"}})
+        elif sub == "set_permission_mode" and "ignore mode" in scenario:
+            pass
         elif sub == "set_permission_mode":
             state["mode"] = req["mode"]
             ok(rid, {"mode": req["mode"]})

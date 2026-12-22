@@ -68,6 +68,9 @@ pub struct TurnInput {
     pub session_id: String,
     pub model: Option<String>,
     pub mode_id: Option<String>,
+    /// The mode the agent was in before plan mode, when it is in that one: approving a plan can
+    /// go back to it.
+    pub mode_before_plan: Option<String>,
     /// `config.thinkingOptionId` (reasoning effort).
     pub thinking_option_id: Option<String>,
     /// `config.providerOptions` (e.g. `approval_policy`).

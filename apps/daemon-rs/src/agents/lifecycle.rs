@@ -649,6 +649,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_mode_before_plan_mode_is_known_without_a_session() {
+        let home = home();
+        let hub = Hub::load_with(&home, vec![Arc::new(Lc::default())]);
+        let id = agent(&hub, &home).await;
+        let set = |mode: &str| {
+            json!({ "type": "set_agent_mode_request", "requestId": "m", "agentId": id,
+                "modeId": mode })
+        };
+        let before = || {
+            let state = hub.state.lock().unwrap();
+            hub.launch_input(&state.agents[&id], &id).mode_before_plan
+        };
+        call(&hub, set("plan")).await;
+        assert_eq!(before(), None);
+        for mode in ["bypassPermissions", "plan", "plan"] {
+            call(&hub, set(mode)).await;
+        }
+        assert_eq!(before().as_deref(), Some("bypassPermissions"));
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[tokio::test]
     async fn idle_unload_closes_the_session_and_the_next_prompt_resumes_it() {
         let home = home();
         let lc = Arc::new(Lc::default());

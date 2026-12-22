@@ -42,6 +42,9 @@ use super::provider::{
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 const INTERRUPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// How long Claude gets to confirm a changed mode or model.
+const SETTING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+const BYPASS: &str = "bypassPermissions";
 /// Hook events Frogg registers at `initialize` (agent.ts `buildSubagentEffortHooks`).
 const HOOK_EVENTS: &[&str] = &["PreToolUse", "PostToolUse", "SubagentStop"];
 /// agent.ts `CLAUDE_RESERVED_EXTRA_ARGS`: flags the protocol sets itself.
@@ -121,7 +124,10 @@ struct Session {
     /// The settings the process was launched with; a different key restarts it.
     key: String,
     session_id: Mutex<Option<String>>,
+    /// The mode Claude is known to run in; None while that is not certain.
     mode: Mutex<Option<String>>,
+    /// The last mode that was not plan mode (`planResumeMode`).
+    mode_before_plan: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
     /// The `initialize` response: `commands`, `models`, ...
     init: Mutex<Value>,
@@ -256,6 +262,66 @@ impl Session {
                 Err("claude did not answer in time".into())
             }
         }
+    }
+
+    fn note_mode(&self, mode: &str) {
+        *self.mode.lock().unwrap() = Some(mode.to_string());
+        if mode != "plan" {
+            *self.mode_before_plan.lock().unwrap() = Some(mode.to_string());
+        }
+    }
+
+    /// `setPermissionMode`. The mode counts as changed only once Claude says so.
+    async fn change_mode(&self, mode: &str) -> Result<(), String> {
+        let request = json!({ "subtype": "set_permission_mode", "mode": mode });
+        let refused = match tokio::time::timeout(SETTING_TIMEOUT, self.control(request)).await {
+            Ok(Ok(_)) => {
+                self.note_mode(mode);
+                return Ok(());
+            }
+            Ok(Err(e)) => e,
+            Err(_) => {
+                // It may still do it: neither mode is certain.
+                *self.mode.lock().unwrap() = None;
+                "it did not confirm the change".into()
+            }
+        };
+        let modes = super::sidecar::claude_modes();
+        let known = modes.as_array().into_iter().flatten();
+        let label = known
+            .filter(|m| m["id"] == mode)
+            .find_map(|m| str_of(m, "label"))
+            .unwrap_or(mode);
+        Err(format!("Claude did not switch to {label}: {refused}"))
+    }
+
+    /// `respondToPermission`: the CLI's answer to `prompt`, and what to show in the chat first.
+    /// Approving a plan leaves plan mode, for Accept Edits unless the user chose to go back to
+    /// Bypass.
+    async fn resolve_permission(
+        &self,
+        prompt: &Value,
+        response: Value,
+        tool_use_id: Option<&str>,
+    ) -> (Value, Option<Value>) {
+        if str_of(prompt, "kind") != Some("plan") {
+            return (permission_result(prompt, &response, tool_use_id), None);
+        }
+        let allowed = str_of(&response, "behavior") == Some("allow");
+        let action = str_of(&response, "selectedActionId");
+        if allowed {
+            let before = self.mode_before_plan.lock().unwrap().clone();
+            let resume = action == Some("implement_resume") && before.as_deref() == Some(BYPASS);
+            let mode = if resume { BYPASS } else { "acceptEdits" };
+            if let Err(error) = self.change_mode(mode).await {
+                let message = format!("The plan was approved but not started. {error}");
+                let deny = json!({ "behavior": "deny", "message": message });
+                let shown = json!({ "type": "error", "message": message });
+                return (permission_result(prompt, &deny, tool_use_id), Some(shown));
+            }
+        }
+        let shown = plan_item(prompt, allowed, action);
+        (permission_result(prompt, &response, tool_use_id), shown)
     }
 
     async fn respond(&self, request_id: &str, response: Result<Value, String>) {
@@ -755,6 +821,7 @@ fn spawn_session(
         key: plan.key.clone(),
         session_id: Mutex::new(resume.map(str::to_owned)),
         mode: Mutex::new(mode.map(str::to_owned)),
+        mode_before_plan: Mutex::new(mode.filter(|m| *m != "plan").map(str::to_owned)),
         model: Mutex::new(model.map(str::to_owned)),
         init: Mutex::new(Value::Null),
         busy: AtomicBool::new(false),
@@ -898,7 +965,7 @@ async fn read_frame(session: &Arc<Session>, frame: Value) {
                 // `init` and `status` carry the CLI's mode, which it changes itself (approving
                 // ExitPlanMode leaves plan mode); the turn reports it as `mode_changed`.
                 if let Some(mode) = str_of(&frame, "permissionMode") {
-                    *session.mode.lock().unwrap() = Some(mode.to_string());
+                    session.note_mode(mode);
                 }
             }
             let (events, workflows) = {
@@ -1021,14 +1088,101 @@ fn user_frame(prompt: &str, images: &[ImageInput]) -> Value {
             "message": { "role": "user", "content": content } })
 }
 
-/// `handlePermissionRequest`: the `AgentPermissionRequest` for a `can_use_tool`.
-fn permission_request(provider: &str, request: &Value) -> Value {
+/// The answered plan, which stays in the chat (`plan_approval`).
+fn plan_item(prompt: &Value, approved: bool, action: Option<&str>) -> Option<Value> {
+    let text = str_of(prompt.get("input")?, "plan")?;
+    let action = action.unwrap_or(if approved { "implement" } else { "reject" });
+    Some(
+        json!({ "type": "tool_call", "name": "plan_approval", "callId": prompt["id"],
+        "status": "completed", "error": null, "detail": { "type": "plan", "text": text },
+        "metadata": { "approved": approved, "actionId": action } }),
+    )
+}
+
+/// `buildClaudeQuestionPermissionSummary`: a question's text and its choices.
+fn question_summary(input: &Value) -> (Option<String>, Option<String>) {
+    let questions = input.get("questions").and_then(Value::as_array);
+    let question = questions.and_then(|q| q.iter().find(|q| q.is_object()));
+    let Some(title) = question
+        .and_then(|q| str_of(q, "question"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    else {
+        return (None, None);
+    };
+    let options = question.and_then(|q| q.get("options")?.as_array());
+    let labels: Vec<&str> = options
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.as_str().or_else(|| str_of(o, "label")))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let choices = (!labels.is_empty()).then(|| labels.join(" / "));
+    (Some(title.to_string()), choices)
+}
+
+/// `normalizeClaudeAskUserQuestionRequestInput`: Claude leaves offering "Other" to its host.
+fn question_input(mut input: Value) -> Value {
+    let questions = input.get_mut("questions").and_then(Value::as_array_mut);
+    for question in questions.into_iter().flatten() {
+        if let Some(question) = question.as_object_mut() {
+            question.insert("allowOther".into(), json!(true));
+        }
+    }
+    input
+}
+
+/// `normalizeClaudeAskUserQuestionUpdatedInput`: clients key answers by a question's short
+/// header, Claude by its full text; it also wants the questions back as it asked them.
+fn question_answers(asked: &Value, updated: Option<&Value>) -> Value {
+    let mut merged = asked.as_object().cloned().unwrap_or_default();
+    let updated = updated.and_then(Value::as_object);
+    merged.extend(updated.cloned().unwrap_or_default());
+    let said = |v: Option<&Value>| {
+        let text = v.and_then(Value::as_str);
+        text.filter(|t| !t.trim().is_empty()).map(str::to_owned)
+    };
+    let given = updated.and_then(|u| u.get("answers")?.as_object());
+    let mut answers = Map::new();
+    let questions = merged.get_mut("questions").and_then(Value::as_array_mut);
+    for question in questions.into_iter().flatten() {
+        let Some(question) = question.as_object_mut() else {
+            continue;
+        };
+        question.remove("allowOther");
+        let (Some(text), Some(given)) = (said(question.get("question")), given) else {
+            continue;
+        };
+        let header = said(question.get("header"));
+        let answer = said(given.get(&text)).or_else(|| header.and_then(|h| said(given.get(&h))));
+        if let Some(answer) = answer {
+            answers.insert(text, json!(answer));
+        }
+    }
+    if !answers.is_empty() {
+        merged.insert("answers".into(), Value::Object(answers));
+    }
+    Value::Object(merged)
+}
+
+/// `handlePermissionRequest`: the `AgentPermissionRequest` for a `can_use_tool`. `before_plan`
+/// is the mode the session was in before plan mode.
+fn permission_request(provider: &str, request: &Value, before_plan: Option<&str>) -> Value {
     let name = str_of(request, "tool_name").unwrap_or("tool");
     let input = request.get("input").cloned().unwrap_or(json!({}));
     let kind = match name {
         "ExitPlanMode" => "plan",
         "AskUserQuestion" if input.get("questions").is_some_and(Value::is_array) => "question",
         _ => "tool",
+    };
+    let (question, choices) = match kind {
+        "question" => question_summary(&input),
+        _ => (None, None),
+    };
+    let input = match kind {
+        "question" => question_input(input),
+        _ => input,
     };
     let id = format!("permission-{}", uuid::Uuid::new_v4());
     let mut out = json!({ "id": id, "provider": provider, "name": name, "kind": kind,
@@ -1045,6 +1199,12 @@ fn permission_request(provider: &str, request: &Value) -> Value {
             { "id": "reject", "label": "Reject", "behavior": "deny", "variant": "danger", "intent": "dismiss" },
             { "id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary", "intent": "implement" },
         ]);
+        // Offered only to a user who had it on.
+        if before_plan == Some(BYPASS) {
+            let resume = json!({ "id": "implement_resume", "label": "Implement with Bypass",
+                "behavior": "allow", "variant": "secondary", "intent": "implement_resume" });
+            out["actions"].as_array_mut().unwrap().push(resume);
+        }
     }
     if !metadata.is_empty() {
         out["metadata"] = Value::Object(metadata);
@@ -1064,9 +1224,9 @@ fn permission_request(provider: &str, request: &Value) -> Value {
             out["detail"] = detail;
         }
     }
-    for (from, to) in [("title", "title"), ("description", "description")] {
-        if let Some(v) = str_of(request, from) {
-            out[to] = json!(v);
+    for (key, summary) in [("title", question), ("description", choices)] {
+        if let Some(v) = summary.or_else(|| str_of(request, key).map(str::to_owned)) {
+            out[key] = json!(v);
         }
     }
     if let Some(s) = request
@@ -1081,9 +1241,14 @@ fn permission_request(provider: &str, request: &Value) -> Value {
 /// `respondToPermission`: the CLI's `PermissionResult` for a client's response.
 fn permission_result(request: &Value, response: &Value, tool_use_id: Option<&str>) -> Value {
     let mut result = if str_of(response, "behavior") == Some("allow") {
-        let mut r = json!({ "behavior": "allow",
-            "updatedInput": response.get("updatedInput").filter(|v| v.is_object())
-                .or(request.get("input")).cloned().unwrap_or(json!({})) });
+        let updated = response.get("updatedInput").filter(|v| v.is_object());
+        let asked = request.get("input");
+        let input = if str_of(request, "kind") == Some("question") {
+            question_answers(asked.unwrap_or(&Value::Null), updated)
+        } else {
+            updated.or(asked).cloned().unwrap_or(json!({}))
+        };
+        let mut r = json!({ "behavior": "allow", "updatedInput": input });
         if let Some(p) = response.get("updatedPermissions").filter(|p| p.is_array()) {
             r["updatedPermissions"] = p.clone();
         }
@@ -2208,16 +2373,16 @@ impl Provider for ClaudeNativeProvider {
                     return;
                 }
             };
+            if let Some(mode) = &input.mode_before_plan {
+                let mut before = session.mode_before_plan.lock().unwrap();
+                before.get_or_insert_with(|| mode.clone());
+            }
             // Mode and model changes between turns (`setMode` / `setModel`).
             if let Some(mode) = mode_of(&input) {
                 let current = session.mode.lock().unwrap().clone();
                 if current.as_deref() != Some(mode.as_str()) {
-                    match session
-                        .control(json!({ "subtype": "set_permission_mode", "mode": mode }))
-                        .await
-                    {
-                        Ok(_) => *session.mode.lock().unwrap() = Some(mode),
-                        Err(e) => tracing::warn!(error = %e, "claude set_permission_mode failed"),
+                    if let Err(e) = session.change_mode(&mode).await {
+                        tracing::warn!(error = %e, "claude set_permission_mode failed");
                     }
                 }
             }
@@ -2300,6 +2465,13 @@ impl Provider for ClaudeNativeProvider {
     }
 }
 
+/// What the task waiting on a permission prompt's answer tells its turn.
+enum Answer {
+    /// To show in the chat.
+    Item(Value),
+    Done(String),
+}
+
 /// A turn being relayed from the CLI to the manager.
 struct Turn {
     session: Arc<Session>,
@@ -2352,7 +2524,7 @@ impl Turn {
         // The manager dropped its end: no interrupt can come.
         let mut unwatched = false;
         let mut prompts: HashMap<String, oneshot::Sender<()>> = HashMap::new();
-        let (answered, mut answers) = mpsc::unbounded_channel::<String>();
+        let (answered, mut answers) = mpsc::unbounded_channel::<Answer>();
         // Opened for a permission prompt alone (a background sub-agent's): over once answered,
         // as no result will end it.
         let mut only_asks = background;
@@ -2362,6 +2534,13 @@ impl Turn {
             if only_asks && asked && prompts.is_empty() {
                 break json!({ "type": "turn_completed", "provider": provider });
             }
+            let mode = session.mode.lock().unwrap().clone();
+            if let Some(mode) = mode.filter(|m| announced_mode.as_ref() != Some(m)) {
+                announced_mode = Some(mode.clone());
+                let changed = json!({ "type": "mode_changed", "provider": provider,
+                    "currentModeId": mode });
+                let _ = out.send(ProviderEvent::Stream(changed)).await;
+            }
             let frame = tokio::select! {
                 biased;
                 _ = &mut grace, if interrupted => {
@@ -2370,8 +2549,16 @@ impl Turn {
                     session.kill().await;
                     Some(Frame::Exit(String::new()))
                 }
-                Some(id) = answers.recv() => {
-                    prompts.remove(&id);
+                Some(answer) = answers.recv() => {
+                    match answer {
+                        Answer::Item(item) => {
+                            let item = mapper.timeline(item);
+                            let _ = out.send(ProviderEvent::Stream(item)).await;
+                        }
+                        Answer::Done(id) => {
+                            prompts.remove(&id);
+                        }
+                    }
                     continue;
                 }
                 changed = cancel.changed(), if !interrupted && !unwatched => {
@@ -2418,7 +2605,8 @@ impl Turn {
                     request_id,
                     request,
                 } => {
-                    let prompt = permission_request(&provider, &request);
+                    let before = session.mode_before_plan.lock().unwrap().clone();
+                    let prompt = permission_request(&provider, &request, before.as_deref());
                     let decided = super::chat::enforced(&input.config)
                         .then(|| {
                             super::chat::decide(
@@ -2440,32 +2628,30 @@ impl Turn {
                     prompts.insert(request_id.clone(), gone_tx);
                     asked = true;
                     let (session, answered) = (session.clone(), answered.clone());
-                    let plan_prompt = prompt.clone();
+                    let asked_for = prompt.clone();
                     tokio::spawn(async move {
                         let response = tokio::select! {
-                            r = reply_rx => r.unwrap_or_else(|_| json!({
-                                "behavior": "deny", "message": "Canceled", "interrupt": true })),
+                            r = reply_rx => r,
                             // The CLI withdrew it (interrupt): it expects no answer.
                             _ = gone_rx => return,
                         };
-                        let allowed = str_of(&response, "behavior") == Some("allow");
-                        if allowed && str_of(&plan_prompt, "kind") == Some("plan") {
-                            // Approving a plan leaves plan mode (`respondToPermission`).
-                            if session
-                                .control(json!({ "subtype": "set_permission_mode", "mode": "acceptEdits" }))
-                                .await
-                                .is_ok()
-                            {
-                                *session.mode.lock().unwrap() = Some("acceptEdits".into());
+                        let call = str_of(&request, "tool_use_id");
+                        let (result, shown) = match response {
+                            Ok(response) => {
+                                session.resolve_permission(&asked_for, response, call).await
                             }
+                            Err(_) => {
+                                let deny = json!({ "behavior": "deny", "message": "Canceled",
+                                    "interrupt": true });
+                                (permission_result(&asked_for, &deny, call), None)
+                            }
+                        };
+                        // Shown before anything Claude says next.
+                        if let Some(item) = shown {
+                            let _ = answered.send(Answer::Item(item));
                         }
-                        let result = permission_result(
-                            &plan_prompt,
-                            &response,
-                            str_of(&request, "tool_use_id"),
-                        );
                         session.respond(&request_id, Ok(result)).await;
-                        let _ = answered.send(request_id);
+                        let _ = answered.send(Answer::Done(request_id));
                     });
                     if out
                         .send(ProviderEvent::Permission {
@@ -2497,14 +2683,6 @@ impl Turn {
                         let _ = out
                             .send(ProviderEvent::Stream(json!({ "type": "thread_started",
                                 "provider": provider, "sessionId": id })))
-                            .await;
-                    }
-                    let mode = session.mode.lock().unwrap().clone();
-                    if let Some(mode) = mode.filter(|m| announced_mode.as_ref() != Some(m)) {
-                        announced_mode = Some(mode.clone());
-                        let _ = out
-                            .send(ProviderEvent::Stream(json!({ "type": "mode_changed",
-                                "provider": provider, "currentModeId": mode })))
                             .await;
                     }
                     // Claude answered a background task's notice before it read the prompt:
@@ -3016,6 +3194,99 @@ mod tests {
         );
         assert!(!events.iter().any(|e| e["type"] == "mode_changed"));
         p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bypass_comes_back_after_a_plan_only_when_chosen() {
+        let Some(p) = fake("") else { return };
+        let plan = |agent: &str, before: Option<&str>| {
+            let mut turn = input(agent, "plan");
+            turn.mode_id = Some("plan".into());
+            turn.mode_before_plan = before.map(str::to_owned);
+            turn
+        };
+        let resume = json!({ "behavior": "allow", "selectedActionId": "implement_resume" });
+        let implement = json!({ "behavior": "allow", "selectedActionId": "implement" });
+        let actions = |events: &[Value]| {
+            let prompt = events.iter().find(|e| e["type"] == "permission").unwrap();
+            prompt["request"]["actions"].as_array().unwrap().len()
+        };
+        let card = |events: &[Value]| {
+            let items = events.iter().map(|e| &e["item"]);
+            let mut cards = items.filter(|i| i["name"] == "plan_approval");
+            cards.next().cloned().unwrap_or_default()
+        };
+        // Not offered to a chat that never had it, and not given when asked for anyway.
+        for (agent, before) in [("a1", None), ("a2", Some("default"))] {
+            let events = run(&p, plan(agent, before), None, resume.clone()).await;
+            assert_eq!(actions(&events), 2);
+            assert_eq!(texts(&events), "approved mode=acceptEdits");
+        }
+        // Offered after Bypass, and the plain choice still means Accept Edits.
+        let events = run(&p, plan("a3", Some(BYPASS)), None, implement).await;
+        assert_eq!(actions(&events), 3);
+        assert_eq!(texts(&events), "approved mode=acceptEdits");
+        let events = run(&p, plan("a4", Some(BYPASS)), None, resume).await;
+        assert_eq!(texts(&events), "approved mode=bypassPermissions");
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "mode_changed" && e["currentModeId"] == BYPASS));
+        let approved = card(&events);
+        assert_eq!(approved["detail"]["text"], "1. Write NOTES.md");
+        assert_eq!(
+            approved["metadata"],
+            json!({ "approved": true, "actionId": "implement_resume" })
+        );
+        // A rejected plan can still be read.
+        let events = run(&p, plan("a5", None), None, json!({ "behavior": "deny" })).await;
+        assert_eq!(texts(&events), "rejected");
+        assert_eq!(card(&events)["metadata"]["approved"], false);
+        assert_eq!(card(&events)["detail"]["type"], "plan");
+        assert!(!events.iter().any(|e| e["type"] == "mode_changed"));
+    }
+
+    #[tokio::test]
+    async fn a_mode_claude_refuses_is_not_taken_on_with_the_plan() {
+        for scenario in ["refuse mode", "ignore mode"] {
+            let Some(p) = fake(scenario) else { return };
+            let mut turn = input("a1", "plan");
+            turn.mode_id = Some("plan".into());
+            let events = run(&p, turn, None, json!({ "behavior": "allow" })).await;
+            assert_eq!(texts(&events), "rejected");
+            assert!(!events.iter().any(|e| e["type"] == "mode_changed"));
+            let error = events.iter().find(|e| e["item"]["type"] == "error");
+            let text = error.unwrap()["item"]["message"].as_str().unwrap();
+            assert!(
+                text.contains("did not switch to Accept File Edits"),
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_reach_claude_under_the_whole_question() {
+        let Some(p) = fake("") else { return };
+        let answer = json!({ "behavior": "allow",
+            "updatedInput": { "answers": { "Colour": "Blue-green" } } });
+        let events = run(&p, input("a1", "ask me"), None, answer).await;
+        let prompt = events.iter().find(|e| e["type"] == "permission").unwrap();
+        let request = &prompt["request"];
+        assert_eq!(request["kind"], "question");
+        assert_eq!(request["title"], "Which colour?");
+        assert_eq!(request["description"], "Red / Blue");
+        assert_eq!(request["input"]["questions"][0]["allowOther"], true);
+        let got: Value = serde_json::from_str(&texts(&events)).unwrap();
+        assert_eq!(got["answers"], json!({ "Which colour?": "Blue-green" }));
+        assert_eq!(got["questions"][0]["header"], "Colour");
+        assert!(got["questions"][0].get("allowOther").is_none());
+        // Keyed by the question already, or with nothing answered.
+        let asked = json!({ "questions": [{ "question": "Q?", "header": "H" }] });
+        let updated = json!({ "answers": { "Q?": "full", "H": "short" } });
+        assert_eq!(
+            question_answers(&asked, Some(&updated))["answers"]["Q?"],
+            "full"
+        );
+        assert_eq!(question_answers(&asked, None), asked);
     }
 
     #[tokio::test]

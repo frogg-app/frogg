@@ -380,6 +380,8 @@ struct Agent {
     /// `autoArchive`: archive after the first turn ends, with the worktree made
     /// for the agent (archived by Node, which owns workspaces).
     auto_archive: Option<Option<Value>>,
+    /// The mode it was in when it last entered plan mode.
+    mode_before_plan: Option<String>,
     /// The provider holds a session (process) for this agent ([`lifecycle`]).
     process_live: bool,
     /// The provider holding that session, when configuration has replaced it since.
@@ -999,6 +1001,7 @@ impl Hub {
                 .into(),
             model: agent.config_str("model").map(str::to_owned),
             mode_id: agent.config_str("modeId").map(str::to_owned),
+            mode_before_plan: agent.mode_before_plan.clone(),
             thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
             provider_options: config.and_then(|c| c.get("providerOptions")).cloned(),
             provider_account_id: config
@@ -2445,6 +2448,9 @@ impl Hub {
                     if field == "model" {
                         self.check_new_model(agent, &value)?;
                     }
+                    if field == "modeId" {
+                        agent.note_mode_before_plan(&value);
+                    }
                     let config = agent.record.entry("config").or_insert_with(|| json!({}));
                     if let Some(obj) = config.as_object_mut() {
                         if value.is_null() {
@@ -3231,6 +3237,9 @@ impl Hub {
         let result = self.mutate(key, |agent| {
             if let Some(model) = config.get("modelId") {
                 self.check_new_model(agent, model)?;
+            }
+            if let Some(mode) = config.get("modeId") {
+                agent.note_mode_before_plan(mode);
             }
             let provider = self.provider_of(agent);
             let stored = agent.record.entry("config").or_insert_with(|| json!({}));
@@ -4133,6 +4142,7 @@ impl Hub {
                     if let Some(mode) =
                         mode.filter(|m| !is_chat && agent.config_str("modeId") != Some(*m))
                     {
+                        agent.note_mode_before_plan(&json!(mode));
                         let config = agent.record.entry("config").or_insert_with(|| json!({}));
                         if let Some(config) = config.as_object_mut() {
                             config.insert("modeId".into(), json!(mode));
@@ -6840,6 +6850,7 @@ impl Agent {
             auto_resume: None,
             resume_attempts: 0,
             auto_archive: None,
+            mode_before_plan: None,
             process_live: false,
             held_provider: None,
             process_since_ms: None,
@@ -6881,6 +6892,14 @@ impl Agent {
         if let Some(Value::Object(labels)) = self.record.get_mut("labels") {
             labels
                 .retain(|k, _| k != PARENT_AGENT_ID_LABEL && !k.starts_with(OPEN_AGENT_TAB_PREFIX));
+        }
+    }
+
+    /// Called before the agent's mode becomes `next`.
+    fn note_mode_before_plan(&mut self, next: &Value) {
+        let now = self.config_str("modeId").filter(|m| *m != "plan");
+        if let (true, Some(now)) = (next == "plan", now) {
+            self.mode_before_plan = Some(now.to_owned());
         }
     }
 
