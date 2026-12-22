@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-/// `STORED_AGENT_SCHEMA` keys, in schema order (zod emits parsed keys in this order).
+/// `STORED_AGENT_SCHEMA` keys, in schema order (zod emits parsed keys in this order), then
+/// this daemon's own.
 pub const RECORD_KEYS: &[&str] = &[
     "id",
     "provider",
@@ -38,6 +39,10 @@ pub const RECORD_KEYS: &[&str] = &[
     "archivedAt",
     "owner",
     "interruptedTurn",
+    // Written by this daemon only; Node drops them. Last, so the rest keeps Node's order.
+    "cleanCutChain",
+    "usageOwner",
+    "usagePeople",
 ];
 
 const STATUSES: &[&str] = &["initializing", "idle", "running", "error", "closed"];
@@ -445,6 +450,20 @@ mod tests {
             ]
         );
         assert_eq!(record.fields["lastStatus"], "closed");
+    }
+
+    #[test]
+    fn parse_keeps_what_only_this_daemon_writes() {
+        let record = parse_record(&json!({
+            "cleanCutChain": [{ "summary": "s" }], "usageOwner": "u1", "usagePeople": ["u1"],
+            "id": "a", "provider": "p", "cwd": "/", "createdAt": "c", "updatedAt": "u",
+        }))
+        .unwrap();
+        assert_eq!(record.fields["cleanCutChain"][0]["summary"], "s");
+        assert_eq!(record.fields["usageOwner"], "u1");
+        assert_eq!(record.fields["usagePeople"], json!(["u1"]));
+        let last = record.fields.keys().next_back();
+        assert_eq!(last.map(String::as_str), Some("usagePeople"));
     }
 
     #[test]
