@@ -10,6 +10,7 @@
 //! as `getPrunedGitMetadataPaths` does. A watch that can't be set up (inotify limits,
 //! too many directories) yields `None` and the caller keeps polling.
 
+use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -199,6 +200,20 @@ impl Tree {
         true
     }
 
+    /// Drops the watches at and under `dir`. After a rename the system keeps them and would
+    /// report under the old path.
+    fn forget(&mut self, w: &mut RecommendedWatcher, dir: &Path) {
+        if !self.watched.contains(dir) {
+            return;
+        }
+        let (gone, kept) = self.watched.drain().partition(|d| d.starts_with(dir));
+        self.watched = kept;
+        let gone: HashSet<PathBuf> = gone;
+        for d in gone {
+            let _ = w.unwatch(&d);
+        }
+    }
+
     fn add(&mut self, w: &mut RecommendedWatcher, dir: &Path) -> bool {
         let mut dirs = Vec::new();
         if !self.collect(dir, &mut dirs) {
@@ -281,9 +296,23 @@ fn pump(
                         if tree.ignored(p) {
                             continue;
                         }
+                        let renamed = match ev.kind {
+                            // Told apart from its two halves only on Linux, after both.
+                            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => None,
+                            EventKind::Modify(ModifyKind::Name(mode)) => Some(mode),
+                            _ => None,
+                        };
+                        if renamed.is_some() {
+                            if let Some(w) = watcher.upgrade() {
+                                tree.forget(&mut w.lock().unwrap(), p);
+                            }
+                        }
+                        // A folder that is new at this path.
+                        let new_dir = (matches!(ev.kind, EventKind::Create(_))
+                            || renamed.is_some_and(|mode| mode != RenameMode::From))
+                            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
                         // node_modules-like dirs created after setup are skipped too.
-                        if matches!(ev.kind, EventKind::Create(_))
-                            && p.is_dir()
+                        if new_dir
                             && tree.in_git_dir(p).is_none()
                             && is_ignored_by_git(&tree.root, p)
                         {
@@ -291,7 +320,7 @@ fn pump(
                             continue;
                         }
                         any = true;
-                        if matches!(ev.kind, EventKind::Create(_)) && p.is_dir() {
+                        if new_dir {
                             if let Some(w) = watcher.upgrade() {
                                 let _ = tree.add(&mut w.lock().unwrap(), p);
                             }
@@ -376,5 +405,37 @@ mod tests {
         drop(h2);
         drop(rx);
         assert!(!is_live(root));
+    }
+
+    /// Regression (WSP-25): a renamed folder is followed to its new name, and its old name is
+    /// free for another one.
+    #[tokio::test]
+    async fn edits_in_a_renamed_folder_fire() {
+        let repo = temp_repo();
+        std::fs::write(repo.join(".gitignore"), "out/\n").unwrap();
+        std::fs::create_dir_all(repo.join("a/deep")).unwrap();
+        let h = subscribe_async(repo.to_str().unwrap()).await.unwrap();
+        let fires = |path: &'static str| {
+            let (h, repo) = (&h, &repo);
+            async move {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let mut rx = h.changes();
+                std::fs::write(repo.join(path), uuid::Uuid::new_v4().to_string()).unwrap();
+                tokio::time::timeout(Duration::from_secs(3), next_change(&mut rx))
+                    .await
+                    .is_ok()
+            }
+        };
+        std::fs::rename(repo.join("a"), repo.join("b")).unwrap();
+        assert!(fires("b/x.txt").await);
+        assert!(fires("b/deep/x.txt").await);
+        std::fs::create_dir_all(repo.join("a/deep")).unwrap();
+        assert!(fires("a/deep/x.txt").await);
+        assert!(fires("b/deep/y.txt").await);
+        // Renamed to an ignored name, and back.
+        std::fs::rename(repo.join("b"), repo.join("out")).unwrap();
+        assert!(!fires("out/deep/x.txt").await);
+        std::fs::rename(repo.join("out"), repo.join("c")).unwrap();
+        assert!(fires("c/deep/x.txt").await);
     }
 }
