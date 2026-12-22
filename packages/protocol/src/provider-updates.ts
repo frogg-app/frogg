@@ -106,15 +106,13 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     kind: "native",
     manualInstallUrl: "https://hermesagent.com/docs/getting-started/installation",
     nativeInstall: {
-      // Non-interactive: sign-in runs afterwards in the app. The second step adds
-      // the ACP extra that `hermes acp` needs.
-      unix:
-        "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --skip-browser" +
-        ' && cd "$HOME/.hermes/hermes-agent" && python -c "import pm; pm.sync_venv([\'acp\'], explicit=True)"',
+      // Non-interactive: sign-in runs afterwards in the app. What `hermes acp` needs is included.
+      unix: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --skip-browser",
       windows:
         "& ([scriptblock]::Create((irm https://hermesagent.com/install.ps1))) -NonInteractive -SkipBrowser",
     },
-    nativeBinDirs: [".local/bin"],
+    // The second is where the Windows installer puts it.
+    nativeBinDirs: [".local/bin", "AppData/Local/hermes/bin"],
   },
   {
     provider: "pi",

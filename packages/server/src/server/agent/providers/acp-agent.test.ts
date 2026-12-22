@@ -1319,6 +1319,27 @@ describe("ACPAgentSession Zed parity", () => {
     expect(session.getPendingPermissions()).toEqual([]);
   });
 
+  test("auto-accepts an approval offered for several scopes", async () => {
+    const session = createSessionWithConfig({
+      provider: "hermes",
+      featureValues: { auto_accept: true },
+    });
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+
+    await expect(
+      session.requestPermission({
+        sessionId: "session-1",
+        toolCall: { toolCallId: "perm-check-1", title: "rm -rf build", status: "pending" },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "allow_session", name: "Allow for session", kind: "allow_always" },
+          { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      } satisfies RequestPermissionRequest),
+    ).resolves.toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
+  });
+
   test("does not auto-accept ACP chooser requests", async () => {
     const session = createSessionWithConfig({
       provider: "kimi-acp",

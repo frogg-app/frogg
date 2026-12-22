@@ -243,6 +243,66 @@ fn maps_permission_requests_and_answers() {
     );
 }
 
+/// Hermes offers `allow_always` twice, for the session and for good: one approval, not a question.
+#[test]
+fn scopes_of_an_approval_are_not_a_chooser() {
+    let option = |id: &str, kind: &str| json!({ "optionId": id, "name": id, "kind": kind });
+    let options = [
+        option("allow_once", "allow_once"),
+        option("allow_session", "allow_always"),
+        option("allow_always", "allow_always"),
+        option("deny", "reject_once"),
+        option("deny_always", "reject_always"),
+    ];
+    assert!(!is_chooser(&options));
+    assert_eq!(
+        permission_outcome(&options, &json!({ "behavior": "allow" })),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } })
+    );
+    assert!(is_chooser(&options[1..]));
+}
+
+/// Hermes runs every session's commands in one process, which would keep the first agent's id.
+#[test]
+fn a_shared_process_is_not_told_whose_it_is() {
+    let env = |id: &str| {
+        let spec = super::super::provider::ProviderSpec {
+            id: id.into(),
+            extends: "acp".into(),
+            command: Some(vec![id.into(), "acp".into()]),
+            ..Default::default()
+        };
+        let own = ["FROGG_AGENT_ID", "FROGG_AGENT_CWD", "MINE"].map(|k| (k.into(), "x".into()));
+        AcpConfig::from_spec(&spec).session_env(own.to_vec()).len()
+    };
+    assert_eq!((env("hermes"), env("gemini")), (1, 3));
+}
+
+#[test]
+fn usage_updates_fill_the_context_window() {
+    let mut t = Translator::new("hermes", false);
+    let update = |t: &mut Translator, used: u64| {
+        let update = json!({ "sessionUpdate": "usage_update", "size": 200000, "used": used });
+        t.translate(&update, &no_terminals)
+    };
+    assert_eq!(
+        update(&mut t, 80),
+        vec![json!({ "type": "usage_updated", "provider": "hermes",
+            "usage": { "contextWindowMaxTokens": 200000, "contextWindowUsedTokens": 80 } })]
+    );
+    let all = json!({ "inputTokens": 20, "outputTokens": 10,
+        "contextWindowMaxTokens": 200000, "contextWindowUsedTokens": 80 });
+    let turn = json!({ "inputTokens": 20, "outputTokens": 10 });
+    assert_eq!(t.finish_usage(Some(&turn)), Some(all));
+    let later = update(&mut t, 108);
+    assert_eq!(later[0]["usage"]["contextWindowUsedTokens"], 108);
+    assert_eq!(later[0]["usage"]["inputTokens"], 20);
+    // Not the last turn's tokens again.
+    assert_eq!(t.finish_usage(None), None);
+    let unknown = json!({ "sessionUpdate": "usage_update", "size": 0, "used": 1 });
+    assert!(t.translate(&unknown, &no_terminals).is_empty());
+}
+
 /// "preserves ACP chooser actions and returns the selected option".
 #[test]
 fn chooser_permission_requests() {
