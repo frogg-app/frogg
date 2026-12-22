@@ -478,8 +478,8 @@ mod tests {
             ),
             [
                 r#"["providerOptions","allowedTools",0] Invalid input: expected string, received number"#,
-                r#"["providerOptions","extraArgs","--x"] Extra Claude flags are lower-case names without the leading dashes"#,
                 r#"["providerOptions","extraArgs","resume"] Frogg sets this Claude flag itself"#,
+                r#"["providerOptions","extraArgs","--x"] Extra Claude flags are lower-case names without the leading dashes"#,
                 r#"["providerOptions","sandbox","ripgrep","command"] Invalid input: expected string, received undefined"#,
                 r#"["providerOptions"] Unrecognized key: "model""#,
             ]
