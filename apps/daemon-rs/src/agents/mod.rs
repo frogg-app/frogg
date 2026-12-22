@@ -48,6 +48,7 @@ pub mod sender;
 mod session_usage;
 mod shell_escape;
 pub mod sidecar;
+mod snapshots;
 pub mod structured;
 mod text_index;
 pub mod usage;
@@ -224,8 +225,8 @@ pub enum EventKind {
     /// Everyone (permission prompts and resolutions).
     All,
     /// `providers_snapshot_update`, in the variant for clients with or without
-    /// `custom_mode_icons`.
-    Providers { custom_icons: bool },
+    /// `custom_mode_icons` and `compact_provider_snapshots`.
+    Providers { custom_icons: bool, compact: bool },
     /// `agent.provider_subagents.update`: clients with the capability.
     Subagents,
     /// `agent.timeline.replacement` (`deliverTimelineReplacement`): capable
@@ -265,7 +266,10 @@ impl Conn {
             EventKind::Update => self.subscribed,
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
             EventKind::All => true,
-            EventKind::Providers { custom_icons } => self.custom_mode_icons == custom_icons,
+            EventKind::Providers {
+                custom_icons,
+                compact,
+            } => self.custom_mode_icons == custom_icons && self.compact_snapshots == compact,
             EventKind::Subagents => self.provider_subagents,
             EventKind::Replacement => {
                 self.timeline_replacement
@@ -556,6 +560,7 @@ pub struct Hub {
     lifecycle: Mutex<lifecycle::LifecycleState>,
     /// What was said in each session, for search.
     text: Arc<text_index::TextIndex>,
+    snapshots: snapshots::Snapshots,
 }
 
 fn now() -> String {
@@ -569,6 +574,12 @@ const LEGACY_MODE_ICONS: &[&str] = &[
     "ShieldOff",
     "ShieldQuestionMark",
 ];
+
+/// The folder a snapshot request is about; none means the host as a whole.
+fn snapshot_cwd(message: &Value) -> Option<String> {
+    let cwd = message.get("cwd").and_then(Value::as_str)?.trim();
+    (!cwd.is_empty()).then(|| expand_home(cwd).to_string_lossy().into_owned())
+}
 
 /// `encodeProviderSnapshot` (`compactProviderSnapshot` + sha256 base64url of it):
 /// models lose `provider`, and their thinking options move into shared sets.
@@ -726,6 +737,7 @@ impl Hub {
             local_mcp: std::sync::OnceLock::new(),
             lifecycle: Mutex::default(),
             text: Arc::new(text_index::TextIndex::new(home)),
+            snapshots: Default::default(),
         });
         // Synchronous tests load a hub without a runtime; they run no turns.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -1284,19 +1296,7 @@ impl Hub {
         if !self.sync_providers() {
             return;
         }
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let entries = hub.provider_snapshot("", None).await;
-            for custom_icons in [true, false] {
-                let entries = hub.client_entries(entries.clone(), custom_icons);
-                hub.emit(
-                    "",
-                    EventKind::Providers { custom_icons },
-                    json!({ "type": "providers_snapshot_update",
-                            "payload": { "entries": entries, "generatedAt": now() } }),
-                );
-            }
-        });
+        self.republish_snapshots();
     }
 
     // ---- snapshots ----------------------------------------------------------
@@ -2005,58 +2005,37 @@ impl Hub {
         if provider_rpc::claims(kind) {
             let hub = self.clone();
             let message = message.clone();
-            let (compact, icons) = {
-                let c = conn.lock().unwrap();
-                (c.compact_snapshots, c.custom_mode_icons)
-            };
             return Dispatch::Later(Box::pin(async move {
                 let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-                let (mut replies, changed) =
+                let (replies, changed) =
                     provider_rpc::handle(&hub.home, &user_home, &message).await;
                 if changed {
                     // `refreshProviderAccounts`: the accounts ride on the snapshot.
-                    let request = json!({ "type": "get_providers_snapshot_request" });
-                    let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
-                    if let Some(p) = snapshot["payload"].as_object_mut() {
-                        p.remove("requestId");
-                    }
-                    replies.push(json!({
-                        "type": "providers_snapshot_update",
-                        "payload": snapshot["payload"],
-                    }));
+                    hub.republish_snapshots();
                 }
                 replies.into_iter().map(session_frame).collect()
             }));
         }
         if kind == "refresh_providers_snapshot_request" {
-            // Node `handleRefreshProvidersSnapshotRequest`: snapshots are probed live
-            // here (no cache), so a refresh re-probes and pushes the fresh snapshot.
+            // `handleRefreshProvidersSnapshotRequest`: the answers go out as updates while
+            // they come in; the reply says that all are in.
             let hub = self.clone();
             let message = message.clone();
-            let (compact, icons) = {
-                let c = conn.lock().unwrap();
-                (c.compact_snapshots, c.custom_mode_icons)
-            };
             return Dispatch::Later(Box::pin(async move {
-                let mut request = json!({ "type": "get_providers_snapshot_request" });
-                if let Some(cwd) = message.get("cwd") {
-                    request["cwd"] = cwd.clone();
-                }
-                let mut snapshot = hub.provider_catalog(&request, compact, icons).await;
-                if let Some(p) = snapshot["payload"].as_object_mut() {
-                    p.remove("requestId");
-                }
+                let only: Vec<String> = message
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect();
+                let cwd = snapshot_cwd(&message).unwrap_or_default();
+                hub.refresh_snapshot(&cwd, &only).await;
                 let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
-                vec![
-                    session_frame(json!({
-                        "type": "providers_snapshot_update",
-                        "payload": snapshot["payload"],
-                    })),
-                    session_frame(json!({
-                        "type": "refresh_providers_snapshot_response",
-                        "payload": { "acknowledged": true, "requestId": request_id },
-                    })),
-                ]
+                vec![session_frame(json!({
+                    "type": "refresh_providers_snapshot_response",
+                    "payload": { "acknowledged": true, "requestId": request_id },
+                }))]
             }));
         }
         if matches!(
@@ -4768,58 +4747,6 @@ impl Hub {
         }
     }
 
-    /// `providerSnapshotManager.listProviders({ cwd, wait: true })`: one entry per
-    /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
-    /// `ready` with models and modes, `unavailable` when disabled, not built or not
-    /// installed, `error` when the model fetch failed.
-    ///
-    /// Without a project folder (`cwd` empty) providers are asked in the home folder.
-    pub async fn provider_snapshot(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
-        self.sync_providers();
-        let home = user_home();
-        let cwd = if cwd.is_empty() { &home } else { cwd };
-        let listed: Vec<_> = providers::listing(&self.home)
-            .into_iter()
-            .filter(|l| only.is_none_or(|id| id == l.id))
-            .collect();
-        let entries = listed.into_iter().map(|l| async move {
-            let mut entry = json!({
-                "provider": l.id,
-                "label": l.label,
-                "description": l.description,
-                "enabled": l.enabled,
-                "defaultModeId": l.default_mode,
-                "status": "unavailable",
-            });
-            let provider = self.provider(&l.id).filter(|_| l.enabled);
-            if let Some(reason) = provider.as_ref().and_then(|p| p.unavailable_reason()) {
-                entry["error"] = json!(reason);
-            }
-            let Some(provider) = provider.filter(|p| p.available()) else {
-                return entry;
-            };
-            let before = self.features_of(&*provider);
-            match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {
-                Ok(Ok(discovered)) => {
-                    self.publish_changed_features(&*provider, before);
-                    entry["status"] = json!("ready");
-                    entry["models"] = json!(self.effective_models(&l.id, discovered));
-                    entry["modes"] = provider.modes();
-                }
-                Ok(Err(error)) => {
-                    entry["status"] = json!("error");
-                    entry["error"] = json!(error);
-                }
-                Err(_) => {
-                    entry["status"] = json!("error");
-                    entry["error"] = json!(format!("Timed out loading {}", l.label));
-                }
-            }
-            entry
-        });
-        futures_util::future::join_all(entries).await
-    }
-
     /// `handleProviderDiagnosticRequest` + `getProviderDiagnostic`: label, binary and
     /// version, then the snapshot's model count and status, in TS's text layout.
     async fn provider_diagnostic(&self, message: &Value) -> Value {
@@ -4829,6 +4756,7 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        self.reload_snapshot("", |id| id == provider).await;
         let entry = self
             .provider_snapshot("", Some(&provider))
             .await
@@ -4898,17 +4826,10 @@ impl Hub {
     /// optional COMPAT optimization clients fall back from).
     async fn provider_catalog(&self, message: &Value, compact: bool, icons: bool) -> Value {
         let request_id = message.get("requestId").cloned().unwrap_or(json!(""));
-        let cwd = message
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|c| !c.is_empty());
-        let cwd_path = cwd.map(|c| expand_home(c).to_string_lossy().into_owned());
+        let cwd_path = snapshot_cwd(message);
         let at = now();
         if message["type"] == "get_providers_snapshot_request" {
-            let entries = self
-                .provider_snapshot(cwd_path.as_deref().unwrap_or(""), None)
-                .await;
+            let entries = self.cached_snapshot(cwd_path.as_deref().unwrap_or(""), None);
             let entries = self.client_entries(entries, icons);
             let mut payload = if compact {
                 let (snapshot, hash) = encode_snapshot(&entries);

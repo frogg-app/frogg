@@ -23,9 +23,8 @@ pub(super) async fn call(
     let hub = services.agents.as_ref()?;
     match name {
         "list_providers" => {
-            let cwd = home_cwd();
             let providers: Vec<Value> = hub
-                .provider_snapshot(&cwd, None)
+                .provider_snapshot("", None)
                 .await
                 .iter()
                 .map(summary)
@@ -34,7 +33,7 @@ pub(super) async fn call(
         }
         "list_models" => {
             let provider = Args(args).required_string("provider")?;
-            let entry = match ready_entry(hub, &home_cwd(), provider).await {
+            let entry = match ready_entry(hub, "", provider).await {
                 Ok(entry) => entry,
                 Err(e) => return Some(Outcome::Err(e)),
             };
@@ -55,11 +54,6 @@ pub(super) async fn call(
         "inspect_provider" => inspect(hub, services, node, caller, args).await,
         _ => None,
     }
-}
-
-/// The snapshot's cwd when a tool names none (`resolveProviderSnapshotTarget(undefined)`).
-fn home_cwd() -> String {
-    crate::agents::user_home()
 }
 
 /// `toProviderSummary`.

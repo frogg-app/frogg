@@ -138,18 +138,42 @@ impl ProviderEntry {
     }
 }
 
-async fn ready_providers(c: &DaemonClient) -> Result<Vec<ProviderEntry>, String> {
+/// How long the first pick waits for a provider listed ahead of the ones that are ready.
+const PROVIDER_ORDER_WAIT_MS: i32 = 5_000;
+const PROVIDER_POLL_MS: i32 = 1_000;
+
+/// The providers to offer, and what is still missing: the host answers while it is still
+/// asking some of them.
+#[derive(Debug, Default)]
+struct Offered {
+    ready: Vec<ProviderEntry>,
+    /// A provider is still being asked.
+    loading: bool,
+    /// One listed ahead of the first ready one is, so the default pick may still change.
+    first_open: bool,
+}
+
+fn offered(snapshot: &Value) -> Offered {
+    let mut out = Offered::default();
+    for e in snapshot["entries"].as_array().into_iter().flatten() {
+        let Ok(p) = serde_json::from_value::<ProviderEntry>(e.clone()) else {
+            continue;
+        };
+        match p.status.as_str() {
+            "ready" if p.enabled => out.ready.push(p),
+            "loading" if p.enabled => {
+                out.loading = true;
+                out.first_open |= out.ready.is_empty();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+async fn read_providers(c: &DaemonClient) -> Result<Offered, String> {
     let snap = c.get_providers_snapshot(None, None).await.map_err(err)?;
-    let v: Value = conv(&snap)?;
-    Ok(v["entries"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| serde_json::from_value::<ProviderEntry>(e.clone()).ok())
-                .filter(|p| p.status == "ready" && p.enabled)
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(offered(&conv(&snap)?))
 }
 
 /// One branch of a checkout, as the base picker lists it.
@@ -1083,16 +1107,35 @@ pub fn NewSession() -> impl IntoView {
             }
         });
         spawn_local(async move {
-            let res = ready_providers(&c2).await;
-            if stale(&want2) {
-                return;
-            }
-            match res {
-                Ok(ps) => f.providers.set(Some(ps)),
-                Err(e) => {
-                    f.providers.set(Some(Vec::new()));
-                    f.error.set(Some(format!("Could not load providers: {e}")));
+            let mut waited = 0;
+            let mut shown = 0;
+            loop {
+                let res = read_providers(&c2).await;
+                if stale(&want2) || !open.get_untracked() {
+                    return;
                 }
+                let now = match res {
+                    Ok(now) => now,
+                    // A failed re-read leaves what is already on offer.
+                    Err(_) if shown > 0 => return,
+                    Err(e) => {
+                        f.providers.set(Some(Vec::new()));
+                        f.error.set(Some(format!("Could not load providers: {e}")));
+                        return;
+                    }
+                };
+                let wait = now.loading
+                    && (now.ready.is_empty()
+                        || (now.first_open && waited < PROVIDER_ORDER_WAIT_MS));
+                if !wait && (now.ready.len() > shown || !now.loading) {
+                    shown = now.ready.len();
+                    f.providers.set(Some(now.ready));
+                }
+                if !now.loading {
+                    return;
+                }
+                crate::plugins::sandbox::sleep(PROVIDER_POLL_MS).await;
+                waited += PROVIDER_POLL_MS;
             }
         });
     });
@@ -2054,6 +2097,18 @@ mod tests {
     use super::{
         account_choices, account_id_for, progress_text, Account, ProviderEntry, PRIMARY_ACCOUNT,
     };
+
+    #[test]
+    fn providers_are_offered_while_others_are_still_asked() {
+        let entry = |id: &str, status: &str| serde_json::json!({ "provider": id, "status": status, "enabled": true });
+        let read = |entries: Vec<Value>| offered(&serde_json::json!({ "entries": entries }));
+        let o = read(vec![entry("claude", "ready"), entry("codex", "loading")]);
+        assert_eq!((o.ready.len(), o.loading, o.first_open), (1, true, false));
+        let o = read(vec![entry("claude", "loading"), entry("codex", "ready")]);
+        assert_eq!((o.ready.len(), o.loading, o.first_open), (1, true, true));
+        let o = read(vec![entry("claude", "error"), entry("codex", "ready")]);
+        assert_eq!((o.ready.len(), o.loading, o.first_open), (1, false, false));
+    }
 
     #[test]
     fn progress_names_the_worktree_and_agent() {

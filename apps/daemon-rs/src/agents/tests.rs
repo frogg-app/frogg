@@ -2151,33 +2151,48 @@ async fn provider_catalog_and_import_answer_natively() {
             .any(|p| p["provider"] == "claude" && p["available"] == true),
         "{available}"
     );
-    let snapshot = call(
-        &hub,
-        &conn(),
-        json!({ "type": "get_providers_snapshot_request", "requestId": "s", "cwd": cwd }),
-    )
-    .await;
+    // The first read of a folder starts the checks; one that waits sees them done.
+    let read = json!({ "type": "get_providers_snapshot_request", "requestId": "s", "cwd": cwd });
+    let first = call(&hub, &conn(), read.clone()).await;
+    let entries = first["payload"]["entries"].as_array().unwrap();
+    let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
+    assert_eq!(claude["status"], "loading", "{claude}");
+    hub.provider_snapshot(cwd, None).await;
+    let snapshot = call(&hub, &conn(), read).await;
     assert_eq!(snapshot["type"], "get_providers_snapshot_response");
     let entries = snapshot["payload"]["entries"].as_array().unwrap();
     let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
     assert_eq!(claude["status"], "ready", "{claude}");
     assert!(entries.iter().any(|e| e["provider"] == "codex"));
 
+    let mut events = hub.subscribe();
     let frames = hub
         .handle(
             &json!({ "type": "refresh_providers_snapshot_request", "requestId": "r", "cwd": cwd }),
             &conn(),
         )
         .await;
-    assert_eq!(frames.len(), 2);
-    let update = &frames[0]["message"];
-    assert_eq!(update["type"], "providers_snapshot_update");
-    assert!(update["payload"]["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["provider"] == "claude"));
-    let ack = &frames[1]["message"];
+    assert_eq!(frames.len(), 1);
+    let kind = EventKind::Providers {
+        custom_icons: true,
+        compact: false,
+    };
+    // Everyone is told that it is being asked again, then what it said.
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.kind != kind {
+            continue;
+        }
+        let update: Value = serde_json::from_str(&event.frame).unwrap();
+        let payload = &update["message"]["payload"];
+        assert_eq!(payload["cwd"], cwd);
+        let entries = payload["entries"].as_array().unwrap();
+        let claude = entries.iter().find(|e| e["provider"] == "claude").unwrap();
+        statuses.push(claude["status"].as_str().unwrap().to_string());
+    }
+    statuses.dedup();
+    assert_eq!(statuses, ["loading", "ready"]);
+    let ack = &frames[0]["message"];
     assert_eq!(ack["type"], "refresh_providers_snapshot_response");
     assert_eq!(ack["payload"]["acknowledged"], true);
     assert_eq!(ack["payload"]["requestId"], "r");
@@ -3670,7 +3685,7 @@ async fn a_provider_config_change_applies_without_a_restart_and_keeps_live_sessi
         "an unchanged one stays"
     );
     let pushed = events.recv().await.unwrap();
-    assert_eq!(pushed.kind, EventKind::Providers { custom_icons: true });
+    assert!(matches!(pushed.kind, EventKind::Providers { .. }));
     assert!(
         pushed.frame.contains("providers_snapshot_update") && pushed.frame.contains("\"mine\"")
     );
