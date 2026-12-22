@@ -114,6 +114,8 @@ struct Session {
     reports_prompts: AtomicBool,
     next: AtomicU64,
     alive: AtomicBool,
+    /// Stopped by the daemon, so its exit is nothing to report.
+    killed: AtomicBool,
     /// The settings the process was launched with; a different key restarts it.
     key: String,
     session_id: Mutex<Option<String>>,
@@ -170,6 +172,17 @@ impl Session {
                         });
                     }
                 }
+                return true;
+            }
+            // Its background shells and monitors died with it, and nothing else would say so.
+            Frame::Exit(error) if !self.killed.load(Ordering::SeqCst) => {
+                let error = format!("Claude stopped unexpectedly. Any background shells, monitors or other work it had running were terminated with it. {error}");
+                let failed = json!({ "type": "turn_failed", "provider": owner.provider.spec.id,
+                    "error": error });
+                let _ = sink.send(Background::Event {
+                    agent_id: owner.input.agent_id.clone(),
+                    event: failed,
+                });
                 return true;
             }
             _ => return false,
@@ -254,6 +267,7 @@ impl Session {
     }
 
     async fn kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
         self.alive.store(false, Ordering::SeqCst);
         #[cfg(unix)]
         if let Some(pid) = self.pid {
@@ -734,6 +748,7 @@ fn spawn_session(
         reports_prompts: AtomicBool::new(false),
         next: AtomicU64::new(1),
         alive: AtomicBool::new(true),
+        killed: AtomicBool::new(false),
         key: plan.key.clone(),
         session_id: Mutex::new(resume.map(str::to_owned)),
         mode: Mutex::new(mode.map(str::to_owned)),
@@ -2776,6 +2791,26 @@ mod tests {
         let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
         assert_eq!(texts(&events), "Hello there");
         p.close("a1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dying_between_turns_is_reported_and_being_closed_is_not() {
+        let Some(p) = fake("") else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        p.watch_background(sink);
+        run(&p, input("a1", "then die"), None, Value::Null).await;
+        let wait = Duration::from_secs(5);
+        let next = tokio::time::timeout(wait, background.recv()).await;
+        let Ok(Some(Background::Event { event, .. })) = next else {
+            panic!("not reported");
+        };
+        assert_eq!(event["type"], "turn_failed");
+        let error = event["error"].as_str().unwrap();
+        assert!(error.contains("stopped unexpectedly"), "{error}");
+        run(&p, input("a2", "say hi"), None, Value::Null).await;
+        p.close("a2").await.unwrap();
+        let quiet = tokio::time::timeout(Duration::from_millis(500), background.recv());
+        assert!(quiet.await.is_err());
     }
 
     #[tokio::test]

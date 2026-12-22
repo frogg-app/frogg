@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 argv = sys.argv[1:]
 state = {"mode": None, "model": None, "resume": None}
@@ -173,6 +174,10 @@ def handle_user(msg):
               "tool_use_id": "tu-b", "status": "completed", "summary": "Build finished",
               "session_id": session})
         text_turn("The build passed", "msg-2", "task-notification")
+    elif "then die" in prompt:
+        text_turn("Working in the background")
+        time.sleep(0.3)
+        sys.exit(3)
     elif "then ask" in prompt:
         text_turn("Working in the background")
         ask("Bash", {"command": "ls"}, "tu-1",

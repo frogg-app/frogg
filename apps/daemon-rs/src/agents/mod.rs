@@ -3906,14 +3906,11 @@ impl Hub {
                     self.note_process_live(agent);
                 }
                 self.publish(&mut state, &id);
-                provider.map(|p| (p, input, cancel_rx, turn, went_live))
+                (provider, input, cancel_rx, turn, went_live)
             };
-            let Some((provider, mut input, cancel_rx, turn_id, went_live)) = started else {
-                self.finish(
-                    &id,
-                    "",
-                    Some(json!({ "type": "turn_failed", "error": "Provider is not available" })),
-                );
+            let (provider, mut input, cancel_rx, turn_id, went_live) = started;
+            let Some(provider) = provider else {
+                self.fail_turn(&id, &turn_id, "Provider is not available");
                 return;
             };
             let allowed = self.check_launch_model(provider.id(), &input).await;
@@ -3922,8 +3919,7 @@ impl Hub {
                 refused => refused,
             };
             if let Err(error) = ready {
-                let failure = json!({ "type": "turn_failed", "error": error });
-                self.finish(&id, &turn_id, Some(failure));
+                self.fail_turn(&id, &turn_id, &error);
                 continue;
             }
             if went_live {
@@ -3935,6 +3931,13 @@ impl Hub {
             let _ = task.await;
             self.finish(&id, &turn_id, terminal);
         }
+    }
+
+    /// Ends a turn that could not start.
+    fn fail_turn(self: &Arc<Self>, id: &str, turn_id: &str, error: &str) {
+        let failure = json!({ "type": "turn_failed", "error": error });
+        self.apply_stream(id, turn_id, failure.clone());
+        self.finish(id, turn_id, Some(failure));
     }
 
     /// Applies a turn's events until its stream ends; returns the terminal event.
@@ -4097,6 +4100,17 @@ impl Hub {
                     }
                     return;
                 }
+                if kind == "turn_failed" {
+                    if !in_turn && agent.is_archived() {
+                        return;
+                    }
+                    self.append_error(agent, id, turn_id, &event);
+                    if !in_turn && agent.status != "running" {
+                        self.fail_idle(agent, &event);
+                        self.persist(agent);
+                        self.publish(&mut state, id);
+                    }
+                }
                 self.emit(
                     id,
                     EventKind::Stream,
@@ -4106,6 +4120,33 @@ impl Hub {
                 );
             }
         }
+    }
+
+    /// `appendSystemErrorTimelineMessage`: a failure stays readable in the chat, also once a
+    /// queued prompt has replaced the status.
+    fn append_error(&self, agent: &mut Agent, id: &str, turn_id: &str, event: &Value) {
+        let text = format!("[System Error] {}", failure_text(event));
+        let item = json!({ "type": "assistant_message", "text": text });
+        if agent.timeline.rows.last().map(|r| &r.item) == Some(&item) {
+            return;
+        }
+        let turn = (!turn_id.is_empty()).then(|| turn_id.to_string());
+        let frame = self.append_row(agent, id, item, turn);
+        self.emit(id, EventKind::Stream, frame);
+    }
+
+    /// The session died while the agent was idle.
+    fn fail_idle(&self, agent: &mut Agent, event: &Value) {
+        let at = now();
+        agent.status = "error";
+        let error = event.get("error").and_then(Value::as_str);
+        let record = &mut agent.record;
+        record.insert("lastError".into(), json!(error.unwrap_or("Turn failed")));
+        record.insert("requiresAttention".into(), json!(true));
+        record.insert("attentionReason".into(), json!("error"));
+        record.insert("attentionTimestamp".into(), json!(at));
+        record.insert("updatedAt".into(), json!(at));
+        self.raise_attention(agent, "error", None);
     }
 
     fn add_permission(
@@ -4125,7 +4166,10 @@ impl Hub {
             reply,
             deferred,
         });
-        self.raise_attention(agent, "permission", Some(request.clone()));
+        // One notification for all that wait at the same time.
+        if agent.permissions.len() == 1 {
+            self.raise_attention(agent, "permission", Some(request.clone()));
+        }
         // wait_for_finish returns `permission` while a prompt is open.
         for waiter in agent.waiters.drain(..) {
             let _ = waiter.send(());
@@ -5928,11 +5972,15 @@ impl Hub {
                     agent.record.insert("attentionTimestamp".into(), json!(at));
                 }
             }
+            // The turn an archive cut off.
+            if agent.is_archived() {
+                agent.clear_attention();
+            }
             for waiter in agent.waiters.drain(..) {
                 let _ = waiter.send(());
             }
         }
-        if !queued {
+        if !queued && !agent.is_archived() {
             self.note_usage_limit(id, agent, kind, terminal.as_ref());
             match kind {
                 "turn_failed" => self.raise_attention(agent, "error", None),
@@ -6216,7 +6264,12 @@ impl Hub {
             "idle"
         };
         let last = agent.last_message.clone();
-        Self::wait_response(request_id, status, self.snapshot(agent), None, last)
+        // `resolveWaitForFinishError`.
+        let error = (status == "error").then(|| {
+            let error = agent.str("lastError").filter(|e| !e.trim().is_empty());
+            error.unwrap_or("Agent failed").to_string()
+        });
+        Self::wait_response(request_id, status, self.snapshot(agent), error, last)
     }
 
     fn delete(&self, key: &str) -> Result<String, String> {
@@ -6314,6 +6367,9 @@ impl Hub {
                 let _ = cancel.send(true);
             }
             agent.queue.clear();
+            let id = agent.str("id").unwrap_or(key).to_string();
+            self.clear_permissions(agent, &id, false, None);
+            agent.clear_attention();
             agent.record.insert("archivedAt".into(), json!(at));
             self.release(agent);
             agent.process_closed();
@@ -6643,10 +6699,18 @@ impl Agent {
     /// Stops asking for attention for a permission prompt that is gone.
     fn drop_permission_attention(&mut self) {
         if self.str("attentionReason") == Some("permission") {
-            self.record.insert("requiresAttention".into(), json!(false));
-            self.record.insert("attentionReason".into(), Value::Null);
-            self.record.insert("attentionTimestamp".into(), Value::Null);
+            self.clear_attention();
         }
+    }
+
+    fn clear_attention(&mut self) {
+        self.record.insert("requiresAttention".into(), json!(false));
+        self.record.insert("attentionReason".into(), Value::Null);
+        self.record.insert("attentionTimestamp".into(), Value::Null);
+    }
+
+    fn is_archived(&self) -> bool {
+        self.record.get("archivedAt").is_some_and(|v| !v.is_null())
     }
 
     /// The status Node reports for the stored record (`lastStatus`): a closed agent
@@ -6657,6 +6721,25 @@ impl Agent {
             status => status,
         }
     }
+}
+
+/// `formatTurnFailedMessage`.
+fn failure_text(event: &Value) -> String {
+    let part = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let (error, code, diagnostic) = (part("error"), part("code"), part("diagnostic"));
+    let mut parts = vec![if error.is_empty() {
+        "Provider run failed"
+    } else {
+        error
+    }
+    .to_string()];
+    if !code.is_empty() {
+        parts.push(format!("code: {code}"));
+    }
+    if !diagnostic.is_empty() && diagnostic != error {
+        parts.push(diagnostic.to_string());
+    }
+    parts.join("\n\n")
 }
 
 fn model_not_permitted(model: &str, provider: &str) -> String {

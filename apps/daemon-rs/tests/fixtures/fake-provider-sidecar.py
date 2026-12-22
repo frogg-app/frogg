@@ -50,6 +50,8 @@ for line in sys.stdin:
                 time.sleep(0.3)
                 event(agent, {"type": "timeline", "provider": "claude",
                               "item": {"type": "user_message", "text": "from a terminal"}})
+            if "die" in params.get("prompt", ""):
+                event(agent, {"type": "turn_failed", "provider": "claude", "error": "Claude stopped unexpectedly"})
             if "wake" in params.get("prompt", ""):
                 # A sub-agent finished: the session answers in a turn of its own.
                 event(agent, {"type": "turn_started", "provider": "claude", "turnId": "auto-2"})

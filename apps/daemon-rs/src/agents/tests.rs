@@ -3948,3 +3948,129 @@ async fn session_lists_page_with_a_cursor() {
     assert_eq!(found["payload"]["pageInfo"]["hasMore"], false);
     std::fs::remove_dir_all(home).ok();
 }
+
+/// Turns that fail, ask twice, or run until they are stopped.
+#[derive(Default)]
+struct Trouble {
+    sink: Mutex<Option<mpsc::UnboundedSender<provider::Background>>>,
+}
+
+impl Provider for Trouble {
+    fn id(&self) -> &str {
+        "trouble"
+    }
+    fn watch_background(&self, sink: mpsc::UnboundedSender<provider::Background>) {
+        *self.sink.lock().unwrap() = Some(sink);
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        Box::pin(async move {
+            if input.prompt == "ask" {
+                let mut replies = Vec::new();
+                for id in ["p1", "p2"] {
+                    let (reply, answer) = oneshot::channel();
+                    let request = json!({ "id": id, "name": "Bash", "kind": "tool" });
+                    replies.push(answer);
+                    let asked = ProviderEvent::Permission { request, reply };
+                    out.send(asked).await.ok().unwrap();
+                }
+                let _ = cancel.wait_for(|c| *c).await;
+                // It ends as if nothing had stopped it.
+                let done = json!({ "type": "turn_completed" });
+                let _ = out.send(ProviderEvent::Stream(done)).await;
+                return;
+            }
+            let failed = json!({ "type": "turn_failed", "error": "boom", "code": "3" });
+            let _ = out.send(ProviderEvent::Stream(failed)).await;
+        })
+    }
+}
+
+fn last_texts(hub: &Arc<Hub>, id: &str) -> Vec<String> {
+    let state = hub.state.lock().unwrap();
+    let rows = state.agents[id].timeline.rows.iter();
+    rows.filter(|r| r.item["type"] == "assistant_message")
+        .map(|r| r.item["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failure_stays_in_the_chat_and_is_the_answer_to_a_wait() {
+    let home = temp_home();
+    let provider = Arc::new(Trouble::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let id = idle_agent(&hub, "trouble", home.to_str().unwrap()).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "go" });
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    call(&hub, &conn(), send).await;
+    let done = call(&hub, &conn(), wait).await;
+    assert_eq!(done["payload"]["status"], "error");
+    assert_eq!(done["payload"]["error"], "boom");
+    assert_eq!(done["payload"]["lastMessage"], Value::Null);
+    assert_eq!(last_texts(&hub, &id), ["[System Error] boom\n\ncode: 3"]);
+
+    // The session dies between turns.
+    hub.state
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .status = "idle";
+    let event = json!({ "type": "turn_failed", "error": "Claude stopped unexpectedly" });
+    let died = |agent_id: &str| provider::Background::Event {
+        agent_id: agent_id.into(),
+        event: event.clone(),
+    };
+    let sink = provider.sink.lock().unwrap().clone().unwrap();
+    sink.send(died(&id)).ok().unwrap();
+    until_status(&hub, &id, "error").await;
+    let texts = last_texts(&hub, &id);
+    assert_eq!(texts[1], "[System Error] Claude stopped unexpectedly");
+    let state = hub.state.lock().unwrap();
+    let record = &state.agents[&id].record;
+    assert_eq!(record["lastError"], "Claude stopped unexpectedly");
+    assert_eq!(record["attentionReason"], "error");
+    drop(state);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn an_archived_chat_asks_for_nothing_and_several_questions_notify_once() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Trouble::default())]);
+    let mut attention = hub.attention.subscribe();
+    let id = idle_agent(&hub, "trouble", home.to_str().unwrap()).await;
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "ask" });
+    call(&hub, &conn(), send).await;
+    for _ in 0..500 {
+        if hub.state.lock().unwrap().agents[&id].permissions.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(attention.try_recv().unwrap().reason, "permission");
+    assert!(attention.try_recv().is_err());
+
+    hub.archive(&id).unwrap();
+    let marked = || {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        let marked = agent.record["requiresAttention"] == true
+            || !agent.record["attentionReason"].is_null()
+            || !agent.record["attentionTimestamp"].is_null();
+        marked || !agent.permissions.is_empty()
+    };
+    assert!(!marked());
+    until_status(&hub, &id, "idle").await;
+    assert!(!marked());
+    assert!(attention.try_recv().is_err());
+    std::fs::remove_dir_all(home).ok();
+}
