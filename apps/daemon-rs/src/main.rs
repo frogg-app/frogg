@@ -1345,10 +1345,17 @@ async fn native_cors(
     next: axum::middleware::Next,
 ) -> Response {
     let origin = header(request.headers(), "origin").map(str::to_owned);
+    let path = request.uri().path();
+    // Not HTTP answers a page reads, and the socket checks `Origin` itself.
+    if path == "/ws" {
+        return next.run(request).await;
+    }
     let host = header(request.headers(), "host").map(str::to_owned);
-    // No worker: Node's preflight answer (204) comes from here.
-    let preflight = request.method() == axum::http::Method::OPTIONS;
-    let mut response = if preflight && state.live.is_none() && state.devices.is_some() {
+    // Node answers every preflight with a bare 204. Discovery and the connector have their own.
+    let own_preflight = path == "/api/identity"
+        || path.starts_with("/connector/")
+        || path.starts_with("/.well-known/");
+    let mut response = if request.method() == axum::http::Method::OPTIONS && !own_preflight {
         StatusCode::NO_CONTENT.into_response()
     } else {
         next.run(request).await
@@ -2065,11 +2072,7 @@ fn build_router(state: Arc<AppState>) -> Router {
                 .route(
                     "/api/auth/login",
                     axum::routing::post(auth_login).fallback(web_ui_handler),
-                )
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    native_cors,
-                )),
+                ),
         )
         // The pairing landing page (pair_page.rs), so the pairing hostname can be
         // reverse-proxied to this daemon. Public: the code is the secret.
@@ -2095,6 +2098,11 @@ fn build_router(state: Arc<AppState>) -> Router {
         // SPA half answers 405 to anything but GET itself.
         .fallback(web_ui_handler)
         // Host allowlist in front of every route, including /ws and the health
+        // CORS on every route, inside the host check, as Node mounts it.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            native_cors,
+        ))
         // and identity routes that are otherwise unauthenticated. Mirrors where
         // the Node daemon mounts it.
         .layer(axum::middleware::from_fn_with_state(

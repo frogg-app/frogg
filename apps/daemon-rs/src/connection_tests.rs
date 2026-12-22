@@ -904,3 +904,64 @@ async fn agent_tool_logins_are_throttled_per_client() {
         assert_eq!(other, if trusted { 401 } else { 429 }, "trusted: {trusted}");
     }
 }
+
+/// TRN-20: every route answers a preflight and carries the CORS headers for an allowed origin,
+/// as 1.7; discovery and the connector keep their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_route_sends_cross_origin_headers_to_allowed_origins() {
+    async fn call(served: &Served, method: &str, path: &str, extra: &str) -> (u16, Vec<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: localhost\r\n{extra}connection: close\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).await.unwrap();
+        let allow = reply
+            .to_ascii_lowercase()
+            .lines()
+            .filter_map(|l| l.strip_prefix("access-control-allow-origin: "))
+            .map(str::to_owned)
+            .collect();
+        (reply[9..12].parse().unwrap(), allow)
+    }
+    let home = std::env::temp_dir().join(format!("frogg-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = json!({ "daemon": { "cors": { "allowedOrigins": ["https://app.example"] } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let served = serve_home(home).await;
+    let ours = "origin: https://app.example\r\n";
+    let theirs = "origin: https://evil.example\r\n";
+    let allowed = vec!["https://app.example".to_string()];
+    for path in [
+        "/api/status",
+        "/api/health",
+        "/api/setup/status",
+        "/mcp/agents",
+    ] {
+        let got = call(&served, "OPTIONS", path, ours).await;
+        assert_eq!(got, (204, allowed.clone()), "{path}");
+        let got = call(&served, "OPTIONS", path, theirs).await;
+        assert_eq!(got, (204, vec![]), "{path}");
+        assert_eq!(call(&served, "GET", path, ours).await.1, allowed, "{path}");
+        assert!(
+            call(&served, "GET", path, theirs).await.1.is_empty(),
+            "{path}"
+        );
+    }
+    for method in ["GET", "OPTIONS"] {
+        let (_, allow) = call(&served, method, "/api/identity", ours).await;
+        assert_eq!(allow, ["*"], "{method}");
+    }
+    // Inside the host check: a foreign Host gets no answer to its preflight.
+    let mut socket = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = format!(
+        "OPTIONS /api/status HTTP/1.1\r\nhost: evil.example\r\n{ours}connection: close\r\n\r\n"
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+}
