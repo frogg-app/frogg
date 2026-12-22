@@ -3509,6 +3509,9 @@ impl Hub {
                 }
             }
         }
+        if agent.permissions.is_empty() {
+            agent.drop_permission_attention();
+        }
     }
 
     /// Queues a resume prompt when a turn ended on a provider usage limit
@@ -5218,8 +5221,14 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
+        let had_prompts = !agent.permissions.is_empty();
         self.clear_permissions(agent, &id, false, None);
         let snapshot = self.snapshot(agent);
+        if had_prompts {
+            // An idle agent (an open plan approval) has no turn end to do this.
+            self.persist(agent);
+            self.publish(&mut state, &id);
+        }
         Ok((id, snapshot))
     }
 
@@ -5606,7 +5615,18 @@ impl Agent {
     fn restored(record: Map<String, Value>, _archived: bool) -> Self {
         let mut agent = Self::fresh(record);
         agent.status = "closed";
+        // Open prompts do not survive a restart.
+        agent.drop_permission_attention();
         agent
+    }
+
+    /// Stops asking for attention for a permission prompt that is gone.
+    fn drop_permission_attention(&mut self) {
+        if self.str("attentionReason") == Some("permission") {
+            self.record.insert("requiresAttention".into(), json!(false));
+            self.record.insert("attentionReason".into(), Value::Null);
+            self.record.insert("attentionTimestamp".into(), Value::Null);
+        }
     }
 
     /// The status Node reports for the stored record (`lastStatus`): a closed agent

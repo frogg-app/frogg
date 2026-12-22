@@ -1062,6 +1062,15 @@ async fn a_system_notice_leaves_the_running_turn_stoppable_and_its_question_open
         .await;
         until(Box::new(|a| a.status == "idle")).await;
         assert_eq!(*provider.prompts.lock().unwrap(), ["go"]);
+        // Nothing is left to answer, live or after a restart.
+        let restarted = Hub::load_with(&home, vec![provider.clone()]);
+        for hub in [&hub, &restarted] {
+            let state = hub.state.lock().unwrap();
+            let agent = &state.agents[&id];
+            assert!(agent.permissions.is_empty());
+            assert_eq!(agent.record["requiresAttention"], false);
+            assert_eq!(agent.record["attentionReason"], Value::Null);
+        }
         std::fs::remove_dir_all(home).ok();
     }
 }
