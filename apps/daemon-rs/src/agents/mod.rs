@@ -4421,10 +4421,13 @@ impl Hub {
         providers::listing(&self.home)
             .into_iter()
             .map(|l| {
-                let available = l.enabled && self.provider(&l.id).is_some_and(|p| p.available());
+                let provider = self.provider(&l.id);
+                let available = l.enabled && provider.as_ref().is_some_and(|p| p.available());
                 let error = (!available).then(|| {
                     if l.enabled {
-                        format!("{} is not installed", l.label)
+                        provider
+                            .and_then(|p| p.unavailable_reason())
+                            .unwrap_or_else(|| format!("{} is not installed", l.label))
                     } else {
                         format!("{} is disabled", l.label)
                     }
@@ -4457,8 +4460,11 @@ impl Hub {
                 "defaultModeId": l.default_mode,
                 "status": "unavailable",
             });
-            let provider = self.provider(&l.id).filter(|p| l.enabled && p.available());
-            let Some(provider) = provider else {
+            let provider = self.provider(&l.id).filter(|_| l.enabled);
+            if let Some(reason) = provider.as_ref().and_then(|p| p.unavailable_reason()) {
+                entry["error"] = json!(reason);
+            }
+            let Some(provider) = provider.filter(|p| p.available()) else {
                 return entry;
             };
             match tokio::time::timeout(provider_refresh_timeout(), provider.models(cwd)).await {

@@ -292,9 +292,7 @@ pub fn build(specs: &[ProviderSpec]) -> Vec<Arc<dyn Provider>> {
             "pi" | "omp" => out.push(Arc::new(super::pi::PiProvider::from_spec(spec))),
             "opencode" => out.push(Arc::new(super::opencode::OpenCodeProvider::from_spec(spec))),
             "claude" => {
-                if let Some(provider) = super::sidecar::claude_provider(spec) {
-                    out.push(provider);
-                }
+                out.push(super::sidecar::claude_provider(spec));
             }
             _ => {}
         }

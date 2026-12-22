@@ -33,6 +33,8 @@ pub struct SidecarLaunch {
     pub script: PathBuf,
 }
 
+const NO_SIDECAR: &str = "Claude cannot start: the daemon's Node provider sidecar was not found next to it. Reinstall or update the daemon, or set FROGG_RS_PROVIDER_SIDECAR to provider-sidecar.js";
+
 static LAUNCH: OnceLock<SidecarLaunch> = OnceLock::new();
 
 /// Called by `main` when it supervises the worker, before the agent hub loads.
@@ -134,7 +136,8 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<RpcProcess>>>>;
 
 pub struct SidecarProvider {
     id: String,
-    launch: SidecarLaunch,
+    /// None: no sidecar was found, so only what is read from disk works.
+    launch: Option<SidecarLaunch>,
     process: Slot,
     routes: Routes,
     /// Persistence handles reported by the sidecar, by agent id.
@@ -159,14 +162,14 @@ pub struct SidecarProvider {
 impl SidecarProvider {
     /// A configured Claude (built-in or `extends: "claude"`): the sidecar builds
     /// it from config.json through the TS provider registry.
-    pub fn from_spec(launch: SidecarLaunch, spec: &super::provider::ProviderSpec) -> Self {
+    pub fn from_spec(launch: Option<SidecarLaunch>, spec: &super::provider::ProviderSpec) -> Self {
         let mut provider = Self::claude(launch);
         provider.id = spec.id.clone();
         provider.config_dir = spec_config_dir(spec);
         provider
     }
 
-    pub fn claude(launch: SidecarLaunch) -> Self {
+    pub fn claude(launch: Option<SidecarLaunch>) -> Self {
         Self {
             claude_based: true,
             config_dir: None,
@@ -240,15 +243,17 @@ pub(super) fn claude_modes() -> Value {
 }
 
 /// The Claude provider for a spec: native over stream-json (`claude_native.rs`) when
-/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar when one can be found.
-pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Option<Arc<dyn Provider>> {
-    if super::claude_native::enabled() == Some(true) {
-        return Some(Arc::new(
-            super::claude_native::ClaudeNativeProvider::from_spec(spec),
-        ));
+/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar. With no sidecar to be found
+/// Claude is listed as unavailable, saying so: it never switches to the native one by itself.
+pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Arc<dyn Provider> {
+    if super::claude_native::enabled() {
+        return Arc::new(super::claude_native::ClaudeNativeProvider::from_spec(spec));
     }
-    let launch = launch()?;
-    Some(Arc::new(SidecarProvider::from_spec(launch, spec)))
+    let launch = launch();
+    if launch.is_none() {
+        tracing::error!(provider = %spec.id, "{NO_SIDECAR}");
+    }
+    Arc::new(SidecarProvider::from_spec(launch, spec))
 }
 
 /// Overlays changed settings on a config: null removes one, features merge by id.
@@ -305,10 +310,11 @@ async fn stop_if_unused(
 /// The running sidecar, started (or restarted after an exit) on demand.
 async fn ensure_process(
     slot: &Slot,
-    launch: &SidecarLaunch,
+    launch: &Option<SidecarLaunch>,
     provider: &str,
     routes: &Routes,
 ) -> Result<Arc<RpcProcess>, String> {
+    let launch = launch.as_ref().ok_or(NO_SIDECAR)?;
     let shared = slot.clone();
     let mut slot = slot.lock().await;
     if let Some(process) = slot.as_ref() {
@@ -410,6 +416,9 @@ pub(super) fn claude_native_history(persistence: &Value) -> Option<Vec<Value>> {
 impl Provider for SidecarProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+    fn unavailable_reason(&self) -> Option<String> {
+        self.launch.is_none().then(|| NO_SIDECAR.to_string())
     }
     fn capabilities(&self) -> Value {
         self.capabilities.clone()
@@ -920,10 +929,10 @@ mod tests {
         let python = which("python3")?;
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/fake-provider-sidecar.py");
-        Some(SidecarProvider::claude(SidecarLaunch {
+        Some(SidecarProvider::claude(Some(SidecarLaunch {
             node: python,
             script,
-        }))
+        })))
     }
 
     fn which(bin: &str) -> Option<PathBuf> {
@@ -1092,12 +1101,21 @@ mod tests {
             node: "/nonexistent".into(),
             script: "none.js".into(),
         };
-        let provider = SidecarProvider::from_spec(launch, &spec);
+        let provider = SidecarProvider::from_spec(Some(launch), &spec);
         let found = provider.importable_sessions(Some("/tmp/x".into()), 20);
         let found = found.await.unwrap();
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(found[0]["providerHandleId"], "s1");
         assert_eq!(found[0]["title"], "Fix the bug");
+    }
+
+    #[tokio::test]
+    async fn without_a_sidecar_claude_says_so() {
+        let provider = SidecarProvider::claude(None);
+        assert!(!provider.available());
+        assert_eq!(provider.unavailable_reason().as_deref(), Some(NO_SIDECAR));
+        let error = provider.models("/tmp").await.unwrap_err();
+        assert!(error.contains("FROGG_RS_PROVIDER_SIDECAR"), "{error}");
     }
 
     #[tokio::test]

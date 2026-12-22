@@ -340,7 +340,11 @@ pub trait Provider: Send + Sync {
     /// `isAvailable`: false when the provider cannot launch here (its binary is not
     /// installed), so the snapshot reports it `unavailable` without fetching models.
     fn available(&self) -> bool {
-        true
+        self.unavailable_reason().is_none()
+    }
+    /// Why it cannot launch, when that is not just a missing binary.
+    fn unavailable_reason(&self) -> Option<String> {
+        None
     }
     /// `listDraftFeatures`: the `AgentFeature[]` a draft config would offer, or None
     /// when this provider does not compute draft features natively yet.

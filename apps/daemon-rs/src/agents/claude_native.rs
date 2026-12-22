@@ -1,7 +1,8 @@
 //! Claude without the Node provider sidecar: the daemon drives the installed `claude` CLI
 //! over its stream-json protocol, the way the Agent SDK does (`sdk.mjs` `ProcessTransport`
-//! and `Query`, `providers/claude/agent.ts`). Opt in with `FROGG_RS_NATIVE_CLAUDE=1`; a
-//! no-worker daemon turns it on by default (`standalone::NATIVE_AREAS`).
+//! and `Query`, `providers/claude/agent.ts`). Opt in with `FROGG_RS_NATIVE_CLAUDE=1`,
+//! the same name on every brand like the other native areas; Claude runs through the sidecar
+//! (`sidecar.rs`) otherwise, with the worker or without it, until this does all it does.
 //!
 //! One `claude` process per agent session, started on the agent's first turn with
 //! `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`:
@@ -62,14 +63,14 @@ const RESERVED_ARGS: &[&str] = &[
     "verbose",
 ];
 
-/// `FROGG_RS_NATIVE_CLAUDE`: Some(true) native, Some(false) the sidecar, None unset.
-pub fn enabled() -> Option<bool> {
-    let value = crate::branding::env_value("RS_NATIVE_CLAUDE")?;
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
+/// Whether `FROGG_RS_NATIVE_CLAUDE` picks this provider over the sidecar.
+pub fn enabled() -> bool {
+    opted_in(std::env::var("FROGG_RS_NATIVE_CLAUDE").ok().as_deref())
+}
+
+fn opted_in(value: Option<&str>) -> bool {
+    let value = value.unwrap_or_default().trim().to_ascii_lowercase();
+    matches!(value.as_str(), "1" | "true" | "yes" | "on")
 }
 
 /// A frame for the running turn, from the reader task.
@@ -380,7 +381,10 @@ impl ClaudeNativeProvider {
         if let Some(argv) = self.spec.command.as_ref().filter(|a| !a.is_empty()) {
             return argv.clone();
         }
-        let bin = crate::branding::env_value("RS_CLAUDE_BIN").unwrap_or_else(|| "claude".into());
+        let bin = std::env::var("FROGG_RS_CLAUDE_BIN")
+            .ok()
+            .filter(|bin| !bin.trim().is_empty())
+            .unwrap_or_else(|| "claude".into());
         vec![bin]
     }
 }
