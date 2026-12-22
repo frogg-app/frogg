@@ -115,10 +115,28 @@ impl Hub {
         &self.home
     }
 
-    /// `isAgentRunning` (bootstrap.ts): the hub holds the agent and it is not closed.
+    /// `isAgentRunning` (bootstrap.ts): the hub holds the agent and it is neither closed
+    /// nor archived.
     pub fn agent_running(&self, id: &str) -> bool {
-        self.agent_snapshot(id)
-            .is_some_and(|s| s.get("status").and_then(Value::as_str) != Some("closed"))
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .get(id)
+            .is_some_and(|a| a.status != "closed" && a.str("archivedAt").is_none())
+    }
+
+    /// An archived agent gives up its to-do claims. In the background: this reads the to-do
+    /// list of every project.
+    pub(super) fn release_todo_claims(&self, id: &str) {
+        let Some(hub) = self.me.upgrade() else { return };
+        let id = id.to_string();
+        let release = move || {
+            crate::mcp::todo::release_agent(&crate::mcp::tools::todo_store(&hub), &id);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(release)),
+            Err(_) => release(),
+        }
     }
 
     /// `resolveInheritedProviderConfig`: the caller's `providerOptions` when it runs

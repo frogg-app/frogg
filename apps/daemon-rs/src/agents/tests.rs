@@ -2938,3 +2938,61 @@ async fn an_acp_agent_is_ready_with_its_modes_without_a_project_folder() {
     assert_eq!(entry.get("defaultModeId"), Some(&Value::Null));
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn archiving_an_agent_releases_its_todo_claims() {
+    let home = temp_home();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(home.join("projects")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let ts = "2026-01-01T00:00:00.000Z";
+    std::fs::write(
+        home.join("projects/projects.json"),
+        json!([{ "projectId": "p1", "rootPath": repo, "kind": "git", "displayName": "repo",
+                 "createdAt": ts, "updatedAt": ts, "archivedAt": null }])
+        .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::load(&home);
+    let agent = create(&hub, repo.to_str().unwrap()).await;
+    let store = crate::mcp::tools::todo_store(&hub);
+    let ask = |kind: &str, more: Value| {
+        let mut request = json!({ "type": format!("project.todo.{kind}.request"),
+            "requestId": "r", "projectId": "p1" });
+        for (k, v) in more.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        crate::mcp::todo::session(&store, &request).1
+    };
+    let todo = ask("create", json!({ "title": "Port it" }))["item"]["id"].clone();
+    let caller = crate::mcp::todo::TodoCaller {
+        project_id: "p1".into(),
+        agent_id: agent.clone(),
+        session_id: None,
+        workspace_id: "w1".into(),
+        branch: None,
+    };
+    let claim = json!({ "todoId": todo }).as_object().unwrap().clone();
+    crate::mcp::todo::call(&store, "todo_claim", &claim, Ok(caller)).await;
+    let item = ask("get", json!({ "todoId": todo }))["item"].clone();
+    assert_eq!(item["status"], "claimed");
+    assert_eq!(item["claims"][0]["stale"], false);
+
+    hub.archive(&agent).unwrap();
+    assert!(!hub.agent_running(&agent));
+    let mut item = Value::Null;
+    for _ in 0..100 {
+        item = ask("get", json!({ "todoId": todo }))["item"].clone();
+        if item["status"] == "ready" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(item["status"], "ready", "{item}");
+    assert_eq!(item["claims"], json!([]));
+    assert_eq!(
+        item["progress"][0]["note"],
+        "Claim released: agent archived"
+    );
+    std::fs::remove_dir_all(home).ok();
+}

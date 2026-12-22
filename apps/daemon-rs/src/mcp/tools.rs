@@ -281,12 +281,18 @@ async fn connector_tool(caller: Option<&str>, name: &str, args: &Args<'_>) -> Op
 static TODO_CHANGES: std::sync::Mutex<Vec<super::todo::TodoChange>> =
     std::sync::Mutex::new(Vec::new());
 
-/// The store for `hub`'s home, built once: its lock serialises every native write.
+/// The store for `hub`'s home, built once per home: its lock serialises every native write.
 pub(crate) fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
-    static STORE: std::sync::OnceLock<Arc<super::todo::TodoStore>> = std::sync::OnceLock::new();
+    type Stores = std::collections::HashMap<std::path::PathBuf, Arc<super::todo::TodoStore>>;
+    static STORES: std::sync::OnceLock<std::sync::Mutex<Stores>> = std::sync::OnceLock::new();
     let weak = Arc::downgrade(hub);
-    STORE
-        .get_or_init(|| {
+    let mut stores = STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    stores
+        .entry(hub.home().to_path_buf())
+        .or_insert_with(|| {
             Arc::new(
                 super::todo::TodoStore::new(hub.home())
                     .with_agent_running(move |id| {

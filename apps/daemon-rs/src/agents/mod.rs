@@ -473,6 +473,7 @@ impl Providers {
 const EVENT_BACKLOG: usize = 4096;
 
 pub struct Hub {
+    me: std::sync::Weak<Hub>,
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
     attention: broadcast::Sender<Attention>,
@@ -631,7 +632,8 @@ impl Hub {
         for provider in providers.by_id.values() {
             provider.watch_background(background.clone());
         }
-        let hub = Arc::new(Self {
+        let hub = Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             state: Mutex::new(State {
                 agents,
                 sync_seq: 0,
@@ -5754,6 +5756,7 @@ impl Hub {
             agent.idle_since_ms = None;
             Ok(())
         })?;
+        self.release_todo_claims(&id);
         Ok((id, at))
     }
 

@@ -1685,6 +1685,70 @@ pub fn session(store: &TodoStore, message: &Value) -> (String, Value) {
     (response, payload)
 }
 
+/// `ProjectTodoService.releaseAgent`: an archived agent gives up every claim it holds, in
+/// every project. A project that cannot be read is logged and passed over.
+pub fn release_agent(store: &TodoStore, agent_id: &str) {
+    let mut seen = std::collections::HashSet::new();
+    for project in load_projects(&store.home.join("projects").join("projects.json")) {
+        let id = project.project_id.as_str();
+        let Ok(root) = resolve_root(&store.home, id) else {
+            continue;
+        };
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        if let Err(Fail::Thrown(error) | Fail::Todo { message: error, .. }) =
+            release_agent_in(store, id, &root, agent_id)
+        {
+            tracing::warn!(agent = %agent_id, project = %id, %error, "archived agent's to-do claims not released");
+        }
+    }
+}
+
+fn release_agent_in(
+    store: &TodoStore,
+    project_id: &str,
+    root: &Path,
+    agent_id: &str,
+) -> Result<(), Fail> {
+    let files = Files {
+        dir: root.join(".frogg").join("todos"),
+    };
+    let _guard = store.lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut index = files.read_index()?;
+    let now = crate::now_iso8601();
+    let mut changed = Vec::new();
+    for (at, item) in index.items.iter_mut().enumerate() {
+        if release_item(item, agent_id, &now) {
+            item.progress.push(Progress {
+                at: now.clone(),
+                agent_id: Some(agent_id.to_string()),
+                note: "Claim released: agent archived".into(),
+            });
+            changed.push(at);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    files.write_index(&index)?;
+    if let Some(notify) = &store.on_change {
+        let never: &(dyn Fn(&str) -> bool + Send + Sync) = &|_| false;
+        let ctx = Ctx {
+            is_running: store.is_running.as_deref().unwrap_or(never),
+            now,
+        };
+        for at in changed {
+            notify(TodoChange {
+                project_id: project_id.to_string(),
+                item: Value::Object(to_summary(&index.items[at], &ctx)),
+                removed_id: None,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// `ProjectTodoService.delete`: drops the item and its plan; false when it was not there.
 fn delete(store: &TodoStore, project_id: &str, todo_id: &str) -> Result<bool, Fail> {
     let root = resolve_root(&store.home, project_id)?;
