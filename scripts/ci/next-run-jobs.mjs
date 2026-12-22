@@ -9,6 +9,11 @@
 //     Cancels older frogg-next push runs that this run supersedes, unless they have started their
 //     cut: a run that cut keeps building the assets its release is still waiting for.
 //
+//   assert-cut --repo OWNER/REPO --run ID --shas "SHA SHA"
+//     Exits 0 when this run tested one of the commits and cut from it, whatever its slower jobs
+//     (Mac, Windows, Android) are doing or how they ended. The release gate uses it so that one
+//     platform never holds back or fails the others.
+//
 // Needs GH_TOKEN (actions: write for cancel-superseded).
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -50,6 +55,24 @@ export function hasStartedCut(jobs) {
   if (!step) return false;
   if (step.status === "in_progress") return true;
   return step.status === "completed" && step.conclusion !== "skipped";
+}
+
+/**
+ * Whether a run vouches for a release of one of `shas`: a frogg-next push or manual run of that
+ * commit whose cut step succeeded. The cut needs every test job and waits for the core builds, so
+ * it says they all passed; the run's own conclusion also covers jobs the release does not need yet.
+ * @param {{ path: string, event: string, head_branch: string, head_sha: string }} run
+ * @param {Parameters<typeof hasStartedCut>[0]} jobs
+ * @param {string[]} shas
+ */
+export function cutPassed(run, jobs, shas) {
+  if (run.path.split("@")[0] !== `.github/workflows/${WORKFLOW}`) return false;
+  if (run.head_branch !== BRANCH || !shas.includes(run.head_sha)) return false;
+  if (run.event !== "push" && run.event !== "workflow_dispatch") return false;
+  const step = jobs
+    .find((job) => job.name === CUT_JOB)
+    ?.steps?.find((entry) => entry.name === CUT_STEP);
+  return step?.status === "completed" && step.conclusion === "success";
 }
 
 /**
@@ -143,6 +166,14 @@ async function main(argv) {
     await waitCore(repo, runId, names);
   } else if (command === "cancel-superseded") {
     cancelSuperseded(repo, runId);
+  } else if (command === "assert-cut") {
+    const shas = option(args, "--shas").split(/\s+/).filter(Boolean);
+    const run = JSON.parse(gh(["api", `repos/${repo}/actions/runs/${runId}`]));
+    if (!cutPassed(run, runJobs(repo, runId), shas)) {
+      process.stdout.write(`Run ${runId} did not test and cut any of: ${shas.join(", ")}\n`);
+      process.exit(1);
+    }
+    process.stdout.write(`Run ${runId} passed its tests and core builds on ${run.head_sha}.\n`);
   } else {
     throw new Error(`Unknown command ${command}`);
   }

@@ -96,7 +96,7 @@ merged (`scripts/release/streams-core.mjs`).
 
 | Job                | What it does                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------ |
-| `meta`             | Fails unless the tag matches `package.json` and is on its stream's branch (`streams.mjs assert-tag`: `-beta.N` on `main`, `-next.N` on `frogg-next`, stable on `stable`). Requires a green `ci.yml` or `frogg-next.yml` run on the released code. Marks prereleases and picks the release's client from its line: `classic` on stable, `classic-beta` (frogg beta) on `-beta.N`, `frogg-next` on `-next.N` (`none` when the brand's `next.enabled` is off). Detects optional secrets, picks the platform matrix, extracts release notes from `CHANGELOG.md`, creates a **draft** release titled after its client, uploads the install and uninstall scripts |
+| `meta`             | Fails unless the tag matches `package.json` and is on its stream's branch (`streams.mjs assert-tag`: `-beta.N` on `main`, `-next.N` on `frogg-next`, stable on `stable`). Requires a green `ci.yml` or `frogg-next.yml` run on the released code. A release dispatched by a `frogg-next.yml` cut needs only that run's cut to have passed (every test plus the Linux builds), so it never waits for the other platforms. Marks prereleases and picks the release's client from its line: `classic` on stable, `classic-beta` (frogg beta) on `-beta.N`, `frogg-next` on `-next.N` (`none` when the brand's `next.enabled` is off). Detects optional secrets, picks the platform matrix, extracts release notes from `CHANGELOG.md`, creates a **draft** release titled after its client, uploads the install and uninstall scripts |
 | `ui`               | Exports the web UI once (`npm run build:ui`); on `-beta.N` a second time as frogg beta for its desktop. The daemon always packs the stable export |
 | `desktop`          | Stable and `-beta.N` (as frogg beta, `FROGG_BRAND_CHANNEL=beta`). Matrix: Windows x64, Linux x64 (`ubuntu-22.04`), macOS arm64 and x64. Runs `npm run build:desktop -- --target <target>` and uploads installers. Runs the Electron smoke test on the packaged Linux build |
 | `daemon-build`     | Builds the server stack and bundles the web UI into the daemon: the shared classic export on stable and `-beta.N`, the Rust client's Trunk build (`build:daemon-web-ui -- --app client`) on `-next.N` |
@@ -114,6 +114,12 @@ identity, set only on the client jobs), a `-next.N` Frogg Next; none carries ano
 payloads or feeds. All carry the same daemon bundles and install scripts under the stable
 identity, so a prerelease daemon installs into the normal home. `publish` marks a beta as a prerelease
 and never Latest, and never moves Latest to an older version when two runs finish out of order.
+
+A `-next.N` cut by `frogg-next.yml` publishes in stages. It goes public with the Linux client and the
+Linux daemon bundles, then each remaining platform (Windows, macOS, Android, other daemon targets)
+is attached by its own `attach …` job when its build finishes. A platform that fails or is
+cancelled does not hold back the others: rerun its job in the `frogg-next.yml` run, then rerun the
+failed `attach …` job in the release run.
 
 Manual dispatch inputs:
 

@@ -4,6 +4,7 @@ import {
   CUT_JOB,
   CUT_STEP,
   coreJobsState,
+  cutPassed,
   hasStartedCut,
   supersededRuns,
 } from "./next-run-jobs.mjs";
@@ -47,6 +48,32 @@ test("a run counts as cutting once its cut step runs", () => {
   assert.equal(hasStartedCut(cut("in_progress", null)), true);
   assert.equal(hasStartedCut(cut("completed", "success")), true);
   assert.equal(hasStartedCut(cut("completed", "skipped")), false);
+});
+
+test("a run that cut vouches for its commit even when a slower platform failed", () => {
+  const run = (overrides = {}) => ({
+    path: ".github/workflows/frogg-next.yml",
+    event: "workflow_dispatch",
+    head_branch: "frogg-next",
+    head_sha: "abc",
+    ...overrides,
+  });
+  const jobs = (conclusion, status = "completed") => [
+    job("rust client / desktop macos-arm64", "completed", "cancelled"),
+    { ...job(CUT_JOB, "in_progress"), steps: [{ name: CUT_STEP, status, conclusion }] },
+  ];
+  assert.equal(cutPassed(run(), jobs("success"), ["tag", "abc"]), true);
+  assert.equal(cutPassed(run({ event: "push" }), jobs("success"), ["abc"]), true);
+  assert.equal(cutPassed(run(), jobs("success"), ["other"]), false);
+  assert.equal(cutPassed(run({ event: "pull_request" }), jobs("success"), ["abc"]), false);
+  assert.equal(cutPassed(run({ head_branch: "feature" }), jobs("success"), ["abc"]), false);
+  const other = run({ path: ".github/workflows/ci.yml" });
+  assert.equal(cutPassed(other, jobs("success"), ["abc"]), false);
+  for (const conclusion of ["failure", "cancelled", "skipped"]) {
+    assert.equal(cutPassed(run(), jobs(conclusion), ["abc"]), false);
+  }
+  assert.equal(cutPassed(run(), jobs(null, "in_progress"), ["abc"]), false);
+  assert.equal(cutPassed(run(), [], ["abc"]), false);
 });
 
 test("a push cancels older push runs that have not started their cut", () => {

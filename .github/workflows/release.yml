@@ -169,13 +169,20 @@ jobs:
 
       # Releases only build: tests and linters must already have passed in CI on the commit the
       # release was cut from (main's commit for a promotion, the backport for a stable patch).
-      # CI may still be running when a tag is pushed with its branch, so this waits for it.
+      # CI may still be running when a tag is pushed with its branch, so this waits for it. A
+      # release dispatched by a frogg-next.yml cut (`ci-run`) does not wait: the cut already needed
+      # every test and the Linux builds, and the other platforms are attached as they finish.
       - name: Require green CI on the released code
         if: inputs.only != 'android'
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci-run }}
         run: |
           candidates="$(node scripts/release/streams.mjs tested-chain "$RELEASE_TAG")"
+          if [ -n "$CI_RUN" ] && node scripts/ci/next-run-jobs.mjs assert-cut \
+            --repo "$GITHUB_REPOSITORY" --run "$CI_RUN" --shas "$candidates"; then
+            exit 0
+          fi
           for attempt in $(seq 1 90); do
             pending=false
             for sha in $candidates; do
