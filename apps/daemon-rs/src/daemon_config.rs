@@ -124,10 +124,7 @@ pub struct Loaded {
     pub listen: Option<String>,
     /// Stable id shared with the Node daemon via $FROGG_HOME/server-id.
     pub server_id: String,
-    pub allowed_origins: Vec<String>,
     pub auth: AuthConfig,
-    /// `Host` allowlist: DNS-rebinding protection, shared with the Node daemon.
-    pub hostnames: Hostnames,
     /// Whether the brand's pairing hostname is allowed without being listed.
     pub allow_pairing_hostname: bool,
 }
@@ -219,7 +216,29 @@ pub fn load(home: Option<&Path>) -> Result<Loaded, String> {
     }
     let (daemon, unknown) = daemon_section(home);
     let auth = build_auth(home, &daemon, unknown, env_password_hash());
+    let allow_pairing_hostname =
+        parse_boolean_env(crate::branding::env_value("ALLOW_PAIRING_HOSTNAME"))
+            .or(daemon.allow_pairing_hostname)
+            .unwrap_or(true);
 
+    Ok(Loaded {
+        listen: daemon.listen,
+        allow_pairing_hostname,
+        server_id: read_or_create_server_id(home),
+        auth,
+    })
+}
+
+/// Which hosts and origins requests may name (`getHostnames`, `getAllowedOrigins`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Access {
+    /// `Host` allowlist: DNS-rebinding protection, shared with the Node daemon.
+    pub hostnames: Hostnames,
+    /// `daemon.cors.allowedOrigins` and the env, without the fixed ones.
+    pub allowed_origins: Vec<String>,
+}
+
+fn build_access(daemon: DaemonSection) -> Access {
     // `mergeHostnames`: config.json and the env append rather than replace, so
     // a launch-time value does not silence a persisted entry.
     let hostnames = merge_hostnames([
@@ -236,19 +255,15 @@ pub fn load(home: Option<&Path>) -> Result<Loaded, String> {
         )
         .unwrap_or_default(),
     ]);
-    let allow_pairing_hostname =
-        parse_boolean_env(crate::branding::env_value("ALLOW_PAIRING_HOSTNAME"))
-            .or(daemon.allow_pairing_hostname)
-            .unwrap_or(true);
-
-    Ok(Loaded {
-        listen: daemon.listen,
+    let mut allowed_origins = daemon.cors.map(|c| c.allowed_origins).unwrap_or_default();
+    if let Ok(extra) = std::env::var("FROGG_CORS_ORIGINS") {
+        let extra = extra.split(',').map(|s| s.trim().to_string());
+        allowed_origins.extend(extra.filter(|s| !s.is_empty()));
+    }
+    Access {
         hostnames,
-        allow_pairing_hostname,
-        server_id: read_or_create_server_id(home),
-        allowed_origins: daemon.cors.map(|c| c.allowed_origins).unwrap_or_default(),
-        auth,
-    })
+        allowed_origins,
+    }
 }
 
 /// `resolveTrustedProxiesConfig`: the env, then config.json, then loopback.
@@ -332,11 +347,17 @@ fn build_auth(
 
 /// Auth state that follows the files the Node daemon writes: pairing, revoking,
 /// re-roling or a password change takes effect on the next request, as it does
-/// in Node, instead of waiting for a restart.
+/// in Node, instead of waiting for a restart. So do the allowed hosts and origins.
 pub struct AuthStore {
     home: Option<PathBuf>,
     env_password_hash: Option<String>,
-    cache: Mutex<(Vec<Option<SystemTime>>, Arc<AuthConfig>)>,
+    cache: Mutex<Cached>,
+}
+
+struct Cached {
+    stamps: Vec<Option<SystemTime>>,
+    auth: Arc<AuthConfig>,
+    access: Arc<Access>,
 }
 
 impl AuthStore {
@@ -344,20 +365,29 @@ impl AuthStore {
         let env_password_hash =
             crate::branding::env_value("PASSWORD").and(initial.password_hash.clone());
         let stamps = Self::stamps(home.as_deref());
+        let access = build_access(daemon_section(home.as_deref()).0);
         Self {
             home,
             env_password_hash,
-            cache: Mutex::new((stamps, Arc::new(initial))),
+            cache: Mutex::new(Cached {
+                stamps,
+                auth: Arc::new(initial),
+                access: Arc::new(access),
+            }),
         }
     }
 
     /// A fixed config, for tests.
     #[cfg(test)]
-    pub fn fixed(config: AuthConfig) -> Self {
+    pub fn fixed(config: AuthConfig, access: Access) -> Self {
         Self {
             home: None,
             env_password_hash: None,
-            cache: Mutex::new((Vec::new(), Arc::new(config))),
+            cache: Mutex::new(Cached {
+                stamps: Vec::new(),
+                auth: Arc::new(config),
+                access: Arc::new(access),
+            }),
         }
     }
 
@@ -374,12 +404,20 @@ impl AuthStore {
     }
 
     pub fn current(&self) -> Arc<AuthConfig> {
+        self.fresh().auth.clone()
+    }
+
+    pub fn access(&self) -> Arc<Access> {
+        self.fresh().access.clone()
+    }
+
+    fn fresh(&self) -> std::sync::MutexGuard<'_, Cached> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if self.home.is_none() {
-            return cache.1.clone();
+            return cache;
         }
         let stamps = Self::stamps(self.home.as_deref());
-        if stamps != cache.0 {
+        if stamps != cache.stamps {
             let (daemon, unknown) = daemon_section(self.home.as_deref());
             let auth = build_auth(
                 self.home.as_deref(),
@@ -387,9 +425,13 @@ impl AuthStore {
                 unknown,
                 self.env_password_hash.clone(),
             );
-            *cache = (stamps, Arc::new(auth));
+            *cache = Cached {
+                stamps,
+                auth: Arc::new(auth),
+                access: Arc::new(build_access(daemon)),
+            };
         }
-        cache.1.clone()
+        cache
     }
 }
 
@@ -463,7 +505,8 @@ mod tests {
             "must reuse the Node daemon's id"
         );
         assert_eq!(loaded.listen.as_deref(), Some("0.0.0.0:9999"));
-        assert_eq!(loaded.allowed_origins, vec!["http://a".to_string()]);
+        let store = AuthStore::new(Some(dir.clone()), loaded.auth.clone());
+        assert_eq!(store.access().allowed_origins, ["http://a"]);
         assert_eq!(loaded.auth.password_hash.as_deref(), Some("$2b$12$abc"));
         assert_eq!(
             loaded.auth.devices,
@@ -601,6 +644,26 @@ mod tests {
         assert!(trusts("10.2.2.2") && !trusts("10.1.1.1"));
         rewrite(path, "{}", 15);
         assert!(trusts("127.0.0.1") && !trusts("10.2.2.2"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn allowed_hosts_and_origins_follow_the_file() {
+        let dir = tempdir();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"daemon":{"hostnames":["a.example"]}}"#).unwrap();
+        let store = AuthStore::new(Some(dir.clone()), load(Some(&dir)).unwrap().auth);
+        let hosts = |name: &str| Hostnames::List(vec![name.into()]);
+        assert_eq!(store.access().hostnames, hosts("a.example"));
+        assert!(store.access().allowed_origins.is_empty());
+        let edited = r#"{"daemon":{"hostnames":["b.example"],
+            "cors":{"allowedOrigins":["https://b.example"]}}}"#;
+        rewrite(path.clone(), edited, 5);
+        assert_eq!(store.access().hostnames, hosts("b.example"));
+        assert_eq!(store.access().allowed_origins, ["https://b.example"]);
+        // Damaged: what was last understood stays, nothing opens up.
+        rewrite(path, "{ not json", 10);
+        assert_eq!(store.access().hostnames, hosts("b.example"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

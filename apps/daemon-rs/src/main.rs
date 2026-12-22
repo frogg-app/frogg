@@ -103,11 +103,8 @@ struct AppState {
     auth: daemon_config::AuthStore,
     /// Failed-authentication throttle keyed by client address (auth-rate-limit.ts).
     auth_limiter: auth_rate_limit::AuthFailureLimiter,
-    allowed_origins: Vec<String>,
-    /// `Host` allowlist. Checked on every request: `Origin` alone cannot stop
-    /// DNS rebinding, because the same-origin fallback compares `Origin` to
-    /// `Host` and an attacker's page supplies both.
-    hostnames: hostnames::Hostnames,
+    /// Accepted beside the configured ones ([`AppState::allowed_origins`]).
+    fixed_origins: Vec<String>,
     allow_pairing_hostname: bool,
     hostname: String,
     /// `$FROGG_HOME`, for config the front re-reads per request (the pairing base URL).
@@ -140,6 +137,12 @@ struct AppState {
 }
 
 impl AppState {
+    fn allowed_origins(&self) -> Vec<String> {
+        let mut origins = self.fixed_origins.clone();
+        origins.extend(self.auth.access().allowed_origins.iter().cloned());
+        origins
+    }
+
     /// The caller after trusted proxies (`clientAddress`/`clientLocality` in
     /// access-policy.ts): X-Forwarded-For is walked only through `trustedProxies`.
     fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> netclass::ClientAddr {
@@ -281,12 +284,7 @@ async fn run() -> anyhow::Result<()> {
         upstream,
         expects_upstream,
         auth: daemon_config::AuthStore::new(home.clone(), persisted.auth),
-        allowed_origins: {
-            let mut origins = auth::fixed_allowed_origins(branding::SCHEME, &config.listen);
-            origins.extend(persisted.allowed_origins);
-            origins
-        },
-        hostnames: persisted.hostnames,
+        fixed_origins: auth::fixed_allowed_origins(branding::SCHEME, &config.listen),
         allow_pairing_hostname: persisted.allow_pairing_hostname,
         hostname: hostname(),
         home: home.clone(),
@@ -1319,7 +1317,7 @@ async fn native_cors(
         None => {
             state.devices.is_some()
                 && state
-                    .allowed_origins
+                    .allowed_origins()
                     .iter()
                     .any(|a| a == "*" || *a == origin)
                 || web_ui_server::global()
@@ -2019,9 +2017,11 @@ async fn enforce_host_allowlist(
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    // `Host` is checked on every request: `Origin` alone cannot stop DNS rebinding, because
+    // the same-origin fallback compares `Origin` to `Host` and an attacker's page supplies both.
     let allowed = hostnames::is_hostname_allowed(
         host.as_deref(),
-        &state.hostnames,
+        &state.auth.access().hostnames,
         state.allow_pairing_hostname,
     );
     // Native scripts own the service routes: a service host is proxied (or refused) here.
@@ -2107,7 +2107,7 @@ async fn ws_upgrade(
     let origin = header(&headers, "origin");
     let host = header(&headers, "host");
 
-    if !auth::origin_allowed(origin, host, &state.allowed_origins)
+    if !auth::origin_allowed(origin, host, &state.allowed_origins())
         && !web_ui_server::global().is_some_and(|w| w.is_web_client_origin(origin, host))
     {
         tracing::warn!(?origin, %peer, "rejected connection from origin");
@@ -4442,13 +4442,18 @@ mod tests {
             server_id: "test".into(),
             upstream: watch::channel(None).1,
             expects_upstream: false,
-            auth: daemon_config::AuthStore::fixed(auth::AuthConfig {
-                trusted_proxies: Default::default(),
-                trust_lan: true,
-                ..Default::default()
-            }),
-            allowed_origins: Vec::new(),
-            hostnames,
+            auth: daemon_config::AuthStore::fixed(
+                auth::AuthConfig {
+                    trusted_proxies: Default::default(),
+                    trust_lan: true,
+                    ..Default::default()
+                },
+                daemon_config::Access {
+                    hostnames,
+                    ..Default::default()
+                },
+            ),
+            fixed_origins: Vec::new(),
             allow_pairing_hostname: true,
             hostname: "test-host".into(),
             home: None,
