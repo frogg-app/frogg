@@ -93,10 +93,11 @@ pub fn backfill(
         }
         *r = true;
     }
-    tokio::task::spawn_blocking(move || {
+    tokio::spawn(async move {
         for (id, workspace, archived_at) in missing {
             let sessions: Vec<Value> = hub
                 .workspace_archive_agents(&id)
+                .await
                 .iter()
                 .map(minimal_session)
                 .filter(|s| s["messages"].as_array().is_some_and(|m| !m.is_empty()))

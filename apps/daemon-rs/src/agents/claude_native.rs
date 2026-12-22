@@ -1396,9 +1396,8 @@ impl Provider for ClaudeNativeProvider {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || super::sidecar::claude_native_history(&persistence))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string())
         })
     }
     fn process_id(&self, agent_id: &str) -> Option<u32> {

@@ -712,7 +712,7 @@ async fn send_agent_prompt(
             return Some(Outcome::Err(e.to_string()));
         }
     }
-    if let Err(e) = hub.prompt_for_mcp(&id, prompt, true) {
+    if let Err(e) = hub.prompt_for_mcp(&id, prompt, true).await {
         return Some(Outcome::Err(e));
     }
     let notify = caller.filter(|_| notify && background);

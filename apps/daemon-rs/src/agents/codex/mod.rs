@@ -52,6 +52,7 @@ const PLAN_PREFIX: &str =
     "The user approved the plan. Implement it now. Do not restate or revise the plan unless blocked.";
 const TURN_START_TIMEOUT: Duration = Duration::from_secs(90);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(15);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for Codex to confirm the interrupt.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
@@ -2022,33 +2023,29 @@ async fn rewind_thread(
         .to_string())
 }
 
-/// `thread/read` through a short-lived app-server, on its own thread so the
-/// synchronous `history` never blocks the caller's runtime.
-fn read_history(launch: CodexLaunch, thread_id: String) -> Vec<Value> {
-    let worker = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()?;
-        runtime.block_on(async move {
-            let session = connect(&launch, "", launch_env(&launch, &None), false)
-                .await
-                .ok()?;
-            let response = session
-                .rpc
-                .request(
-                    "thread/read",
-                    json!({ "threadId": thread_id, "includeTurns": true }),
-                    Some(Duration::from_secs(15)),
-                )
-                .await;
-            session.rpc.kill().await;
-            Some(history_items(&response.ok()?))
-        })
-    });
-    worker.join().ok().flatten().unwrap_or_default()
+/// `thread/read` through a short-lived app-server, given up on when Codex does not answer.
+async fn read_history(launch: CodexLaunch, thread_id: String) -> Result<Vec<Value>, String> {
+    // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
+    // thread ids are v7, so only those are worth an app-server round trip.
+    let fresh = uuid::Uuid::parse_str(&thread_id).is_ok_and(|u| u.get_version_num() == 4);
+    if thread_id.is_empty() || fresh {
+        return Ok(Vec::new());
+    }
+    let env = launch_env(&launch, &None);
+    let session = tokio::time::timeout(HISTORY_TIMEOUT, connect(&launch, "", env, false))
+        .await
+        .map_err(|_| "Codex app-server did not start in time")??;
+    let response = session
+        .rpc
+        .request(
+            "thread/read",
+            json!({ "threadId": thread_id, "includeTurns": true }),
+            Some(HISTORY_TIMEOUT),
+        )
+        .await;
+    session.rpc.kill().await;
+    Ok(history_items(&response?))
 }
-
 /// `loadCodexThreadHistoryTimeline` without sub-agent folding.
 pub fn history_items(response: &Value) -> Vec<Value> {
     let turns = response
@@ -2331,26 +2328,21 @@ impl Provider for CodexProvider {
         let launch = self.launch.clone();
         let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
         Box::pin(async move {
-            // v4 ids are the manager's own, for agents that never ran (see `history`).
+            // v4 ids are the manager's own, for agents that never ran (see `read_history`).
             if uuid::Uuid::parse_str(&thread).map_or(true, |u| u.get_version_num() == 4) {
-                return Vec::new();
+                return Ok(Vec::new());
             }
-            tokio::task::spawn_blocking(move || read_history(launch, thread))
-                .await
-                .unwrap_or_default()
+            read_history(launch, thread).await
         })
     }
 
-    fn history(&self, session_id: &str) -> Vec<Value> {
-        // Ids the manager made up for agents that never ran are v4 UUIDs; Codex
-        // thread ids are v7, so only those are worth an app-server round trip.
-        let fresh = uuid::Uuid::parse_str(session_id)
-            .map(|u| u.get_version_num() == 4)
-            .unwrap_or(false);
-        if session_id.is_empty() || fresh {
-            return Vec::new();
-        }
-        read_history(self.launch.clone(), session_id.to_string())
+    fn async_history(&self) -> bool {
+        true
+    }
+
+    fn load_history(&self, persistence: Value) -> super::provider::BoxHistory {
+        let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        Box::pin(read_history(self.launch.clone(), thread))
     }
 
     fn process_id(&self, agent_id: &str) -> Option<u32> {

@@ -360,14 +360,13 @@ impl Provider for SidecarProvider {
 
     fn stored_history(&self, persistence: Value) -> BoxHistory {
         if !self.claude_based {
-            return Box::pin(async { Vec::new() });
+            return Box::pin(async { Ok(Vec::new()) });
         }
         Box::pin(async move {
             tokio::task::spawn_blocking(move || claude_native_history(&persistence))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -400,22 +399,22 @@ impl Provider for SidecarProvider {
                     .ok()
                     .flatten();
                 if let Some(items) = native {
-                    return items;
+                    return Ok(items);
                 }
             }
-            let Ok(process) = ensure_process(&slot, &launch, &id, &routes).await else {
-                return Vec::new();
-            };
-            process
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
                 .request(
                     "history.load",
                     json!({ "handle": persistence }),
                     Some(RPC_TIMEOUT),
                 )
-                .await
-                .ok()
-                .and_then(|r| r.get("items").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
+                .await?;
+            Ok(reply
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default())
         })
     }
 
@@ -1008,7 +1007,8 @@ mod tests {
 
         let history = provider
             .load_history(json!({ "provider": "claude", "sessionId": "real-1" }))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(history[0]["text"], "earlier");
     }
 }

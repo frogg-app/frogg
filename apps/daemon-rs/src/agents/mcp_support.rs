@@ -240,12 +240,13 @@ impl Hub {
 
     /// `sendPromptToAgent` for a tool: sends `text` (stamped as the calling agent's
     /// when `sender` is set) and returns the agent's id.
-    pub fn prompt_for_mcp(
+    pub async fn prompt_for_mcp(
         self: &Arc<Self>,
         id: &str,
         text: &str,
         interrupt: bool,
     ) -> Result<String, String> {
+        self.ensure_history(id).await;
         self.send_system(id, text, interrupt)
     }
 
@@ -443,9 +444,23 @@ impl Hub {
             )
         };
         let prompt = system_notification_prompt(&body);
-        if let Err(error) = self.send_system(caller, &prompt, false) {
-            tracing::warn!(%child, %caller, %error, "failed to notify caller agent");
+        let caller_id = caller.to_owned();
+        let (hub, child, caller) = (self.clone(), child.to_owned(), caller.to_owned());
+        let send = move |hub: &Arc<Hub>| {
+            if let Err(error) = hub.send_system(&caller, &prompt, false) {
+                tracing::warn!(%child, %caller, %error, "failed to notify caller agent");
+            }
+        };
+        if self
+            .pending_async_history(&json!({ "agentId": caller_id }))
+            .is_none()
+        {
+            return send(&hub);
         }
+        tokio::spawn(async move {
+            hub.ensure_history(&caller_id).await;
+            send(&hub);
+        });
     }
 }
 

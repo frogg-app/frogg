@@ -163,7 +163,8 @@ async fn runs_a_turn_and_resumes_its_session() {
     // History replays the stored messages.
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let kinds: Vec<&str> = history
         .iter()
         .map(|i| i["type"].as_str().unwrap())
@@ -709,7 +710,8 @@ async fn resumed_sessions_recover_their_children() {
     provider.children.lock().unwrap().clear();
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let subs: Vec<&Value> = history
         .iter()
         .filter(|i| i["type"] == "provider_subagent")
@@ -830,7 +832,8 @@ async fn rewind_reverts_the_session_and_hides_rewound_messages() {
 
     let history = provider
         .load_history(json!({ "provider": "opencode", "sessionId": session }))
-        .await;
+        .await
+        .unwrap();
     let texts: Vec<&str> = history.iter().filter_map(|i| i["text"].as_str()).collect();
     assert_eq!(texts, ["first", "ok"]);
 }

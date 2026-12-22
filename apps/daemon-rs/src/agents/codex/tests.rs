@@ -287,7 +287,8 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
     let _ = std::fs::remove_file(&log);
 
     // History through thread/read; fresh (v4) ids skip the round trip.
-    let history = provider.history("thread-known");
+    let load = |session: &str| provider.load_history(json!({ "sessionId": session }));
+    let history = load("thread-known").await.unwrap();
     assert_eq!(
         history,
         vec![
@@ -295,8 +296,9 @@ async fn drives_a_fake_app_server_through_turns_approval_and_interrupt() {
             json!({ "type": "assistant_message", "text": "hello", "messageId": "a1" }),
         ]
     );
-    assert!(provider
-        .history(&uuid::Uuid::new_v4().to_string())
+    assert!(load(&uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap()
         .is_empty());
 }
 

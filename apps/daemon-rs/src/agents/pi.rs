@@ -3062,9 +3062,13 @@ fn attach_user_ids(items: &mut [Value], entries: &[Value]) {
     }
 }
 
-async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) -> Vec<Value> {
+async fn read_history(
+    flavor: PiFlavor,
+    sessions: Sessions,
+    persistence: Value,
+) -> Result<Vec<Value>, String> {
     let Some(file) = non_empty(&persistence, "nativeHandle").map(str::to_owned) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     // A live process holds the branch a rewind moved to (`getMessages`).
     let live = sessions
@@ -3085,7 +3089,7 @@ async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) 
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            return history_with_ids(&flavor, &messages, &file, leaf);
+            return Ok(history_with_ids(&flavor, &messages, &file, leaf));
         }
     }
     let cwd = persistence
@@ -3095,18 +3099,18 @@ async fn read_history(flavor: PiFlavor, sessions: Sessions, persistence: Value) 
         .to_string();
     let mut argv = flavor.probe_argv();
     argv.extend(["--session".into(), file.clone()]);
-    let Ok((process, _events)) = PiProcess::spawn(&argv, &cwd, &flavor.env) else {
-        return Vec::new();
-    };
+    let (process, _events) =
+        PiProcess::spawn(&argv, &cwd, &flavor.env).map_err(|e| e.to_string())?;
     let messages = process
         .request(json!({ "type": "get_messages" }), Some(RPC_TIMEOUT))
         .await;
     process.kill().await;
-    let messages = messages
-        .ok()
-        .and_then(|d| d.get("messages").and_then(Value::as_array).cloned())
+    let messages = messages?
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
         .unwrap_or_default();
-    history_with_ids(&flavor, &messages, &file, None)
+    Ok(history_with_ids(&flavor, &messages, &file, None))
 }
 
 fn history_with_ids(

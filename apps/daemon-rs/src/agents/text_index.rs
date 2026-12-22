@@ -246,8 +246,8 @@ impl Hub {
     /// Queues a write of the agent's text as its timeline now stands. Call with the state held;
     /// the write happens off the runtime.
     pub(super) fn index_text(&self, id: &str, agent: &Agent) {
-        // An unloaded timeline says nothing about what the session holds.
-        if !agent.hydrated && agent.timeline.rows.is_empty() {
+        // A timeline without the session's history says nothing about what it holds.
+        if !agent.hydrated {
             return;
         }
         let (index, id, at) = (self.text.clone(), id.to_owned(), now());
@@ -311,7 +311,10 @@ impl Hub {
             };
             // The history may grow while it loads: date the copy from before.
             let at = now();
-            let items = provider.stored_history(persistence).await;
+            let items = provider
+                .stored_history(persistence)
+                .await
+                .unwrap_or_default();
             // Nothing readable: keep what an earlier run stored. Otherwise an empty copy is
             // stored, so the next start does not ask again; opening the session replaces it.
             if items.is_empty() && self.text.indexed_at(&id).is_some() {

@@ -1428,7 +1428,7 @@ impl Provider for SubagentHistory {
     }
     fn load_history(&self, _persistence: Value) -> provider::BoxHistory {
         Box::pin(async {
-            vec![
+            Ok(vec![
                 json!({ "type": "user_message", "text": "go" }),
                 json!({ "type": "provider_subagent", "provider": "subhist",
                     "event": { "type": "upsert", "id": "s1", "title": "Child",
@@ -1439,7 +1439,7 @@ impl Provider for SubagentHistory {
                 json!({ "type": "provider_subagent", "provider": "subhist",
                     "event": { "type": "upsert", "id": "s1", "status": "completed" } }),
                 json!({ "type": "assistant_message", "text": "done" }),
-            ]
+            ])
         })
     }
     fn run_turn(
@@ -2325,5 +2325,170 @@ async fn account_transfer_relocates_the_claude_transcript() {
     std::fs::remove_dir_all(&dir_b).unwrap();
     let back = call(&hub, &c, send(json!("a"))).await;
     assert_eq!(back["payload"]["accepted"], false, "{back}");
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// Reads its history from a process that can hang or fail; each turn adds to it.
+#[derive(Default)]
+struct SlowHistory {
+    stored: Arc<Mutex<Vec<Value>>>,
+    failing: std::sync::atomic::AtomicBool,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Provider for SlowHistory {
+    fn id(&self) -> &str {
+        "slow"
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, _persistence: Value) -> provider::BoxHistory {
+        let failing = self.failing.load(std::sync::atomic::Ordering::SeqCst);
+        let (stored, gate) = (self.stored.clone(), self.gate.clone());
+        Box::pin(async move {
+            let _open = gate.lock().await;
+            if failing {
+                return Err("timed out".into());
+            }
+            let items = stored.lock().unwrap().clone();
+            Ok(items)
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let answer = json!({ "type": "assistant_message", "text": "ok" });
+        self.stored.lock().unwrap().extend([
+            json!({ "type": "user_message", "text": input.prompt }),
+            answer.clone(),
+        ]);
+        Box::pin(async move {
+            let item = json!({ "type": "timeline", "item": answer });
+            let _ = out.send(ProviderEvent::Stream(item)).await;
+            let done = json!({ "type": "turn_completed" });
+            let _ = out.send(ProviderEvent::Stream(done)).await;
+        })
+    }
+}
+
+/// An agent with one finished turn, its provider, and a hub restarted since.
+async fn restarted_slow_agent(
+    home: &std::path::Path,
+    record: Value,
+) -> (Arc<SlowHistory>, Arc<Hub>, String) {
+    let provider = Arc::new(SlowHistory::default());
+    let hub = Hub::load_with(home, vec![provider.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "first",
+                "config": { "provider": "slow", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    finished(&hub, &id).await;
+    let _ = hub.mutate(&id, |agent| {
+        agent
+            .record
+            .extend(record.as_object().cloned().unwrap_or_default());
+        Ok(())
+    });
+    let hub = Hub::load_with(home, vec![provider.clone()]);
+    (provider, hub, id)
+}
+
+async fn finished(hub: &Arc<Hub>, id: &str) {
+    let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id,
+        "timeoutMs": 5000 });
+    let done = call(hub, &conn(), wait).await;
+    assert_eq!(done["payload"]["status"], "idle", "{done}");
+}
+
+/// The timeline a client gets: its epoch and the user messages in it.
+async fn shown_prompts(hub: &Arc<Hub>, id: &str) -> (String, Vec<String>) {
+    let reply = call(
+        hub,
+        &conn(),
+        json!({ "type": "agent.timeline.list_prompts.request", "requestId": "p", "agentId": id }),
+    )
+    .await;
+    let prompts = reply["payload"]["prompts"].as_array().unwrap();
+    (
+        reply["payload"]["epoch"].as_str().unwrap().to_owned(),
+        prompts
+            .iter()
+            .map(|p| p["preview"].as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_chat_resumed_after_a_restart_keeps_its_earlier_messages() {
+    let home = temp_home();
+    let flag = json!({ "interruptedTurn": { "at": now(), "reason": "daemon_restart" } });
+    let (provider, hub, id) = restarted_slow_agent(&home, flag).await;
+    let open = provider.gate.clone().lock_owned().await;
+    let resuming = {
+        let hub = hub.clone();
+        tokio::spawn(async move { hub.resume_interrupted(lifecycle::now_ms()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // While the provider is silent, the rest of the daemon answers.
+    let list = json!({ "type": "fetch_agents_request", "requestId": "l" });
+    let list = tokio::time::timeout(Duration::from_secs(2), call(&hub, &conn(), list)).await;
+    assert_eq!(
+        list.unwrap()["payload"]["entries"][0]["agent"]["id"],
+        json!(id)
+    );
+    drop(open);
+    assert_eq!(resuming.await.unwrap(), [id.clone()]);
+    finished(&hub, &id).await;
+    let (_, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0], "first");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn forking_or_listing_prompts_loads_an_unopened_chat() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let fork = json!({ "type": "agent.fork_context.request", "requestId": "f", "agentId": id });
+    let fork = call(&hub, &conn(), fork).await;
+    assert!(fork["payload"]["itemCount"].as_u64().unwrap() > 0, "{fork}");
+    let hub = Hub::load_with(&home, vec![provider]);
+    assert_eq!(shown_prompts(&hub, &id).await.1, ["first"]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_history_that_could_not_be_read_is_read_again() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let failing = |on| {
+        provider
+            .failing
+            .store(on, std::sync::atomic::Ordering::SeqCst)
+    };
+    failing(true);
+    assert!(shown_prompts(&hub, &id).await.1.is_empty());
+    // A prompt still goes out, before the older messages are known.
+    let send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+        "text": "second" });
+    call(&hub, &conn(), send).await;
+    finished(&hub, &id).await;
+    let (epoch, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts, ["second"]);
+    failing(false);
+    let (reloaded, prompts) = shown_prompts(&hub, &id).await;
+    assert_eq!(prompts, ["first", "second"]);
+    assert_ne!(reloaded, epoch);
+    // Once read, it stays.
+    failing(true);
+    assert_eq!(shown_prompts(&hub, &id).await, (reloaded, prompts));
     std::fs::remove_dir_all(home).ok();
 }

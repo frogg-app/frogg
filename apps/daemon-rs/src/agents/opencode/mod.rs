@@ -1681,15 +1681,13 @@ impl Provider for OpenCodeProvider {
                 .filter(|s| s.starts_with("ses"))
                 .map(str::to_owned)
             else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             let directory = persistence
                 .pointer("/metadata/cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let Ok(server) = server_with_modes(&slot, &launch, &modes).await else {
-                return Vec::new();
-            };
+            let server = server_with_modes(&slot, &launch, &modes).await?;
             // The session's revert point hides the messages it rewound.
             let revert = server
                 .http
@@ -1711,8 +1709,7 @@ impl Provider for OpenCodeProvider {
                     None,
                 )
                 .await
-                .map(|m| mapper::history_items(&mapper::unreverted(m, revert.as_ref())))
-                .unwrap_or_default();
+                .map(|m| mapper::history_items(&mapper::unreverted(m, revert.as_ref())))?;
             // The session's sub-agents, as `provider_subagent` events the
             // manager restores beside the timeline. A fresh map: the manager's
             // subagent store is empty whenever it loads history.
@@ -1720,7 +1717,7 @@ impl Provider for OpenCodeProvider {
             let dir = directory.unwrap_or_default();
             items.extend(discover_children(&server.http, &session, &dir, &mut known).await);
             children.lock().unwrap().insert(session, known);
-            items
+            Ok(items)
         })
     }
 

@@ -559,7 +559,11 @@ async fn main() -> anyhow::Result<()> {
         hub.spawn_process_lifecycle();
         // Turns a planned stop cut off continue now (`interruptedTurn`).
         if agents::lifecycle::resume_enabled() {
-            hub.resume_interrupted(agents::lifecycle::now_ms());
+            // In the background: loading a chat's history can take as long as its provider.
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                hub.resume_interrupted(agents::lifecycle::now_ms()).await;
+            });
         }
     }
 
@@ -3468,7 +3472,7 @@ async fn handle_text(
                             workspaces::archived_chats::write_from_agents(
                                 hub.home(),
                                 id,
-                                hub.workspace_archive_agents(id),
+                                hub.workspace_archive_agents(id).await,
                             );
                         }
                     }
@@ -3481,11 +3485,14 @@ async fn handle_text(
                             let (tx, hub) = (tx.clone(), hub.clone());
                             tokio::spawn(async move {
                                 let home = hub.home().to_path_buf();
+                                let runtime = tokio::runtime::Handle::current();
                                 let reply = tokio::task::spawn_blocking(move || {
                                     workspaces::archived_chats::handle_with(
                                         &message,
                                         &home,
-                                        &|id: &str| hub.workspace_archive_agents(id),
+                                        &|id: &str| {
+                                            runtime.block_on(hub.workspace_archive_agents(id))
+                                        },
                                     )
                                 })
                                 .await;

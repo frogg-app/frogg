@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
-pub type BoxHistory = Pin<Box<dyn Future<Output = Vec<Value>> + Send>>;
+/// A stored conversation's items, or why it could not be read.
+pub type BoxHistory = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
 pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub type BoxSteer = Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
 pub type BoxValue = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
@@ -192,14 +193,15 @@ pub trait Provider: Send + Sync {
     /// Timeline items of a stored conversation, from its persistence handle.
     /// It may also yield `provider_subagent` stream events (OMP's sub-agent
     /// descriptors and transcripts): the manager applies those to its subagent
-    /// store instead of the timeline.
+    /// store instead of the timeline. An error is retried the next time the history is
+    /// needed; a conversation with nothing in it is an empty list.
     fn load_history(&self, _persistence: Value) -> BoxHistory {
-        Box::pin(async { Vec::new() })
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// A stored conversation's items for the background text index. Must not leave a process
     /// running: empty when reading it would (it is indexed once it is opened).
     fn stored_history(&self, _persistence: Value) -> BoxHistory {
-        Box::pin(async { Vec::new() })
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// Rewinds the conversation, files or both to just before the user message
     /// `message_id` (`supportsRewind*` capabilities). `agent` carries the

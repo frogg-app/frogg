@@ -1137,8 +1137,7 @@ impl Hub {
 
     /// Loads the provider's history into an empty timeline once (restart, resume).
     fn hydrate(&self, agent: &mut Agent) {
-        if agent.hydrated || !agent.timeline.rows.is_empty() {
-            agent.hydrated = true;
+        if agent.hydrated {
             return;
         }
         let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
@@ -1146,7 +1145,12 @@ impl Hub {
             return;
         };
         if provider.async_history() {
-            // Loaded by `dispatch` before the request that needs it.
+            // Loaded by `ensure_history` before whatever needs it; nothing to load without a
+            // session.
+            agent.hydrated = !agent
+                .record
+                .get("persistence")
+                .is_some_and(Value::is_object);
             return;
         }
         agent.hydrated = true;
@@ -1161,16 +1165,28 @@ impl Hub {
         Self::fill_history(agent, provider.history(&session));
     }
 
-    /// Fills an empty timeline from provider history. Returns the history's
-    /// `provider_subagent` stream events (sub-agent descriptors and
-    /// transcripts, as `streamHistory` yields them), which are not timeline rows.
+    /// Fills the timeline from provider history. Rows written while the history could not be
+    /// read are replaced, under a new epoch, by the history that holds them and what came
+    /// before. Returns the history's `provider_subagent` stream events (sub-agent descriptors
+    /// and transcripts, as `streamHistory` yields them), which are not timeline rows.
     fn fill_history(agent: &mut Agent, items: Vec<Value>) -> Vec<Value> {
         agent.hydrated = true;
         let (subagents, items): (Vec<Value>, Vec<Value>) = items
             .into_iter()
             .partition(|i| i.get("type").and_then(Value::as_str) == Some("provider_subagent"));
         if !agent.timeline.rows.is_empty() {
-            return Vec::new();
+            let is_prompt =
+                |i: &Value| i.get("type").and_then(Value::as_str) == Some("user_message");
+            let stored = items.iter().filter(|i| is_prompt(i)).count();
+            let shown = agent.timeline.rows.iter();
+            if stored <= shown.filter(|r| is_prompt(&r.item)).count() {
+                return Vec::new();
+            }
+            agent.timeline = timeline::Timeline {
+                epoch: uuid::Uuid::new_v4().to_string(),
+                rows: Vec::new(),
+                next_seq: 1,
+            };
         }
         for mut item in items {
             let seq = agent.timeline.next_seq;
@@ -1195,15 +1211,25 @@ impl Hub {
     /// [`Hub::fill_history`] for a stored agent, restoring the history's
     /// sub-agents into the subagent store (`ProviderSubagentStore`) without
     /// broadcasting them: clients list them on demand.
-    fn fill_loaded(state: &mut State, id: &str, items: Vec<Value>) {
+    fn fill_loaded(&self, state: &mut State, id: &str, items: Vec<Value>) {
         let Some(agent) = state.agents.get_mut(id) else {
             return;
         };
-        if agent.hydrated {
+        // A turn that began meanwhile is not in what was read; the next load has it.
+        if agent.hydrated || (!agent.timeline.rows.is_empty() && agent.status == "running") {
             return;
         }
         let fallback = json!(agent.str("provider"));
-        for event in Self::fill_history(agent, items) {
+        let (epoch, late) = (
+            agent.timeline.epoch.clone(),
+            !agent.timeline.rows.is_empty(),
+        );
+        let subagents = Self::fill_history(agent, items);
+        if late && agent.timeline.epoch != epoch {
+            self.emit_replacement(agent, id, None);
+        }
+        self.index_text(id, agent);
+        for event in subagents {
             let provider = event.get("provider").cloned().unwrap_or(fallback.clone());
             Self::apply_subagent(
                 state,
@@ -1417,23 +1443,30 @@ impl Hub {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         if matches!(
             kind,
-            "fetch_agent_timeline_request" | "send_agent_message_request"
+            "fetch_agent_timeline_request"
+                | "send_agent_message_request"
+                | "agent.timeline.list_prompts.request"
+                | "agent.fork_context.request"
         ) {
-            if let Some((id, provider, persistence)) = self.pending_async_history(message) {
+            if let Some((id, ..)) = self.pending_async_history(message) {
                 let hub = self.clone();
                 let (message, conn) = (message.clone(), conn.clone());
                 return Dispatch::Later(Box::pin(async move {
-                    let items = provider.load_history(persistence).await;
-                    {
-                        let mut state = hub.state.lock().unwrap();
-                        Self::fill_loaded(&mut state, &id, items);
-                        if let Some(agent) = state.agents.get(&id) {
-                            hub.index_text(&id, agent);
-                        }
-                    }
+                    hub.ensure_history(&id).await;
                     hub.handle_now(&message, &conn)
                 }));
             }
+        }
+        if kind == "resume_agent_request" {
+            let hub = self.clone();
+            let (message, conn) = (message.clone(), conn.clone());
+            return Dispatch::Later(Box::pin(async move {
+                let mut frames = hub.handle_now(&message, &conn);
+                for frame in &mut frames {
+                    hub.load_resumed(&mut frame["message"]).await;
+                }
+                frames
+            }));
         }
         if kind == "fetch_agent_history_request"
             && message["searchText"] == true
@@ -1671,7 +1704,7 @@ impl Hub {
         let state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key).ok()?;
         let agent = &state.agents[&id];
-        if agent.hydrated || !agent.timeline.rows.is_empty() {
+        if agent.hydrated || (!agent.timeline.rows.is_empty() && agent.status == "running") {
             return None;
         }
         let provider = self.provider(agent.str("provider")?)?;
@@ -2330,6 +2363,8 @@ impl Hub {
         }
         if resume.is_some() {
             self.hydrate(&mut agent);
+        } else {
+            agent.hydrated = true;
         }
         let timeline_size = agent.timeline.rows.len();
         {
@@ -3079,6 +3114,8 @@ impl Hub {
 
     fn begin_turn(agent: &mut Agent) {
         agent.status = "running";
+        // Any new turn takes over from the one a restart cut off.
+        agent.record.remove("interruptedTurn");
         agent.active_turn = Some((format!("turn-{}", uuid::Uuid::new_v4()), now()));
         agent.record.insert("lastError".into(), Value::Null);
         agent.record.remove("lastError");
@@ -3718,8 +3755,7 @@ impl Hub {
             return response(&id, Some(error));
         }
         let moved = provider.session_after_rewind(&session);
-        let mut state = self.state.lock().unwrap();
-        if let Some(agent) = state.agents.get_mut(&id) {
+        if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
             if let Some(Value::Object(persistence)) = moved
                 .as_ref()
                 .and_then(|_| agent.record.get_mut("persistence"))
@@ -3740,11 +3776,16 @@ impl Hub {
                     next_seq: 1,
                 };
                 agent.hydrated = false;
-                self.hydrate(agent);
-                self.emit_replacement(agent, &id, initiator);
-                self.index_text(&id, agent);
             }
             self.persist(agent);
+        }
+        if mode != "files" {
+            self.ensure_history(&id).await;
+        }
+        let mut state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get_mut(&id).filter(|_| mode != "files") {
+            self.emit_replacement(agent, &id, initiator);
+            self.index_text(&id, agent);
         }
         self.publish(&mut state, &id);
         response(&id, None)
@@ -3847,11 +3888,31 @@ impl Hub {
     async fn ensure_history(&self, id: &str) {
         let pending = self.pending_async_history(&json!({ "agentId": id }));
         if let Some((id, provider, persistence)) = pending {
-            let items = provider.load_history(persistence).await;
-            Self::fill_loaded(&mut self.state.lock().unwrap(), &id, items);
+            match provider.load_history(persistence).await {
+                Ok(items) => self.fill_loaded(&mut self.state.lock().unwrap(), &id, items),
+                // Stays unloaded, so the next request that needs it tries again.
+                Err(error) => {
+                    tracing::warn!(agent = %id, %error, "failed to load session history")
+                }
+            }
         }
         if let Some(agent) = self.state.lock().unwrap().agents.get_mut(id) {
             self.hydrate(agent);
+        }
+    }
+
+    /// Loads the history of the session a create reply just resumed, and counts it there.
+    async fn load_resumed(&self, reply: &mut Value) {
+        let Some(id) = reply.pointer("/payload/agentId").and_then(Value::as_str) else {
+            return;
+        };
+        let id = id.to_owned();
+        self.ensure_history(&id).await;
+        let state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get(&id) {
+            if reply.pointer("/payload/timelineSize").is_some() {
+                reply["payload"]["timelineSize"] = json!(agent.timeline.rows.len());
+            }
         }
     }
 
@@ -4533,11 +4594,9 @@ impl Hub {
         if let Some(ws) = &workspace {
             request["workspaceId"] = json!(ws);
         }
-        let reply = self.create(&request, &request_id, Some(&resume));
-        if let Some(id) = reply.pointer("/payload/agentId").and_then(Value::as_str) {
-            // Async histories (the Claude sidecar) load before the client reads.
-            self.ensure_history(id).await;
-        }
+        let mut reply = self.create(&request, &request_id, Some(&resume));
+        // Async histories (the Claude sidecar) load before the client reads.
+        self.load_resumed(&mut reply).await;
         vec![reply]
     }
 

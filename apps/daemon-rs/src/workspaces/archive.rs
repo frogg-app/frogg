@@ -380,7 +380,7 @@ async fn write_bundles(deps: &Deps, home: &Path, ids: &[String]) -> Vec<WrittenB
     let mut written = Vec::new();
     for id in ids {
         let mut agents: Vec<Value> = match &deps.hub {
-            Some(hub) => hub.workspace_archive_agents(id),
+            Some(hub) => hub.workspace_archive_agents(id).await,
             None => deps
                 .runtime(json!({ "op": "archive-agents", "workspaceId": id }))
                 .await
