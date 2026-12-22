@@ -138,7 +138,7 @@ pub fn ArchivePanel() -> impl IntoView {
                 if hit_seq.get_value() != n {
                     return;
                 }
-                if let Ok(rows) = c.archive_chats_search(&q, 500).await {
+                if let Ok(rows) = c.archive_chats_search(&q, 500, None).await {
                     hits.extend(
                         rows.iter().filter_map(|r| {
                             Some((h.clone(), r["workspaceId"].as_str()?.to_owned()))

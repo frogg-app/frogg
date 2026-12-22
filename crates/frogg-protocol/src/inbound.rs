@@ -1958,6 +1958,8 @@ pub struct ArchiveChatsSearchRequest {
     pub query: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+    #[serde(rename = "workspaceId", skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

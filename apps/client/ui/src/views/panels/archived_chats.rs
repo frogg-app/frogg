@@ -41,14 +41,23 @@ pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
         let fallback_title = open.title.clone();
         spawn_local(async move {
             let res = async {
-                let chats = c
-                    .archive_chats_search("", 10_000)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let mut mine: Vec<&Value> = chats
-                    .iter()
-                    .filter(|v| v["workspaceId"].as_str() == Some(wid.as_str()))
-                    .collect();
+                let of_workspace = |query: String| {
+                    let (c, wid) = (c.clone(), wid.clone());
+                    async move {
+                        let mut chats = c
+                            .archive_chats_search(&query, 500, Some(&wid))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        chats.retain(|v| v["workspaceId"].as_str() == Some(wid.as_str()));
+                        Ok::<_, String>(chats)
+                    }
+                };
+                let mut mine = of_workspace(String::new()).await?;
+                // A daemon before 1.8 lists the newest 500 of all chats: an older one is
+                // looked for by its title.
+                if mine.is_empty() {
+                    mine = of_workspace(fallback_title.chars().take(500).collect()).await?;
+                }
                 // Stable: equal start times keep the daemon's order.
                 mine.sort_by(|a, b| a["createdAt"].as_str().cmp(&b["createdAt"].as_str()));
                 let mut head = ArchivedHead {
