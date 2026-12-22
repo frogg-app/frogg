@@ -79,7 +79,8 @@ impl Device {
 
 #[derive(Debug, Default, Clone)]
 pub struct AuthConfig {
-    /// bcrypt hash of the daemon password, as written by `hashDaemonPassword`.
+    /// scrypt (or legacy bcrypt) hash of the daemon password; check it with
+    /// [`verify_password`], never one format alone.
     pub password_hash: Option<String>,
     /// Paired devices from `principals.json`.
     pub devices: Vec<Device>,
@@ -149,10 +150,11 @@ impl AuthConfig {
         let Some(token) = token else {
             return Decision::MissingToken;
         };
-        match &self.password_hash {
-            // bcrypt is deliberately slow; that cost is the point.
-            Some(hash) if bcrypt::verify(token, hash).unwrap_or(false) => Decision::Ok(Role::Owner),
-            _ => Decision::InvalidToken,
+        // The KDF is deliberately slow; that cost is the point.
+        if self.password_matches(token) {
+            Decision::Ok(Role::Owner)
+        } else {
+            Decision::InvalidToken
         }
     }
 
@@ -566,6 +568,44 @@ mod tests {
         assert_eq!(
             cfg.authorize(Locality::Loopback, None),
             Decision::MissingToken
+        );
+    }
+
+    /// The format 1.7, the CLI and `auth.password.set` write.
+    #[test]
+    fn accepts_a_scrypt_password_from_anywhere() {
+        let cfg = AuthConfig {
+            password_hash: Some(crate::device_rpc::hash_password("correct horse")),
+            ..Default::default()
+        };
+        let limiter = crate::auth_rate_limit::AuthFailureLimiter::default();
+        for client in [Locality::Loopback, Locality::Public] {
+            assert_eq!(
+                cfg.authorize(client, Some("correct horse")),
+                Decision::Ok(Role::Owner)
+            );
+            assert_eq!(
+                cfg.authorize_throttled(&limiter, "192.0.2.7", client, Some("correct horse")),
+                Decision::Ok(Role::Owner)
+            );
+            for wrong in ["wrong horse", ""] {
+                assert_eq!(cfg.authorize(client, Some(wrong)), Decision::InvalidToken);
+            }
+            assert_eq!(cfg.authorize(client, None), Decision::MissingToken);
+        }
+        // The stored hash is not itself a credential, and a broken one admits nobody.
+        let hash = cfg.password_hash.clone().unwrap();
+        assert_eq!(
+            cfg.authorize(Locality::Public, Some(&hash)),
+            Decision::InvalidToken
+        );
+        let broken = AuthConfig {
+            password_hash: Some("scrypt$x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            broken.authorize(Locality::Loopback, Some("scrypt$x")),
+            Decision::InvalidToken
         );
     }
 
