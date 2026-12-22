@@ -633,7 +633,7 @@ impl Actor {
         }
     }
 
-    /// Stops playback; `interrupt` also cancels the agent's running turn.
+    /// Stops playback; `interrupt` also cancels the agent's running turn, whoever started it.
     async fn abort(&mut self, interrupt: bool) {
         self.epoch.send_modify(|e| *e += 1);
         for (_, done) in self.playbacks.lock().unwrap().drain() {
@@ -643,8 +643,9 @@ impl Actor {
         if let Some(turn) = self.turn.take() {
             turn.abort();
         }
-        if interrupt && running {
-            if let Some(state) = &self.state {
+        if let Some(state) = self.state.as_ref().filter(|_| interrupt) {
+            let status = self.hub.agent_snapshot(&state.agent_id);
+            if running || status.is_some_and(|a| a["status"] == "running") {
                 let cancel = json!({ "type": "cancel_agent_request", "agentId": state.agent_id });
                 dispatch(&self.hub, &cancel, &self.conn).await;
             }
@@ -1108,21 +1109,18 @@ mod tests {
     }
 
     /// A noise without words leaves the agent and its reply alone; words stop both.
-    #[tokio::test]
-    async fn only_words_interrupt_the_agent() {
-        let home = std::env::temp_dir().join(format!("frogg-voice-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&home).unwrap();
-        let (emit, mut sent) = mpsc::channel(64);
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let mut actor = Actor {
-            speech: Speech::start(Some(home.clone()), None),
-            hub: Hub::load(&home),
+    /// Voice mode, on for `agent_id`.
+    fn actor(home: &std::path::Path, agent_id: &str) -> (Actor, mpsc::Receiver<Value>) {
+        let (emit, sent) = mpsc::channel(64);
+        let actor = Actor {
+            speech: Speech::start(Some(home.to_path_buf()), None),
+            hub: Hub::load(home),
             emit,
-            tx,
+            tx: mpsc::unbounded_channel().0,
             active: Arc::default(),
             conn: Arc::new(Mutex::new(agents::Conn::default())),
             state: Some(Active {
-                agent_id: "a".into(),
+                agent_id: agent_id.into(),
                 base_prompt: None,
                 vad_session: "v".into(),
                 vad_rate: 16_000,
@@ -1140,8 +1138,61 @@ mod tests {
             playbacks: Arc::default(),
             epoch: Arc::new(watch::channel(0).0),
             hold: Arc::new(watch::channel(false).0),
-            turn: Some(tokio::spawn(std::future::pending())),
+            turn: None,
         };
+        (actor, sent)
+    }
+
+    fn temp_home() -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("frogg-voice-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_a_turn_that_was_typed() {
+        let home = temp_home();
+        let (mut actor, _sent) = actor(&home, "a");
+        let (hub, conn) = (actor.hub.clone(), actor.conn.clone());
+        let created = dispatch(
+            &hub,
+            &json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "mock", "cwd": home }, "initialPrompt": "wait for interrupt" }),
+            &conn,
+        )
+        .await;
+        let id = created
+            .iter()
+            .find_map(|f| f.pointer("/message/payload/agent/id"))
+            .and_then(Value::as_str)
+            .expect("created")
+            .to_string();
+        actor.state.as_mut().unwrap().agent_id = id.clone();
+        let until = |status: &'static str| {
+            let (hub, id) = (hub.clone(), id.clone());
+            async move {
+                for _ in 0..200 {
+                    if hub.agent_snapshot(&id).unwrap()["status"] == status {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                panic!("never {status}: {}", hub.agent_snapshot(&id).unwrap());
+            }
+        };
+        until("running").await;
+        actor.abort(false).await;
+        assert_eq!(hub.agent_snapshot(&id).unwrap()["status"], "running");
+        actor.abort(true).await;
+        until("idle").await;
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn only_words_interrupt_the_agent() {
+        let home = temp_home();
+        let (mut actor, mut sent) = actor(&home, "a");
+        actor.turn = Some(tokio::spawn(std::future::pending()));
         let mut speaking = || {
             let mut out = Vec::new();
             while let Ok(m) = sent.try_recv() {
