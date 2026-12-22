@@ -233,6 +233,42 @@ fn merge_config(config: &mut Map<String, Value>, changes: &Map<String, Value>) {
     }
 }
 
+/// The `AgentSessionConfig` an agent's session opens with.
+fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
+    let mut config = input.config.as_object().cloned().unwrap_or_default();
+    config.insert("provider".into(), json!(provider));
+    config.insert("cwd".into(), json!(input.cwd));
+    config.remove("providerAccountId");
+    match &input.mcp_servers {
+        Some(servers) => config.insert("mcpServers".into(), servers.clone()),
+        None => config.remove("mcpServers"),
+    };
+    config
+}
+
+/// `session.open`'s params, which `session.rewind` takes too.
+fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
+    let account = input.provider_account_id.clone().map(|a| json!(a));
+    // Chats load no skills.
+    let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
+            "accountId": account, "skills": skills })
+}
+
+/// Stops the sidecar (and so every `claude` it held) when no agent has a session open. The
+/// next request that needs it starts a new one.
+async fn stop_if_unused(
+    slot: &Slot,
+    open: &Mutex<std::collections::HashSet<String>>,
+    process: &Arc<RpcProcess>,
+) {
+    let mut slot = slot.lock().await;
+    let unused = open.lock().unwrap().is_empty();
+    if unused && slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, process)) {
+        *slot = None;
+    }
+}
+
 /// The running sidecar, started (or restarted after an exit) on demand.
 async fn ensure_process(
     slot: &Slot,
@@ -492,19 +528,8 @@ impl Provider for SidecarProvider {
                         Some(RPC_TIMEOUT),
                     )
                     .await;
-                let last = {
-                    let mut open = open.lock().unwrap();
-                    open.remove(&agent);
-                    open.is_empty()
-                };
-                // No session left: stop the sidecar (and so every `claude` it held). The
-                // next turn starts a new one.
-                if last {
-                    let mut slot = slot.lock().await;
-                    if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
-                        *slot = None;
-                    }
-                }
+                open.lock().unwrap().remove(&agent);
+                stop_if_unused(&slot, &open, &process).await;
                 closed?;
             }
             Ok(())
@@ -565,36 +590,30 @@ impl Provider for SidecarProvider {
     }
     fn rewind(
         &self,
-        session_id: &str,
+        _session_id: &str,
         message_id: &str,
         mode: &str,
-        _agent: &TurnInput,
+        agent: &TurnInput,
     ) -> BoxResult {
-        let agent = self
-            .handles
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, h)| h.get("sessionId").and_then(Value::as_str) == Some(session_id))
-            .map(|(agent, _)| agent.clone());
-        let (slot, launch, id, routes) = (
+        let (slot, launch, id, routes, open) = (
             self.process_handle(),
             self.launch.clone(),
             self.id.clone(),
             self.routes.clone(),
+            self.open.clone(),
         );
-        let (message_id, mode) = (message_id.to_string(), mode.to_string());
+        // The sidecar opens the session for the rewind when the agent has none (after a
+        // restart or an idle unload), and closes it again.
+        let mut params = open_params(agent, session_config(&id, agent));
+        params["messageId"] = json!(message_id);
+        params["mode"] = json!(mode);
         Box::pin(async move {
-            let agent = agent.ok_or("Send a message first; the session is not open.")?;
             let process = ensure_process(&slot, &launch, &id, &routes).await?;
-            process
-                .request(
-                    "session.rewind",
-                    json!({ "agentId": agent, "messageId": message_id, "mode": mode }),
-                    Some(RPC_TIMEOUT),
-                )
-                .await
-                .map(|_| ())
+            let result = process
+                .request("session.rewind", params, Some(RPC_TIMEOUT))
+                .await;
+            stop_if_unused(&slot, &open, &process).await;
+            result.map(|_| ())
         })
     }
 
@@ -627,18 +646,7 @@ impl Provider for SidecarProvider {
                 let mut map = routes.map.lock().unwrap();
                 routes.open(&mut map, &agent)
             };
-            let mut config = input.config.as_object().cloned().unwrap_or_default();
-            config.insert("provider".into(), json!(id));
-            config.insert("cwd".into(), json!(input.cwd));
-            config.remove("providerAccountId");
-            match &input.mcp_servers {
-                Some(servers) => config.insert("mcpServers".into(), servers.clone()),
-                None => config.remove("mcpServers"),
-            };
-            let account = input.provider_account_id.clone().map(|a| json!(a));
-            // Chats load no skills.
-            let skills =
-                crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+            let mut config = session_config(&id, &input);
             {
                 let mut open = open.lock().unwrap();
                 open.insert(agent.clone());
@@ -649,8 +657,7 @@ impl Provider for SidecarProvider {
             let opened = process
                 .request(
                     "session.open",
-                    json!({ "agentId": agent, "config": config, "handle": input.persistence,
-                            "accountId": account, "skills": skills }),
+                    open_params(&input, config),
                     Some(RPC_TIMEOUT),
                 )
                 .await;
@@ -956,6 +963,31 @@ mod tests {
         assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
         assert_eq!(seen[1]["item"]["text"], "sub-agent finished");
         assert!(provider.routes.map.lock().unwrap().is_empty());
+    }
+
+    /// After a restart or an idle unload the agent has no session: the rewind carries what
+    /// opening one takes, and leaves no sidecar running for it.
+    #[tokio::test]
+    async fn a_rewind_without_an_open_session_opens_it() {
+        let Some(provider) = fake() else { return };
+        let mut agent = input("a1", "");
+        agent.persistence = Some(json!({ "provider": "claude", "sessionId": "real-1" }));
+        agent.mcp_servers = Some(json!({ "frogg": {} }));
+        provider
+            .rewind("real-1", "m2", "files", &agent)
+            .await
+            .unwrap();
+        assert!(provider.process.lock().await.is_none());
+        // An open session keeps its sidecar.
+        collect(&provider, input("a1", "hi"), None).await;
+        provider
+            .rewind("real-1", "m2", "files", &agent)
+            .await
+            .unwrap();
+        assert!(provider.process.lock().await.is_some());
+        agent.persistence = None;
+        let refused = provider.rewind("real-1", "m2", "files", &agent).await;
+        assert!(refused.is_err());
     }
 
     #[tokio::test]

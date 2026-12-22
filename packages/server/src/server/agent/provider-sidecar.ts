@@ -14,7 +14,7 @@
  *   session.permission { agentId, requestId, response }      -> {}
  *   session.interrupt  { agentId }                            -> {}
  *   session.persistence { agentId }                           -> { persistence }
- *   session.rewind  { agentId, messageId, mode }              -> {}
+ *   session.rewind  { ...session.open, messageId, mode }      -> {}
  *   session.close   { agentId }                               -> {}
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
@@ -55,6 +55,8 @@ interface OpenSession {
   requested: ConfigChanges;
   /** Settles when the latest settings change has been applied; changes run one at a time. */
   configuring: Promise<unknown>;
+  /** Opened only to rewind: closed again afterwards unless a turn has taken it over. */
+  temporary: boolean;
 }
 
 /** Settings a live session can change; an absent field is left alone, null is the default. */
@@ -197,7 +199,7 @@ export async function runProviderSidecar(
   const client = options.client ?? createClient(provider, logger);
   const accounts = new ProviderAccountStore({ froggHome: resolveFroggHome() });
   const sessions = new Map<string, OpenSession>();
-  /** Opens in progress; a settings change that arrives meanwhile waits for its session. */
+  /** Opens in progress; another open or a settings change that arrives meanwhile waits. */
   const opening = new Map<string, Promise<unknown>>();
 
   const write = (frame: Params) => {
@@ -221,11 +223,14 @@ export async function runProviderSidecar(
     return open.session;
   };
 
-  const openSession = async (params: Params) => {
+  const openSession = async (params: Params, temporary: boolean) => {
     const agentId = String(params.agentId);
     const existing = sessions.get(agentId);
     const config = params.config as AgentSessionConfig;
     if (existing) {
+      // A rewind takes the session as it is.
+      if (temporary) return { persistence: existing.session.describePersistence() };
+      existing.temporary = false;
       // Never start a turn on settings the agent no longer has.
       await configure(existing, () =>
         applyConfig(existing, changedConfig(existing.requested, requestedConfig(config))),
@@ -248,6 +253,7 @@ export async function runProviderSidecar(
       unsubscribe: () => undefined,
       requested,
       configuring: Promise.resolve(),
+      temporary,
     };
     open.unsubscribe = session.subscribe((event) => {
       // Background sub-agents make the session open turns of its own; steer into those too.
@@ -258,17 +264,32 @@ export async function runProviderSidecar(
     return { persistence: session.describePersistence() };
   };
 
+  /** Opens the agent's session once any open in progress has settled, so it never has two. */
+  const openInTurn = async (params: Params, temporary: boolean) => {
+    const agentId = String(params.agentId);
+    const earlier = opening.get(agentId);
+    const opened = earlier
+      ? earlier.catch(() => undefined).then(() => openSession(params, temporary))
+      : openSession(params, temporary);
+    opening.set(agentId, opened);
+    try {
+      return await opened;
+    } finally {
+      if (opening.get(agentId) === opened) opening.delete(agentId);
+    }
+  };
+
+  const closeSession = async (agentId: string) => {
+    const open = sessions.get(agentId);
+    sessions.delete(agentId);
+    if (open) {
+      open.unsubscribe();
+      await open.session.close();
+    }
+  };
+
   const handlers: Record<string, (params: Params) => Promise<unknown>> = {
-    "session.open": async (params) => {
-      const agentId = String(params.agentId);
-      const opened = openSession(params);
-      opening.set(agentId, opened);
-      try {
-        return await opened;
-      } finally {
-        if (opening.get(agentId) === opened) opening.delete(agentId);
-      }
-    },
+    "session.open": async (params) => await openInTurn(params, false),
     "session.configure": async (params) => {
       const agentId = String(params.agentId);
       await opening.get(agentId)?.catch(() => undefined);
@@ -323,20 +344,25 @@ export async function runProviderSidecar(
       persistence: requireSession(params).describePersistence(),
     }),
     "session.rewind": async (params) => {
-      await invokeRewindCapability(requireSession(params), {
-        messageId: String(params.messageId),
-        mode: params.mode as RewindMode,
-      });
-      return {};
+      // After a restart or an idle unload there is no session yet.
+      await openInTurn(params, true);
+      const agentId = String(params.agentId);
+      const session = requireSession(params);
+      try {
+        await invokeRewindCapability(session, {
+          messageId: String(params.messageId),
+          mode: params.mode as RewindMode,
+        });
+        return {};
+      } finally {
+        const open = sessions.get(agentId);
+        if (open?.session === session && open.temporary) {
+          await closeSession(agentId).catch(() => undefined);
+        }
+      }
     },
     "session.close": async (params) => {
-      const agentId = String(params.agentId);
-      const open = sessions.get(agentId);
-      sessions.delete(agentId);
-      if (open) {
-        open.unsubscribe();
-        await open.session.close();
-      }
+      await closeSession(String(params.agentId));
       return {};
     },
     "history.load": async (params) => {

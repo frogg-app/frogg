@@ -229,6 +229,57 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("opens a session just for a rewind, unless a turn takes it over", async () => {
+    const client = createTestAgentClient("claude");
+    const resume = client.resumeSession.bind(client);
+    const rewound: string[] = [];
+    const closed = vi.fn();
+    let hold: Promise<void> | undefined;
+    const resumed = vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await resume(...args);
+      const close = session.close.bind(session);
+      Object.assign(session, {
+        capabilities: { ...session.capabilities, supportsRewindFiles: true },
+        revertFiles: async ({ messageId }: { messageId: string }) => {
+          await hold;
+          if (messageId === "nope") throw new Error("No checkpoint");
+          rewound.push(messageId);
+        },
+        close: async () => {
+          closed();
+          await close();
+        },
+      });
+      return session;
+    });
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    const open = { agentId: "a1", config, handle: { provider: "claude", sessionId: "s1" } };
+    const rewind = { ...open, messageId: "m1", mode: "files" };
+
+    await sidecar.request("session.rewind", rewind);
+    expect(rewound).toEqual(["m1"]);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await expect(
+      sidecar.request("session.rewind", { ...rewind, messageId: "nope" }),
+    ).rejects.toThrow("No checkpoint");
+    expect(closed).toHaveBeenCalledTimes(2);
+
+    // A turn opens the session while the rewind still holds it: one session, left open.
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    const rewinding = sidecar.request("session.rewind", rewind);
+    await sidecar.request("session.open", open);
+    release();
+    await rewinding;
+    expect(resumed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledTimes(2);
+    await sidecar.request("session.rewind", rewind);
+    expect(resumed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledTimes(2);
+    sidecar.input.end();
+  });
+
   test("answers unknown methods with an error", async () => {
     const sidecar = startSidecar();
     await expect(sidecar.request("nope", {})).rejects.toThrow("Unknown nope");

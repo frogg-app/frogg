@@ -61,6 +61,11 @@ for line in sys.stdin:
     elif method == "session.persistence":
         send({"id": rid, "result": {"persistence": {"provider": "claude", "sessionId": "real-1",
                                                     "metadata": {"cwd": "/tmp"}}}})
+    elif method == "session.rewind":
+        if params.get("handle") and params["config"].get("mcpServers") and params["messageId"]:
+            send({"id": rid, "result": {}})
+        else:
+            send({"id": rid, "error": {"code": -32000, "message": "Cannot open the session"}})
     elif method == "history.load":
         send({"id": rid, "result": {"items": [{"type": "user_message", "text": "earlier"}]}})
     else:

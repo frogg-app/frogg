@@ -779,6 +779,35 @@ impl Hub {
         }
     }
 
+    /// What the agent's stored record gives a launch; the prompt fields are empty.
+    fn launch_input(&self, agent: &Agent, id: &str) -> TurnInput {
+        let assigns = self
+            .provider(agent.str("provider").unwrap_or(""))
+            .is_some_and(|p| p.assigns_session_id());
+        let config = agent.record.get("config");
+        let persistence = agent.record.get("persistence").filter(|p| p.is_object());
+        TurnInput {
+            agent_id: id.to_string(),
+            cwd: agent.str("cwd").unwrap_or("").into(),
+            session_id: persistence
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or(if assigns { "" } else { id })
+                .into(),
+            model: agent.config_str("model").map(str::to_owned),
+            mode_id: agent.config_str("modeId").map(str::to_owned),
+            thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
+            provider_options: config.and_then(|c| c.get("providerOptions")).cloned(),
+            provider_account_id: config
+                .and_then(|c| c.get("providerAccountId"))
+                .map(|v| v.as_str().map(str::to_owned)),
+            persistence: persistence.cloned(),
+            config: config.cloned().unwrap_or(json!({})),
+            mcp_servers: self.mcp_servers(id, config),
+            ..TurnInput::default()
+        }
+    }
+
     /// What an agent's session is started with: the MCP servers and hidden system context, or
     /// the chat profile when it runs in a chat's folder (`prepareSessionConfig`).
     async fn prepare_launch(
@@ -3265,40 +3294,11 @@ impl Hub {
                 }
                 let cancel_rx = agent.cancel_rx.take().unwrap();
                 let provider = self.provider(agent.str("provider").unwrap_or(""));
-                let assigns = provider.as_ref().is_some_and(|p| p.assigns_session_id());
                 let input = TurnInput {
-                    agent_id: id.clone(),
-                    cwd: agent.str("cwd").unwrap_or("").into(),
                     prompt,
-                    session_id: agent
-                        .record
-                        .get("persistence")
-                        .and_then(|p| p.get("sessionId"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(if assigns { "" } else { &id })
-                        .into(),
-                    model: agent.config_str("model").map(str::to_owned),
-                    mode_id: agent.config_str("modeId").map(str::to_owned),
-                    thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
-                    provider_options: agent
-                        .record
-                        .get("config")
-                        .and_then(|c| c.get("providerOptions"))
-                        .cloned(),
-                    provider_account_id: agent
-                        .record
-                        .get("config")
-                        .and_then(|c| c.get("providerAccountId"))
-                        .map(|v| v.as_str().map(str::to_owned)),
-                    persistence: agent
-                        .record
-                        .get("persistence")
-                        .filter(|p| p.is_object())
-                        .cloned(),
-                    config: agent.record.get("config").cloned().unwrap_or(json!({})),
                     images,
                     message_id,
-                    mcp_servers: self.mcp_servers(&id, agent.record.get("config")),
+                    ..self.launch_input(agent, &id)
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
                 let went_live = provider.is_some() && !agent.process_live;
@@ -3788,24 +3788,12 @@ impl Hub {
                 .unwrap_or("")
                 .to_string();
             let target = TurnInput {
-                agent_id: id.clone(),
-                cwd: agent.str("cwd").unwrap_or("").into(),
                 session_id: session.clone(),
-                model: agent.config_str("model").map(str::to_owned),
-                mode_id: agent.config_str("modeId").map(str::to_owned),
-                thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
-                provider_account_id: agent
-                    .record
-                    .get("config")
-                    .and_then(|c| c.get("providerAccountId"))
-                    .map(|v| v.as_str().map(str::to_owned)),
-                config: agent.record.get("config").cloned().unwrap_or(json!({})),
-                persistence: agent.record.get("persistence").cloned(),
-                ..TurnInput::default()
+                ..self.launch_input(agent, &id)
             };
             Ok::<_, String>((id, provider, session, target, message_id))
         })();
-        let (id, provider, session, target, message_id) = match prepared {
+        let (id, provider, session, mut target, message_id) = match prepared {
             Ok(v) => v,
             Err(e) => return response(key, Some(e)),
         };
@@ -3822,6 +3810,10 @@ impl Hub {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The provider may have to open the session for this, as a turn would.
+        if let Err(error) = self.prepare_launch(&*provider, &mut target).await {
+            return response(&id, Some(error));
         }
         if let Err(error) = provider.rewind(&session, &message_id, mode, &target).await {
             return response(&id, Some(error));
