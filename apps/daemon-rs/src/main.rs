@@ -670,14 +670,17 @@ async fn run() -> anyhow::Result<()> {
             let state = gate_state.clone();
             Box::pin(async move { claim_gate(&state, peer, &headers).await })
         });
-        let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(
-            web_ui_server::options_from(
-                home,
-                bound.map_or(0, |b| b.port()),
-                state.hostname.clone(),
-                Some(gate),
-            ),
-        ));
+        let mut options = web_ui_server::options_from(
+            home,
+            bound.map_or(0, |b| b.port()),
+            state.hostname.clone(),
+            Some(gate),
+        );
+        let auth_state = state.clone();
+        options.is_https = Some(std::sync::Arc::new(move |peer, headers| {
+            request_scheme(&auth_state.auth.current(), peer, headers) == "https"
+        }));
+        let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(options));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
 
