@@ -1416,6 +1416,7 @@ mod tests {
                 project_id: "p".into(),
                 root: s(&repo),
                 name: "p".into(),
+                archived: false,
             }],
             workspaces: Vec::new(),
             agents: Vec::new(),
@@ -1462,6 +1463,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn external_worktrees_of_an_archived_project_are_listed_and_cleaned() {
+        let mut o = old_worktree();
+        let outside = o.home.join("outside");
+        sh(&o.repo, &["worktree", "move", &s(&o.wt), &s(&outside)]);
+        age(&outside);
+        o.deps.projects[0].archived = true;
+        let found = inventory(&o.deps, true).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].owner, found[0].stale), ("external", true));
+        assert_eq!(remove_stale(&o.deps, "external").await.1, 1);
+        assert!(!outside.exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_in_the_old_layout_is_cleaned_like_any_other() {
+        let o = old_worktree();
+        let flat = o.home.join("worktrees/feat");
+        sh(&o.repo, &["worktree", "move", &s(&o.wt), &s(&flat)]);
+        std::fs::write(flat.join("new.txt"), "x").unwrap();
+        age(&flat);
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 0, "it holds work");
+        std::fs::remove_file(flat.join("new.txt")).unwrap();
+        age(&flat);
+        assert_eq!(remove_stale(&o.deps, "frogg").await.1, 1);
+        assert!(!flat.exists());
+    }
+
+    #[tokio::test]
     async fn worktrees_with_work_or_a_user_are_kept() {
         type Change = fn(&mut Old);
         let cases: &[(&str, Change)] = &[
@@ -1504,6 +1533,14 @@ mod tests {
                 o.deps.busy.push(link);
             }),
             ("project root", |o| o.deps.projects[0].root = s(&o.wt)),
+            ("archived project root", |o| {
+                o.deps.projects.push(storage::Project {
+                    project_id: "archived".into(),
+                    root: s(&o.wt),
+                    name: "archived".into(),
+                    archived: true,
+                })
+            }),
             ("another worktree inside", |o| {
                 std::fs::write(o.repo.join(".git/info/exclude"), "inner\n").unwrap();
                 let inner = s(&o.wt.join("inner"));

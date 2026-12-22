@@ -119,6 +119,8 @@ pub struct Project {
     pub project_id: String,
     pub root: String,
     pub name: String,
+    /// Out of the scan's lists, but its worktrees are still found and its folder still kept.
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -230,8 +232,8 @@ impl Deps {
         let layout = crate::store::Layout::new(&ctx.home);
         let projects = crate::store::registry::load_projects(&layout.projects_file())
             .into_iter()
-            .filter(|p| p.archived_at.is_none())
             .map(|p| Project {
+                archived: p.archived_at.is_some(),
                 project_id: p.project_id,
                 root: p.root_path,
                 name: p.display_name,
@@ -324,6 +326,11 @@ impl Deps {
         }
     }
 
+    /// The projects the scan lists and its cleanup may enter.
+    fn open_projects(&self) -> impl Iterator<Item = &Project> {
+        self.projects.iter().filter(|p| !p.archived)
+    }
+
     pub(super) fn live_cwds(&self) -> Vec<PathBuf> {
         let mut out = self.busy.clone();
         out.extend(
@@ -335,7 +342,7 @@ impl Deps {
         with_real_paths(out)
     }
 
-    /// Every folder that keeps the worktree around it: registered project roots, live agents,
+    /// Every folder that keeps the worktree around it: project roots (archived too), live agents,
     /// running setups, open terminals, and open or pinned workspaces.
     pub(super) fn referenced(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self.projects.iter().map(|p| resolve(&p.root)).collect();
@@ -780,7 +787,7 @@ fn find_worktree_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Registered projects plus the repositories behind worktrees under the worktrees root.
+/// Registered projects, archived ones too, plus the repositories behind worktrees under the worktrees root.
 pub(super) fn discover_repo_roots(deps: &Deps) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push = |p: PathBuf| {
@@ -1243,7 +1250,7 @@ async fn find_worktree(deps: &Deps, target: &Path) -> Option<Described> {
 
 /// Projects and linked worktrees the daemon knows.
 async fn known_trees(deps: &Deps) -> Vec<PathBuf> {
-    let mut trees: Vec<PathBuf> = deps.projects.iter().map(|p| resolve(&p.root)).collect();
+    let mut trees: Vec<PathBuf> = deps.open_projects().map(|p| resolve(&p.root)).collect();
     for repo in discover_repo_roots(deps) {
         for raw in list_linked(&repo).await {
             trees.push(raw.path);
@@ -1479,7 +1486,7 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
         .filter(|&i| !worktrees[i].missing)
         .collect();
     let mut projects: Vec<(PathBuf, &Project)> = Vec::new();
-    for p in &deps.projects {
+    for p in deps.open_projects() {
         let root = resolve(&p.root);
         if !projects.iter().any(|(r, _)| *r == root) {
             projects.push((root, p));
@@ -2128,8 +2135,7 @@ async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
         linked.extend(list_linked(&repo).await.into_iter().map(|w| w.path));
     }
     let trees: Vec<PathBuf> = deps
-        .projects
-        .iter()
+        .open_projects()
         .map(|p| resolve(&p.root))
         .chain(linked.iter().cloned())
         .collect();
@@ -2324,6 +2330,7 @@ mod tests {
                 project_id: "p1".into(),
                 root: s(project),
                 name: "proj".into(),
+                archived: false,
             }],
             workspaces: Vec::new(),
             agents: Vec::new(),
