@@ -638,15 +638,7 @@ impl ClaudeNativeProvider {
             env.push(("CLAUDE_CONFIG_DIR".into(), dir));
         }
         env.extend(input.agent_env());
-        let append = [
-            str_of(config, "systemPrompt"),
-            str_of(config, "daemonAppendSystemPrompt"),
-            Some(super::PATH_LINK_PROMPT),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        let append = super::agent_system_prompt(config);
         let key = json!([args, env, input.cwd, append]).to_string();
         let argv = self.binary();
         let mut full = argv[1..].to_vec();

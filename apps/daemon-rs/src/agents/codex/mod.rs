@@ -147,7 +147,7 @@ struct Policy {
     /// MCP servers and the tool policy, passed through as `config`.
     config: Option<Value>,
     workspace_write: Value,
-    /// `config.systemPrompt` as `developerInstructions`.
+    /// `agent_system_prompt` as `developerInstructions`.
     developer: Option<String>,
     /// `collaborationMode` for `turn/start`.
     collab: Option<Value>,
@@ -271,7 +271,7 @@ fn policy(input: &TurnInput) -> Policy {
         reviewer: preset.and_then(|p| p.2),
         workspace_write: opt("sandbox_workspace_write").unwrap_or(json!({})),
         config: inner_config(input, None),
-        developer: compose(&[input.config.get("systemPrompt").and_then(Value::as_str)]),
+        developer: Some(super::agent_system_prompt(&input.config)),
         collab: None,
         items: None,
     }
@@ -321,9 +321,12 @@ fn collab_mode(modes: &[Value], plan: bool, input: &TurnInput) -> Option<Value> 
     if let Some(e) = effort {
         settings.insert("reasoning_effort".into(), json!(e));
     }
+    // Without instructions of anyone's Codex uses the mode's own, so nothing else goes here.
+    let config_str = |k: &str| input.config.get(k).and_then(Value::as_str);
     if let Some(d) = compose(&[
         str_of("developer_instructions"),
-        input.config.get("systemPrompt").and_then(Value::as_str),
+        config_str("systemPrompt"),
+        config_str("daemonAppendSystemPrompt"),
     ]) {
         settings.insert("developer_instructions".into(), json!(d));
     }

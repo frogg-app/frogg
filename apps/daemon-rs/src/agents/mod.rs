@@ -7026,6 +7026,17 @@ const METADATA_GENERATION_PROMPT_PREFIX: &str =
 /// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
 const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";
 
+/// What every provider appends to its system prompt (`composeSystemPromptParts`): the chat's own
+/// prompt, what the daemon adds (`daemonAppendSystemPrompt`) and how to link files.
+pub(crate) fn agent_system_prompt(config: &Value) -> String {
+    let part = |key: &str| config.get(key).and_then(Value::as_str).unwrap_or("");
+    join_system_prompt_parts(&[
+        part("systemPrompt"),
+        part("daemonAppendSystemPrompt"),
+        PATH_LINK_PROMPT,
+    ])
+}
+
 /// Trims each part and joins the non-empty ones with a blank line.
 pub(crate) fn join_system_prompt_parts(parts: &[&str]) -> String {
     parts

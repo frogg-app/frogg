@@ -1013,14 +1013,10 @@ fn prompt_body(input: &TurnInput) -> Value {
     {
         body.insert("variant".into(), json!(v));
     }
-    if let Some(sp) = input
-        .config
-        .get("systemPrompt")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        body.insert("system".into(), json!(sp));
-    }
+    body.insert(
+        "system".into(),
+        json!(super::agent_system_prompt(&input.config)),
+    );
     Value::Object(body)
 }
 

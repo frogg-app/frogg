@@ -406,7 +406,8 @@ async fn turn(
 
 fn plan_input(agent: &str, prompt: &str) -> TurnInput {
     let mut i = input(agent, "", prompt, Some("auto"));
-    i.config = json!({ "featureValues": { "plan_mode": true }, "systemPrompt": "Be brief." });
+    i.config = json!({ "featureValues": { "plan_mode": true }, "systemPrompt": "Be brief.",
+        "daemonAppendSystemPrompt": "House rules." });
     i
 }
 
@@ -448,9 +449,10 @@ async fn plan_mode_ends_the_turn_with_a_deferred_approval_card() {
     assert_eq!(starts[0]["collaborationMode"]["mode"], "plan");
     assert_eq!(
         starts[0]["collaborationMode"]["settings"]["developer_instructions"],
-        "Plan first.\n\nBe brief."
+        "Plan first.\n\nBe brief.\n\nHouse rules."
     );
-    assert_eq!(starts[0]["developerInstructions"], "Be brief.");
+    let sent = starts[0]["developerInstructions"].as_str().unwrap();
+    assert!(sent.starts_with("Be brief.\n\nHouse rules.\n\n"), "{sent}");
     // The follow-up turn the manager runs has plan mode off in its config.
     let mut next = plan_input("plan-a", prompt);
     next.config["featureValues"]["plan_mode"] = json!(false);

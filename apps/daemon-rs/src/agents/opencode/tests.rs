@@ -269,6 +269,21 @@ async fn missing_binary_fails_the_turn() {
 }
 
 #[test]
+fn a_prompt_carries_every_part_of_the_system_prompt() {
+    let input = TurnInput {
+        prompt: "hi".into(),
+        config: json!({ "systemPrompt": " Be brief. ", "daemonAppendSystemPrompt": "House rules." }),
+        ..Default::default()
+    };
+    let body = prompt_body(&input);
+    let system = body["system"].as_str().unwrap();
+    assert!(
+        system.starts_with("Be brief.\n\nHouse rules.\n\n"),
+        "{system}"
+    );
+}
+
+#[test]
 fn event_records_survive_any_chunking() {
     let stream =
         "data: {\"t\":\"h\u{e9}llo \u{1f438}\"}\r\n\r\n: ping\n\ndata: {\"n\":\ndata: 2}\n\n";

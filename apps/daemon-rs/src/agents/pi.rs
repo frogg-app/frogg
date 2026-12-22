@@ -2235,16 +2235,6 @@ fn launch_argv(flavor: &PiFlavor, input: &TurnInput, launch: &Launch) -> Vec<Str
     argv
 }
 
-/// `composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)`.
-fn system_prompt(config: &Value) -> Option<String> {
-    let parts: Vec<&str> = ["systemPrompt", "daemonAppendSystemPrompt"]
-        .iter()
-        .filter_map(|k| non_empty(config, k))
-        .chain([super::PATH_LINK_PROMPT])
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
-}
-
 /// The Frogg Pi extension (`createPiFroggExtensionFile`).
 fn extension_source(system_prompt: Option<&str>) -> String {
     let hook = match system_prompt {
@@ -2379,7 +2369,7 @@ async fn prepare_launch(
             .map(str::to_owned),
         ..Launch::default()
     };
-    let prompt = system_prompt(&input.config);
+    let prompt = Some(super::agent_system_prompt(&input.config));
     if flavor.is_omp() {
         launch.system_prompt = prompt;
         return Ok((launch, None));
