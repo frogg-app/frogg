@@ -24,6 +24,11 @@ void set_error(char *err, size_t len, const char *msg) {
   }                                                               \
   return fail;
 
+// Clang rejects a reinterpret_cast from const void * straight to a function pointer.
+template <typename Fn> static Fn frogg_fn(const void *f) {
+  return reinterpret_cast<Fn>(const_cast<void *>(f));
+}
+
 extern "C" {
 typedef const void *(*frogg_create_fn)(const void *);
 typedef const void *(*frogg_create_vad_fn)(const void *, float);
@@ -33,30 +38,30 @@ typedef void (*frogg_accept_fn)(const void *, const float *, int);
 typedef void (*frogg_unary_fn)(const void *);
 
 const void *frogg_sherpa_create(const void *f, const void *config, char *err, size_t len) {
-  FROGG_GUARD(return reinterpret_cast<frogg_create_fn>(f)(config), nullptr)
+  FROGG_GUARD(return frogg_fn<frogg_create_fn>(f)(config), nullptr)
 }
 
 const void *frogg_sherpa_create_vad(const void *f, const void *config, float seconds,
                                     char *err, size_t len) {
-  FROGG_GUARD(return reinterpret_cast<frogg_create_vad_fn>(f)(config, seconds), nullptr)
+  FROGG_GUARD(return frogg_fn<frogg_create_vad_fn>(f)(config, seconds), nullptr)
 }
 
 int frogg_sherpa_decode(const void *f, const void *recognizer, const void *stream,
                         char *err, size_t len) {
-  FROGG_GUARD(reinterpret_cast<frogg_decode_fn>(f)(recognizer, stream); return 1, 0)
+  FROGG_GUARD(frogg_fn<frogg_decode_fn>(f)(recognizer, stream); return 1, 0)
 }
 
 const void *frogg_sherpa_generate(const void *f, const void *tts, const char *text, int sid,
                                   float speed, char *err, size_t len) {
-  FROGG_GUARD(return reinterpret_cast<frogg_generate_fn>(f)(tts, text, sid, speed), nullptr)
+  FROGG_GUARD(return frogg_fn<frogg_generate_fn>(f)(tts, text, sid, speed), nullptr)
 }
 
 int frogg_sherpa_accept(const void *f, const void *vad, const float *samples, int n,
                         char *err, size_t len) {
-  FROGG_GUARD(reinterpret_cast<frogg_accept_fn>(f)(vad, samples, n); return 1, 0)
+  FROGG_GUARD(frogg_fn<frogg_accept_fn>(f)(vad, samples, n); return 1, 0)
 }
 
 int frogg_sherpa_unary(const void *f, const void *p, char *err, size_t len) {
-  FROGG_GUARD(reinterpret_cast<frogg_unary_fn>(f)(p); return 1, 0)
+  FROGG_GUARD(frogg_fn<frogg_unary_fn>(f)(p); return 1, 0)
 }
 }

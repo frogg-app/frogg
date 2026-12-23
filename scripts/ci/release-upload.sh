@@ -7,6 +7,7 @@
 # exists" even under --clobber. Before each retry, delete whatever this loop's
 # own earlier attempt may have left behind, then upload again.
 set -uo pipefail
+# macOS runners have bash 3.2, where "${flags[@]}" of an empty array is an unbound variable.
 tag=$1 file=$2 clobber=${3:-false}
 name=$(basename "$file")
 flags=()
@@ -18,7 +19,7 @@ for attempt in 1 2 3 4 5; do
       gh release delete-asset "$tag" "$name" --yes || true
     fi
   fi
-  if gh release upload "$tag" "$file" "${flags[@]}"; then
+  if gh release upload "$tag" "$file" ${flags[@]+"${flags[@]}"}; then
     exit 0
   fi
   echo "::warning::upload of $name failed (attempt $attempt)"
