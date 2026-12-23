@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 
-use super::{provider_rpc, providers, user_home, Hub};
+use super::{provider_rpc, user_home, Hub};
 
 /// What a `providerOptions` value may be; the 1.7 schemas (`providers/*/options.ts`).
 enum Shape {
