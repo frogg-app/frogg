@@ -59,6 +59,7 @@ mod oom_score;
 mod pager;
 mod pair_page;
 mod pairing_qr;
+mod parent;
 mod pidlock;
 mod plugins;
 mod proxy;
@@ -170,6 +171,9 @@ impl AppState {
 
 fn main() -> anyhow::Result<()> {
     startup_env::prepare();
+    if parent::wanted() {
+        std::process::exit(parent::run()?);
+    }
     run()
 }
 
@@ -777,6 +781,8 @@ async fn run() -> anyhow::Result<()> {
         let reason = tokio::select! {
             _ = tokio::signal::ctrl_c() => "supervisor_received_SIGINT",
             _ = terminate => "supervisor_received_SIGTERM",
+            // Force-stopping the process above a daemon started by hand stops the daemon.
+            _ = parent::orphaned() => "parent_gone",
             // No worker: `restart_server`/`shutdown_server` stop this process (`standalone.rs`).
             Some(kind) = lifecycle => match kind {
                 standalone::Lifecycle::Restart => "client_restart_rpc",
@@ -3499,7 +3505,7 @@ fn workerless_rpc(app: &AppState, raw: &str) -> Option<serde_json::Value> {
                 "requestId": request_id,
                 "serverId": app.server_id,
                 "version": DAEMON_VERSION,
-                "pid": std::process::id(),
+                "pid": parent::daemon_pid(),
                 "nodePath": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
                 "startedAt": null,
                 "listen": app.listen,
@@ -3697,6 +3703,7 @@ async fn handle_text(
                             identity::rpc::handle(&ctx, &store, &message)
                                 .or_else(|| identity::profile_rpc::handle(&ctx, &store, &message))
                                 .or_else(|| identity::levels::handle(&ctx, &store, &message))
+                                .or_else(|| identity::join::handle(&ctx, &store, &message))
                                 .or_else(|| identity::mentions::handle(&ctx, &store, &message))
                                 .or_else(|| identity::audit_rpc(&ctx, &store, &message))
                                 .or_else(|| identity::usage::handle(&ctx, &store, &message))

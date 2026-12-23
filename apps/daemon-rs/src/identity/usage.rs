@@ -5,8 +5,10 @@
 //!   session that has had input from more than one person books into the *shared*
 //!   bucket of that owner, so bar graphs can draw it apart. Unassigned devices own
 //!   usage under `device:<id>` and show under the device name.
-//! - Quotas: an owner sets a monthly USD cap per user. Once a user's month (own plus
-//!   shared) reaches it, their next prompt is refused. On a shared session the
+//! - Quotas: an owner sets a monthly USD cap per user, over all of that user's devices. Once
+//!   a user's month (own plus shared) reaches it, their next prompt is refused. A device with
+//!   no user has no quota. Tokens a provider reported no price for are shown beside the
+//!   quota and do not count towards it. On a shared session the
 //!   quota of whoever sends the next prompt decides.
 //! - Default account: per user and provider, filled into new sessions that name none.
 //! - Restricted accounts: an owner may limit a provider account to listed users
@@ -49,6 +51,10 @@ CREATE TABLE IF NOT EXISTS account_access (
     PRIMARY KEY (account_id, user_id)
 );
 ";
+
+/// Tokens of turns that came without a price (schema version 5).
+pub const ADD_UNPRICED: &str =
+    "ALTER TABLE usage_ledger ADD COLUMN unpriced_tokens INTEGER NOT NULL DEFAULT 0";
 
 /// The internal key the agent hub stamps on prompts: who owns the usage that follows.
 pub const OWNER_KEY: &str = "_usageOwner";
@@ -109,15 +115,18 @@ impl IdentityStore {
         let input = (n("inputTokens") + n("cachedInputTokens")) as i64;
         let output = n("outputTokens") as i64;
         let cost = n("totalCostUsd");
+        let priced = usage.get("totalCostUsd").is_some_and(Value::is_number);
+        let unpriced = if priced { 0 } else { input + output };
         let _ = self.conn().execute(
             "INSERT INTO usage_ledger(owner, shared, provider, account, month,
-                                      input_tokens, output_tokens, cost_usd, turns)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+                                      input_tokens, output_tokens, cost_usd, turns, unpriced_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)
              ON CONFLICT(owner, shared, provider, account, month) DO UPDATE SET
                 input_tokens = input_tokens + excluded.input_tokens,
                 output_tokens = output_tokens + excluded.output_tokens,
                 cost_usd = cost_usd + excluded.cost_usd,
-                turns = turns + 1",
+                turns = turns + 1,
+                unpriced_tokens = unpriced_tokens + excluded.unpriced_tokens",
             params![
                 owner,
                 shared as i64,
@@ -126,7 +135,8 @@ impl IdentityStore {
                 month_of(at_ms),
                 input,
                 output,
-                cost
+                cost,
+                unpriced
             ],
         );
     }
@@ -169,6 +179,18 @@ impl IdentityStore {
                 |r| r.get(0),
             )
             .unwrap_or(0.0)
+    }
+
+    /// A user's tokens this month that came without a price.
+    pub fn month_unpriced(&self, owner: &str, month: &str) -> i64 {
+        self.conn()
+            .query_row(
+                "SELECT COALESCE(SUM(unpriced_tokens), 0) FROM usage_ledger
+                 WHERE owner = ?1 AND month = ?2",
+                params![owner, month],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
     }
 
     pub fn policy(&self, user_id: &str) -> Policy {
@@ -394,6 +416,8 @@ fn by_user(store: &IdentityStore, month: &str, only: Option<&str>) -> Value {
                 m.insert("accounts".into(), json!([]));
                 let quota = is_user.then(|| store.policy(&owner).quota_usd).flatten();
                 m.insert("quotaUsd".into(), json!(quota));
+                let unpriced = store.month_unpriced(&owner, month);
+                m.insert("unpricedTokens".into(), json!(unpriced));
                 owners.push((owner.clone(), m));
                 owners.len() - 1
             }
@@ -462,7 +486,8 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                     let p = store.policy(&u.id);
                     json!({ "userId": u.id, "displayName": u.display_name,
                         "quotaUsd": p.quota_usd, "defaultAccounts": p.default_accounts,
-                        "spentUsd": store.month_spend(&u.id, now_ms()) })
+                        "spentUsd": store.month_spend(&u.id, now_ms()),
+                        "unpricedTokens": store.month_unpriced(&u.id, &month_of(now_ms())) })
                 })
                 .collect();
             Ok(json!({ "policies": users }))
@@ -591,7 +616,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         Err(error) => json!({ "error": error }),
     };
     payload["requestId"] = request_id;
-    Some(json!({ "type": kind.replace(".request", ".response"), "payload": payload }))
+    Some(json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload }))
 }
 
 #[cfg(test)]
@@ -675,5 +700,42 @@ mod tests {
             .check(&s, "claude", None, Some("team"))
             .unwrap_err();
         assert!(err.contains("quota"), "{err}");
+    }
+
+    #[test]
+    fn a_quota_counts_every_device_and_only_priced_tokens() {
+        let s = IdentityStore::open_in_memory().unwrap();
+        let device = |id: &str| super::super::model::Credential {
+            id: id.into(),
+            sha256: format!("{id}-sha"),
+            level: Role::Developer,
+            name: id.into(),
+            paired_via: None,
+        };
+        s.sync(&[device("laptop"), device("phone")]).unwrap();
+        let now = now_ms();
+        let cost = json!({ "inputTokens": 100, "totalCostUsd": 3.0 });
+        // Each before it belonged to anyone.
+        for id in ["laptop", "phone"] {
+            let owner = owner_for(&s, Some(id)).unwrap();
+            s.record_usage(&owner, false, "claude", "default", &cost, now);
+        }
+        let ada = s.create_user("Ada").unwrap().id;
+        let quota = Policy {
+            quota_usd: Some(5.0),
+            ..Default::default()
+        };
+        s.set_policy(&ada, &quota);
+        let check = |id: &str| Gate::of(&s, Some(id), false).check(&s, "claude", None, None);
+        s.join_user("laptop", &ada).unwrap();
+        assert!(check("laptop").is_ok());
+        s.join_user("phone", &ada).unwrap();
+        assert!(check("laptop").is_err() && check("phone").is_err());
+
+        let free = json!({ "inputTokens": 40, "outputTokens": 2 });
+        s.record_usage(&ada, false, "local", "default", &free, now);
+        assert_eq!(s.month_spend(&ada, now), 6.0);
+        let row = &by_user(&s, &month_of(now), None)["users"][0];
+        assert_eq!(row["unpricedTokens"], 42, "{row}");
     }
 }

@@ -222,6 +222,24 @@ promote another device first.
 
 <Screenshot src={appPairingCodeImg} alt="A minted pairing code with its countdown, QR code and key fingerprint" />
 
+### One person, several devices
+
+In Frogg Next, devices can share a profile, so usage and monthly quotas count per person rather
+than per device. On the new device open **Settings → Host → Profile & devices**, choose
+**Join a person…** and confirm.
+
+- An owner device joins at once. Any other device asks, and an owner or a device already in that
+  profile chooses **Allow to join** or **Refuse**. The device's role does not change.
+- What the device used before counts towards the profile it joins. A profile left with no devices
+  is removed, along with its linked identities and quota.
+- A quota in dollars cannot count tokens of a model with no known price. The usage page shows
+  how many there were.
+
+A device set up from another one's backup gets a credential of its own the first time it
+connects, with the same role and profile, so you can revoke the two separately. This needs an
+updated daemon; devices restored before the update keep sharing one until you restore or pair
+them again.
+
 ## Check and reset
 
 ```sh

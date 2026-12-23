@@ -14,6 +14,7 @@
 //! - [`mailer`]: Settings › Email (SMTP) for the codes.
 //! - [`attest`]: plugin attestations (the Discord listener) and the history re-stamp.
 //! - [`levels`]: phase 3 signed level grants (`device.request_raise` / `device.raise`).
+//! - [`join`]: a second device in a person's profile, and a restored one's own credential.
 //! - [`mentions`]: phase 3 `users.directory`, `mention.*`, `notify.prefs.*`.
 //! - [`audit`]: the hash-chained audit trail and `audit.list`.
 //! - [`usage`]: phase 4 per-user usage, quotas, default and restricted accounts, handoff.
@@ -21,6 +22,7 @@
 pub mod attest;
 pub mod audit;
 pub mod identifiers;
+pub mod join;
 pub mod levels;
 pub mod mailer;
 pub mod mentions;

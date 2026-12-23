@@ -94,6 +94,8 @@ pub enum Sheet {
     Rename(String),
     Archive(String),
     Import,
+    /// Import, for the sessions of one folder.
+    ImportFrom(String),
     AddProject,
     RenameProject(super::projects::Project),
     RemoveProject(super::projects::Project),

@@ -242,6 +242,9 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // COMPAT(userProfilesV4): phase 4 (usage.by_user, user.policy.*, account.access.*,
     // handoff.send, per-user quotas and default accounts).
     on("userProfilesV4", n.user_profiles);
+    // COMPAT(userProfilesV5): added in v1.8.0-next.25: device.request_join, approve_join,
+    // deny_join and separate, and unpricedTokens in usage.
+    on("userProfilesV5", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.

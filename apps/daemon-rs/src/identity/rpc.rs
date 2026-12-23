@@ -65,6 +65,12 @@ impl Caller {
         self.level == Role::Owner || self.is(device) || self.same_user(device)
     }
 
+    /// A device that asks to join this caller's profile shows up for the answer.
+    fn answers(&self, store: &IdentityStore, device: &DeviceRecord) -> bool {
+        self.user_id.is_some()
+            && store.join_request(&device.id).map(|(user, _)| user) == self.user_id
+    }
+
     fn may_revoke(&self, device: &DeviceRecord) -> bool {
         self.level == Role::Owner
             || self.is(device)
@@ -73,6 +79,8 @@ impl Caller {
 }
 
 fn to_wire(store: &IdentityStore, caller: &Caller, d: &DeviceRecord) -> Value {
+    let join = store.join_request(&d.id);
+    let join_name = join.as_ref().and_then(|(u, _)| store.user(u));
     json!({
         "id": d.id,
         "name": d.device_name,
@@ -89,19 +97,25 @@ fn to_wire(store: &IdentityStore, caller: &Caller, d: &DeviceRecord) -> Value {
         "connected": is_connected(&d.id),
         "requestedLevel": store.raise_request(&d.id).map(|(l, _)| l.as_wire()),
         "requestedAt": store.raise_request(&d.id).map(|(_, at)| at),
+        "joinUserId": join.as_ref().map(|(user, _)| user),
+        "joinUserName": join_name.map(|u| u.display_name),
     })
+}
+
+/// A base64 Ed25519 public key.
+pub(super) fn parse_key(key_b64: &str) -> Option<[u8; 32]> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(key_b64.trim())
+        .ok()
+        .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+        .filter(|k| ed25519_dalek::VerifyingKey::from_bytes(k).is_ok())
 }
 
 /// Registers a base64 Ed25519 key for `device_id` if it has none yet (pairing body or
 /// hello). Anything malformed is ignored: the key is optional.
 pub fn register_key_b64(home: &std::path::Path, device_id: &str, key_b64: &str) {
-    use base64::Engine;
-    let Some(key) = base64::engine::general_purpose::STANDARD
-        .decode(key_b64.trim())
-        .ok()
-        .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
-        .filter(|k| ed25519_dalek::VerifyingKey::from_bytes(k).is_ok())
-    else {
+    let Some(key) = parse_key(key_b64) else {
         return;
     };
     let Some(store) = IdentityStore::shared(home) else {
@@ -133,7 +147,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             let devices: Vec<Value> = store
                 .devices()
                 .iter()
-                .filter(|d| caller.sees(d))
+                .filter(|d| caller.sees(d) || caller.answers(store, d))
                 .map(|d| to_wire(store, &caller, d))
                 .collect();
             Ok(json!({ "devices": devices, "callerLevel": caller.level.as_wire() }))
@@ -191,7 +205,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         Err(error) => json!({ "error": error }),
     };
     payload["requestId"] = request_id;
-    Some(json!({ "type": kind.replace(".request", ".response"), "payload": payload }))
+    Some(json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload }))
 }
 
 fn revoke_one(ctx: &Ctx, store: &IdentityStore, caller: &Caller, id: &str) -> Result<bool, String> {

@@ -795,6 +795,9 @@ impl Connections {
         if saved.server_id.is_none() && server_id.is_some() {
             self.hosts.update(host_id, |h| h.server_id = server_id);
         }
+        if saved.restored == Some(true) {
+            self.own_credential(&saved);
+        }
         if let Some(name) = name {
             let placeholder = saved.name == saved.endpoint.split(':').next().unwrap_or_default()
                 || saved.server_id.as_deref() == Some(saved.name.as_str());
@@ -802,6 +805,38 @@ impl Connections {
                 self.hosts.rename(host_id, &name);
             }
         }
+    }
+
+    /// Exchanges a credential that came with another device's backup for one of this device's own
+    /// (`device.separate`), so the host tells the two apart. The new one reconnects. Tried again
+    /// on the next connection when it fails, and once an older daemon is updated.
+    fn own_credential(&self, saved: &Host) {
+        let Some(client) = self
+            .client_of(&saved.id)
+            .filter(|c| c.has_feature("userProfilesV5"))
+        else {
+            return;
+        };
+        let Some(key) = signing_key() else { return };
+        let (hosts, id, copied) = (self.hosts, saved.id.clone(), saved.password.clone());
+        leptos::task::spawn_local(async move {
+            let fields = serde_json::json!({
+                "signPublicKey": key.public_key_b64(),
+                "deviceName": crate::native::device_label(),
+            });
+            let Ok(answer) = super::config::ns(&client, "device.separate.request", fields).await
+            else {
+                return;
+            };
+            let own = answer["credential"].as_str().map(str::to_owned);
+            hosts.update(&id, |h| {
+                // Paired again meanwhile: that credential is its own already.
+                if h.password == copied {
+                    h.password = own.or(copied);
+                }
+                h.restored = None;
+            });
+        });
     }
 
     /// Loads the host's session list after a (re)connect. A failed fetch is retried while the

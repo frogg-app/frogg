@@ -571,7 +571,7 @@ impl Devices {
     }
 
     /// `claimStore.mintPrincipal` and the claim response around it.
-    fn mint(&self, device_name: &str, role: &str, via: &str) -> Option<Value> {
+    pub fn mint(&self, device_name: &str, role: &str, via: &str) -> Option<Value> {
         let _guard = self.write.lock().unwrap();
         let store = Principals::new(&self.home);
         let (mut file, upgraded) = store.read_for_write().ok()?;

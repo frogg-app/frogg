@@ -61,6 +61,12 @@ frogg start --foreground         # stay attached, for containers and supervisors
 Only one daemon can use a home directory. A second start fails with
 `Another Frogg daemon is already running (PID ...)`.
 
+On Linux and macOS, a Rust daemon you start yourself runs under a small parent process that
+starts it again after a crash or an out-of-memory kill: after 1 second, then with longer waits
+up to 30 seconds. The PID shown is the parent's, and stopping it stops the daemon. There is no
+parent under systemd, launchd or as a container's first process, which restart the daemon
+themselves, and none on Windows. `FROGG_RS_PARENT=0` turns it off.
+
 ## Listen address
 
 Stock Frogg defaults to `0.0.0.0:9999`: every interface, port 9999. A brand can ship a

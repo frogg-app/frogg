@@ -277,7 +277,17 @@ fn ArchiveDialog() -> impl IntoView {
 fn ImportDialog() -> impl IntoView {
     let app = crate::state::get();
     let l = list::get();
-    let open = Signal::derive(move || l.sheet.with(|s| s == &Some(Sheet::Import)));
+    let open = Signal::derive(move || {
+        l.sheet
+            .with(|s| matches!(s, Some(Sheet::Import | Sheet::ImportFrom(_))))
+    });
+    // The one folder to import from; None lists the whole host.
+    let folder = Memo::new(move |_| {
+        l.sheet.with(|s| match s {
+            Some(Sheet::ImportFrom(folder)) => Some(folder.clone()),
+            _ => None,
+        })
+    });
     let rows = RwSignal::new(None::<Vec<Importable>>);
     let hidden_n = RwSignal::new(0u64);
     let provider = RwSignal::new("all".to_string());
@@ -288,7 +298,13 @@ fn ImportDialog() -> impl IntoView {
         rows.set(None);
         err.set(None);
         spawn_local(async move {
-            match projects::fetch_importable().await {
+            let from = folder.get_untracked();
+            let found = projects::fetch_importable(from.as_deref()).await;
+            // Opened for something else meanwhile.
+            if folder.get_untracked() != from {
+                return;
+            }
+            match found {
                 Ok((r, h)) => {
                     rows.set(Some(r));
                     hidden_n.set(h);
@@ -346,12 +362,39 @@ fn ImportDialog() -> impl IntoView {
             .server_name
             .unwrap_or_else(|| "this host".into())
     };
+    let place = move || match folder.get() {
+        Some(folder) => paths::base_name(&folder),
+        None => host(),
+    };
+    let shown = move || -> Vec<Importable> {
+        let p = provider.get();
+        let all = rows.get().unwrap_or_default().into_iter();
+        all.filter(|r| p == "all" || r.provider_id == p).collect()
+    };
+    let all_picked = move || {
+        let shown = shown();
+        !shown.is_empty()
+            && picked.with(|p| shown.iter().all(|r| p.contains(&r.provider_handle_id)))
+    };
+    let pick_all = move || {
+        let on = !all_picked();
+        let shown = shown();
+        picked.update(|p| {
+            for r in shown {
+                if on {
+                    p.insert(r.provider_handle_id);
+                } else {
+                    p.remove(&r.provider_handle_id);
+                }
+            }
+        });
+    };
     view! {
         <Dialog open=open on_close=Callback::new(move |_| l.close()) title="Import conversations".to_string() width=740.0>
             <div class="import-tabs-row">
                 <div class="import-tabs">
                     {move || {
-                        let mut tabs = vec![("all".to_string(), format!("From {}", host()))];
+                        let mut tabs = vec![("all".to_string(), format!("From {}", place()))];
                         let mut seen = HashSet::new();
                         for r in rows.get().unwrap_or_default() {
                             if seen.insert(r.provider_id.clone()) {
@@ -370,6 +413,11 @@ fn ImportDialog() -> impl IntoView {
                             .collect_view()
                     }}
                 </div>
+                <Show when=move || folder.get().is_some() && !shown().is_empty()>
+                    <button class="import-refresh" on:click=move |_| pick_all()>
+                        <span>{move || if all_picked() { "Select none" } else { "Select all" }}</span>
+                    </button>
+                </Show>
                 <button class="import-refresh" on:click=move |_| load()>
                     <Icon ico=Ico::RotateCw size=12.0 />
                     <span>"Refresh"</span>
@@ -380,15 +428,9 @@ fn ImportDialog() -> impl IntoView {
             </Show>
             <div class="import-list">
                 {move || {
-                    let p = provider.get();
-                    let shown: Vec<Importable> = rows
-                        .get()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|r| p == "all" || r.provider_id == p)
-                        .collect();
+                    let shown = shown();
                     if rows.with(Option::is_some) && shown.is_empty() && err.get().is_none() {
-                        return view! { <span class="sheet-muted">{format!("No conversations on {} that are not already in Frogg.", host())}</span> }.into_any();
+                        return view! { <span class="sheet-muted">{format!("No conversations {} {} that are not already in Frogg.", if folder.get().is_some() { "in" } else { "on" }, place())}</span> }.into_any();
                     }
                     shown
                         .into_iter()

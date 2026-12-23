@@ -1846,13 +1846,20 @@ impl Hub {
         let Some(store) = crate::identity::IdentityStore::shared(&self.home) else {
             return;
         };
-        let shared = agent
+        // A device that joined a profile since is that person now.
+        let owner = store.current_owner(owner);
+        let people: HashSet<String> = agent
             .record
             .get("usagePeople")
             .and_then(Value::as_array)
-            .is_some_and(|p| p.len() > 1);
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|p| store.current_owner(p))
+            .collect();
+        let shared = people.len() > 1;
         store.record_usage(
-            owner,
+            &owner,
             shared,
             agent.str("provider").unwrap_or(""),
             agent.config_str("providerAccountId").unwrap_or("default"),
@@ -5545,6 +5552,47 @@ impl Hub {
         json!({ "type": "fetch_recent_provider_sessions_response", "payload": payload })
     }
 
+    /// The sessions a project import can bring in from `cwd` (`listNative`).
+    pub(crate) async fn importable_in(&self, cwd: &str) -> Vec<Value> {
+        let request = json!({ "requestId": "", "cwd": cwd, "limit": 500 });
+        let mut reply = self.recent_provider_sessions(&request).await;
+        match reply["payload"]["entries"].take() {
+            Value::Array(entries) => entries,
+            _ => Vec::new(),
+        }
+    }
+
+    /// The unarchived agent that holds a provider session already.
+    pub(crate) fn holder_of(&self, provider: &str, handle: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let mut agents = state.agents.iter();
+        agents
+            .find(|(_, a)| {
+                let stored = a.record.get("persistence");
+                a.str("provider") == Some(provider)
+                    && a.record.get("archivedAt").is_none_or(Value::is_null)
+                    && ["sessionId", "nativeHandle"]
+                        .iter()
+                        .any(|key| stored.and_then(|p| p[key].as_str()) == Some(handle))
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Imports one of [`Self::importable_in`] (`importNative`): the agent's id.
+    pub(crate) async fn import_native(self: &Arc<Self>, session: &Value) -> Result<String, String> {
+        let request = json!({ "requestId": "", "providerId": session["providerId"],
+            "providerHandleId": session["providerHandleId"], "cwd": session["cwd"] });
+        let replies = self.import(&request).await;
+        let payload = replies.first().map(|r| &r["payload"]);
+        if let Some(id) = payload.and_then(|p| p["agentId"].as_str()) {
+            return Ok(id.to_string());
+        }
+        let error = payload.and_then(|p| p["error"].as_str());
+        Err(error
+            .unwrap_or("The session could not be imported")
+            .to_string())
+    }
+
     /// `import_agent_request` (`importProviderSession`): adopts a provider session
     /// as an agent in the cwd's workspace (`runInImportWorkspace`), or unarchives
     /// the agent that already holds it.
@@ -5706,7 +5754,42 @@ impl Hub {
         let mut reply = self.create(&request, &request_id, Some(&resume));
         // Async histories (the Claude sidecar) load before the client reads.
         self.load_resumed(&mut reply).await;
+        self.title_import(&mut reply);
         vec![reply]
+    }
+
+    /// Names an imported session after its first prompt, as the import list does. Without this
+    /// a folder of them comes in as so many "Untitled session"s.
+    fn title_import(&self, reply: &mut Value) {
+        let Some(id) = reply.pointer("/payload/agentId").and_then(Value::as_str) else {
+            return;
+        };
+        let id = id.to_owned();
+        let title = {
+            let state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get(&id) else {
+                return;
+            };
+            if !auto_title::untitled(&agent.record) {
+                return;
+            }
+            agent
+                .timeline
+                .rows
+                .iter()
+                .map(|row| &row.item)
+                .filter(|item| item["type"] == "user_message")
+                .filter_map(|item| item["text"].as_str())
+                .find_map(auto_title::provisional_title)
+        };
+        let Some(title) = title else { return };
+        let named = self.mutate_with(&id, false, |agent| {
+            agent.record.insert("title".into(), json!(title));
+            Ok(())
+        });
+        if named.is_ok() && reply["payload"]["agent"].is_object() {
+            reply["payload"]["agent"]["title"] = json!(title);
+        }
     }
 
     /// The workspace an import lands in: the requested one when its cwd matches,

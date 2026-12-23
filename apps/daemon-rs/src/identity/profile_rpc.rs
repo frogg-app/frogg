@@ -144,7 +144,9 @@ impl Caller {
             .filter(|n| !n.is_empty())
             .unwrap_or(&device.device_name);
         let user = store.create_user(name).map_err(|e| e.to_string())?;
-        store.assign(&device_id, Some(&user.id));
+        store
+            .join_user(&device_id, &user.id)
+            .map_err(|e| e.to_string())?;
         store.audit(
             Some(&user.id),
             "user.created",
@@ -443,7 +445,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         Err(error) => json!({ "error": error }),
     };
     payload["requestId"] = request_id;
-    Some(json!({ "type": kind.replace(".request", ".response"), "payload": payload }))
+    Some(json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload }))
 }
 
 #[cfg(test)]
