@@ -258,6 +258,37 @@ describe("plugin API v2 runtime", () => {
     });
   });
 
+  it("sends a view under the plugin's own identity", async () => {
+    const { runtime, agents, remote } = await start({
+      apiVersion: 2,
+      capabilities: ["rpc", "agent.write"],
+      code: `export default (ctx) => ctx.rpc.handle("send", (view) => ctx.agents.sendMessage("a1", "hi", { view }));`,
+    });
+    remote.on = true;
+    await runtime.call(
+      "send",
+      {
+        plugin: { id: "other" },
+        from: { id: "7", name: "Ann" },
+        items: [{ kind: "message", text: "hi" }],
+      },
+      {},
+    );
+    expect(agents.sendMessage).toHaveBeenCalledWith(
+      "a1",
+      "hi",
+      undefined,
+      expect.objectContaining({
+        source: "plugin",
+        plugin: expect.objectContaining({ id: "fx.v2" }),
+        externalId: "7",
+        displayName: "Ann",
+        items: [{ kind: "message", text: "hi" }],
+      }),
+    );
+    await expect(runtime.call("send", { items: [] }, {})).rejects.toThrow(/view is not valid/);
+  });
+
   it("refuses ungranted capabilities", async () => {
     const { runtime } = await start({
       apiVersion: 2,

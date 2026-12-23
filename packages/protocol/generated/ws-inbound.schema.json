@@ -3644,7 +3644,31 @@
                     "source": {
                       "type": "string",
                       "enum": [
-                        "discord"
+                        "discord",
+                        "plugin"
+                      ]
+                    },
+                    "plugin": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        },
+                        "icon": {
+                          "type": "string",
+                          "maxLength": 8192
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name"
                       ]
                     },
                     "externalId": {
@@ -3714,6 +3738,26 @@
                           "question": {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          "label": {
+                            "type": "string",
+                            "maxLength": 80
+                          },
+                          "title": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "files": {
+                            "maxItems": 20,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 200
+                            }
+                          },
+                          "url": {
+                            "type": "string",
+                            "maxLength": 1024
                           }
                         },
                         "required": [
@@ -6039,7 +6083,31 @@
                     "source": {
                       "type": "string",
                       "enum": [
-                        "discord"
+                        "discord",
+                        "plugin"
+                      ]
+                    },
+                    "plugin": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        },
+                        "icon": {
+                          "type": "string",
+                          "maxLength": 8192
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name"
                       ]
                     },
                     "externalId": {
@@ -6109,6 +6177,26 @@
                           "question": {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          "label": {
+                            "type": "string",
+                            "maxLength": 80
+                          },
+                          "title": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "files": {
+                            "maxItems": 20,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 200
+                            }
+                          },
+                          "url": {
+                            "type": "string",
+                            "maxLength": 1024
                           }
                         },
                         "required": [

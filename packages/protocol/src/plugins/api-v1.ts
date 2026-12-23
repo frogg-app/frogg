@@ -200,8 +200,46 @@ export interface PluginAttachment {
   data: string;
 }
 
+/** One bubble of a message as people see it in Frogg. */
+export interface PluginMessageItem {
+  /** Free word for what it is, e.g. "message", "update", "answer". */
+  kind: string;
+  /** Who wrote it. Default: `from`'s name, else the plugin's. */
+  author?: string;
+  /** The small line above the text ("Update", "Asked in"), and what it is about. */
+  label?: string;
+  title?: string;
+  text?: string;
+  /** Absolute paths of images on this host. */
+  images?: string[];
+  /** Names of attached files. */
+  files?: string[];
+  /** For an answer: what was picked, and the question. */
+  picked?: string;
+  question?: string;
+  /** ISO timestamp. */
+  time?: string;
+  /** http(s) link to the message on the plugin's side. */
+  url?: string;
+}
+
+/**
+ * How Frogg shows a message, in place of the text the agent gets. It appears under the plugin's
+ * name and icon, never as the owner's own message.
+ */
+export interface PluginMessageView {
+  /** `data:image/(png|webp|svg+xml);base64,...`, at most 8192 characters. */
+  icon?: string;
+  /** The person it is from. Omit when the plugin itself speaks. */
+  from?: { id: string; name: string };
+  /** 1 to 50. */
+  items: PluginMessageItem[];
+}
+
 /** v2 */
 export interface PluginSendMessageOptions {
+  /** Older hosts ignore this and show the text. */
+  view?: PluginMessageView;
   attachments?: PluginAttachment[];
   /** Defaults to "plugin:<id>". */
   actor?: string;

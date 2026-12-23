@@ -63,7 +63,7 @@ additive, but it cannot ship as "still v1":
   `@frogg/protocol/agent-attention-notification`. Suppressed while a client is present, the
   same as push, unless `force` is set (log channels, ledgers).
 - `getDiffStat(id) → { files: [{ path, added, removed }], totals }`.
-- `sendMessage(id, text, { attachments?, actor })` (`agent.write`). Attachments are
+- `sendMessage(id, text, { attachments?, actor, view? })` (`agent.write`). Attachments are
   `{ name, mime, data }` (base64, size-capped).
 
 **Agent control** (`agent.manage`)

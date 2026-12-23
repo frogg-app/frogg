@@ -23,6 +23,8 @@ pub struct Identity {
     pub principal: Option<(String, String)>,
     /// `isTrustedBridge`: the local token over a direct loopback socket, no browser.
     pub bridge: bool,
+    /// The plugin runtime's own connection: it relays for the plugin that asked, by manifest.
+    pub plugins: bool,
     /// The registered device's name, which wins over the hello's.
     pub device_name: Option<String>,
     /// The bound device (`crd_…`), for its user (profiles phase 2).
@@ -53,14 +55,18 @@ impl Identity {
 
     /// The sender of a prompt on this connection; None when it has no known principal.
     pub fn sender(&self, on_behalf_of: Option<&Value>) -> Option<Value> {
-        let client_key = self.client_key.as_deref()?;
+        let client_key = match self.client_key.as_deref() {
+            Some(key) => key,
+            None if self.plugins => "plugins",
+            None => return None,
+        };
         let mut out = Map::new();
         out.insert("clientKey".into(), json!(client_key));
         if let Some(kind) = &self.client_type {
             out.insert("clientType".into(), json!(kind));
         }
         if let Some(relayed) = on_behalf_of.filter(|o| o.is_object()) {
-            if self.bridge && self.owner {
+            if self.plugins || (self.bridge && self.owner) {
                 if let Some(relayed) = relayed_fields(relayed) {
                     out.extend(relayed);
                     self.attribute(&mut out);
@@ -182,7 +188,18 @@ fn relayed_fields(value: &Value) -> Option<Map<String, Value>> {
         .filter(|s| !s.is_empty())?;
     let name = value.get("displayName")?.as_str()?.trim();
     let mut out = Map::new();
-    out.insert("principalId".into(), json!(format!("{source}:{external}")));
+    if source == "plugin" {
+        // Namespaced by plugin, so two plugins' people never share a principal.
+        let plugin = plugin_fields(value.get("plugin")?)?;
+        let id = plugin["id"].as_str()?;
+        out.insert(
+            "principalId".into(),
+            json!(format!("plugin:{id}:{external}")),
+        );
+        out.insert("plugin".into(), plugin);
+    } else {
+        out.insert("principalId".into(), json!(format!("{source}:{external}")));
+    }
     out.insert(
         "displayName".into(),
         json!(if name.is_empty() { external } else { name }),
@@ -193,6 +210,27 @@ fn relayed_fields(value: &Value) -> Option<Map<String, Value>> {
         .filter(|i| i.as_array().is_some_and(|a| !a.is_empty() && a.len() <= 50))
     {
         out.insert("relayItems".into(), items.clone());
+    }
+    Some(out)
+}
+
+/// `sender.plugin`: id and name, and the icon when it is a small inline image.
+fn plugin_fields(plugin: &Value) -> Option<Value> {
+    let text = |key: &str| {
+        plugin
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let mut out = json!({ "id": text("id")?, "name": text("name")? });
+    if let Some(icon) = text("icon").filter(|i| {
+        i.len() <= 8192
+            && ["png", "webp", "svg+xml"]
+                .iter()
+                .any(|kind| i.starts_with(&format!("data:image/{kind};base64,")))
+    }) {
+        out["icon"] = json!(icon);
     }
     Some(out)
 }
@@ -307,6 +345,34 @@ mod tests {
         assert_eq!(sender["principalId"], "prn_1");
         assert_eq!(sender["displayName"], "Sam");
         assert!(Identity::default().sender(None).is_none());
+    }
+
+    #[test]
+    fn a_plugin_message_carries_the_plugin() {
+        let mut relay = json!({ "source": "plugin", "externalId": "self", "displayName": "Proto",
+            "plugin": { "id": "fx.proto", "name": "Proto", "icon": "data:image/png;base64,AA==" },
+            "items": [{ "kind": "update", "label": "Update", "text": "Live", "files": ["a.txt"] }] });
+        let host = Identity {
+            plugins: true,
+            ..Identity::default()
+        };
+        let sender = host.sender(Some(&relay)).unwrap();
+        assert_eq!(sender["principalId"], "plugin:fx.proto:self");
+        assert_eq!(sender["plugin"]["icon"], "data:image/png;base64,AA==");
+        assert_eq!(sender["relayItems"][0]["label"], "Update");
+        assert_eq!(sender["relayItems"][0]["files"][0], "a.txt");
+        // Without a view a plugin's message stays unattributed.
+        assert!(host.sender(None).is_none());
+        // Only an inline image is an icon, and a plugin source must name its plugin.
+        relay["plugin"]["icon"] = json!("https://example.com/a.png");
+        assert!(host.sender(Some(&relay)).unwrap()["plugin"]
+            .get("icon")
+            .is_none());
+        relay.as_object_mut().unwrap().remove("plugin");
+        assert!(host.sender(Some(&relay)).is_none());
+        // A client can't pass itself off as a plugin.
+        let sender = identity(true, false).sender(Some(&relay)).unwrap();
+        assert_eq!(sender["principalId"], "owner");
     }
 
     #[test]

@@ -454,6 +454,21 @@ function subscribeAttention(agents, listener) {
   });
 }
 
+// A plugin's `view` as the relayed sender; the plugin's identity comes from its manifest. The
+// daemon checks the rest and falls back to the plain text when it is malformed.
+function pluginSender(manifest, view) {
+  if (!Array.isArray(view.items) || !view.items.length || view.items.length > 50)
+    throw new PluginServiceError("invalid_request", "view is not valid");
+  const name = String(manifest.name).slice(0, 80);
+  return {
+    source: "plugin",
+    plugin: { id: manifest.id, name, ...(view.icon ? { icon: String(view.icon) } : {}) },
+    externalId: String(view.from?.id ?? "self"),
+    displayName: String(view.from?.name ?? name),
+    items: view.items,
+  };
+}
+
 function createAgentBridge() {
   const dispatch = (type, fields) =>
     call("agents.dispatch", { message: { type, requestId: crypto.randomUUID(), ...fields } });
@@ -519,7 +534,7 @@ function createAgentBridge() {
           ...(entry && epoch ? { cursor: encodeTimelineCursor({ epoch, seq: entry.seq }) } : {}),
         });
       }),
-    sendMessage: async (agentId, text, attachments) => {
+    sendMessage: async (agentId, text, attachments, onBehalfOf) => {
       await requireSnapshot(agentId);
       const list = Array.isArray(attachments) ? attachments : [];
       const images = list
@@ -535,6 +550,7 @@ function createAgentBridge() {
           unarchive: false,
           text: [text, ...inlined].join("\n\n"),
           ...(images.length ? { images } : {}),
+          ...(onBehalfOf ? { onBehalfOf } : {}),
         }),
         "send_agent_message_response",
       );
@@ -1142,7 +1158,13 @@ class Runtime {
                 throw new PluginServiceError("invalid_request", "text is required");
               if (v2) gate(this.v2Gate(), "agent.write", true);
               const attachments = v2 ? options?.attachments : undefined;
-              await agents.sendMessage(id, text, attachments);
+              const view = v2 ? options?.view : undefined;
+              await agents.sendMessage(
+                id,
+                text,
+                attachments,
+                view ? pluginSender(manifest, view) : undefined,
+              );
               if (v2) {
                 const actor =
                   typeof options?.actor === "string" && options.actor.trim()

@@ -619,10 +619,12 @@ async fn run() -> anyhow::Result<()> {
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
     if let Some(host) = state.plugins.as_ref() {
+        let conn = agents::ConnRef::default();
+        conn.lock().unwrap().identity.plugins = true;
         host.set_services(plugins::bridge::Services {
             agents: state.agents.clone(),
             live: state.live.clone(),
-            conn: Default::default(),
+            conn,
             home: home.clone(),
             push: state.push.clone(),
         });

@@ -241,3 +241,7 @@ In Frogg Next, a plugin with the `process.spawn` permission can bring its own ag
 They appear in the host's **Providers & models** settings under **From plugins**, apart from the installed
 providers. The plugin sets them up, so there is nothing to change there: turn the plugin off or
 uninstall it and they are gone.
+
+Messages a plugin sends to an agent can also have their own look in the chat: the plugin's name and
+icon, who wrote it, and pictures or files, instead of the text the agent gets. Plugin authors pass a
+`view` to `ctx.agents.sendMessage`.

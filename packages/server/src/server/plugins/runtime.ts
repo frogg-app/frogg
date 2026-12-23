@@ -14,6 +14,7 @@ import type {
   PluginContext,
   PluginDisposable,
   PluginModule,
+  PluginMessageView,
   PluginNotifyLevel,
   PluginRpcContext,
   PluginRpcHandler,
@@ -36,6 +37,7 @@ import type {
   PluginTodoInput,
   PluginWorkspace,
 } from "@frogg/protocol/plugins/api-v1";
+import { MessageOnBehalfOfSchema, type MessageOnBehalfOf } from "@frogg/protocol/messages";
 import {
   SUPPORTED_PLUGIN_API_VERSIONS,
   isPluginCapability,
@@ -56,11 +58,37 @@ import {
   type RuntimeV2Deps,
 } from "./runtime-v2.js";
 
+/** A plugin's `view` as the relayed sender; the plugin's identity comes from its manifest. */
+function pluginSender(
+  manifest: { id: string; name: string },
+  view: PluginMessageView,
+): MessageOnBehalfOf {
+  const parsed = MessageOnBehalfOfSchema.safeParse({
+    source: "plugin",
+    plugin: {
+      id: manifest.id,
+      name: manifest.name.slice(0, 80),
+      ...(view.icon ? { icon: view.icon } : {}),
+    },
+    externalId: view.from?.id ?? "self",
+    displayName: view.from?.name ?? manifest.name.slice(0, 80),
+    items: view.items,
+  });
+  if (!parsed.success || !parsed.data.items?.length)
+    throw new PluginServiceError("invalid_request", "view is not valid");
+  return parsed.data;
+}
+
 export interface PluginAgentBridge {
   list(): Promise<PluginAgentSummary[]>;
   get(agentId: string): Promise<PluginAgentSummary | null>;
   subscribe(listener: (event: PluginAgentEvent) => void): () => void;
-  sendMessage(agentId: string, text: string, attachments?: PluginAttachment[]): Promise<void>;
+  sendMessage(
+    agentId: string,
+    text: string,
+    attachments?: PluginAttachment[],
+    onBehalfOf?: MessageOnBehalfOf,
+  ): Promise<void>;
   getTimeline(
     agentId: string,
     options?: { cursor?: string | null; limit?: number },
@@ -296,7 +324,10 @@ export class PluginRuntime {
                 throw new PluginServiceError("invalid_request", "text is required");
               if (v2) gate(this.v2Gate(), "agent.write", true);
               const attachments = v2 ? options?.attachments : undefined;
-              await agents.sendMessage(id, text, attachments);
+              const shown = v2 && options?.view ? pluginSender(manifest, options.view) : null;
+              await (shown
+                ? agents.sendMessage(id, text, attachments, shown)
+                : agents.sendMessage(id, text, attachments));
               if (v2) {
                 const actor =
                   typeof options?.actor === "string" && options.actor.trim()

@@ -373,6 +373,44 @@ function relayItems(marker: string, repo: string): unknown[] | null {
   }
 }
 
+/** What a plugin's `view` becomes: the plugin itself, then a person it speaks for. */
+function pluginSender() {
+  // A stand-in icon; PLUGIN_ICON shows a real one.
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4a90e2"/></svg>';
+  return {
+    principalId: "plugin:fx.proto:7",
+    displayName: "Ann",
+    clientKey: "plugins",
+    source: "plugin",
+    plugin: {
+      id: "fx.proto",
+      name: "Proto",
+      icon:
+        process.env.PLUGIN_ICON ??
+        `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`,
+    },
+    relayItems: [
+      {
+        kind: "message",
+        label: "In",
+        title: "Thornwood",
+        text: "Make the river wider",
+        files: ["notes.txt"],
+        time: "2026-12-16T14:02:00Z",
+      },
+      {
+        kind: "answer",
+        label: "Approved the plan",
+        title: "Thornwood",
+        question: "I'll widen the river by half.",
+        picked: "Approve",
+        time: "2026-12-16T14:03:00Z",
+      },
+    ],
+  };
+}
+
 /** Stamps a relayed sender (and its items) on every user_message whose text holds a marker. */
 function stamp(value: unknown, repo: string): void {
   if (Array.isArray(value)) return value.forEach((v) => stamp(v, repo));
@@ -380,7 +418,9 @@ function stamp(value: unknown, repo: string): void {
   const o = value as Record<string, unknown>;
   if (o.type === "user_message" && typeof o.text === "string") {
     const marker = /DC[A-Z]+/.exec(o.text)?.[0];
-    if (marker) {
+    if (marker === "DCPLUGIN") {
+      o.sender = pluginSender();
+    } else if (marker) {
       const items = relayItems(marker, repo);
       o.sender = {
         principalId: "discord:42",
@@ -494,6 +534,21 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
         log("shot 3-discord-post-two-items");
       }
     }
+  });
+  await step(page, "plugin", async () => {
+    await newSession(
+      page,
+      home,
+      "Plugin message",
+      "DCPLUGIN Ann: wider (SITE: for the agent)",
+      false,
+    );
+    await page.locator(".tl-dc").nth(1).waitFor({ timeout: STEP_TIMEOUT });
+    if (await page.locator(".tl-dc").filter({ hasText: "for the agent" }).count())
+      throw new Error("the agent's text is shown");
+    await page.getByText("Ann", { exact: true }).first().waitFor();
+    await page.waitForTimeout(500);
+    if (shots) await page.screenshot({ path: path.join(shots, "5-plugin.png") });
   });
   await step(page, "fallback", async () => {
     await newSession(

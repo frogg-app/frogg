@@ -55,7 +55,12 @@ impl Sender {
             client_type: text("clientType"),
             device_name: text("deviceName"),
             platform: text("platform"),
-            source: text("source"),
+            // A plugin's message names the plugin as its source.
+            source: s
+                .pointer("/plugin/name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| text("source")),
             user_id: text("userId"),
             verified: s.get("verified") == Some(&Value::Bool(true)),
         })

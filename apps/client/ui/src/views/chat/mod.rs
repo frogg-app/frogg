@@ -19,6 +19,7 @@ mod notices;
 pub(crate) mod origin;
 pub mod people;
 mod permission;
+mod plugin_message;
 mod queued;
 mod relay;
 pub(crate) mod reveal;

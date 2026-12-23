@@ -24,6 +24,11 @@ pub struct RelayItem {
     pub images: Vec<String>,
     pub picked: Option<String>,
     pub question: Option<String>,
+    // Set by plugins (`plugin_message.rs`).
+    pub label: Option<String>,
+    pub title: Option<String>,
+    pub files: Vec<String>,
+    pub url: Option<String>,
 }
 
 impl RelayItem {
@@ -46,7 +51,7 @@ impl RelayItem {
     }
 
     /// The message's time, as the sender stamp shows it.
-    fn short_time(&self) -> Option<String> {
+    pub(super) fn short_time(&self) -> Option<String> {
         super::sender::times(self.time.as_deref()?).map(|(_, short)| short)
     }
 

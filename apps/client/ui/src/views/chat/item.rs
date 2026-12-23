@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::discord::{DiscordBubbles, RelayItem};
 use super::mentions::{AgentText, SenderChip};
 use super::origin::{self, Align, OutgoingSend};
+use super::plugin_message::{MessagePlugin, PluginBubbles};
 use super::queued::QueuedRows;
 use super::relay::{parse_peer_message, parse_relay, split_images, PeerMessage, Piece, Relay};
 use super::reveal::RevealReply;
@@ -457,6 +458,10 @@ pub fn TimelineItem(
             // place of the agent-facing prompt text.
             let relayed = entry.with_untracked(|e| RelayItem::of(&e.item));
             if !relayed.is_empty() {
+                // The same from any other plugin, under its own name and icon.
+                if let Some(plugin) = entry.with_untracked(|e| MessagePlugin::of(&e.item)) {
+                    return view! { <PluginBubbles items=relayed plugin=plugin /> }.into_any();
+                }
                 let name = entry
                     .with_untracked(|e| Sender::of(&e.item))
                     .map(|s| s.person())

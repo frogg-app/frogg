@@ -1869,6 +1869,8 @@ pub struct SendAgentMessageRequestImagesItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendAgentMessageRequestOnBehalfOf {
     pub source: SendAgentMessageRequestOnBehalfOfSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<SendAgentMessageRequestOnBehalfOfPlugin>,
     #[serde(rename = "externalId")]
     pub external_id: String,
     #[serde(rename = "displayName")]
@@ -1881,6 +1883,16 @@ pub struct SendAgentMessageRequestOnBehalfOf {
 pub enum SendAgentMessageRequestOnBehalfOfSource {
     #[serde(rename = "discord")]
     Discord,
+    #[serde(rename = "plugin")]
+    Plugin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendAgentMessageRequestOnBehalfOfPlugin {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1908,6 +1920,14 @@ pub struct SendAgentMessageRequestOnBehalfOfItemsItem {
     pub picked: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2924,6 +2944,8 @@ pub struct CreateAgentRequestGitCheckoutSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateAgentRequestOnBehalfOf {
     pub source: CreateAgentRequestOnBehalfOfSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<CreateAgentRequestOnBehalfOfPlugin>,
     #[serde(rename = "externalId")]
     pub external_id: String,
     #[serde(rename = "displayName")]
@@ -2936,6 +2958,16 @@ pub struct CreateAgentRequestOnBehalfOf {
 pub enum CreateAgentRequestOnBehalfOfSource {
     #[serde(rename = "discord")]
     Discord,
+    #[serde(rename = "plugin")]
+    Plugin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequestOnBehalfOfPlugin {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2963,6 +2995,14 @@ pub struct CreateAgentRequestOnBehalfOfItemsItem {
     pub picked: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

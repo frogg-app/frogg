@@ -2524,13 +2524,16 @@ export class Session {
    * (or with the owner), and it carries no device: the bridge host is not theirs.
    */
   private relayedSender(onBehalfOf: MessageOnBehalfOf): MessageSender {
+    const { plugin } = onBehalfOf;
+    const scope = plugin ? `plugin:${plugin.id}` : onBehalfOf.source;
     return {
-      principalId: `${onBehalfOf.source}:${onBehalfOf.externalId}`,
+      principalId: `${scope}:${onBehalfOf.externalId}`,
       displayName: onBehalfOf.displayName.trim() || onBehalfOf.externalId,
       clientKey: this.clientKey(),
       ...(this.clientType ? { clientType: this.clientType } : {}),
       source: onBehalfOf.source,
       ...(onBehalfOf.items?.length ? { relayItems: onBehalfOf.items } : {}),
+      ...(plugin ? { plugin } : {}),
     };
   }
 

@@ -2349,6 +2349,8 @@ export class VoiceAssistantWebSocketServer {
         messageSender: true,
         // COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
         messageOnBehalfOf: true,
+        // COMPAT(messageFromPlugin): added with frogg-next.
+        messageFromPlugin: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
         // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.

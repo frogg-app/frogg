@@ -1000,8 +1000,26 @@ export const MessageRelayItemSchema = z.object({
   /** For an answer: the picked option's label and the question it answered. */
   picked: z.string().max(200).optional(),
   question: z.string().max(500).optional(),
+  // COMPAT(messageFromPlugin): the four below came with plugin messages; clients without them
+  // show the rest.
+  /** The small line above the text, in the plugin's words ("Update", "Asked in"). */
+  label: z.string().max(80).optional(),
+  /** What the label is about, shown stronger (a project or game). */
+  title: z.string().max(200).optional(),
+  /** Names of attached files. */
+  files: z.array(z.string().max(200)).max(20).optional(),
+  /** Where the message lives on the plugin's side (https or http). */
+  url: z.string().max(1024).optional(),
 });
 export type MessageRelayItem = z.infer<typeof MessageRelayItemSchema>;
+
+/** The plugin a message came through, so clients draw it under the plugin's own name and icon. */
+export const MessageSenderPluginSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(80),
+  /** A small `data:image/(png|webp|svg+xml);base64,` URL. */
+  icon: z.string().max(8192).optional(),
+});
 
 // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
 // Stamped by the daemon from the sending connection; absent on rows written
@@ -1019,6 +1037,8 @@ export const MessageSenderSchema = z.object({
   // A free string so a newer daemon's source never fails an older client's parse.
   source: z.string().optional(),
   relayItems: z.array(MessageRelayItemSchema).max(50).optional(),
+  // COMPAT(messageFromPlugin): added with frogg-next; set when `source` is "plugin".
+  plugin: MessageSenderPluginSchema.optional(),
 });
 export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
 
@@ -1862,7 +1882,9 @@ export const FetchAgentRequestMessageSchema = z.object({
 // from any other client, which keeps its own stamped sender. Send it only when
 // server_info.features.messageOnBehalfOf; an older daemon rejects the field.
 export const MessageOnBehalfOfSchema = z.object({
-  source: z.enum(["discord"]),
+  // "plugin" needs `plugin`, and server_info.features.messageFromPlugin.
+  source: z.enum(["discord", "plugin"]),
+  plugin: MessageSenderPluginSchema.optional(),
   /** The person's id on the source (a Discord user id); groups their messages. */
   externalId: z.string().min(1).max(64),
   displayName: z.string().min(1).max(80),
@@ -5169,6 +5191,8 @@ export const ServerInfoStatusPayloadSchema = z
         // send_agent_message_request / create_agent_request accept onBehalfOf from
         // a trusted bridge, stamping MessageSender.source.
         messageOnBehalfOf: z.boolean().optional(),
+        // COMPAT(messageFromPlugin): added with frogg-next. onBehalfOf accepts source "plugin".
+        messageFromPlugin: z.boolean().optional(),
         // COMPAT(connectedClients): added in v1.5.52, remove gate after 2027-09-26.
         // presence.list_connections and PresenceParticipant.clientKey.
         connectedClients: z.boolean().optional(),

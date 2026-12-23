@@ -2080,6 +2080,24 @@
   color: var(--text);
 }
 
+/* A plugin's own message (views/chat/plugin_message.rs) shares the bubble above. */
+.tl-peer .tl-pm-avatar {
+  background: transparent;
+  border: none;
+}
+.tl-pm-icon {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.tl-pm-glyph {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 /* A shell call's `cd` directory: a line above the call, repeated only when it changes. */
 .cwd-line {
   display: flex;

@@ -264,6 +264,7 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("chats", n.agents);
     on("messageSender", n.agents);
     on("messageOnBehalfOf", n.agents);
+    on("messageFromPlugin", n.agents);
     on("claudeConnector", n.connector);
     on("directorySync", n.files);
     on("directoryZip", n.files);

@@ -459,7 +459,13 @@ export interface MessageSender {
     images?: string[];
     picked?: string;
     question?: string;
+    label?: string;
+    title?: string;
+    files?: string[];
+    url?: string;
   }>;
+  /** The plugin the message came through, when `source` is "plugin". */
+  plugin?: { id: string; name: string; icon?: string };
 }
 
 export type AgentTimelineItem =

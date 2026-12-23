@@ -201,7 +201,7 @@ export function createFrontAgentBridge(link: FrontLink): PluginAgentBridge {
           ...(entry && epoch ? { cursor: encodeTimelineCursor({ epoch, seq: entry.seq }) } : {}),
         });
       }),
-    sendMessage: async (agentId, text, attachments) => {
+    sendMessage: async (agentId, text, attachments, onBehalfOf) => {
       await requireSnapshot(agentId);
       const images = (attachments ?? [])
         .filter((a) => a.mime.startsWith("image/"))
@@ -217,6 +217,7 @@ export function createFrontAgentBridge(link: FrontLink): PluginAgentBridge {
           agentId,
           text: [text, ...inlined].join("\n\n"),
           ...(images.length ? { images } : {}),
+          ...(onBehalfOf ? { onBehalfOf } : {}),
         }),
         "send_agent_message_response",
       );
