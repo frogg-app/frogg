@@ -1676,8 +1676,10 @@ fn Row(
                     }
                     let a = &x.s.agent;
                     let hid = host().or_else(|| app.active_host()).unwrap_or_default();
+                    // Without a named sign-in, the provider's own name says who is answering.
                     let account = crate::state::accounts::of(&hid)
-                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
+                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")))
+                        .unwrap_or_else(|| crate::views::chat::provider_label(&a.provider));
                     let age = ago(&a.updated_at);
                     // The display menu's SHOW toggles, as the Tech rows honour them.
                     let p = l.prefs.get();
@@ -1688,10 +1690,12 @@ fn Row(
                     Some(view! {
                         <span class="sl-sub">
                             <ProviderMark provider=a.provider.clone() />
-                            {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
+                            <span class="sl-acct">{account}</span>
                             <span class="sl-ago">{age}</span>
                             {project.map(|n| view! { <ProjectTag name=n /> })}
-                            {branch.map(|b| view! { <span class="t-mono sl-branch">{b}</span> })}
+                            {branch.map(|b| view! {
+                                <span class="sl-branch-slot"><span class="t-mono sl-branch">{b}</span></span>
+                            })}
                             {host_label().map(|h| view! { <span class="t-mono sl-host">{h}</span> })}
                             {labels.into_iter().map(|name| {
                                 let c = d.label_color(&name);

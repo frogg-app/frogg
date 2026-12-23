@@ -343,13 +343,41 @@
 .sl-acct + .sl-ago::before {
   content: "· ";
 }
+/* Room goes to provider/account, age and project first. The branch takes what is left, and wraps
+   out of its one-line slot (so it is not drawn) when that is too little to read. */
+.sl-sub > :is(.prov-mark, .sl-ago) {
+  flex: none;
+}
+.sl-acct {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sl-branch-slot {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 0 10000 auto;
+  min-width: 0;
+  height: 16px;
+  overflow: hidden;
+}
+.sl-branch-slot::before {
+  content: "";
+  width: 0;
+  height: 16px;
+}
+.sl-branch-slot > .sl-branch {
+  flex: 1 1 10ch;
+  max-width: max-content;
+}
 /* Display-menu extras (branch, host): each after a dot, cut short before the age is. */
-.sl-sub > :is(.sl-branch, .sl-host) {
+.sl-sub :is(.sl-branch, .sl-host) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sl-sub > :is(.sl-branch, .sl-host)::before {
+.sl-sub :is(.sl-branch, .sl-host)::before {
   content: "· ";
 }
 .sl-sub {
