@@ -340,7 +340,10 @@
   color: var(--faint);
   white-space: nowrap;
 }
-.sl-acct + .sl-ago::before {
+.sl-prov:has(+ .sl-acct)::after {
+  content: " ·";
+}
+:is(.sl-prov, .sl-acct) + .sl-ago::before {
   content: "· ";
 }
 /* Room goes to provider/account, age and project first. The branch takes what is left, and wraps
@@ -348,6 +351,7 @@
 .sl-sub > :is(.prov-mark, .sl-ago) {
   flex: none;
 }
+.sl-prov,
 .sl-acct {
   flex: none;
   max-width: 45%;
@@ -361,6 +365,25 @@
   min-width: 0;
   height: 16px;
   overflow: hidden;
+}
+/* Then the host is cut short before the project. */
+.sl-sub > .sl-host {
+  flex-shrink: 500;
+  min-width: 5ch;
+}
+/* On a narrow row an account's name stands for its provider, whose logo stays. */
+.sl-mid {
+  container-type: inline-size;
+}
+@container (max-width: 240px) {
+  .prov-mark + .sl-prov:has(+ .sl-acct) {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
+  .prov-mark + .sl-prov:has(+ .sl-acct):has(~ .sl-host) {
+    display: none;
+  }
 }
 .sl-branch-slot::before {
   content: "";

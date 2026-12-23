@@ -412,6 +412,31 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await box.fill("");
   });
 
+  await step(page, "display toggles", async () => {
+    // Every grouping honours the Host and Provider chips, on one host too.
+    await page.getByRole("button", { name: "Display options" }).first().click();
+    const menu = page.locator(".display-pop").filter({ visible: true });
+    const row = page.locator(".srow2").first();
+    for (const [group, name, cls] of [
+      ["Attention", "Host", ".sl-host"],
+      ["Project", "Host", ".sl-host"],
+      ["Attention", "Provider", ".sl-prov"],
+    ]) {
+      await menu.getByText(group, { exact: true }).first().click();
+      const part = row.locator(cls);
+      const before = await part.count();
+      for (const want of [before ? 0 : 1, before]) {
+        await menu.getByText(name, { exact: true }).last().click();
+        await part.waitFor({ state: want ? "attached" : "detached", timeout: STEP_TIMEOUT });
+        if (want && shots) {
+          await page.screenshot({ path: path.join(shots, `toggle-${group}-${name}.png`) });
+        }
+      }
+    }
+    await menu.getByText("Project", { exact: true }).first().click();
+    await page.keyboard.press("Escape");
+  });
+
   await step(page, "usage meter", async () => {
     // The usage slot: the layout's host (header or composer) shows the meter once the session
     // has reported a turn; pressing it opens the detail.

@@ -33,9 +33,10 @@ impl Default for Show {
         Self {
             project: true,
             branch: true,
-            host: true,
+            // The host headings (`by_host`) already name it.
+            host: false,
             labels: true,
-            provider: false,
+            provider: true,
             diff: true,
         }
     }

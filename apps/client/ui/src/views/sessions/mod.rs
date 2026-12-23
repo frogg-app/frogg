@@ -535,6 +535,26 @@ fn sort_items(
     });
 }
 
+/// Orders project groups by the list's sort: a project sits where its first session would. `rank`
+/// is each row's place under that sort with pins left out, so a pinned session leads its project
+/// without holding the project at the top. Rows in progress rank by when they started, not by
+/// their latest activity, so projects with running sessions keep still. Sorted by title, projects
+/// go by name; those without sessions always do, after the rest.
+fn order_project_groups(groups: &mut [Group], rank: &HashMap<String, usize>, sort: &str) {
+    groups.sort_by_cached_key(|g| {
+        let place = if sort == "title" {
+            0
+        } else {
+            g.list
+                .iter()
+                .filter_map(|x| rank.get(&x.key()).copied())
+                .min()
+                .unwrap_or(usize::MAX)
+        };
+        (place, g.label.to_lowercase(), g.key.clone())
+    });
+}
+
 /// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
 type Rows = Vec<(usize, Item)>;
 
@@ -690,8 +710,17 @@ fn model(needle: &str) -> Model {
         });
     }
     let mut visible: Vec<(usize, Item)> = shown.iter().map(|&r| (r, pool[r].clone())).collect();
+    let mut project_rank: HashMap<String, usize> = HashMap::new();
     {
         let mut items: Vec<Item> = visible.iter().map(|(_, x)| x.clone()).collect();
+        if prefs.group == "project" {
+            sort_items(&mut items, &prefs, &|_| false, &order);
+            project_rank = items
+                .iter()
+                .enumerate()
+                .map(|(i, x)| (x.key(), i))
+                .collect();
+        }
         sort_items(&mut items, &prefs, &pinned, &order);
         visible = items.into_iter().map(|x| (index[&x.key()], x)).collect();
     }
@@ -773,7 +802,6 @@ fn model(needle: &str) -> Model {
                 ),
             }
         }
-        groups.sort_by_key(|a| a.label.to_lowercase());
     } else if prefs.group == "labels" {
         for (_, x) in &visible {
             let ls = labels_of(&x.s);
@@ -838,7 +866,7 @@ fn model(needle: &str) -> Model {
     }
     if prefs.group == "project" {
         groups.extend(empty_projects);
-        groups.sort_by_key(|a| a.label.to_lowercase());
+        order_project_groups(&mut groups, &project_rank, &prefs.sort);
         groups.extend(plugin_groups);
     } else {
         groups.extend(plugin_groups);
@@ -899,9 +927,6 @@ fn model(needle: &str) -> Model {
             sections = Some(split_by_host(&rest, &active_id, &host_name, !all_hosts));
         }
     }
-    // The host is named once: sections and project headers already say it, so rows repeat it
-    // only in groupings that do not (attention, labels), and only when several hosts list.
-    let host_shown = sections.is_some() || (prefs.group == "project" && !chats);
     let projects = groups.iter().filter(|g| g.list.is_empty()).count();
     Model {
         groups,
@@ -909,7 +934,7 @@ fn model(needle: &str) -> Model {
         total,
         projects,
         sections,
-        row_host: prefs.show.host && !host_shown && multi_host,
+        row_host: prefs.show.host && !chats,
         attention,
         diff_rows,
     }
@@ -1676,13 +1701,15 @@ fn Row(
                     }
                     let a = &x.s.agent;
                     let hid = host().or_else(|| app.active_host()).unwrap_or_default();
-                    // Without a named sign-in, the provider's own name says who is answering.
                     let account = crate::state::accounts::of(&hid)
-                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")))
-                        .unwrap_or_else(|| crate::views::chat::provider_label(&a.provider));
+                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
                     let age = ago(&a.updated_at);
                     // The display menu's SHOW toggles, as the Tech rows honour them.
                     let p = l.prefs.get();
+                    let provider = p
+                        .show
+                        .provider
+                        .then(|| crate::views::chat::provider_label(&a.provider));
                     let project = (p.show.project && !in_project).then(|| x.s.project_name());
                     let branch = telling(x.s.branch().as_deref(), &a.title_or_untitled())
                         .filter(|_| p.show.branch && p.title != "branch");
@@ -1690,7 +1717,8 @@ fn Row(
                     Some(view! {
                         <span class="sl-sub">
                             <ProviderMark provider=a.provider.clone() />
-                            <span class="sl-acct">{account}</span>
+                            {provider.map(|n| view! { <span class="sl-prov">{n}</span> })}
+                            {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
                             <span class="sl-ago">{age}</span>
                             {project.map(|n| view! { <ProjectTag name=n /> })}
                             {branch.map(|b| view! {
@@ -1993,6 +2021,109 @@ mod tests {
         // Finishing takes a row to the top of recent.
         m.advance("a", Idle, "09:10", false, None, false);
         assert_eq!(ordered(&m, false), ["a", "b"]);
+    }
+
+    /// Project labels in list order for `rows` of (session, project, status, last active, created).
+    fn project_order(m: &mut OrderAnchors, sort: &str, rows: &[[&str; 5]]) -> Vec<String> {
+        let mut order = HashMap::new();
+        let mut items = Vec::new();
+        let mut groups: Vec<Group> = vec![g("empty", "aaa-empty")];
+        for [id, project, status, at, created] in rows {
+            let a = serde_json::json!({"id": id, "provider": "claude", "cwd": "/x", "title": id,
+                "status": status, "updatedAt": at, "createdAt": created});
+            let x = Item {
+                s: Session::from_entry(&a, None).unwrap(),
+                ..item(id)
+            };
+            let bucket = row_bucket(&x.s.agent);
+            let k = m.advance(&x.key(), bucket, at, *status == "running", None, false);
+            order.insert(x.key(), k);
+            match groups.iter_mut().find(|g| g.label == *project) {
+                Some(g) => g.list.push(x.clone()),
+                None => {
+                    let mut n = g(project, project);
+                    n.list.push(x.clone());
+                    groups.push(n);
+                }
+            }
+            items.push(x);
+        }
+        let prefs = ListPrefs {
+            sort: sort.into(),
+            group: "project".into(),
+            ..Default::default()
+        };
+        sort_items(&mut items, &prefs, &|_| false, &order);
+        let rank = items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (x.key(), i))
+            .collect();
+        order_project_groups(&mut groups, &rank, sort);
+        groups.into_iter().map(|g| g.label).collect()
+    }
+
+    #[test]
+    fn projects_follow_the_chosen_sort() {
+        let rows = [
+            [
+                "1",
+                "alpha",
+                "idle",
+                "2026-01-01T08:00:00Z",
+                "2026-01-01T07:00:00Z",
+            ],
+            [
+                "2",
+                "beta",
+                "idle",
+                "2026-01-01T10:00:00Z",
+                "2026-01-01T05:00:00Z",
+            ],
+            [
+                "3",
+                "gamma",
+                "idle",
+                "2026-01-01T09:00:00Z",
+                "2026-01-01T06:00:00Z",
+            ],
+            // A project counts by its best session, not its oldest.
+            [
+                "4",
+                "alpha",
+                "idle",
+                "2026-01-01T07:30:00Z",
+                "2026-01-01T04:00:00Z",
+            ],
+        ];
+        let order = |sort: &str| project_order(&mut OrderAnchors::default(), sort, &rows);
+        assert_eq!(order("recent"), ["beta", "gamma", "alpha", "aaa-empty"]);
+        assert_eq!(order("smart"), ["beta", "gamma", "alpha", "aaa-empty"]);
+        assert_eq!(order("title"), ["aaa-empty", "alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn projects_with_running_sessions_keep_their_places() {
+        let c = "2026-01-01T05:00:00Z";
+        for sort in ["recent", "smart", "state"] {
+            let mut m = OrderAnchors::default();
+            let mut at = |b: &str, g: &str| {
+                project_order(
+                    &mut m,
+                    sort,
+                    &[
+                        ["1", "alpha", "idle", "2026-01-01T08:00:00Z", c],
+                        ["2", "beta", "running", b, c],
+                        ["3", "gamma", "running", g, c],
+                    ],
+                )
+            };
+            let want = ["beta", "gamma", "alpha", "aaa-empty"];
+            assert_eq!(at("2026-01-01T09:00:00Z", "2026-01-01T09:01:00Z"), want);
+            // Each reports activity in turn: neither overtakes the other.
+            assert_eq!(at("2026-01-01T09:02:00Z", "2026-01-01T09:05:00Z"), want);
+            assert_eq!(at("2026-01-01T09:09:00Z", "2026-01-01T09:06:00Z"), want);
+        }
     }
 
     #[test]
