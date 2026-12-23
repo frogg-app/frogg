@@ -388,7 +388,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   await step(page, "streamed reply", async () => {
     await page.locator(".tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
     // The mock stream runs about ten seconds and ends with a fixed line.
-    await page.getByText(STREAM_END).waitFor({ timeout: 40_000 });
+    await page.getByText(STREAM_END).last().waitFor({ timeout: 40_000 });
     // The turn's reply carries Copy, and Retry once the session is idle.
     const acts = page.locator(".tl-reply-acts").last();
     await acts.locator('[aria-label="Copy reply"]').waitFor({ state: "attached" });
@@ -409,7 +409,89 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await selChip.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
     const box = page.locator(".chat-composer textarea").first();
     if (!(await box.inputValue()).startsWith("> ")) throw new Error("Reply did not quote");
+    await page
+      .locator(".chat-composer .composer-quote .cq-block")
+      .waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(100);
+    await page.keyboard.type("ok");
+    if (!(await box.inputValue()).endsWith("\n\nok")) throw new Error("caret not below the quote");
     await box.fill("");
+  });
+
+  await step(page, "composer quotes", async () => {
+    // `> ` at a line's start becomes a quote block; Enter leaves it, Shift/Ctrl+Enter adds a
+    // line to it, Backspace at its start undoes it. The textarea always holds the markdown.
+    const area = page.locator(".chat-composer textarea").first();
+    const editor = page.locator(".chat-composer .composer-quote").first();
+    const keys = page.keyboard;
+    const expectText = async (want: string, what: string) => {
+      const until = Date.now() + 3000;
+      let got = "";
+      while (Date.now() < until) {
+        got = await area.inputValue();
+        if (got === want) return;
+        await page.waitForTimeout(30);
+      }
+      throw new Error(`${what}: ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`);
+    };
+    const sent = await page.locator(".tl-user").count();
+    await area.click();
+    await keys.type("a > b >c");
+    if (await editor.isVisible()) throw new Error("a `>` inside a line made a quote");
+    await area.fill("");
+    await area.click();
+    await keys.type("hi");
+    await keys.press("Shift+Enter");
+    await keys.type("> ");
+    await editor.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    await keys.press("Backspace");
+    await editor.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
+    await expectText("hi\n", "Backspace at a quote's start");
+    await keys.type("yo");
+    await expectText("hi\nyo", "typing on after a removed quote");
+    await area.fill("");
+    await area.click();
+    await keys.type("> one");
+    await keys.press("Shift+Enter");
+    await keys.type("two");
+    await keys.press("Control+Enter");
+    await keys.type(
+      "three is a long line that has to wrap inside the quote, keeping its indent under the bar instead of running back to the left edge of the message box, whatever its width",
+    );
+    await keys.press("Home");
+    const long = (await area.inputValue()).split("three")[1];
+    await keys.press("End");
+    await keys.press("Enter");
+    await keys.type("My replyy");
+    await keys.press("Backspace");
+    await expectText(`> one\n> two\n> three${long}\n\nMy reply`, "a typed quote and reply");
+    if ((await page.locator(".tl-user").count()) !== sent) throw new Error("Enter in a quote sent");
+    const [top, under] = await Promise.all([
+      editor.locator(".cq-line").last().boundingBox(),
+      page.locator(".chat-composer .composer-hl .cq-line").last().boundingBox(),
+    ]);
+    if (!top || !under || Math.abs(top.y - under.y) > 1) throw new Error("layers do not line up");
+    await page.waitForTimeout(400);
+    if (shots) await page.screenshot({ path: path.join(shots, "composer-quote.png") });
+    await keys.press("Control+z");
+    await keys.press("Control+Shift+z");
+    await expectText(`> one\n> two\n> three${long}\n\nMy reply`, "undo and redo");
+    await keys.press("Enter");
+    const quote = page.locator(".tl-user .tl-quote").last();
+    await quote.waitFor({ timeout: STEP_TIMEOUT });
+    if ((await quote.innerText()).includes(">")) throw new Error("sent quote shows its marker");
+    await expectText("", "after sending");
+    await keys.type("x");
+    await expectText("x", "typing right after sending");
+    await area.fill("");
+    await area.click();
+    await keys.type("> gone");
+    await editor.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    await keys.press("Control+a");
+    await keys.press("Backspace");
+    await expectText("", "select all and delete");
+    await page.waitForTimeout(600);
+    if (shots) await page.screenshot({ path: path.join(shots, "sent-quote.png") });
   });
 
   await step(page, "display toggles", async () => {
@@ -496,7 +578,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.reload();
     await openTool(page, "Sessions");
     await (await sessionRow(page, title)).click();
-    await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(STREAM_END).last().waitFor({ timeout: STEP_TIMEOUT });
   });
 
   await step(page, "long command output", async () => {
@@ -525,7 +607,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
       page.getByText("Open in new window", { exact: true }).click(),
     ]);
     watch(win);
-    await win.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
+    await win.getByText(STREAM_END).last().waitFor({ timeout: STEP_TIMEOUT });
     await win.close();
   });
 
@@ -740,7 +822,7 @@ async function phone(page: Page, url: string, title: string) {
   });
   await step(page, "phone session", async () => {
     await (await sessionRow(page, title)).click();
-    await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(STREAM_END).last().waitFor({ timeout: STEP_TIMEOUT });
     if (shots) {
       await page.locator(".usage-slot .um-btn").filter({ visible: true }).first().waitFor();
       await page.screenshot({ path: path.join(shots, "phone-usage.png") });

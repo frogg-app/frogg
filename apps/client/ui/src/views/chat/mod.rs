@@ -21,6 +21,8 @@ pub mod people;
 mod permission;
 mod plugin_message;
 mod queued;
+mod quote;
+mod quote_editor;
 mod relay;
 pub(crate) mod reveal;
 mod scroll_lock;

@@ -10,6 +10,7 @@ use super::mentions::{AgentText, SenderChip};
 use super::origin::{self, Align, OutgoingSend};
 use super::plugin_message::{MessagePlugin, PluginBubbles};
 use super::queued::QueuedRows;
+use super::quote::UserText;
 use super::relay::{parse_peer_message, parse_relay, split_images, PeerMessage, Piece, Relay};
 use super::reveal::RevealReply;
 use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
@@ -845,7 +846,7 @@ fn UserBubble(
                         Piece::Text(t) => {
                             let t = if wide { t.trim().to_owned() } else { t };
                             (!t.trim().is_empty())
-                                .then(|| view! { <span class="tl-user-t"><AgentText text=t /></span> })
+                                .then(|| view! { <span class="tl-user-t"><UserText text=t /></span> })
                                 .into_any()
                         }
                         // Host paths load through the chat's image root, as in replies.

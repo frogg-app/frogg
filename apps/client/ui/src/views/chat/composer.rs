@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 
 use super::chips::{AccountChip, ProviderChip};
-use super::{client_or_toast, composer_size, mentions, session_menu, session_state, toast_err};
+use super::{
+    client_or_toast, composer_size, mentions, quote, session_menu, session_state, toast_err,
+};
 use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
@@ -109,8 +111,11 @@ pub fn insert_quote(text: &str) -> bool {
     }
     if let Some(el) = input.get_untracked() {
         let _ = el.focus();
-        let n = el.value().encode_utf16().count() as u32;
-        let _ = el.set_selection_range(n, n);
+        // After the text, and the quote editor it brings up, have landed.
+        request_animation_frame(move || {
+            let n = el.value().encode_utf16().count() as u32;
+            let _ = el.set_selection_range(n, n);
+        });
     }
     true
 }
@@ -909,6 +914,7 @@ pub fn Composer(
         });
     };
 
+    let editor: super::quote_editor::EditorRef = StoredValue::new_local(None);
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
         let k = ev.key();
         if (ev.ctrl_key() || ev.meta_key())
@@ -989,6 +995,13 @@ pub fn Composer(
         }
         if k == "Escape" && slash_query.get_untracked().is_some() {
             slash_closed.set(true);
+            return;
+        }
+        // In a quote, Enter leaves it and Shift/Ctrl/⌘+Enter adds a line to it.
+        if editor
+            .get_value()
+            .is_some_and(|e| e.key(&ev, sending.get_untracked()))
+        {
             return;
         }
         // On touch screens Enter is a new line and the button sends, as in ui-next.
@@ -1253,12 +1266,26 @@ pub fn Composer(
                     class="composer-input-box"
                     class:dragging=move || drag.get().is_some()
                     style:height=move || format!("{}px", height.get())
+                    on:keydown=on_key
+                    on:keyup=move |_| sync_caret()
+                    on:click=move |_| sync_caret()
+                    on:paste=on_paste
                 >
                 <div class="composer-mirror" node_ref=mirror aria-hidden="true">
-                    {move || text.with(|t| if t.is_empty() || t.ends_with('\n') { format!("{t} ") } else { t.clone() })}
+                    {move || text.with(|t| if quote::has_quote(t) {
+                        quote::layout(t, |l| if l.is_empty() { " ".into_any() } else { l.to_owned().into_any() })
+                    } else if t.is_empty() || t.ends_with('\n') {
+                        format!("{t} ").into_any()
+                    } else {
+                        t.clone().into_any()
+                    })}
                 </div>
                 <div class="composer-input composer-hl" node_ref=hl aria-hidden="true">
-                    {move || text.with(|t| known.with(|k| mentions::highlight_view(t, k)))}
+                    {move || text.with(|t| known.with(|k| if quote::has_quote(t) {
+                        quote::layout(t, |l| mentions::highlight_view(l, k))
+                    } else {
+                        mentions::highlight_view(t, k)
+                    }))}
                 </div>
                 <textarea
                     class="composer-input"
@@ -1275,16 +1302,13 @@ pub fn Composer(
                         mention_hi.set(0);
                         sync_caret();
                     }
-                    on:keyup=move |_| sync_caret()
-                    on:click=move |_| sync_caret()
                     on:scroll=move |_| {
                         if let (Some(t), Some(h)) = (input.get_untracked(), hl.get_untracked()) {
                             h.set_scroll_top(t.scroll_top());
                         }
                     }
-                    on:keydown=on_key
-                    on:paste=on_paste
                 ></textarea>
+                <super::quote_editor::QuoteEditor text=text input=input hl=hl editor=editor locked=sending />
                 </div>
                 <div class="composer-bar" node_ref=bar_ref>
                     {if agentless {

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use serde_json::Value;
 
 use super::discord::RelayItem;
-use super::mentions::AgentText;
+use super::quote::UserText;
 use frogg_render::markdown::HostImage;
 
 /// The plugin a row came through, and the person it speaks for.
@@ -106,7 +106,7 @@ fn PluginBubble(item: RelayItem, plugin: MessagePlugin) -> impl IntoView {
                 <div class="tl-user">
                     {context}
                     {filled(item.question.clone()).map(|q| view! { <div class="tl-dc-quote">{q}</div> })}
-                    {filled(item.text.clone()).map(|t| view! { <div class="tl-user-t"><AgentText text=t /></div> })}
+                    {filled(item.text.clone()).map(|t| view! { <div class="tl-user-t"><UserText text=t /></div> })}
                     {item
                         .images
                         .iter()

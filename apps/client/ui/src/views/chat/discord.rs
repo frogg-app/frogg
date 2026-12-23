@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::mentions::AgentText;
+use super::quote::UserText;
 use frogg_render::markdown::HostImage;
 
 /// One relayed Discord message (protocol `MessageRelayItemSchema`).
@@ -109,7 +109,7 @@ fn DiscordBubble(item: RelayItem, fallback_name: String) -> impl IntoView {
                         {title.map(|t| view! { <b>{t}</b> })}
                     </div>
                     {item.question.clone().map(|q| view! { <div class="tl-dc-quote">{q}</div> })}
-                    {text.map(|t| view! { <div class="tl-user-t"><AgentText text=t /></div> })}
+                    {text.map(|t| view! { <div class="tl-user-t"><UserText text=t /></div> })}
                     {item
                         .images
                         .iter()

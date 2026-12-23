@@ -469,6 +469,46 @@
   overflow: hidden;
   user-select: none;
 }
+/* ----- quotes in the composer ------------------------------------------------------------ */
+/* Text with a quote is edited in `.composer-quote`; the textarea stays behind it, unseen. The
+   mirror and highlight layers draw the same lines and blocks, so all of them wrap alike. */
+.composer-input-box > .composer-quote {
+  display: none;
+  position: relative;
+  z-index: 1;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  line-break: auto;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.composer-input-box.quoting > .composer-quote {
+  display: block;
+}
+.composer-input-box.quoting > textarea.composer-input {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.cq-line {
+  min-height: 20px;
+}
+.cq-gap {
+  height: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+.cq-block {
+  border-left: 3px solid transparent;
+  padding-left: 10px;
+}
+.composer-quote > .cq-block {
+  border-left-color: var(--muted);
+  color: var(--muted);
+}
 .composer-mention {
   color: transparent;
   background: var(--cyanWash3);

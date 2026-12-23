@@ -1314,6 +1314,18 @@
 .tl-user.wide .tl-user-t {
   white-space: pre-wrap;
 }
+/* A quote in a sent message: a bar and muted text, as in the composer. */
+.tl-seg {
+  display: block;
+}
+.tl-seg + .tl-seg {
+  margin-top: 10px;
+}
+.tl-quote {
+  border-left: 3px solid var(--muted);
+  padding-left: 10px;
+  color: var(--muted);
+}
 .tl-user-img {
   display: block;
   max-width: 100%;
