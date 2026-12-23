@@ -363,6 +363,11 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Developer,
     ),
     (
+        "daemon.bug_report.submit.request",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
+    (
         "daemon.config.reload.request",
         Permission::DaemonManage,
         Role::Owner,
@@ -1648,6 +1653,10 @@ pub const OUTBOUND: &[(&str, Option<Permission>)] = &[
         Some(Permission::WorkspaceManage),
     ),
     ("create_terminal_response", Some(Permission::WorkspaceWrite)),
+    (
+        "daemon.bug_report.submit.response",
+        Some(Permission::WorkspaceWrite),
+    ),
     (
         "daemon.config.reload.response",
         Some(Permission::DaemonManage),

@@ -31,7 +31,9 @@ dispatch` by hand): reads #frogg-app after the ledger cursor plus every tracked 
   `pull`, `thread`, `reply`, `react`, `mark`, `ack`, `close`, `status`, `link`, `typing`.
 - **Service** (`frogg-discord serve`): the gateway session and its dispatch worker, plus a local web
   UI (default `http://127.0.0.1:7464/`) for the bot token, channel, allowlist, agent settings and
-  daemon pairing. `--offline` serves the UI only.
+  daemon pairing. `--offline` serves the UI only. `POST /api/report` takes an in-app bug report
+  the daemon forwards (config.json `bugReports: { "type": "discord" }`) and posts it to the
+  channel as an embed.
 
 Run `frogg-discord` with no arguments for the full usage.
 

@@ -3,6 +3,7 @@
 
 pub mod agent_link;
 pub mod back;
+pub mod bug_report;
 pub mod crash;
 pub mod home;
 pub mod host_sheet;

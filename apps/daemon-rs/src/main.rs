@@ -34,6 +34,7 @@ mod service_installer;
 mod standalone;
 mod startup_env;
 use frogg_protocol as generated;
+mod bug_report;
 mod daemon_controls;
 mod daemon_update;
 mod dev_daemon;
@@ -3727,6 +3728,34 @@ async fn handle_text(
                         if let Some(reply) =
                             tokio::task::block_in_place(|| device_rpc::handle(&ctx, &message))
                         {
+                            let frame = json!({ "type": "session", "message": reply });
+                            return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
+                // daemon.bug_report.submit (bug_report.rs): the team "Report bug" button.
+                if raw.get().contains("daemon.bug_report.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if bug_report::claims(kind) {
+                            let reporter =
+                                session.device_id.clone().unwrap_or_else(|| "owner".into());
+                            // A slow tracker must not stall this socket: answer from a task
+                            // through the session's outbound queue when there is one.
+                            let tx = files_native
+                                .map(|(tx, _)| tx)
+                                .or(agents_native.map(|(tx, ..)| tx))
+                                .or(live_native.map(|(tx, ..)| tx));
+                            if let Some(tx) = tx {
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = bug_report::handle(&message, &reporter).await;
+                                    let frame = json!({ "type": "session", "message": reply });
+                                    let _ = tx.send(NativeOut::Client(frame.to_string())).await;
+                                });
+                                return true;
+                            }
+                            let reply = bug_report::handle(&message, &reporter).await;
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }

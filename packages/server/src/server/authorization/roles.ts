@@ -128,6 +128,7 @@ const INBOUND_ROLE = {
   create_agent_request: "operator",
   create_frogg_worktree_request: "operator",
   create_terminal_request: "operator",
+  "daemon.bug_report.submit.request": "operator",
   "daemon.config.reload.request": "owner",
   "daemon.connector.get_status.request": "owner",
   "daemon.connector.update.request": "owner",

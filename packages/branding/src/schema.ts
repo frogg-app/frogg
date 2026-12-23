@@ -220,6 +220,23 @@ export const BrandManifestSchema = z.strictObject({
        * `<collectorUrl>/v1/events` and `<collectorUrl>/v1/bug-reports`; unset, nothing is sent.
        */
       collectorUrl: url.optional(),
+      /**
+       * Default destination for the in-app "Report bug" button (daemon-side; config.json
+       * `bugReports` overrides it). Non-secret fields only: tokens live in the daemon's config
+       * or environment. Unset, the button is hidden unless the daemon's config sets one.
+       */
+      bugReports: z
+        .discriminatedUnion("type", [
+          z.strictObject({ type: z.literal("discord"), url: url.optional() }),
+          z.strictObject({
+            type: z.literal("gitlab"),
+            baseUrl: url,
+            project: z.string().min(1),
+            labels: z.array(z.string().min(1)).optional(),
+          }),
+          z.strictObject({ type: z.literal("webhook"), url }),
+        ])
+        .optional(),
     })
     .optional(),
   distribution: z
@@ -814,6 +831,7 @@ function resolveLinksAndServices(manifest: BrandManifest, repository: string | n
       pairingUrl: manifest.services?.pairingUrl ?? null,
       allowedOrigins: manifest.services?.allowedOrigins ?? [],
       collectorUrl: manifest.services?.collectorUrl?.replace(/\/+$/, "") ?? null,
+      bugReports: manifest.services?.bugReports ?? null,
     },
   };
 }

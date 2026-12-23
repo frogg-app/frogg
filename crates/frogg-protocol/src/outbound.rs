@@ -320,6 +320,8 @@ pub enum SessionMessage {
     DaemonConnectorUpdateResponse(DaemonConnectorUpdateResponse),
     #[serde(rename = "auth.device.set_role.response")]
     AuthDeviceSetRoleResponse(AuthDeviceSetRoleResponse),
+    #[serde(rename = "daemon.bug_report.submit.response")]
+    DaemonBugReportSubmitResponse(DaemonBugReportSubmitResponse),
     #[serde(rename = "daemon.config.reload.response")]
     DaemonConfigReloadResponse(DaemonConfigReloadResponse),
     #[serde(rename = "hub.management.daemon.connect.response")]
@@ -8937,6 +8939,24 @@ pub struct AuthDeviceSetRoleResponsePayload {
     #[serde(rename = "credentialId")]
     pub credential_id: String,
     pub role: serde_json::Value,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonBugReportSubmitResponse {
+    pub payload: DaemonBugReportSubmitResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonBugReportSubmitResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub url: Option<Option<String>>,
     pub error: Option<String>,
 }
 
