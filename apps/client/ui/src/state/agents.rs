@@ -5,6 +5,7 @@
 //! snapshot so later views can read anything else without a second fetch.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -34,14 +35,15 @@ pub struct Agent {
     pub archived_at: Option<String>,
     #[serde(rename = "runtimeInfo", default)]
     pub runtime_info: Option<Value>,
+    /// Shared: the list views copy sessions on every push, and a snapshot runs to kilobytes.
     #[serde(skip)]
-    pub raw: Value,
+    pub raw: Arc<Value>,
 }
 
 impl Agent {
     pub fn from_value(v: &Value) -> Option<Self> {
         let mut a: Agent = serde_json::from_value(v.clone()).ok()?;
-        a.raw = v.clone();
+        a.raw = Arc::new(v.clone());
         Some(a)
     }
 
@@ -80,7 +82,7 @@ pub struct Placement {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub agent: Agent,
-    pub project: Option<Placement>,
+    pub project: Option<Arc<Placement>>,
 }
 
 impl Session {
@@ -89,7 +91,8 @@ impl Session {
             agent: Agent::from_value(agent)?,
             project: project
                 .filter(|p| !p.is_null())
-                .and_then(|p| serde_json::from_value(p.clone()).ok()),
+                .and_then(|p| serde_json::from_value(p.clone()).ok())
+                .map(Arc::new),
         })
     }
 }

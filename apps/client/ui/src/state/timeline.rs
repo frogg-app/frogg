@@ -576,15 +576,17 @@ async fn request_page(
 pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
     loop {
         tl.syncing.update(|n| *n += 1);
-        sync_viewed(&client).await;
-        let res = request_page(
-            &client,
-            &agent_id,
-            inbound::FetchAgentTimelineRequestDirection::Tail,
-            None,
-            TAIL_LIMIT,
-        )
-        .await;
+        // Sent together, the subscription first, so the tail doesn't wait a round trip for it.
+        let (_, res) = futures::join!(
+            sync_viewed(&client),
+            request_page(
+                &client,
+                &agent_id,
+                inbound::FetchAgentTimelineRequestDirection::Tail,
+                None,
+                TAIL_LIMIT,
+            )
+        );
         match res {
             Ok(p) => tl.reset_with(&p),
             Err(e) => {

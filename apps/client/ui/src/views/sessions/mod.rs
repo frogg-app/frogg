@@ -255,6 +255,8 @@ const ORDER: [(Bucket, &str, &str); 5] = [
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Model {
     groups: Vec<Group>,
+    /// Where each row lists in `groups`, by key ([`index_rows`]).
+    at: HashMap<String, (usize, usize)>,
     counts: HashMap<Bucket, usize>,
     total: usize,
     /// Projects listed with no sessions.
@@ -268,6 +270,13 @@ struct Model {
     attention: Vec<Item>,
     /// Keys of the rows that draw their workspace's diff stat.
     diff_rows: HashSet<String>,
+}
+
+impl Model {
+    fn row(&self, key: &str) -> Option<&Item> {
+        let &(g, i) = self.at.get(key)?;
+        self.groups.get(g)?.list.get(i)
+    }
 }
 
 fn scope_name(scope: &str, d: &Directory) -> String {
@@ -613,10 +622,15 @@ fn model(needle: &str) -> Model {
             .map(|w| w.labels)
             .unwrap_or_default()
     };
+    // Read once: the sort asks for every comparison.
+    let pinned_ws: HashSet<String> = d.workspaces.with(|w| {
+        w.iter()
+            .filter(|(_, w)| w.pinned_at.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    });
     let pinned = |s: &Session| {
-        d.workspace(s.workspace_id().as_deref())
-            .map(|w| w.pinned_at.is_some())
-            .unwrap_or(false)
+        !pinned_ws.is_empty() && s.workspace_id().is_some_and(|id| pinned_ws.contains(&id))
     };
     // Family: a child (frogg.parent-agent-id) follows its root's scope and section.
     let index: HashMap<String, usize> =
@@ -928,8 +942,10 @@ fn model(needle: &str) -> Model {
         }
     }
     let projects = groups.iter().filter(|g| g.list.is_empty()).count();
+    let at = index_rows(&groups);
     Model {
         groups,
+        at,
         counts,
         total,
         projects,
@@ -948,7 +964,18 @@ pub fn SessionList() -> impl IntoView {
     list::subwork::watch();
     let q = RwSignal::new(String::new());
     let needle = Memo::new(move |_| q.get().trim().to_lowercase());
-    let m = Memo::new(move |_| model(&needle.get()));
+    // A phone keeps the list mounted under an open session, where nothing shows it: it stands
+    // still there and catches up on the way back, instead of costing the chat its frames.
+    let covered =
+        Memo::new(move |_| app.viewport.phone() && crate::shell::layout::has_phone_detail(app));
+    let m = Memo::new_owning(move |prev: Option<Model>| match prev {
+        Some(prev) if covered.get() => (prev, false),
+        prev => {
+            let next = model(&needle.get());
+            let changed = prev.as_ref() != Some(&next);
+            (next, changed)
+        }
+    });
     // Re-sorts glide (v9, #217): rows that moved slide from where they were.
     let scroll = NodeRef::<html::Div>::new();
     let spots = StoredValue::new_local(glide::Spots::default());
@@ -1175,6 +1202,17 @@ fn group_key(g: &Group) -> String {
 }
 
 /// The current version of a group: in a host section when `sec` is set, else top level.
+/// Where each row first lists: `(group, position)` by row key.
+fn index_rows(groups: &[Group]) -> HashMap<String, (usize, usize)> {
+    let mut at = HashMap::new();
+    for (g, group) in groups.iter().enumerate() {
+        for (i, x) in group.list.iter().enumerate() {
+            at.entry(x.key()).or_insert((g, i));
+        }
+    }
+    at
+}
+
 fn live_group(m: &Model, sec: Option<&str>, key: &str) -> Option<Group> {
     let groups = match sec {
         Some(k) => &m.sections.as_ref()?.iter().find(|s| s.key == k)?.groups,
@@ -1260,17 +1298,13 @@ fn GroupView(
                     let key = x.key();
                     let k2 = key.clone();
                     let item = Memo::new(move |_| {
-                        m.with(|m| {
-                            m.groups
-                                .iter()
-                                .flat_map(|g| g.list.iter())
-                                .find(|y| y.key() == key)
-                                .cloned()
-                        })
+                        m.with(|m| m.row(&key).cloned())
                     });
                     let host = x.host.clone();
-                    let row_host = Signal::derive(move || m.with(|m| m.row_host));
-                    let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                    // Memos: a derived signal would redraw every row on every push to any of them.
+                    let row_host = Signal::from(Memo::new(move |_| m.with(|m| m.row_host)));
+                    let show_diff =
+                        Signal::from(Memo::new(move |_| m.with(|m| m.diff_rows.contains(&k2))));
                     if let Some(sub) = x.sub.clone() {
                         let parent = x.s.agent.id.clone();
                         let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
@@ -1410,7 +1444,8 @@ fn AttentionView(m: Memo<Model>, on_menu: Callback<(String, At)>) -> impl IntoVi
                             m.with(|m| m.attention.iter().find(|y| y.key() == key).cloned())
                         });
                         let host = x.host.clone();
-                        let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                        let show_diff =
+                            Signal::from(Memo::new(move |_| m.with(|m| m.diff_rows.contains(&k2))));
                         if let Some(sub) = x.sub.clone() {
                         let parent = x.s.agent.id.clone();
                         let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
@@ -1987,6 +2022,23 @@ mod tests {
             sub: None,
             hid: "h".into(),
         }
+    }
+
+    #[test]
+    fn a_row_is_found_where_it_first_lists() {
+        let (mut one, mut two) = (g("one", "One"), g("two", "Two"));
+        one.list = vec![item("a")];
+        // Grouped by label, a session can list twice.
+        two.list = vec![item("a"), item("b")];
+        let groups = vec![one, two];
+        let m = Model {
+            at: index_rows(&groups),
+            groups,
+            ..Default::default()
+        };
+        assert_eq!(m.at["h:a"], (0, 0));
+        assert_eq!(m.row("h:b").unwrap().s.agent.id, "b");
+        assert!(m.row("h:gone").is_none());
     }
 
     /// `key` order under a state-first (`tiered`) or recent-first sort.
