@@ -278,7 +278,7 @@ fn ReplyActions(
                         disabled=move || forking.get()
                         on:click=fork
                     >
-                        <Icon ico=Ico::GitFork size=14.0 />
+                        <Icon ico=Ico::Split size=14.0 />
                     </button>
                 </Show>
                 <Show when=move || can_cut.get()>
@@ -493,7 +493,7 @@ pub fn SelectionChip(session: Memo<Option<crate::state::Session>>) -> impl IntoV
                 </button>
                 <Show when=can_fork>
                     <button class="sel-chip-btn" on:click=fork disabled=move || forking.get()>
-                        <Icon ico=Ico::GitFork size=13.0 />
+                        <Icon ico=Ico::Split size=13.0 />
                         <span>{move || if forking.get() { "Forking…" } else { "Fork" }}</span>
                     </button>
                 </Show>

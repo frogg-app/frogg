@@ -1177,7 +1177,7 @@ pub fn Composer(
                                 let aid = a.id;
                                 let ico = match a.kind {
                                     AttKind::Image { .. } => Ico::Image,
-                                    AttKind::Fork(_) => Ico::GitFork,
+                                    AttKind::Fork(_) => Ico::Split,
                                     _ => Ico::FileText,
                                 };
                                 let size = a.size;

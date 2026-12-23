@@ -205,7 +205,7 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
         if has_feature("agentForkContext") {
             list.push(
                 MenuItem::new("Fork session", move || do_fork(session))
-                    .icon(Ico::GitFork)
+                    .icon(Ico::Split)
                     .hint("New session with this context"),
             );
         }
