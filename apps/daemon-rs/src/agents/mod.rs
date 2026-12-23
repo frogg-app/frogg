@@ -3576,7 +3576,17 @@ impl Hub {
         // Node's `selectTimelineProjection`: canonical rows as fetched; the projected
         // view is paged by projected entries, from the whole timeline when the
         // fetched rows would cut a tool lifecycle or a merged text run.
-        let page = if projection == "canonical" {
+        let call_id = message.get("callId").and_then(Value::as_str);
+        let page = if let Some(call_id) = call_id {
+            let mut entries = projection::projected(&agent.timeline.rows);
+            entries.retain(|e| e.item.get("callId").and_then(Value::as_str) == Some(call_id));
+            projection::Page {
+                start_seq: entries.first().map(|e| e.seq_start),
+                end_seq: entries.last().map(|e| e.seq_end),
+                entries,
+                ..Default::default()
+            }
+        } else if projection == "canonical" {
             let entries = projection::canonical(&result.rows);
             projection::Page {
                 start_seq: entries.first().map(|e| e.seq_start),
@@ -3617,6 +3627,14 @@ impl Hub {
             page.has_older |= page.start_seq.is_some_and(|s| s > result.window.min_seq);
             page
         };
+        let preview = message.get("previewToolOutput") == Some(&Value::Bool(true));
+        let entry_payload = |e: &projection::Entry| {
+            let mut out = e.to_payload(provider);
+            if preview {
+                item_limit::preview(&mut out["item"]);
+            }
+            out
+        };
         let mut payload = json!({
             "requestId": request_id, "agentId": id, "agent": self.snapshot(agent),
             "direction": direction, "projection": projection, "epoch": result.epoch,
@@ -3625,7 +3643,7 @@ impl Hub {
             "startCursor": page.start_seq.map(cursor),
             "endCursor": page.end_seq.map(cursor),
             "hasOlder": page.has_older, "hasNewer": page.has_newer,
-            "entries": page.entries.iter().map(|e| e.to_payload(provider)).collect::<Vec<_>>(),
+            "entries": page.entries.iter().map(entry_payload).collect::<Vec<_>>(),
             "error": null,
         });
         if let Some(merge) = message.get("mergeWindow") {

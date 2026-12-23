@@ -11,7 +11,7 @@ use super::item::{on_link, on_path, path_title};
 use super::subwork::model::tool_status;
 use super::subwork::{SpawnedElapsed, SpawnedLink, SubWork, TurnLive};
 use crate::components::{Ico, Icon, StatusGlyph};
-use crate::state::timeline::Entry;
+use crate::state::timeline::{self, Entry, Timeline};
 use crate::state::Bucket;
 
 /// Expanded output taller than this (px) is clamped behind "Show more".
@@ -319,6 +319,14 @@ pub fn body(d: &Value) -> AnyView {
     }
 }
 
+/// Where an opened call loads the rest of its output from (provided by `Chat`).
+#[derive(Clone, Copy)]
+pub struct OutputSource {
+    pub host: StoredValue<String>,
+    pub agent: StoredValue<String>,
+    pub tl: StoredValue<Timeline>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Settle {
     None,
@@ -447,10 +455,60 @@ pub fn ToolCall(
                 })
         })
     });
+    // Long output arrives as its first lines; opening the call loads the rest.
+    let e = entry.clone();
+    let omitted = Memo::new(move |_| e.with(|e| timeline::output_omitted(&e.item)));
+    let source = use_context::<OutputSource>();
+    let load_error = RwSignal::new(None::<String>);
+    let e = entry.clone();
+    let load = Callback::new(move |()| {
+        let Some(src) = source else { return };
+        let Some(call) = e.with_untracked(|e| e.str("callId").map(str::to_owned)) else {
+            return;
+        };
+        let (host, agent, tl) = (
+            src.host.get_value(),
+            src.agent.get_value(),
+            src.tl.get_value(),
+        );
+        load_error.set(None);
+        leptos::task::spawn_local(async move {
+            let res = match crate::state::get().conn.client_of(&host) {
+                Some(c) => timeline::load_output(&c, &tl, &agent, &call).await,
+                None => Err("Not connected".to_owned()),
+            };
+            if let Err(e) = res {
+                let _ = load_error.try_set(Some(e));
+            }
+        });
+    });
+    Effect::new(move |_| {
+        if open.get() && omitted.get() {
+            load.run(());
+        }
+    });
+    let rest = move || {
+        omitted.get().then(|| {
+            match load_error.get() {
+                Some(m) => view! {
+                    <div class="tool-rest t-mono">
+                        {format!("Could not load the rest: {m}")}
+                        <button class="tool-link" on:click=move |_| load.run(())>"Try again"</button>
+                    </div>
+                }
+                .into_any(),
+                None => view! {
+                    <div class="tool-rest t-mono m-shimmer-text" aria-busy="true">"Loading the rest…"</div>
+                }
+                .into_any(),
+            }
+        })
+    };
     let pane = move || {
         view! {
             {move || error.get().map(|m| view! { <div class="tool-err t-mono">{m}</div> })}
             <Clamp>{move || detail.with(body)}</Clamp>
+            {rest}
         }
     };
     let ui = crate::state::get().ui;

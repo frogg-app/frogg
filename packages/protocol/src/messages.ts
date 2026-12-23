@@ -2760,6 +2760,11 @@ export const FetchAgentTimelineRequestMessageSchema = z.object({
   projection: z.enum(["projected", "canonical"]).optional(),
   // Allow the client to merge this bounded page outside its contiguous loaded range.
   mergeWindow: z.boolean().optional(),
+  // Send only the start of long tool output; those details carry `outputOmitted: true`.
+  // Daemons that don't know it send everything.
+  previewToolOutput: z.boolean().optional(),
+  // Only this tool call's entry, in full. For a detail that came with `outputOmitted`.
+  callId: z.string().optional(),
 });
 
 export const AgentTimelineListPromptsRequestMessageSchema = z.object({

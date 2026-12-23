@@ -296,6 +296,26 @@ impl Timeline {
             .with_untracked(|m| m.epoch.as_deref() != Some(epoch.as_str()))
     }
 
+    /// Puts a tool call's whole output in its row, unless the row has moved on meanwhile.
+    fn fill_output(&self, full: Entry) -> bool {
+        let row = self.rows.with_untracked(|rows| {
+            rows.iter()
+                .rfind(|r| {
+                    r.entry
+                        .with_untracked(|x| x.str("callId") == full.str("callId"))
+                })
+                .cloned()
+        });
+        let Some(row) = row else { return false };
+        let fits = row
+            .entry
+            .with_untracked(|x| is_preview_of(&x.item, &full.item));
+        if fits {
+            row.entry.update(|x| x.item = full.item);
+        }
+        fits
+    }
+
     /// Prepends a page of older entries.
     pub fn prepend(&self, payload: &Value) {
         let entries = entries_of(payload, "entries");
@@ -414,7 +434,13 @@ fn reuse_rows(old: &[Row], fresh: Vec<Row>) -> Vec<Row> {
         .into_iter()
         .map(|r| match by_key.get(r.key.as_str()) {
             Some(prev) => {
-                let e = r.entry.get_untracked();
+                let mut e = r.entry.get_untracked();
+                // Output loaded for an opened call stays when the refetch only previews it.
+                prev.entry.with_untracked(|x| {
+                    if is_preview_of(&e.item, &x.item) {
+                        e.item = x.item.clone();
+                    }
+                });
                 if prev.entry.with_untracked(|x| *x != e) {
                     prev.entry.set(e);
                 }
@@ -423,6 +449,34 @@ fn reuse_rows(old: &[Row], fresh: Vec<Row>) -> Vec<Row> {
             None => r,
         })
         .collect()
+}
+
+/// Whether the host sent only the start of a tool call's output.
+pub fn output_omitted(item: &Value) -> bool {
+    item.pointer("/detail/outputOmitted") == Some(&Value::Bool(true))
+}
+
+/// Whether `cut` is `full` with a long output cut to its start.
+fn is_preview_of(cut: &Value, full: &Value) -> bool {
+    if !output_omitted(cut) || output_omitted(full) {
+        return false;
+    }
+    let (Some(a), Some(b)) = (cut.as_object(), full.as_object()) else {
+        return false;
+    };
+    let (Some(da), Some(db)) = (cut["detail"].as_object(), full["detail"].as_object()) else {
+        return false;
+    };
+    a.len() == b.len()
+        && a.iter().all(|(k, v)| k == "detail" || b.get(k) == Some(v))
+        && da.len() == db.len() + 1
+        && da.iter().all(|(k, v)| {
+            k == "outputOmitted"
+                || match (v, db.get(k)) {
+                    (Value::String(v), Some(Value::String(w))) => w.starts_with(v.as_str()),
+                    (v, w) => w == Some(v),
+                }
+        })
 }
 
 fn bool_of(v: &Value, k: &str) -> bool {
@@ -543,6 +597,36 @@ pub fn get(host_id: &str, agent_id: &str) -> Timeline {
     })
 }
 
+/// Loads the whole output of a tool call that came as a preview (`outputOmitted`) into its row.
+pub async fn load_output(
+    client: &DaemonClient,
+    tl: &Timeline,
+    agent_id: &str,
+    call_id: &str,
+) -> Result<(), String> {
+    let payload = request(client, |request_id| inbound::FetchAgentTimelineRequest {
+        agent_id: agent_id.to_owned(),
+        request_id,
+        direction: None,
+        cursor: None,
+        limit: None,
+        projection: None,
+        merge_window: None,
+        preview_tool_output: None,
+        call_id: Some(call_id.to_owned()),
+    })
+    .await?;
+    let full = entries_of(&payload, "entries")
+        .into_iter()
+        .find(|e| e.str("callId") == Some(call_id))
+        .ok_or("The host no longer has this output")?;
+    if tl.fill_output(full) {
+        Ok(())
+    } else {
+        Err("The output changed meanwhile".to_owned())
+    }
+}
+
 async fn request_page(
     client: &DaemonClient,
     agent_id: &str,
@@ -550,17 +634,26 @@ async fn request_page(
     cursor: Option<inbound::FetchAgentTimelineRequestCursor>,
     limit: i64,
 ) -> Result<Value, String> {
+    request(client, |request_id| inbound::FetchAgentTimelineRequest {
+        agent_id: agent_id.to_owned(),
+        request_id,
+        direction: Some(direction),
+        cursor,
+        limit: Some(limit),
+        projection: None,
+        merge_window: None,
+        preview_tool_output: Some(true),
+        call_id: None,
+    })
+    .await
+}
+
+async fn request(
+    client: &DaemonClient,
+    build: impl FnOnce(String) -> inbound::FetchAgentTimelineRequest,
+) -> Result<Value, String> {
     let request_id = client.next_request_id();
-    let message =
-        inbound::SessionMessage::FetchAgentTimelineRequest(inbound::FetchAgentTimelineRequest {
-            agent_id: agent_id.to_owned(),
-            request_id: request_id.clone(),
-            direction: Some(direction),
-            cursor,
-            limit: Some(limit),
-            projection: None,
-            merge_window: None,
-        });
+    let message = inbound::SessionMessage::FetchAgentTimelineRequest(build(request_id.clone()));
     let frame = client
         .request(&request_id, &message)
         .await
@@ -849,6 +942,37 @@ mod tests {
 
     fn row(seq: i64, item: Value) -> Value {
         json!({ "seqStart": seq, "seqEnd": seq, "turnId": "t", "item": item })
+    }
+
+    #[test]
+    fn loaded_output_survives_a_refetch_that_previews_it() {
+        let _owner = Owner::new();
+        let item = |status: &str, output: &str, cut: bool| {
+            let mut i = json!({ "type": "tool_call", "callId": "c", "name": "Bash",
+                "status": status, "detail": { "type": "shell", "command": "x", "output": output } });
+            if cut {
+                i["detail"]["outputOmitted"] = json!(true);
+            }
+            i
+        };
+        let page = |i: Value| json!({ "epoch": "e", "entries": [{ "item": i, "seqStart": 1, "seqEnd": 2 }] });
+        let tl = Timeline::new();
+        tl.reset_with(&page(item("completed", "one", true)));
+        let shown = || tl.entries_untracked()[0].item.clone();
+        assert!(output_omitted(&shown()));
+
+        assert!(tl.fill_output(
+            entries_of(&page(item("completed", "one two", false)), "entries").remove(0)
+        ));
+        assert_eq!(shown(), item("completed", "one two", false));
+        tl.reset_with(&page(item("completed", "one", true)));
+        assert_eq!(shown(), item("completed", "one two", false));
+        // The call really changed: the new preview wins.
+        tl.reset_with(&page(item("failed", "one", true)));
+        assert_eq!(shown(), item("failed", "one", true));
+        // An answer from before the change is dropped.
+        tl.fill_output(entries_of(&page(item("completed", "one two", false)), "entries").remove(0));
+        assert_eq!(shown(), item("failed", "one", true));
     }
 
     #[test]

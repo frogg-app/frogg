@@ -4493,3 +4493,52 @@ async fn plugin_providers_come_and_go() {
     assert!(hub.provider_snapshot("", Some("mine")).await.is_empty());
     assert!(!hub.provider_ids().contains(&"mine".to_string()));
 }
+
+#[tokio::test]
+async fn long_tool_output_is_previewed_and_fetched_by_call() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let full = "line\n".repeat(2000);
+    {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        for (call, status, output) in [
+            ("a", "running", Value::Null),
+            ("b", "completed", json!("short")),
+            ("a", "completed", json!(full)),
+        ] {
+            let item = json!({ "type": "tool_call", "callId": call, "name": "Bash",
+                "status": status, "error": null,
+                "detail": { "type": "shell", "command": "x", "output": output } });
+            hub.append_row(agent, &id, item, None);
+        }
+    }
+    let fetch = |extra: Value| {
+        let mut m = json!({ "type": "fetch_agent_timeline_request", "requestId": "t",
+            "agentId": id, "direction": "tail", "limit": 200 });
+        for (k, v) in extra.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        let hub = hub.clone();
+        async move { call(&hub, &conn(), m).await["payload"]["entries"].clone() }
+    };
+    let output = |e: &Value| e["item"]["detail"]["output"].as_str().unwrap().to_owned();
+
+    // A client that does not ask gets everything.
+    let all = fetch(json!({})).await;
+    assert_eq!(output(&all[0]), full);
+    assert!(all[0]["item"]["detail"].get("outputOmitted").is_none());
+
+    let cut = fetch(json!({ "previewToolOutput": true })).await;
+    assert_eq!(cut.as_array().unwrap().len(), 2);
+    assert!(output(&cut[0]).len() < 1000 && full.starts_with(&output(&cut[0])));
+    assert_eq!(cut[0]["item"]["detail"]["outputOmitted"], true);
+    assert_eq!(output(&cut[1]), "short");
+
+    let one = fetch(json!({ "callId": "a" })).await;
+    assert_eq!(one.as_array().unwrap().len(), 1);
+    assert_eq!(output(&one[0]), full);
+    assert_eq!(one[0]["item"]["status"], "completed");
+    assert_eq!(fetch(json!({ "callId": "gone" })).await, json!([]));
+}

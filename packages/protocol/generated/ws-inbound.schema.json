@@ -7565,6 +7565,12 @@
                 },
                 "mergeWindow": {
                   "type": "boolean"
+                },
+                "previewToolOutput": {
+                  "type": "boolean"
+                },
+                "callId": {
+                  "type": "string"
                 }
               },
               "required": [

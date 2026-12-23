@@ -3494,6 +3494,10 @@ pub struct FetchAgentTimelineRequest {
     pub projection: Option<FetchAgentTimelineRequestProjection>,
     #[serde(rename = "mergeWindow", skip_serializing_if = "Option::is_none")]
     pub merge_window: Option<bool>,
+    #[serde(rename = "previewToolOutput", skip_serializing_if = "Option::is_none")]
+    pub preview_tool_output: Option<bool>,
+    #[serde(rename = "callId", skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

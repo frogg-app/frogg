@@ -523,6 +523,10 @@ pub mod model {
             if s(d, "type") != Some("shell") {
                 continue;
             }
+            // Only long output is cut to a preview, and no background acknowledgement is long.
+            if crate::state::timeline::output_omitted(r.item) {
+                continue;
+            }
             let Some(output) = s(d, "output") else {
                 continue;
             };

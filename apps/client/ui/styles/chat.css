@@ -494,6 +494,11 @@
 .tool-code .fr-code {
   padding: 8px 0;
 }
+.tool-rest {
+  padding: 0 12px 10px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
 .tool-err {
   color: var(--coral);
   padding: 10px;

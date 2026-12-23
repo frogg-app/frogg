@@ -37,9 +37,67 @@ fn cut(value: Option<&mut Value>) {
     }
 }
 
+/// Output up to this many bytes goes out whole. Clients read a background command's id from its
+/// output, and take none longer than this for one.
+const PREVIEW_OVER: usize = 1500;
+/// Characters a preview keeps.
+const PREVIEW_CHARS: usize = 400;
+
+/// Cuts a tool call's long output to its start and marks the detail `outputOmitted`, for a client
+/// that asks for the rest once the call is opened (`previewToolOutput`).
+pub fn preview(item: &mut Value) {
+    if item["type"] != "tool_call" {
+        return;
+    }
+    let field = match item["detail"]["type"].as_str() {
+        Some("shell") => "output",
+        Some("read" | "write" | "search") => "content",
+        Some("fetch") => "result",
+        Some("sub_agent") => "log",
+        _ => return,
+    };
+    let Some(text) = item["detail"][field]
+        .as_str()
+        .filter(|t| t.len() > PREVIEW_OVER)
+    else {
+        return;
+    };
+    let head: String = text.chars().take(PREVIEW_CHARS).collect();
+    item["detail"][field] = json!(head);
+    item["detail"]["outputOmitted"] = json!(true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_only_long_output() {
+        let call = |kind: &str, field: &str, text: String| {
+            let mut item = json!({ "type": "tool_call", "detail": { "type": kind } });
+            item["detail"][field] = json!(text);
+            item
+        };
+        let mut short = call("shell", "output", "a".repeat(PREVIEW_OVER));
+        let before = short.clone();
+        preview(&mut short);
+        assert_eq!(short, before);
+        for (kind, field) in [
+            ("shell", "output"),
+            ("read", "content"),
+            ("fetch", "result"),
+        ] {
+            let mut long = call(kind, field, "\u{e9}".repeat(PREVIEW_OVER));
+            preview(&mut long);
+            assert_eq!(long["detail"][field], "\u{e9}".repeat(PREVIEW_CHARS));
+            assert_eq!(long["detail"]["outputOmitted"], true);
+        }
+        // A diff is counted in the collapsed row: it stays whole.
+        let mut edit = call("edit", "unifiedDiff", "+a\n".repeat(PREVIEW_OVER));
+        let before = edit.clone();
+        preview(&mut edit);
+        assert_eq!(edit, before);
+    }
 
     #[test]
     fn cuts_long_output_between_characters() {

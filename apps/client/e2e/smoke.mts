@@ -499,6 +499,24 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
   });
 
+  await step(page, "long command output", async () => {
+    // A host may send only the start of long output: opening the call must show all of it.
+    const box = page.locator(".chat-composer textarea").first();
+    await box.fill("!seq -f 'line %g' 1 900");
+    await box.press("Enter");
+    const call = page.locator(".tool-row").filter({ hasText: "seq -f" });
+    await call.first().waitFor({ timeout: STEP_TIMEOUT });
+    await page.reload();
+    await openTool(page, "Sessions");
+    await (await sessionRow(page, title)).click();
+    await call.first().click();
+    await page
+      .locator(".tool-body")
+      .filter({ hasText: "line 900" })
+      .waitFor({ state: "attached", timeout: STEP_TIMEOUT });
+    await page.locator(".tool-rest").waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+  });
+
   await step(page, "popout window", async () => {
     // The row menu pops the session into its own window, which shows only its chat.
     await (await sessionRow(page, title)).click({ button: "right" });

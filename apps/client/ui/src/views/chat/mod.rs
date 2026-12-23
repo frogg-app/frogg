@@ -159,6 +159,11 @@ pub fn Chat(
             .map(|s| s.agent.pending_permissions)
             .unwrap_or_default()
     });
+    provide_context(tool::OutputSource {
+        host: StoredValue::new(host.clone()),
+        agent: id,
+        tl: StoredValue::new(tl.clone()),
+    });
     let work = subwork::SubWork::new();
     // A subagent row in the session list opens its details here.
     Effect::new(move |_| {
