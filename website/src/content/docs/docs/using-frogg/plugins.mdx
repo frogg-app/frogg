@@ -234,3 +234,10 @@ The same operations are available from the command line; see
 [`frogg plugins`](/docs/desktop-mobile-cli/cli/#frogg-plugins). Brands control plugin
 distribution with the [`plugins` block](/docs/fork-and-rebrand/brand-manifest/#plugins) in
 `brand.json`.
+
+### Providers from plugins
+
+In Frogg Next, a plugin with the `process.spawn` permission can bring its own agent providers.
+They appear in the host's **Providers & models** settings under **From plugins**, apart from the installed
+providers. The plugin sets them up, so there is nothing to change there: turn the plugin off or
+uninstall it and they are gone.

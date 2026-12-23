@@ -4456,3 +4456,40 @@ async fn a_diagnostic_names_the_configured_program_and_hides_its_settings() {
     assert!(text.contains("  Version: 1.2.3\n"), "{text}");
     assert!(!text.contains("hidden"), "{text}");
 }
+
+#[tokio::test]
+async fn plugin_providers_come_and_go() {
+    let home = temp_home();
+    let config = json!({ "agents": { "providers": {
+        "taken": { "extends": "acp", "label": "T", "command": ["t"] } } } });
+    std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let hub = Hub::load(&home);
+    let def = |plugin: &str, token: &str, id: &str| {
+        json!({ "pluginId": plugin, "pluginName": "Tools", "token": token, "provider": {
+            "id": id, "extends": "acp", "label": "Mine", "command": ["sh"],
+            "models": [{ "id": "m", "label": "M" }],
+        } })
+    };
+    for bad in ["taken", "claude", "acp", "Bad"] {
+        let refused = hub.register_plugin_provider(&def("a.b", "1", bad));
+        assert!(refused.is_err(), "{bad}");
+    }
+    hub.register_plugin_provider(&def("a.b", "1", "mine"))
+        .unwrap();
+    assert!(hub
+        .register_plugin_provider(&def("c.d", "2", "mine"))
+        .is_err());
+    // A plugin replaces its own, and the old registration's late goodbye changes nothing.
+    hub.register_plugin_provider(&def("a.b", "3", "mine"))
+        .unwrap();
+    hub.unregister_plugin_providers(|p| p.token == "1");
+    let entry = hub.provider_snapshot("", Some("mine")).await.remove(0);
+    assert_eq!(entry["plugin"], json!({ "id": "a.b", "name": "Tools" }));
+    assert_eq!(entry["label"], "Mine");
+    assert!(hub.provider_ids().contains(&"mine".to_string()));
+    let own = hub.provider_snapshot("", Some("taken")).await.remove(0);
+    assert!(own.get("plugin").is_none());
+    hub.unregister_plugin_providers(|p| p.plugin_id == "a.b");
+    assert!(hub.provider_snapshot("", Some("mine")).await.is_empty());
+    assert!(!hub.provider_ids().contains(&"mine".to_string()));
+}

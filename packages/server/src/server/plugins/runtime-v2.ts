@@ -2,6 +2,7 @@
 // to-dos. Every member is gated twice: on the granted capability, and for agent.manage,
 // agent.permissions and todos.write on the owner's remote-control switch, read at call time so the
 // switch takes effect without restarting the plugin. Writes are audit-logged with their actor.
+import { randomUUID } from "node:crypto";
 import type {
   PluginActorOptions,
   PluginAgentsApi,
@@ -12,6 +13,7 @@ import type {
   PluginPermissionRequest,
   PluginPermissionResolved,
   PluginPermissionsApi,
+  PluginProvidersApi,
   PluginTodosApi,
   PluginWorkspacesApi,
 } from "@frogg/protocol/plugins/api-v1";
@@ -19,12 +21,14 @@ import { PluginServiceError } from "./errors.js";
 import type {
   PluginAgentBridge,
   PluginAuditEntry,
+  PluginProvidersBridge,
   PluginTodosBridge,
   PluginWorkspacesBridge,
 } from "./runtime.js";
 
 export interface RuntimeV2Deps {
   pluginId: string;
+  pluginName: string;
   has(cap: PluginCapabilityName): boolean;
   remoteControl(): boolean;
   onRemoteControlChange(listener: (enabled: boolean) => void): () => void;
@@ -40,6 +44,7 @@ export interface RuntimeV2Deps {
   subscribeAttention: ((listener: (event: PluginAttentionEvent) => void) => () => void) | null;
   workspaces: PluginWorkspacesBridge | null;
   todos: PluginTodosBridge | null;
+  providers: PluginProvidersBridge | null;
 }
 
 const MAX_ACTOR = 200;
@@ -238,6 +243,34 @@ export function buildWorkspacesV2(deps: RuntimeV2Deps): PluginWorkspacesApi {
     listProjects: () => read(() => ws().listProjects()),
     list: (projectId) => read(() => ws().list(projectId)),
     get: (workspaceId) => read(() => ws().get(workspaceId)),
+  };
+}
+
+export function buildProvidersV2(
+  deps: RuntimeV2Deps,
+  bridge: PluginProvidersBridge,
+  signal: AbortSignal,
+): PluginProvidersApi {
+  return {
+    register: (provider) =>
+      async(async () => {
+        gate(deps, "process.spawn", false);
+        const token = randomUUID();
+        const drop = () =>
+          void bridge.unregister({ pluginId: deps.pluginId, token }).catch(() => undefined);
+        await bridge.register({
+          pluginId: deps.pluginId,
+          pluginName: deps.pluginName,
+          token,
+          provider,
+        });
+        // Stopped while the host was answering: the runtime's cleanups have already run.
+        if (signal.aborted) {
+          drop();
+          throw new PluginServiceError("not_active", "The plugin has stopped");
+        }
+        return deps.track(drop);
+      }),
   };
 }
 

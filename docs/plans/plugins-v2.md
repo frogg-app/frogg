@@ -210,5 +210,9 @@ Where the build bent the design above.
   tools are reachable. Non-chat agents also get a short connector summary in the hidden daemon
   system context. `frogg.discord` uses it for read-only `list_channels` and
   `read_channel_history`.
+- **Providers** (`ctx.providers.register`, capability `process.spawn`, host feature `providers`,
+  Rust daemon only): a plugin brings agent providers with their own command. They are listed apart
+  from the host's own (`plugin` on the snapshot entry), are never written to config.json, and go
+  when the plugin stops.
 - Encoded-audio input for `ctx.speech.transcribe`: `{ audio, mimeType }` with Ogg/Opus
   (Discord voice notes) or PCM16 WAV, decoded host-side (#198).

@@ -532,6 +532,31 @@ export interface PluginSpeechApi {
   synthesize(text: string, options?: { speed?: number }): Promise<PluginSynthesis>;
 }
 
+/** v2. A provider a plugin brings: an existing implementation started with its own command. */
+export interface PluginProviderDefinition {
+  /** Lowercase letters, digits and dashes. Must not be a provider this host already has. */
+  id: string;
+  /** The implementation it runs on. "acp" is any Agent Client Protocol agent. */
+  extends: "claude" | "codex" | "copilot" | "cursor" | "opencode" | "pi" | "omp" | "acp";
+  label: string;
+  description?: string;
+  /** Launch argv. Required for "acp". */
+  command?: string[];
+  env?: Record<string, string>;
+  params?: Record<string, unknown>;
+  /** Replaces the discovered models. */
+  models?: { id: string; label: string; description?: string; isDefault?: boolean }[];
+}
+
+/**
+ * v2 (`process.spawn`), present when `ctx.host.features` has "providers". Providers are listed
+ * under the plugin's name, and go when it is disposed or the plugin stops.
+ */
+export interface PluginProvidersApi {
+  /** Registering an id again replaces this plugin's earlier definition. */
+  register(provider: PluginProviderDefinition): Promise<PluginDisposable>;
+}
+
 export interface PluginContext {
   apiVersion: PluginApiVersion;
   log: PluginLogger;
@@ -558,6 +583,8 @@ export interface PluginContext {
   workspaces: PluginWorkspacesApi;
   /** v2, `todos.read` / `todos.write` */
   todos: PluginTodosApi;
+  /** v2, `process.spawn`, host feature "providers" */
+  providers?: PluginProvidersApi;
 }
 
 export type PluginActivate = (ctx: PluginContext) => void | Promise<void>;

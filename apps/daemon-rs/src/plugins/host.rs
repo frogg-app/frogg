@@ -65,6 +65,8 @@ pub struct PluginHost {
     /// The host asked for agent frames (a plugin subscribed); off until then.
     watch_agents: std::sync::atomic::AtomicBool,
     watch_todos: std::sync::atomic::AtomicBool,
+    /// Tokens of the providers plugins in this host registered.
+    registered: Mutex<std::collections::BTreeSet<String>>,
     /// Host calls the owning service answers first (`plugins.claim`, `features.report`);
     /// `None` from it falls through to the bridge.
     intercept: OnceLock<Intercept>,
@@ -87,6 +89,7 @@ impl PluginHost {
             services: OnceLock::new(),
             watch_agents: Default::default(),
             watch_todos: Default::default(),
+            registered: Default::default(),
             intercept: OnceLock::new(),
         })
     }
@@ -232,6 +235,12 @@ impl PluginHost {
                 self.watch_todos();
                 json!({ "result": {} })
             }
+            "providers.register" => {
+                if let Some(token) = params.get("token").and_then(Value::as_str) {
+                    self.registered.lock().unwrap().insert(token.to_string());
+                }
+                super::bridge::answer(&svc, method, params).await
+            }
             _ => super::bridge::answer(&svc, method, params).await,
         }
     }
@@ -307,6 +316,11 @@ impl PluginHost {
                     Incoming::Notification { .. } => {}
                     Incoming::Exit { status, stderr } => {
                         tracing::warn!(%status, stderr = %stderr.trim_end(), "plugin host exited");
+                        // Its plugins register their providers again when it is back.
+                        if let Some(hub) = me.services.get().and_then(|s| s.agents.clone()) {
+                            let mine = std::mem::take(&mut *me.registered.lock().unwrap());
+                            hub.unregister_plugin_providers(|p| mine.contains(&p.token));
+                        }
                         let mut slot = me.slot.lock().await;
                         if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &current)) {
                             *slot = None;

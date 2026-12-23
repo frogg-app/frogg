@@ -957,6 +957,21 @@ function buildWorkspacesV2(deps) {
   };
 }
 
+function buildProvidersV2(deps) {
+  return {
+    register: (provider) =>
+      asyncCall(async () => {
+        gate(deps, "process.spawn", false);
+        const { pluginId, pluginName } = deps;
+        const token = `${pluginId}:${Date.now()}:${Math.random()}`;
+        await call("providers.register", { pluginId, pluginName, token, provider });
+        return deps.track(() => {
+          call("providers.unregister", { pluginId, token }).catch(() => undefined);
+        });
+      }),
+  };
+}
+
 function buildTodosV2(deps) {
   const todos = () => {
     if (!deps.todos) throw unavailable("The to-dos API");
@@ -1229,6 +1244,7 @@ class Runtime {
     const a = this.spec.availability;
     const deps = {
       pluginId: this.id,
+      pluginName: this.spec.manifest?.name ?? this.id,
       has: (c) => this.has(c),
       remoteControl: () => this.remote,
       onRemoteControlChange: (listener) => {
@@ -1247,6 +1263,7 @@ class Runtime {
     ctx.host = buildHostInfo(deps);
     if (ctx.agents) Object.assign(ctx.agents, buildAgentsV2(deps));
     if (this.has("agent.permissions")) ctx.permissions = buildPermissionsV2(deps);
+    if (a.providers && this.has("process.spawn")) ctx.providers = buildProvidersV2(deps);
     if (this.has("workspaces.read")) ctx.workspaces = buildWorkspacesV2(deps);
     if (this.has("todos.read") || this.has("todos.write")) ctx.todos = buildTodosV2(deps);
   }

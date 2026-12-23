@@ -33,6 +33,81 @@ const IMPLEMENTATIONS: &[&str] = &[
     "claude", "codex", "copilot", "cursor", "opencode", "pi", "omp", "acp",
 ];
 
+/// A provider an active plugin registered (`ctx.providers.register`). It lives only as long as
+/// the registration: nothing is written to config.json.
+#[derive(Debug, Clone)]
+pub struct PluginProvider {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    /// Names one registration, so a late unregister can't drop its replacement.
+    pub token: String,
+    pub spec: ProviderSpec,
+}
+
+/// Checks a plugin's provider definition (the shape of an `agents.providers` entry plus `id`).
+/// The error is shown to the plugin.
+pub fn from_plugin(home: &Path, params: &Value) -> Result<PluginProvider, String> {
+    let need = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{key} is required"))
+    };
+    let def = &params["provider"];
+    let id = need(def, "id")?;
+    if !valid_id(&id) {
+        return Err(format!(
+            "Provider id {id} must be lowercase letters, digits and dashes"
+        ));
+    }
+    if id == "acp" || id == "mock" || listing(home).iter().any(|l| l.id == id) {
+        return Err(format!("This host already has a provider {id}"));
+    }
+    let extends = need(def, "extends")?;
+    if !IMPLEMENTATIONS.contains(&extends.as_str()) {
+        return Err(format!(
+            "Provider {id} extends an unknown provider {extends}"
+        ));
+    }
+    need(def, "label")?;
+    let mut spec = ProviderSpec {
+        id: id.clone(),
+        extends: extends.clone(),
+        ..Default::default()
+    };
+    apply(&mut spec, def);
+    if extends == "acp" && spec.command.is_none() {
+        return Err(format!("Provider {id} extends acp, so it needs a command"));
+    }
+    let plugin_id = need(params, "pluginId")?;
+    Ok(PluginProvider {
+        plugin_name: need(params, "pluginName").unwrap_or_else(|_| plugin_id.clone()),
+        plugin_id,
+        token: need(params, "token")?,
+        spec,
+    })
+}
+
+impl PluginProvider {
+    pub fn listed(&self) -> Listed {
+        let spec = &self.spec;
+        Listed {
+            id: spec.id.clone(),
+            extends: spec.extends.clone(),
+            label: spec.label.clone().unwrap_or_else(|| spec.id.clone()),
+            description: spec.description.clone().unwrap_or_default(),
+            enabled: true,
+            default_mode: default_mode(
+                &spec.extends,
+                Some(&serde_json::json!({ "env": spec.env })),
+            ),
+            plugin: Some((self.plugin_id.clone(), self.plugin_name.clone())),
+        }
+    }
+}
+
 /// The configured providers, in registration order: built-ins (with any
 /// override applied), then derived ids. Disabled ones and invalid entries are
 /// left out, as `buildProviderRegistry` drops them.
@@ -145,6 +220,8 @@ pub struct Listed {
     pub enabled: bool,
     /// `defaultModeId`: the permission mode a new agent starts in.
     pub default_mode: Option<&'static str>,
+    /// The plugin that registered it: (id, name).
+    pub plugin: Option<(String, String)>,
 }
 
 /// `defaultModeId` of an implementation (`AGENT_PROVIDER_DEFINITIONS`), which derived
@@ -207,6 +284,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
                 .and_then(Value::as_bool)
                 .unwrap_or(*on),
             default_mode: default_mode(id, entry),
+            plugin: None,
         });
     }
     for (id, entry) in &overrides {
@@ -234,6 +312,7 @@ pub fn listing(home: &Path) -> Vec<Listed> {
                 .unwrap_or_else(|| description.into()),
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),
             default_mode: default_mode(extends, Some(&inherit(entry, base))),
+            plugin: None,
         });
     }
     out

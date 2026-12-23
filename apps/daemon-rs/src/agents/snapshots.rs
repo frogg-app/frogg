@@ -127,7 +127,7 @@ impl Hub {
     fn warm(&self, cwd: &str, wanted: impl Fn(&str) -> bool, force: bool) {
         self.sync_providers();
         let Some(hub) = self.me.upgrade() else { return };
-        for listed in providers::listing(&self.home) {
+        for listed in self.provider_listing() {
             if !wanted(&listed.id) {
                 continue;
             }
@@ -234,7 +234,7 @@ impl Hub {
     }
 
     fn entries(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
-        let listed = providers::listing(&self.home).into_iter();
+        let listed = self.provider_listing().into_iter();
         listed
             .filter(|l| only.is_none_or(|id| id == l.id))
             .map(|l| {
@@ -247,6 +247,9 @@ impl Hub {
                     "defaultModeId": l.default_mode,
                     "status": "unavailable",
                 });
+                if let Some((id, name)) = &l.plugin {
+                    entry["plugin"] = json!({ "id": id, "name": name });
+                }
                 if self.askable(&l).is_none() {
                     let provider = self.provider(&l.id).filter(|_| l.enabled);
                     if let Some(reason) = provider.and_then(|p| p.unavailable_reason()) {

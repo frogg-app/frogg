@@ -602,6 +602,8 @@ pub struct Hub {
     /// is last. Homes from before the per-project folders have records elsewhere.
     record_files: Mutex<HashMap<String, Vec<PathBuf>>>,
     providers: std::sync::RwLock<Providers>,
+    /// Those active plugins registered, by provider id.
+    plugin_providers: std::sync::RwLock<BTreeMap<String, providers::PluginProvider>>,
     /// Where providers report turns their sessions start by themselves.
     background: mpsc::UnboundedSender<provider::Background>,
     generation: String,
@@ -785,6 +787,7 @@ impl Hub {
             agents_dir: layout.agents_dir(),
             record_files: Mutex::new(record_files),
             providers: std::sync::RwLock::new(providers),
+            plugin_providers: Default::default(),
             background,
             generation: uuid::Uuid::new_v4().to_string(),
             node: std::sync::OnceLock::new(),
@@ -1132,7 +1135,8 @@ impl Hub {
         if config.get("modeId").is_some_and(Value::is_string) {
             return;
         }
-        let listed = providers::listing(&self.home)
+        let listed = self
+            .provider_listing()
             .into_iter()
             .find(|l| l.id == provider);
         if let Some(mode) = listed.and_then(|l| l.default_mode) {
@@ -1314,7 +1318,12 @@ impl Hub {
     /// with a live session keeps the provider that holds it until the session closes; true
     /// when anything changed.
     pub fn sync_providers(&self) -> bool {
-        let specs = providers::specs(&self.home);
+        let mut specs = providers::specs(&self.home);
+        {
+            let plugins = self.plugin_providers.read().unwrap();
+            specs.retain(|s| !plugins.contains_key(&s.id));
+            specs.extend(plugins.values().map(|p| p.spec.clone()));
+        }
         if self.providers.read().unwrap().specs == specs {
             return false;
         }
@@ -1342,7 +1351,7 @@ impl Hub {
             }
         }
         *registry = next;
-        tracing::info!("providers rebuilt from config.json");
+        tracing::info!("providers rebuilt");
         true
     }
 
@@ -1353,6 +1362,45 @@ impl Hub {
             return;
         }
         self.republish_snapshots();
+    }
+
+    /// Every provider this host lists: the configured ones, then those plugins registered.
+    fn provider_listing(&self) -> Vec<providers::Listed> {
+        let plugins = self.plugin_providers.read().unwrap();
+        let mut out = providers::listing(&self.home);
+        out.retain(|l| !plugins.contains_key(&l.id));
+        out.extend(plugins.values().map(providers::PluginProvider::listed));
+        out
+    }
+
+    /// `providers.register` from a plugin, which may replace its own earlier registration.
+    pub fn register_plugin_provider(self: &Arc<Self>, params: &Value) -> Result<(), String> {
+        let new = providers::from_plugin(&self.home, params)?;
+        {
+            let mut plugins = self.plugin_providers.write().unwrap();
+            let old = plugins.get(&new.spec.id);
+            if let Some(old) = old.filter(|o| o.plugin_id != new.plugin_id) {
+                return Err(format!(
+                    "{} already provides {}",
+                    old.plugin_name, new.spec.id
+                ));
+            }
+            plugins.insert(new.spec.id.clone(), new);
+        }
+        self.apply_provider_config();
+        Ok(())
+    }
+
+    /// Drops the registrations `gone` picks.
+    pub fn unregister_plugin_providers(
+        self: &Arc<Self>,
+        gone: impl Fn(&providers::PluginProvider) -> bool,
+    ) {
+        self.plugin_providers
+            .write()
+            .unwrap()
+            .retain(|_, p| !gone(p));
+        self.apply_provider_config();
     }
 
     // ---- snapshots ----------------------------------------------------------
@@ -5058,7 +5106,7 @@ impl Hub {
     /// whether it can launch here, without fetching models.
     pub fn provider_availability(&self) -> Vec<Value> {
         self.sync_providers();
-        providers::listing(&self.home)
+        self.provider_listing()
             .into_iter()
             .map(|l| {
                 let provider = self.provider(&l.id);
@@ -5461,7 +5509,8 @@ impl Hub {
             }
             (handles, sessions.len())
         };
-        let labels: HashMap<String, String> = providers::listing(&self.home)
+        let labels: HashMap<String, String> = self
+            .provider_listing()
             .into_iter()
             .map(|l| (l.id.to_string(), l.label.to_string()))
             .collect();

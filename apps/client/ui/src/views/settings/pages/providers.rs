@@ -30,6 +30,12 @@ fn entries(v: &Option<Value>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The host's own providers, and those its plugins registered.
+pub fn split_plugins(list: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+    list.into_iter()
+        .partition(|e| !e.get("plugin").is_some_and(Value::is_object))
+}
+
 fn status_tint(st: &str) -> &'static str {
     match st {
         "ready" => "mint",
@@ -230,10 +236,17 @@ pub fn Providers() -> impl IntoView {
             }
             let list = cfg.providers.with(entries);
             let installed: Vec<String> = list.iter().map(|e| s(e, "provider")).collect();
+            let (list, from_plugins) = split_plugins(list);
             view! {
                 <Section title="Installed providers">
                     {list.into_iter().map(|e| view! { <ProviderRow entry=e open=open can_edit=owner versions=versions /> }).collect_view()}
                 </Section>
+                {(!from_plugins.is_empty()).then(|| view! {
+                    <Section title="From plugins">
+                        {from_plugins.into_iter().map(|e| view! { <PluginProviderRow entry=e /> }).collect_view()}
+                    </Section>
+                    <Note>"These come and go with their plugin. Manage it under Plugins."</Note>
+                })}
                 {owner.then(|| view! { <AddProviders installed=installed /> })}
             }
             .into_any()
@@ -324,6 +337,30 @@ fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
             />
         </Item>
     }
+}
+
+/// A plugin's provider: the plugin sets it up, so there is nothing to change here.
+#[component]
+fn PluginProviderRow(entry: Value) -> impl IntoView {
+    let id = s(&entry, "provider");
+    let title = Some(s(&entry, "label"))
+        .filter(|l| !l.is_empty())
+        .unwrap_or(id);
+    let plugin = entry
+        .pointer("/plugin/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let detail = ["error", "description"]
+        .iter()
+        .map(|k| s(&entry, k))
+        .find(|t| !t.is_empty());
+    let sub = match detail {
+        Some(d) => format!("{plugin} · {d}"),
+        None => plugin.to_owned(),
+    };
+    let status = s(&entry, "status");
+    let tint = status_tint(&status);
+    view! { <Item title=title sub=sub><Pill text=status tint=tint /></Item> }
 }
 
 #[component]
@@ -741,6 +778,17 @@ mod tests {
             json!({ "id": "claude-opus-4", "label": "Opus", "description": "Most capable" }),
             json!({ "id": "claude-haiku", "label": "Haiku", "description": "Fast and small" }),
         ]
+    }
+
+    #[test]
+    fn plugin_providers_are_listed_apart() {
+        let (own, plugins) = split_plugins(vec![
+            json!({ "provider": "claude" }),
+            json!({ "provider": "x", "plugin": { "id": "a.b", "name": "B" } }),
+        ]);
+        assert_eq!(own[0]["provider"], "claude");
+        assert_eq!((own.len(), plugins.len()), (1, 1));
+        assert_eq!(plugins[0]["provider"], "x");
     }
 
     #[test]

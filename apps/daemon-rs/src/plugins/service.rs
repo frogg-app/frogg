@@ -789,6 +789,10 @@ impl PluginService {
         self.running.lock().unwrap().remove(id);
         if let Some(e) = engine {
             e.deactivate().await;
+            // A plugin that did not stop in time leaves its providers behind.
+            if let Some(hub) = self.services.get().and_then(|s| s.agents.as_ref()) {
+                hub.unregister_plugin_providers(|p| p.plugin_id == id);
+            }
             self.logs.append(id, "info", "stopped", &Value::Null);
         }
     }
@@ -902,7 +906,7 @@ impl PluginService {
             .get()
             .map(bridge::availability)
             .unwrap_or_else(|| {
-                json!({ "agents": false, "workspaces": false, "todos": false,
+                json!({ "agents": false, "providers": false, "workspaces": false, "todos": false,
                     "speech": { "stt": false, "tts": false } })
             });
         // Globals only the Node host has would fail at their first use, long after activation.
@@ -928,7 +932,11 @@ impl PluginService {
             granted: p.record.granted_capabilities.clone(),
             remote_control: self.is_remote_control_enabled(&id),
             host_version: self.version.clone(),
-            features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
+            features: HOST_FEATURES
+                .into_iter()
+                .chain((availability["providers"] == true).then_some("providers"))
+                .map(str::to_string)
+                .collect(),
             availability,
             activate_timeout: ACTIVATE_TIMEOUT,
             rpc_timeout: RPC_TIMEOUT,

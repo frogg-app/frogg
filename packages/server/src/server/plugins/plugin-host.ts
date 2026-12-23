@@ -22,6 +22,7 @@ import { PluginService, type PluginServiceOptions } from "./plugin-service.js";
 import { PluginServiceError } from "./errors.js";
 import {
   createFrontAgentBridge,
+  createFrontProvidersBridge,
   createFrontSpeechBridge,
   createFrontTodosBridge,
   createFrontWorkspacesBridge,
@@ -91,6 +92,7 @@ function createFrontLink(write: (message: unknown) => void): {
 
 const NO_AVAILABILITY: FrontAvailability = {
   agents: false,
+  providers: false,
   workspaces: false,
   todos: false,
   speech: { stt: false, tts: false },
@@ -122,7 +124,8 @@ function createService(
     speech: createFrontSpeechBridge(link, available.speech),
     host: {
       version: ctx.version,
-      features: PLUGIN_HOST_FEATURES,
+      features: available.providers ? [...PLUGIN_HOST_FEATURES, "providers"] : PLUGIN_HOST_FEATURES,
+      providers: available.providers ? createFrontProvidersBridge(link) : null,
       workspaces: available.workspaces ? createFrontWorkspacesBridge(link) : null,
       todos: available.todos ? createFrontTodosBridge(link) : null,
     },

@@ -45,6 +45,7 @@ fn serve(mut rx: tmpsc::UnboundedReceiver<Outbound>) -> tmpsc::UnboundedReceiver
                     reply,
                 } => {
                     let r = match method.as_str() {
+                        "providers.register" => json!({ "result": {} }),
                         "agents.dispatch" => {
                             let m = &params["message"];
                             let agent = json!({ "id": "a1", "provider": "claude", "cwd": "/w",
@@ -410,5 +411,35 @@ async fn fractional_timer_delays_are_whole_milliseconds() {
     let n = engine.call("t", json!(null), json!({})).await.unwrap();
     assert!(start.elapsed() >= Duration::from_millis(400));
     assert!((1..=8).contains(&n.as_i64().unwrap()), "{n}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn providers_need_a_host_that_takes_them() {
+    let root = temp();
+    write(
+        &root,
+        "dist/daemon.js",
+        r#"
+export async function activate(ctx) {
+  ctx.rpc.handle("has", () => Boolean(ctx.providers));
+  await ctx.providers?.register({ id: "mine", extends: "acp", label: "Mine", command: ["x"] });
+}
+"#,
+    );
+    for (offered, caps, expected) in [
+        (true, &["rpc", "process.spawn"][..], true),
+        (true, &["rpc"][..], false),
+        (false, &["rpc", "process.spawn"][..], false),
+    ] {
+        let (tx, rx) = tmpsc::unbounded_channel();
+        let _seen = serve(rx);
+        let mut spec = spec(&root, caps, 2);
+        spec.availability["providers"] = json!(offered);
+        let engine = PluginEngine::spawn(spec, tx).unwrap();
+        assert_eq!(engine.activate().await, Activation::Active);
+        let has = engine.call("has", json!(null), json!({})).await.unwrap();
+        assert_eq!(has, json!(expected));
+    }
     let _ = std::fs::remove_dir_all(root);
 }

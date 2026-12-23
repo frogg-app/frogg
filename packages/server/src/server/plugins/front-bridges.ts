@@ -20,6 +20,7 @@ import { decodeEncodedAudio } from "./encoded-audio.js";
 import { PluginServiceError } from "./errors.js";
 import type {
   PluginAgentBridge,
+  PluginProvidersBridge,
   PluginSpeechBridge,
   PluginTodosBridge,
   PluginWorkspacesBridge,
@@ -40,6 +41,7 @@ export interface FrontLink {
 
 export interface FrontAvailability {
   agents: boolean;
+  providers: boolean;
   workspaces: boolean;
   todos: boolean;
   speech: { stt: boolean; tts: boolean };
@@ -402,6 +404,17 @@ export function createFrontWorkspacesBridge(link: FrontLink): PluginWorkspacesBr
     get: async (workspaceId) => {
       const w = (await snapshot()).workspaces.find((x) => x.workspaceId === workspaceId);
       return w && !w.archivedAt ? workspaceView(w) : null;
+    },
+  };
+}
+
+export function createFrontProvidersBridge(link: FrontLink): PluginProvidersBridge {
+  return {
+    register: async (input) => {
+      await link.call("providers.register", input);
+    },
+    unregister: async (input) => {
+      await link.call("providers.unregister", input);
     },
   };
 }

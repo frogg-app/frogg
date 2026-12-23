@@ -55171,6 +55171,22 @@
                               "custom"
                             ]
                           },
+                          "plugin": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name"
+                            ],
+                            "additionalProperties": false
+                          },
                           "error": {
                             "type": "string"
                           },
@@ -55401,6 +55417,22 @@
                                   "builtin",
                                   "custom"
                                 ]
+                              },
+                              "plugin": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
                               },
                               "error": {
                                 "type": "string"
@@ -55693,6 +55725,22 @@
                               "custom"
                             ]
                           },
+                          "plugin": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name"
+                            ],
+                            "additionalProperties": false
+                          },
                           "error": {
                             "type": "string"
                           },
@@ -55923,6 +55971,22 @@
                                   "builtin",
                                   "custom"
                                 ]
+                              },
+                              "plugin": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
                               },
                               "error": {
                                 "type": "string"

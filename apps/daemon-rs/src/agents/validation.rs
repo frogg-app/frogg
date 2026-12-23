@@ -465,7 +465,7 @@ impl Hub {
     /// Why an agent with `config` cannot be made for the Hub, as `toHubCreateError` words it.
     pub fn refuse_owned(&self, config: &Value) -> Option<Value> {
         let provider = config["provider"].as_str().unwrap_or("");
-        let listed = providers::listing(&self.home);
+        let listed = self.provider_listing();
         // One that is not configured is refused by the create itself.
         let listed = listed.iter().find(|l| l.id == provider)?;
         create_refusal(provider, &listed.extends, config)
@@ -476,7 +476,8 @@ impl Hub {
     pub async fn validate_configuration(&self, input: &Value) -> Vec<Value> {
         let provider = input["provider"].as_str().unwrap_or("");
         let refused = |message: String| vec![issue(&[json!("provider")], message)];
-        let Some(listed) = providers::listing(&self.home)
+        let Some(listed) = self
+            .provider_listing()
             .into_iter()
             .find(|l| l.id == provider)
         else {

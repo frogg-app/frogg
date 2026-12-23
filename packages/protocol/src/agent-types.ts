@@ -117,6 +117,8 @@ export interface ProviderSnapshotEntry {
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  /** Set when a plugin registered this provider. */
+  plugin?: { id: string; name: string };
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];

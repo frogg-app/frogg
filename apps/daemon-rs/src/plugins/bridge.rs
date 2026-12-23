@@ -46,6 +46,7 @@ pub fn availability(svc: &Services) -> Value {
     let config = speech.config();
     json!({
         "agents": svc.agents.is_some(),
+        "providers": svc.agents.is_some(),
         "workspaces": crate::workspaces::registry::global().is_some() || svc.home.is_some(),
         "todos": svc.agents.is_some() || svc.live.is_some(),
         "speech": {
@@ -75,6 +76,20 @@ pub async fn answer(svc: &Services, method: &str, params: &Value) -> Value {
             Some(hub) => ok(json!(hub.provider_ids())),
             None => err("not_active", "Agents are not available on this host"),
         },
+        "providers.register" => match svc.agents.as_ref() {
+            Some(hub) => match hub.register_plugin_provider(params) {
+                Ok(()) => ok(json!({})),
+                Err(e) => err("invalid_request", e),
+            },
+            None => err("not_active", "Agents are not available on this host"),
+        },
+        "providers.unregister" => {
+            let token = params.get("token").and_then(Value::as_str);
+            if let (Some(hub), Some(token)) = (svc.agents.as_ref(), token) {
+                hub.unregister_plugin_providers(|p| p.token == token);
+            }
+            ok(json!({}))
+        }
         "workspaces.snapshot" => match (crate::workspaces::registry::global(), svc.home.as_ref()) {
             (Some(reg), _) => {
                 ok(json!({ "projects": reg.projects(), "workspaces": reg.workspaces() }))

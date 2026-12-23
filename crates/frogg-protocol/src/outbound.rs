@@ -12303,6 +12303,8 @@ pub struct GetProvidersSnapshotResponsePayloadEntriesItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<GetProvidersSnapshotResponsePayloadEntriesItemSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<GetProvidersSnapshotResponsePayloadEntriesItemPlugin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<GetProvidersSnapshotResponsePayloadEntriesItemModelsItem>>,
@@ -12350,6 +12352,12 @@ pub enum GetProvidersSnapshotResponsePayloadEntriesItemSource {
     Builtin,
     #[serde(rename = "custom")]
     Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetProvidersSnapshotResponsePayloadEntriesItemPlugin {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12449,6 +12457,8 @@ pub struct GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemPlugin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Vec<GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemModesItem>>,
@@ -12498,6 +12508,12 @@ pub enum GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemSource {
     Builtin,
     #[serde(rename = "custom")]
     Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemPlugin {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12615,6 +12631,8 @@ pub struct ProvidersSnapshotUpdatePayloadEntriesItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ProvidersSnapshotUpdatePayloadEntriesItemSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<ProvidersSnapshotUpdatePayloadEntriesItemPlugin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ProvidersSnapshotUpdatePayloadEntriesItemModelsItem>>,
@@ -12662,6 +12680,12 @@ pub enum ProvidersSnapshotUpdatePayloadEntriesItemSource {
     Builtin,
     #[serde(rename = "custom")]
     Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProvidersSnapshotUpdatePayloadEntriesItemPlugin {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12761,6 +12785,8 @@ pub struct ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemPlugin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Vec<ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemModesItem>>,
@@ -12808,6 +12834,12 @@ pub enum ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemSource {
     Builtin,
     #[serde(rename = "custom")]
     Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemPlugin {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

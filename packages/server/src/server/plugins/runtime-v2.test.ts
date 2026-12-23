@@ -90,6 +90,10 @@ async function start(input: {
     refreshPanel: vi.fn(),
   };
   const agents = fakeAgents();
+  const providers = {
+    register: vi.fn(async () => undefined),
+    unregister: vi.fn(async () => undefined),
+  };
   const todos = fakeTodos();
   const audit: PluginAuditEntry[] = [];
   const attention = new Set<(e: PluginAttentionEvent) => void>();
@@ -107,6 +111,7 @@ async function start(input: {
       version: "9.9.9",
       features: ["timeline.cursor"],
       todos,
+      providers,
       workspaces: null,
       subscribeAttention: (l) => {
         attention.add(l);
@@ -119,10 +124,31 @@ async function start(input: {
   });
   await runtime.activate();
   const fire = (e: PluginAttentionEvent) => attention.forEach((l) => l(e));
-  return { runtime, agents, todos, audit, remote, fire, attention };
+  return { runtime, agents, providers, todos, audit, remote, fire, attention };
 }
 
 describe("plugin API v2 runtime", () => {
+  it("registers providers and drops them when the plugin stops", async () => {
+    const code = `export default async (ctx) => {
+      ctx.rpc.handle("has", () => Boolean(ctx.providers));
+      await ctx.providers?.register({ id: "mine", extends: "acp", label: "Mine", command: ["x"] });
+    }`;
+    const { runtime, providers } = await start({
+      apiVersion: 2,
+      capabilities: ["rpc", "process.spawn"],
+      code,
+    });
+    expect(runtime.error).toBeNull();
+    const call = expect.objectContaining({ pluginId: "fx.v2", token: expect.any(String) });
+    expect(providers.register).toHaveBeenCalledWith(call);
+    expect(providers.unregister).not.toHaveBeenCalled();
+    await runtime.deactivate();
+    expect(providers.unregister).toHaveBeenCalledWith(call);
+
+    const without = await start({ apiVersion: 2, capabilities: ["rpc"], code });
+    expect(await without.runtime.call("has", {}, {})).toBe(false);
+  });
+
   it("keeps v2 members away from v1 plugins", async () => {
     const { runtime } = await start({
       apiVersion: 1,

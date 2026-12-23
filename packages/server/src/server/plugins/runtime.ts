@@ -27,6 +27,7 @@ import type {
   PluginPermissionRequest,
   PluginPermissionResolved,
   PluginProject,
+  PluginProviderDefinition,
   PluginProviderInfo,
   PluginTimelinePage,
   PluginTodo,
@@ -48,6 +49,7 @@ import {
   buildAgentsV2,
   buildHostInfo,
   buildPermissionsV2,
+  buildProvidersV2,
   buildTodosV2,
   buildWorkspacesV2,
   gate,
@@ -99,6 +101,17 @@ export interface PluginTodosBridge {
   addNote(projectId: string, todoId: string, note: string): Promise<void>;
 }
 
+/** `token` names one registration, so a late unregister can't drop its replacement. */
+export interface PluginProvidersBridge {
+  register(input: {
+    pluginId: string;
+    pluginName: string;
+    token: string;
+    provider: PluginProviderDefinition;
+  }): Promise<void>;
+  unregister(input: { pluginId: string; token: string }): Promise<void>;
+}
+
 /** One audited plugin action: who (the external identity the plugin names) did what to what. */
 export interface PluginAuditEntry {
   at: string;
@@ -114,6 +127,7 @@ export interface PluginHostServices {
   features: readonly string[];
   workspaces?: PluginWorkspacesBridge | null;
   todos?: PluginTodosBridge | null;
+  providers?: PluginProvidersBridge | null;
   subscribeAttention?: ((listener: (event: PluginAttentionEvent) => void) => () => void) | null;
   audit?: (entry: PluginAuditEntry) => void;
 }
@@ -409,6 +423,7 @@ export class PluginRuntime {
     const host = this.opts.host ?? null;
     const deps: RuntimeV2Deps = {
       pluginId: this.id,
+      pluginName: this.opts.manifest.name,
       has: (cap) => this.has(cap),
       remoteControl: () => this.opts.remoteControl?.() === true,
       onRemoteControlChange: (listener) => {
@@ -427,10 +442,13 @@ export class PluginRuntime {
       subscribeAttention: host?.subscribeAttention ?? null,
       workspaces: host?.workspaces ?? null,
       todos: host?.todos ?? null,
+      providers: host?.providers ?? null,
     };
     ctx.host = buildHostInfo(deps);
     if (ctx.agents) Object.assign(ctx.agents, buildAgentsV2(deps));
     if (this.has("agent.permissions")) ctx.permissions = buildPermissionsV2(deps);
+    if (deps.providers && this.has("process.spawn"))
+      ctx.providers = buildProvidersV2(deps, deps.providers, this.abort.signal);
     if (this.has("workspaces.read")) ctx.workspaces = buildWorkspacesV2(deps);
     if (this.has("todos.read") || this.has("todos.write")) ctx.todos = buildTodosV2(deps);
   }
