@@ -927,10 +927,22 @@ pub struct Importable {
     pub last_activity_at: String,
 }
 
-pub async fn fetch_importable() -> Result<(Vec<Importable>, u64), String> {
-    let req: inbound::FetchRecentProviderSessionsRequest =
-        build(json!({ "requestId": "", "limit": 100 }))?;
-    let res = need()?
+/// Provider sessions on the host that are not in Frogg yet: the latest ones, or up to 500 of one
+/// folder.
+pub async fn fetch_importable(folder: Option<&str>) -> Result<(Vec<Importable>, u64), String> {
+    fetch_importable_on(&need()?, folder).await
+}
+
+pub async fn fetch_importable_on(
+    client: &DaemonClient,
+    folder: Option<&str>,
+) -> Result<(Vec<Importable>, u64), String> {
+    let mut fields = json!({ "requestId": "", "limit": if folder.is_some() { 500 } else { 100 } });
+    if let Some(folder) = folder {
+        fields["cwd"] = json!(folder);
+    }
+    let req: inbound::FetchRecentProviderSessionsRequest = build(fields)?;
+    let res = client
         .fetch_recent_provider_sessions(&req)
         .await
         .map_err(err)?;

@@ -254,7 +254,7 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
         Err(error) => json!({ "error": error }),
     };
     payload["requestId"] = request_id;
-    Some(json!({ "type": kind.replace(".request", ".response"), "payload": payload }))
+    Some(json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload }))
 }
 
 #[cfg(test)]

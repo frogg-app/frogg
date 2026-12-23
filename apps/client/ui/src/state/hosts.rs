@@ -60,6 +60,9 @@ pub struct Host {
     /// Reached over SSH (desktop): `endpoint` is then this run's local tunnel, reopened at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<crate::native::ssh::SshTarget>,
+    /// The credential came from another device's backup: exchange it for one of our own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<bool>,
 }
 
 /// Theme colours a host can be pinned to; anything else falls back to the hashed palette.
@@ -135,6 +138,7 @@ impl Host {
             routes: None,
             appearance: None,
             ssh: None,
+            restored: None,
         }
     }
 
@@ -376,6 +380,8 @@ impl Hosts {
             },
             endpoint: input.endpoint,
             tls: input.tls,
+            // A new pairing brought a credential of this device's own.
+            restored: existing.restored.filter(|_| input.password.is_none()),
             password: input.password.or(existing.password),
             server_id: input.server_id.or(existing.server_id),
             relay: input.relay,

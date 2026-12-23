@@ -166,7 +166,7 @@ fn Made(made: Made) -> impl IntoView {
             </div>
         </Block>
         <Note>
-            "The code is shown only here. Anyone with the backup and its code can reach these hosts with this device's credentials, so send them separately."
+            "The code is shown only here. Anyone with the backup and its code can reach these hosts with this device's credentials, so send them separately. A device that restores it shows up as its own device, with the same level, in Settings › Devices."
         </Note>
     }
 }

@@ -2,9 +2,8 @@
 //! stage a project's files and provider conversation exports, preview them, then create the
 //! project and save the transcripts as read-only history.
 //!
-//! Native provider sessions (the daemon source's resumable candidates) need a provider session
-//! lister, which this daemon does not have yet, so a daemon-source preview offers transcripts
-//! from `conversationDirectory` only.
+//! A daemon-source preview offers the provider sessions already on the host for that folder,
+//! which are imported as resumable agents, and transcripts from `conversationDirectory`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -121,6 +120,14 @@ struct Transcript {
     messages: Vec<Message>,
 }
 
+/// What a previewed conversation is imported from.
+#[derive(Clone)]
+enum Source {
+    /// An entry of `Hub::importable_in`.
+    Native(Value),
+    Transcript(Transcript),
+}
+
 struct Tx {
     home: PathBuf,
     upload: Upload,
@@ -129,7 +136,8 @@ struct Tx {
     expires: Instant,
     materialized: bool,
     conversation_dir: Option<String>,
-    sessions: Vec<(Value, Transcript)>,
+    /// Each candidate as the client sees it.
+    sessions: Vec<(Value, Source)>,
     committed: Option<Value>,
 }
 
@@ -780,8 +788,26 @@ async fn prepare(deps: &Deps, m: &Value) -> Result<Value, String> {
     Ok(json!({ "importId": id, "cwd": cwd, "projectId": project_id }))
 }
 
-fn preview(tx: &mut Tx) -> Result<Value, String> {
-    tx.sessions.clear();
+/// A provider session as a candidate, under the id Node gives it.
+fn native_candidate(session: &Value) -> Value {
+    let (provider, handle) = (&session["providerId"], &session["providerHandleId"]);
+    let title = ["title", "firstPromptPreview"]
+        .iter()
+        .filter_map(|k| session[k].as_str())
+        .find(|t| !t.trim().is_empty())
+        .or(handle.as_str());
+    json!({
+        "id": hex(json!([provider, handle]).to_string().as_bytes()),
+        "provider": provider, "title": title, "sourcePath": session["cwd"],
+        "mode": "resumable", "alreadyImportedAgentId": null, "messageCount": null,
+    })
+}
+
+fn preview(tx: &mut Tx, native: Vec<Value>) -> Result<Value, String> {
+    tx.sessions = native
+        .into_iter()
+        .map(|session| (native_candidate(&session), Source::Native(session)))
+        .collect();
     let files = if tx.client {
         tx.upload.conversations()?
     } else if let Some(dir) = &tx.conversation_dir {
@@ -796,9 +822,14 @@ fn preview(tx: &mut Tx) -> Result<Value, String> {
             "mode": "transcript", "alreadyImportedAgentId": null,
             "messageCount": t.messages.len(),
         });
-        match tx.sessions.iter().position(|(_, s)| s.id == t.id) {
-            Some(i) => tx.sessions[i] = (candidate, t),
-            None => tx.sessions.push((candidate, t)),
+        let known = tx
+            .sessions
+            .iter()
+            .position(|(c, _)| c["id"] == t.id.as_str());
+        let entry = (candidate, Source::Transcript(t));
+        match known {
+            Some(i) => tx.sessions[i] = entry,
+            None => tx.sessions.push(entry),
         }
     }
     if tx.sessions.len() > SESSIONS {
@@ -827,8 +858,8 @@ async fn commit(deps: &Deps, tx: &mut Tx, ids: &[Value]) -> Result<Value, String
         .map(|id| {
             tx.sessions
                 .iter()
-                .find(|(_, t)| t.id == *id)
-                .map(|(_, t)| t.clone())
+                .find(|(c, _)| c["id"] == *id)
+                .map(|(_, source)| (*id, source.clone()))
                 .ok_or_else(|| err("Preview the selected conversations again before importing"))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -845,17 +876,30 @@ async fn commit(deps: &Deps, tx: &mut Tx, ids: &[Value]) -> Result<Value, String
         .map_err(|e| e.to_string())?;
     deps.registry.notify_node().await;
     let (mut imported, mut skipped, mut failures) = (Vec::new(), Vec::new(), Vec::new());
-    for t in &selected {
-        match save_transcript(&tx.home, &project.project_id, t) {
-            Ok(true) => imported.push(t.id.clone()),
-            Ok(false) => skipped.push(t.id.clone()),
-            Err(error) => failures.push(json!({ "sessionId": t.id, "error": error })),
+    let (mut agents, mut skipped_agents) = (Vec::new(), Vec::new());
+    for (id, source) in &selected {
+        let done = match source {
+            Source::Transcript(t) => save_transcript(&tx.home, &project.project_id, t).map(|new| {
+                let list = if new { &mut imported } else { &mut skipped };
+                list.push(id.to_string());
+            }),
+            Source::Native(session) => import_native(deps, session).await.map(|(agent, new)| {
+                let list = if new {
+                    &mut agents
+                } else {
+                    &mut skipped_agents
+                };
+                list.push(agent);
+            }),
+        };
+        if let Err(error) = done {
+            failures.push(json!({ "sessionId": id, "error": error }));
         }
     }
     let result = json!({
         "projectId": project.project_id,
-        "importedAgentIds": [],
-        "skippedAgentIds": [],
+        "importedAgentIds": agents,
+        "skippedAgentIds": skipped_agents,
         "importedTranscriptIds": imported,
         "skippedTranscriptIds": skipped,
         "failures": failures,
@@ -867,6 +911,18 @@ async fn commit(deps: &Deps, tx: &mut Tx, ids: &[Value]) -> Result<Value, String
         tx.upload.files.clear();
     }
     Ok(result)
+}
+
+/// The agent for a provider session, and whether this import made it.
+async fn import_native(deps: &Deps, session: &Value) -> Result<(String, bool), String> {
+    let hub = deps.hub.as_ref();
+    let hub = hub.ok_or_else(|| err("Sessions cannot be imported on this daemon"))?;
+    let s = |k: &str| session[k].as_str().unwrap_or_default();
+    // Imported since the preview, or by an earlier try of which another part failed.
+    if let Some(agent) = hub.holder_of(s("providerId"), s("providerHandleId")) {
+        return Ok((agent, false));
+    }
+    hub.import_native(session).await.map(|agent| (agent, true))
 }
 
 fn failures_empty(result: &Value) -> bool {
@@ -911,7 +967,19 @@ async fn run(deps: &Deps, m: &Value) -> Result<Value, String> {
             tx.upload.write(m)?;
             Ok(json!({}))
         }
-        "project.import.preview.request" => preview(get(&mut *TXS.lock().await, id)?),
+        "project.import.preview.request" => {
+            let cwd = {
+                let mut txs = TXS.lock().await;
+                let tx = get(&mut txs, id)?;
+                (!tx.client).then(|| tx.cwd.clone())
+            };
+            // Asks every provider, so other imports do not wait for it.
+            let native = match (deps.hub.as_ref(), cwd) {
+                (Some(hub), Some(cwd)) => hub.importable_in(&cwd).await,
+                _ => Vec::new(),
+            };
+            preview(get(&mut *TXS.lock().await, id)?, native)
+        }
         "project.import.commit.request" => {
             let mut txs = TXS.lock().await;
             let tx = get(&mut txs, id)?;
@@ -1086,5 +1154,41 @@ mod tests {
         );
         assert!(!cwd.join(".frogg-import-owner").exists());
         assert!(materialize(&cwd.to_string_lossy(), &up).is_err());
+    }
+
+    #[test]
+    fn a_preview_offers_the_sessions_on_the_host() {
+        let home = scratch();
+        let mut tx = Tx {
+            upload: Upload {
+                id: "u".into(),
+                root: home.clone(),
+                files: Vec::new(),
+                folded: HashSet::new(),
+                total: 0,
+            },
+            home,
+            client: false,
+            cwd: "/p".into(),
+            expires: Instant::now() + TTL,
+            materialized: false,
+            conversation_dir: None,
+            sessions: Vec::new(),
+            committed: None,
+        };
+        let session = json!({ "providerId": "claude", "providerHandleId": "s1", "cwd": "/p",
+            "title": null, "firstPromptPreview": "Fix it" });
+        let out = preview(&mut tx, vec![session.clone()]).unwrap();
+        let row = &out["sessions"][0];
+        assert_eq!(
+            (&row["mode"], &row["title"]),
+            (&json!("resumable"), &json!("Fix it"))
+        );
+        // sha256 of `["claude","s1"]`, as in Node.
+        assert_eq!(row["id"], hex(br#"["claude","s1"]"#));
+        assert!(matches!(&tx.sessions[0].1, Source::Native(s) if *s == session));
+        // Looking again does not list it twice.
+        preview(&mut tx, vec![session]).unwrap();
+        assert_eq!(tx.sessions.len(), 1);
     }
 }

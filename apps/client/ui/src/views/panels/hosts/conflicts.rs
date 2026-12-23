@@ -236,6 +236,7 @@ mod tests {
             password: None,
             appearance: None,
             ssh: None,
+            restored: None,
             server_id: sid.map(Into::into),
             relay: None,
             fingerprint: None,

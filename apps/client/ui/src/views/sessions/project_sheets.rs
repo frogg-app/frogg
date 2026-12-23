@@ -10,6 +10,7 @@ use super::menus::{Entry, Toggle};
 use super::project_home::{run, Act};
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Sheet as Dialog, TextInput};
 use crate::i18n::{t, t_with};
+use crate::shell::toast::{Toast, ToastKind};
 use crate::state::projects::{self, local, Project};
 use crate::state::sessions::{self as list, paths, Sheet};
 use crate::state::Conn;
@@ -49,8 +50,15 @@ pub fn project_menu(p: &Project, with_home: bool) -> Vec<Entry> {
         Entry::item(t("proj.files"), act(Act::Files)).icon(Ico::Files),
         Entry::item(t("proj.scm"), act(Act::Scm)).icon(Ico::GitBranch),
         Entry::item(t("proj.scripts"), act(Act::Scripts)).icon(Ico::Play),
-        Entry::Sep,
     ];
+    let folder = p.project_root_path.clone();
+    out.push(
+        Entry::item(t("proj.import"), move || {
+            l.open(Sheet::ImportFrom(folder.clone()))
+        })
+        .icon(Ico::Upload),
+    );
+    out.push(Entry::Sep);
     if with_home {
         let id = p.project_id.clone();
         out.push(
@@ -100,6 +108,32 @@ pub fn ProjectSheets() -> impl IntoView {
         <RenameProjectDialog />
         <RemoveProjectDialog />
     }
+}
+
+/// After a folder became a project: says so when Claude, Codex or another provider already has
+/// conversations there, and offers to bring them in.
+fn offer_import(client: frogg_client_core::DaemonClient, folder: String) {
+    spawn_local(async move {
+        let Ok((found, _)) = projects::fetch_importable_on(&client, Some(&folder)).await else {
+            return;
+        };
+        if found.is_empty() {
+            return;
+        }
+        let app = crate::state::get();
+        let toast = Toast::new(ToastKind::Info, t("proj.import.found"))
+            .detail(t_with(
+                "proj.import.found_detail",
+                &[
+                    ("n", &found.len().to_string()),
+                    ("name", &paths::base_name(&folder)),
+                ],
+            ))
+            .action(t("proj.import.choose"), move || {
+                list::get().open(Sheet::ImportFrom(folder.clone()))
+            });
+        app.toasts.push(toast);
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -277,6 +311,9 @@ fn AddProjectDialog() -> impl IntoView {
                     l.close();
                     if app.hosts.active_id.get_untracked().as_deref() != Some(h.as_str()) {
                         app.conn.activate(&h);
+                    }
+                    if m == Mode::Existing && !start {
+                        offer_import(c, t_);
                     }
                     if let Some(id) = id {
                         app.ui.open_project(id.clone());

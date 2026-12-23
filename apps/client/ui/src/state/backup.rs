@@ -1,7 +1,8 @@
 //! App-data backup (Settings › App › Backup): one versioned bundle of the saved hosts (with
 //! their routes, daemon keys and credentials) and this device's settings, sealed under a
 //! one-time code by `frogg_client_core::backup`. The device identity (client id and key pair)
-//! is never part of it; the importing device keeps its own.
+//! is never part of it; the importing device keeps its own. A host taken from a bundle is marked
+//! `restored`: on its first connection the daemon gives this device a credential of its own.
 //!
 //! Import merges by serverId (else by a direct address), dedupes and shows a preview first.
 
@@ -151,7 +152,10 @@ pub fn merge_host(base: &Host, incoming: &Host) -> Host {
         routes.push(r);
     }
     out.routes = (!routes.is_empty()).then_some(routes);
-    out.password = base.password.clone().or_else(|| incoming.password.clone());
+    if base.password.is_none() && incoming.password.is_some() {
+        out.password = incoming.password.clone();
+        out.restored = Some(true);
+    }
     out.server_id = base
         .server_id
         .clone()
@@ -182,6 +186,7 @@ pub fn plan(existing: &[Host], incoming: &[Host], mut new_id: impl FnMut() -> St
             }
             None => {
                 let mut h = inc.clone();
+                h.restored = h.password.is_some().then_some(true);
                 if h.id.is_empty() || work.iter().any(|w| w.id == h.id) {
                     h.id = new_id();
                 }
@@ -229,6 +234,7 @@ mod tests {
             routes: None,
             appearance: None,
             ssh: None,
+            restored: None,
         }
     }
 
@@ -332,6 +338,7 @@ mod tests {
         let routes = h.routes.as_ref().unwrap();
         assert_eq!(routes.len(), 1);
         assert!(routes[0].relay.is_some());
+        assert_eq!(h.restored, None, "its own credential stays");
         // Importing the same bundle again changes nothing.
         let again = plan(&p.result, &[relay_host("x", "s1")], ids());
         assert_eq!(again.rows[0].0, Change::Same);
@@ -364,6 +371,24 @@ mod tests {
         // Two different daemons at one address are not merged.
         let p = plan(&p.result, &[host("c", "lan:6767", Some("s10"))], ids());
         assert_eq!(p.result.len(), 2);
+    }
+
+    #[test]
+    fn a_credential_from_the_bundle_is_marked_for_exchange() {
+        let p = plan(
+            &[],
+            &[relay_host("x", "s1"), host("y", "lan:1", None)],
+            ids(),
+        );
+        assert_eq!(p.result[0].restored, Some(true));
+        assert_eq!(p.result[1].restored, None, "no credential to exchange");
+        let p = plan(
+            &[host("a", "lan:2", Some("s1"))],
+            &[relay_host("x", "s1")],
+            ids(),
+        );
+        assert_eq!(p.result[0].password.as_deref(), Some("tok"));
+        assert_eq!(p.result[0].restored, Some(true));
     }
 
     #[test]

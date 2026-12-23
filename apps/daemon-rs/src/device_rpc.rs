@@ -302,6 +302,12 @@ fn str_field<'a>(message: &'a Value, key: &str) -> Option<&'a str> {
     message.get(key).and_then(Value::as_str)
 }
 
+/// The type of the answer to a request. Only the end changes: `device.request_raise.request`
+/// has the word in its name as well.
+pub fn response_kind(kind: &str) -> String {
+    format!("{}.response", kind.strip_suffix(".request").unwrap_or(kind))
+}
+
 /// Answers one `auth.*` request (the response message, not the envelope).
 pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
     let kind = message.get("type")?.as_str()?;
@@ -309,7 +315,7 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
         return None;
     }
     let request_id = message.get("requestId").cloned().unwrap_or(Value::Null);
-    let response = kind.replace(".request", ".response");
+    let response = response_kind(kind);
     let reply = |fields: Value| {
         let mut payload = json!({ "requestId": request_id });
         for (k, v) in fields.as_object().into_iter().flatten() {
@@ -532,6 +538,15 @@ pub fn handle(ctx: &Ctx, message: &Value) -> Option<Value> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn an_answer_is_named_after_its_request() {
+        assert_eq!(response_kind("device.list.request"), "device.list.response");
+        assert_eq!(
+            response_kind("device.request_raise.request"),
+            "device.request_raise.response"
+        );
+    }
 
     fn home() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("frogg-devrpc-{}", uuid::Uuid::new_v4()));

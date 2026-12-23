@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::model::{Credential, DeviceRecord, User};
 use crate::auth::Role;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -171,6 +171,9 @@ impl IdentityStore {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::usage::SCHEMA)?;
+        conn.execute_batch(super::join::SCHEMA)?;
+        // Fails harmlessly when the column is already there.
+        let _ = conn.execute_batch(super::usage::ADD_UNPRICED);
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -357,6 +360,8 @@ impl IdentityStore {
             .flatten()
     }
 
+    /// Only who the device belongs to; [`Self::join_user`] brings its spend along.
+    #[cfg(test)]
     pub fn assign(&self, device_id: &str, user_id: Option<&str>) -> bool {
         self.conn()
             .execute(

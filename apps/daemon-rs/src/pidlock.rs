@@ -115,7 +115,8 @@ impl PidLock {
     pub fn acquire(home: &Path, listen: &str) -> Result<Self, LockError> {
         std::fs::create_dir_all(home)?;
         let path = home.join("frogg.pid");
-        let pid = std::process::id();
+        // The process above a daemon started by hand holds the lock for it.
+        let pid = crate::parent::daemon_pid();
 
         let existing = read_lock_with_retry(&path);
         if existing.is_none() && path.exists() {
@@ -193,6 +194,13 @@ impl PidLock {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// Removes the lock under `home` if `pid` holds it: what a crashed daemon left behind.
+#[cfg(unix)]
+pub fn release_stale(home: &Path, pid: u32) {
+    let path = home.join("frogg.pid");
+    PidLock { path, pid }.release();
 }
 
 fn touch(path: &Path) -> std::io::Result<()> {

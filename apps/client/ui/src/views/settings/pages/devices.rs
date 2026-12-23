@@ -6,6 +6,9 @@
 //! Phase 3: a device asks for a higher level (`device.request_raise`); another device of
 //! the same user (or any owner) signs a grant with this install's Ed25519 key and sends
 //! it as `device.raise`, capped at its own level.
+//!
+//! A device asks to join a person's profile (`device.request_join`); an owner or any device
+//! already in that profile answers.
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -64,6 +67,32 @@ pub struct Me {
     pub user_id: Option<String>,
 }
 
+fn person(name: &str) -> &str {
+    match name.trim() {
+        "" => "an unnamed person",
+        name => name,
+    }
+}
+
+/// The people a device can ask to join: everyone in a `users.directory` answer but its own.
+pub fn joinable(directory: &Value, mine: Option<&str>) -> Vec<(String, String)> {
+    let users = directory.get("users").and_then(Value::as_array);
+    users
+        .into_iter()
+        .flatten()
+        .map(|u| (s(u, "userId"), person(&s(u, "displayName")).to_owned()))
+        .filter(|(id, _)| !id.is_empty() && Some(id.as_str()) != mine)
+        .collect()
+}
+
+/// Whether this device (`me`) may answer `d`'s request to join a profile.
+pub fn may_answer_join(me: &Me, d: &Value) -> bool {
+    let user = d.get("joinUserId").and_then(Value::as_str);
+    user.is_some()
+        && d.get("current") != Some(&Value::Bool(true))
+        && (me.level == "owner" || me.user_id.as_deref() == user)
+}
+
 fn level_tint(level: &str) -> &'static str {
     match level {
         "owner" => "amber",
@@ -80,6 +109,9 @@ pub fn device_sub(d: &Value, now_ms: f64) -> String {
     }
     if let Some(r) = d.get("requestedLevel").and_then(Value::as_str) {
         parts.push(format!("asks for {}", level_label(r).to_lowercase()));
+    }
+    if d.get("joinUserId").is_some_and(Value::is_string) {
+        parts.push(format!("asks to join {}", person(&s(d, "joinUserName"))));
     }
     if d.get("connected") == Some(&Value::Bool(true)) {
         parts.push("active now".to_owned());
@@ -118,6 +150,12 @@ pub fn Devices() -> impl IntoView {
         return view! { <Note>"This daemon does not list devices per user yet. Update it to manage devices here."</Note> }.into_any();
     }
     let devices = list_rpc();
+    let v5 = config::feature_untracked("userProfilesV5") == Some(true);
+    let people = config::use_rpc(
+        |c: DaemonClient| async move { ns(&c, "users.directory.request", json!({})).await },
+        Signal::derive(move || v5),
+        None,
+    );
     let all = Action::new();
     let caller_level = Signal::derive(move || {
         devices
@@ -146,7 +184,7 @@ pub fn Devices() -> impl IntoView {
                         user_id: d.get("userId").and_then(Value::as_str).map(str::to_owned),
                     }).unwrap_or_default();
                     list.into_iter().map(|d| view! {
-                        <DeviceLine device=d owner=owner me=me.clone() on_change=Callback::new(move |_| devices.reload()) />
+                        <DeviceLine device=d owner=owner me=me.clone() people=people.data on_change=Callback::new(move |_| devices.reload()) />
                     }).collect_view()
                 }}
             </RpcStatus>
@@ -162,7 +200,13 @@ pub fn Devices() -> impl IntoView {
 }
 
 #[component]
-fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> impl IntoView {
+fn DeviceLine(
+    device: Value,
+    owner: bool,
+    me: Me,
+    people: RwSignal<Option<Value>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
     let act = Action::new();
     let id = StoredValue::new(s(&device, "id"));
     let name = s(&device, "name");
@@ -290,6 +334,65 @@ fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> im
             move |_| on_change.run(()),
         );
     });
+    // Joining a person's profile: this device asks, an owner or that person's device answers.
+    let joining = StoredValue::new(s(&device, "joinUserId"));
+    let asks_join = !joining.with_value(String::is_empty);
+    let answers_join = may_answer_join(&me, &device);
+    let my_user = StoredValue::new(me.user_id.clone());
+    let send_join = move |kind: &'static str, fields: Value| {
+        act.run(
+            "join",
+            async move { ns(&need()?, kind, fields).await },
+            move |_| on_change.run(()),
+        );
+    };
+    let join_sel = RwSignal::new(String::new());
+    // Not on picking a name: an owner joins at once, and a profile left empty is gone.
+    let join_ask = Callback::new(move |_| {
+        let user = join_sel.get_untracked();
+        send_join("device.request_join.request", json!({ "userId": user }));
+    });
+    let join_cancel = Callback::new(move |_| {
+        send_join("device.request_join.request", json!({ "userId": "" }));
+    });
+    let join_allow = Callback::new(move |_| {
+        send_join(
+            "device.approve_join.request",
+            json!({ "deviceId": id.get_value(), "userId": joining.get_value() }),
+        );
+    });
+    let join_deny = Callback::new(move |_| {
+        send_join(
+            "device.deny_join.request",
+            json!({ "deviceId": id.get_value() }),
+        );
+    });
+    let join_row = move || {
+        if !current || local {
+            return None;
+        }
+        if asks_join {
+            return Some(view! { <Button label="Cancel join request" on_press=join_cancel disabled=Signal::derive(move || act.busy()) /> }.into_any());
+        }
+        let options: Vec<SelectOption> = people
+            .get()
+            .map(|d| joinable(&d, my_user.get_value().as_deref()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, name)| SelectOption::new(id, name))
+            .collect();
+        (!options.is_empty()).then(|| view! {
+            <Select options=options value=join_sel on_change=Callback::new(move |u: String| join_sel.set(u)) chip=true placeholder="Join a person…" />
+            {move || (!join_sel.with(String::is_empty)).then(|| view! {
+                <Confirm
+                    label=if owner { "Join" } else { "Ask to join" }
+                    confirm=if my_user.with_value(Option::is_some) { "Leave my profile and join" } else { "Use this person's profile" }
+                    on_confirm=join_ask
+                    pending=Signal::derive(move || act.busy())
+                />
+            })}
+        }.into_any())
+    };
     // Phase 4 handoff: send the open session to another live device of yours.
     let handoff = config::feature_untracked("userProfilesV4") == Some(true)
         && !current
@@ -327,6 +430,11 @@ fn DeviceLine(device: Value, owner: bool, me: Me, on_change: Callback<()>) -> im
                 view! { <Button label="Cancel request" on_press=cancel_ask disabled=Signal::derive(move || act.busy()) /> }.into_any()
             } else {
                 view! { <Select options=ask_options.clone() value=ask_sel on_change=ask chip=true placeholder="Ask for…" /> }.into_any()
+            })}
+            {join_row}
+            {answers_join.then(|| view! {
+                <Button kind=ButtonKind::Primary label="Allow to join" on_press=join_allow busy=Signal::derive(move || act.busy()) />
+                <Button label="Refuse" on_press=join_deny disabled=Signal::derive(move || act.busy()) />
             })}
             {can_sign.then(|| view! {
                 {(!owner).then(|| view! { <Select options=raise_to.clone() value=raise_sel on_change=Callback::new(move |l: String| raise_sel.set(l)) chip=true /> })}
@@ -392,6 +500,29 @@ mod tests {
         assert_eq!(
             levels_between("operator", "owner"),
             vec![("owner", "Owner")]
+        );
+    }
+
+    #[test]
+    fn joining_is_answered_by_an_owner_or_that_person() {
+        let me = |level: &str, user: Option<&str>| Me {
+            id: "x".into(),
+            level: level.into(),
+            user_id: user.map(str::to_owned),
+        };
+        let asks = json!({ "id": "crd_n", "joinUserId": "u1", "joinUserName": "Ada" });
+        assert!(may_answer_join(&me("owner", None), &asks));
+        assert!(may_answer_join(&me("viewer", Some("u1")), &asks));
+        assert!(!may_answer_join(&me("developer", Some("u2")), &asks));
+        assert!(!may_answer_join(
+            &me("viewer", None),
+            &json!({ "joinUserId": null })
+        ));
+        assert!(device_sub(&asks, 0.0).starts_with("asks to join Ada · "));
+        let dir = json!({ "users": [{ "userId": "u1", "displayName": "Ada" }, { "userId": "u2", "displayName": " " }] });
+        assert_eq!(
+            joinable(&dir, Some("u1")),
+            [("u2".to_owned(), "an unnamed person".to_owned())]
         );
     }
 

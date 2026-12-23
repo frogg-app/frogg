@@ -2317,6 +2317,18 @@ async fn provider_catalog_and_import_answer_natively() {
     .await;
     assert_eq!(bad["payload"]["code"], "invalid_since");
 
+    // What a project import offers and brings in.
+    let mut offered = hub.importable_in(cwd).await;
+    offered.retain(|s| s["providerId"] == "claude");
+    assert_eq!(offered.len(), 2, "{offered:?}");
+    let second = &offered[1];
+    assert_eq!(hub.holder_of("claude", "sess-2"), None);
+    let agent = hub.import_native(second).await.unwrap();
+    assert_eq!(hub.holder_of("claude", "sess-2"), Some(agent.clone()));
+    assert!(hub.import_native(second).await.is_err());
+    hub.archive(&agent).unwrap();
+    assert_eq!(hub.holder_of("claude", "sess-2"), None);
+
     let import = json!({ "type": "import_agent_request", "requestId": "i",
                          "provider": "claude", "sessionId": "sess-1", "cwd": cwd });
     let imported = call(&hub, &conn(), import.clone()).await;

@@ -36,7 +36,18 @@ pub fn bar_widths(row: &Value, max: f64) -> (f64, f64) {
     )
 }
 
-/// The line under a person's name: shared spend and quota.
+/// "42k tokens without a price": spend a quota cannot count.
+pub fn unpriced(row: &Value) -> Option<String> {
+    let n = f(row, "unpricedTokens");
+    let short = match n {
+        n if n >= 1e6 => format!("{:.1}M", n / 1e6),
+        n if n >= 1e3 => format!("{:.0}k", n / 1e3),
+        n => format!("{n:.0}"),
+    };
+    (n > 0.0).then(|| format!("{short} tokens without a price"))
+}
+
+/// The line under a person's name: shared spend, quota and what has no price.
 pub fn usage_sub(row: &Value) -> String {
     let mut parts = Vec::new();
     let shared = f(row, "sharedUsd");
@@ -51,6 +62,7 @@ pub fn usage_sub(row: &Value) -> String {
             parts.push("quota $0".into());
         }
     }
+    parts.extend(unpriced(row));
     if row.get("userId").is_none_or(Value::is_null) {
         parts.push("unassigned device".into());
     }
@@ -157,6 +169,7 @@ pub fn PeopleUsage() -> impl IntoView {
             </RpcStatus>
         </Section>
         <Section title=if owner { "Quotas and default accounts" } else { "Your default account" }>
+            {owner.then(|| view! { <Note>"A quota is one amount for a person, over all their devices. A device that belongs to nobody has no quota."</Note> })}
             <RpcStatus rpc=policies what="people">
                 {move || {
                     let list = policies.data.get().and_then(|d| d.get("policies").and_then(Value::as_array).cloned()).unwrap_or_default();
@@ -194,9 +207,13 @@ pub fn PeopleUsage() -> impl IntoView {
                                 ns(&need()?, "user.policy.set.request", json!({ "userId": user.get_value(), "quotaUsd": q })).await
                             }, move |_| { policies.reload(); usage.reload(); });
                         });
+                        let sub = match unpriced(&p) {
+                            Some(u) => format!("{} this month · {u}, not counted", usd(spent)),
+                            None => format!("{} this month", usd(spent)),
+                        };
                         let pct = quota.filter(|q| *q > 0.0).map(|q| spent / q * 100.0);
                         view! {
-                            <Item title=s(&p, "displayName") sub=format!("{} this month", usd(spent))>
+                            <Item title=s(&p, "displayName") sub=sub>
                                 {pickers}
                                 {owner.then(|| view! {
                                     <NumField value=Signal::derive(move || quota) on_change=set_quota unit="$/mo" placeholder="no cap" />
@@ -283,5 +300,7 @@ mod tests {
         assert_eq!(usage_sub(&r), "$10.00 shared · 91% of $160");
         let d = json!({ "userId": null, "ownUsd": 1.0, "sharedUsd": 0.0 });
         assert_eq!(usage_sub(&d), "unassigned device");
+        let u = json!({ "userId": "u", "unpricedTokens": 41_800 });
+        assert_eq!(usage_sub(&u), "42k tokens without a price");
     }
 }
