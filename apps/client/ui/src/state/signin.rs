@@ -53,6 +53,7 @@ pub fn login_command(provider: &str) -> Option<(&'static str, &'static [&'static
     match provider {
         "claude" => Some(("claude", &["auth", "login"])),
         "codex" => Some(("codex", &["login", "--device-auth"])),
+        "antigravity" => Some(("agy", &["login", "--no-browser"])),
         _ => None,
     }
 }
@@ -207,7 +208,13 @@ pub fn parse_login(raw: &str) -> LoginState {
     };
     let wants_code = !done
         && error.is_none()
-        && (lower.contains("paste code") || lower.contains("paste the code"));
+        && [
+            "paste code",
+            "paste the code",
+            "paste the authorization code",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
     LoginState {
         url,
         user_code,
@@ -297,6 +304,7 @@ pub fn auth_problem(text: &str) -> Option<(Option<String>, Option<String>)> {
         ("codex", "codex"),
         ("openai", "codex"),
         ("chatgpt", "codex"),
+        ("antigravity", "antigravity"),
         ("gemini", "gemini"),
         ("copilot", "copilot"),
         ("opencode", "opencode"),
@@ -357,6 +365,18 @@ mod tests {
             parse_login("Error: invalid code").error.as_deref(),
             Some("Error: invalid code")
         );
+    }
+
+    #[test]
+    fn reads_antigravity_flow() {
+        let prompt = "Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?state=X\n\nPaste the authorization code (or full callback URL) and press Enter:\n";
+        let s = parse_login(prompt);
+        assert_eq!(
+            s.url.as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?state=X")
+        );
+        assert!(s.wants_code && !s.done);
+        assert!(parse_login(&format!("{prompt}Signed in as: a@b.c\n")).done);
     }
 
     #[test]

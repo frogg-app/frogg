@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Google's Antigravity is a provider (Frogg Next).** Add a provider → Antigravity installs
+  `agy`, signs in to Google with a link and a code, and runs it over ACP, without Node. It takes
+  Gemini CLI's place in that list, since Google ended personal sign-ins there; a Gemini CLI you
+  already added keeps working. More than one Google account is supported once **Multiple accounts**
+  is on. The default account of such providers now shows as signed in when it is.
+
+- **Providers that plugins bring show up again.** The plugin service left them out of what it gives
+  a plugin, so none were registered. In Frogg Next's settings, **Agents** is now
+  **Providers & Agents**.
+
 - **Frogg Next loads faster while agents are busy.** The app was sent the full output of every
   running session, ahead of whatever it was loading, which made phones on slow links crawl. It
   now gets only the session on screen.

@@ -226,6 +226,25 @@ export const PROVIDER_ACCOUNT_CAPABILITIES: readonly ProviderAccountCapabilityEn
       "Verified by unpacking @google/gemini-cli@0.52.0: no config-dir env var exists (GEMINI_DIR is an internal constant), ~/.gemini is derived from os.homedir(), and oauth_creds.json plus google_accounts.json are the credential files. NOT confirmed: no real Google sign-in was performed, so it is unproven that a second account under a synthetic HOME completes OAuth and writes those files there, and unproven that gemini reads nothing else from the home directory beyond the linked entries. Because the CLI has no config-dir variable, enabling this trades an isolated config dir for a synthetic HOME.",
   },
   {
+    provider: "antigravity",
+    // Google's Antigravity CLI (`agy`), which took over personal Google sign-ins from
+    // Gemini CLI. It finds its state from the home directory too, one level deeper.
+    configDirMode: "home",
+    configDirEnv: PROVIDER_ACCOUNT_HOME_ENV,
+    // Also names the account directories (`~/.gemini/antigravity-cli-<name>`), so it must
+    // differ from gemini's: `.gemini` would give both providers the same ones.
+    primaryDirName: ".gemini/antigravity-cli",
+    linkableFolders: [],
+    homeLinks: [".npm", ".npmrc", ".cache", ".gitconfig", ".ssh", ".config/gcloud"],
+    // Prints a link and waits for the code, so it works on a host without a screen.
+    loginCommand: { command: "agy", args: ["login", "--no-browser"] },
+    credentialFiles: [".gemini/antigravity-cli/antigravity-oauth-token-unified"],
+    enabled: false,
+    verified: true,
+    verificationNote:
+      "Verified with agy 1.6.3 and a real Google sign-in: under its own HOME each account keeps a separate token in .gemini/antigravity-cli, and prompts run on it. Because the CLI has no config-dir variable, enabling this trades an isolated config dir for a synthetic HOME, which does not separate accounts on Windows.",
+  },
+  {
     provider: "opencode",
     configDirEnv: "OPENCODE_CONFIG_DIR",
     primaryDirName: ".config/opencode",

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PLUGIN_POLICY,
   PluginService,
@@ -24,7 +24,12 @@ afterEach(async () => {
 });
 
 async function setup(
-  opts: { policy?: Partial<PluginBrandPolicy>; brandRepo?: boolean; localLinking?: boolean } = {},
+  opts: {
+    policy?: Partial<PluginBrandPolicy>;
+    brandRepo?: boolean;
+    localLinking?: boolean;
+    host?: ConstructorParameters<typeof PluginService>[0]["host"];
+  } = {},
 ) {
   const official = await startFixtureRepo();
   cleanups.push(() => official.close());
@@ -49,6 +54,7 @@ async function setup(
         ...opts.policy,
       },
       localLinking: opts.localLinking,
+      host: opts.host,
       autoUpdateIntervalMs: 0,
       devReloadDebounceMs: 50,
     });
@@ -111,6 +117,26 @@ describe("PluginService install flow", () => {
     await again.uninstall("fx.hello");
     expect(again.list().plugins).toEqual([]);
     expect(await again.hasInstalledFiles("fx.hello", "1.0.0")).toBe(false);
+  });
+
+  it("lets a plugin register its providers with the host", async () => {
+    const providers = { register: vi.fn(async () => {}), unregister: vi.fn(async () => {}) };
+    const { official, service } = await setup({ host: { version: "1.0.0", providers } });
+    const code = `export default async function activate(ctx) {
+      await ctx.providers.register({ id: "mine", extends: "acp", label: "Mine", command: ["x"] });
+    }`;
+    const capabilities = ["process.spawn"];
+    await official.publish([
+      { id: "fx.prov", version: "1.0.0", apiVersion: 2, capabilities, code },
+    ]);
+    await service.start();
+    await service.install({
+      id: "fx.prov",
+      repoUrl: official.url,
+      grantedCapabilities: capabilities,
+    });
+    expect(service.list().plugins[0]).toMatchObject({ status: "active" });
+    expect(providers.register).toHaveBeenCalledOnce();
   });
 
   it("collects a plugin's log lines and hands waiting readers the next one", async () => {

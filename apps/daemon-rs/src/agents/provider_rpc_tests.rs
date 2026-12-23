@@ -69,7 +69,7 @@ async fn account_list_has_capabilities_and_implicit_defaults() {
     assert_eq!(reply["type"], "provider.account.list.response");
     let p = &reply["payload"];
     assert_eq!(p["requestId"], "r1");
-    assert_eq!(p["capabilities"].as_array().unwrap().len(), 6);
+    assert_eq!(p["capabilities"].as_array().unwrap().len(), 7);
     assert_eq!(p["accounts"][0]["id"], "default:claude");
     assert_eq!(p["accounts"][0]["isActive"], true);
     assert_eq!(p["accounts"][1]["id"], "default:codex");
@@ -818,4 +818,67 @@ async fn hidden_accounts_stay_out_of_lists_defaults_and_moves() {
     assert!(p["activeAccountIds"]["claude"].is_null());
     let (reply, _) = d.rpc(hide("default:claude")).await;
     assert!(reply["payload"]["error"].is_string());
+}
+
+#[tokio::test]
+async fn google_accounts_keep_their_sign_ins_apart() {
+    let d = Dirs::new();
+    let token = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+    let sign_in = |home: &Path| {
+        std::fs::create_dir_all(home.join(token).parent().unwrap()).unwrap();
+        std::fs::write(home.join(token), "{}").unwrap();
+    };
+    std::fs::write(
+        d.home.join("config.json"),
+        json!({ "providerAccounts": { "antigravity": { "enabled": true }, "gemini": { "enabled": true } } })
+            .to_string(),
+    )
+    .unwrap();
+    let mut dirs = Vec::new();
+    for provider in ["antigravity", "gemini"] {
+        let p = d
+            .ok(
+                json!({ "type": "provider.account.create.request", "requestId": "c",
+                "provider": provider, "name": "work" }),
+            )
+            .await;
+        let list = p["accounts"].as_array().unwrap().clone();
+        let a = list
+            .iter()
+            .find(|a| a["provider"] == provider && a["name"] == "work");
+        dirs.push(a.unwrap()["configDir"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(dirs[0], dirs[1]);
+    let signed_in = || async {
+        let p = d
+            .ok(json!({ "type": "provider.account.list.request", "requestId": "l" }))
+            .await;
+        let of = |id_default: bool| {
+            p["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| {
+                    a["provider"] == "antigravity"
+                        && (a["id"] == "default:antigravity") == id_default
+                })
+                .unwrap()["authenticated"]
+                == true
+        };
+        let snap =
+            crate::agents::accounts::snapshot_accounts(&d.home, &d.user, "antigravity").unwrap();
+        assert_eq!(snap["accounts"][0]["authenticated"], of(true));
+        (of(true), of(false))
+    };
+    assert_eq!(signed_in().await, (false, false));
+    sign_in(&d.user);
+    assert_eq!(signed_in().await, (true, false));
+    sign_in(Path::new(&dirs[0]));
+    assert_eq!(signed_in().await, (true, true));
+    d.ok(
+        json!({ "type": "provider.account.sign_out.request", "requestId": "o",
+        "accountId": "default:antigravity" }),
+    )
+    .await;
+    assert_eq!(signed_in().await, (false, true));
 }

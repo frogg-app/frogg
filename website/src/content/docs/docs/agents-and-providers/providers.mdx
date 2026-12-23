@@ -425,6 +425,16 @@ HOME="$HOME/.gemini-<name>" npx -y @google/gemini-cli@0.52.0
 then pick a sign-in method inside it. The daemon logs a warning at startup while Gemini
 accounts are enabled, naming this behaviour.
 
+### Antigravity: Google accounts
+
+Google's Antigravity CLI (`agy`) replaces Gemini CLI for personal Google sign-ins. In Frogg Next,
+**Add a provider → Antigravity** installs it with Google's own installer (no Node needed) and
+signs in with a link and a code. It runs as `agy acp`.
+
+More than one Google account works the way it does for Gemini, and is off until you turn on
+**Multiple accounts**: each account gets its own home, `~/.gemini/antigravity-cli-<name>`, with the
+same entries linked back. This does not separate accounts on Windows.
+
 ## Usage and limits
 
 **Host settings → Providers** ends with a **Usage** section showing provider-reported quota

@@ -35,10 +35,10 @@ pub struct CatalogProvider {
 
 pub const PROVIDER_CATALOG: &[CatalogProvider] = &[
     CatalogProvider {
-        id: "gemini",
-        title: "Gemini CLI",
-        description: "Google's official CLI for Gemini",
-        command: &["npx", "-y", "@google/gemini-cli@0.52.0", "--acp"],
+        id: "antigravity",
+        title: "Antigravity",
+        description: "Google's agent, with your Google account",
+        command: &["agy", "acp"],
     },
     CatalogProvider {
         id: "hermes",
@@ -877,17 +877,17 @@ mod catalog_tests {
     #[test]
     fn catalog_is_offered_until_installed() {
         assert_eq!(addable_providers(&[]).len(), 2);
-        assert!(addable_providers(&["gemini".into(), "hermes".into()]).is_empty());
-        assert_eq!(addable_providers(&["gemini".into()])[0].id, "hermes");
+        assert!(addable_providers(&["antigravity".into(), "hermes".into()]).is_empty());
+        assert_eq!(addable_providers(&["antigravity".into()])[0].id, "hermes");
     }
 
     #[test]
     fn patch_matches_classic_config_entry() {
         let p = catalog_provider_patch(&PROVIDER_CATALOG[0]);
-        let g = &p["providers"]["gemini"];
+        let g = &p["providers"]["antigravity"];
         assert_eq!(g["extends"], "acp");
         assert_eq!(g["enabled"], true);
-        assert_eq!(g["command"][2], "@google/gemini-cli@0.52.0");
+        assert_eq!(g["command"], json!(["agy", "acp"]));
         assert!(g["env"].as_object().unwrap().is_empty());
     }
 }

@@ -18,7 +18,14 @@ const UNATTENDED_DEFAULTS_V: u64 = 1;
 const MODE_DEFAULTS_V: u64 = 1;
 /// Providers with a per-provider reasoning override in Settings.
 pub const REASONING_PROVIDERS: &[&str] = &[
-    "claude", "codex", "gemini", "opencode", "copilot", "cursor", "amp",
+    "claude",
+    "codex",
+    "antigravity",
+    "gemini",
+    "opencode",
+    "copilot",
+    "cursor",
+    "amp",
 ];
 
 fn ch(inbox: bool, desktop: bool, sound: bool) -> Value {

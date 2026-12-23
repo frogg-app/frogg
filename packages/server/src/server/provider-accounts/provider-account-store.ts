@@ -892,7 +892,7 @@ export class ProviderAccountStore {
   ): { file: string; absolute: string }[] {
     return capability.credentialFiles.map((file) => ({
       file,
-      absolute: this.resolveInsideConfigDir(account.configDir, file),
+      absolute: this.resolveInsideConfigDir(credentialRoot(account.configDir, capability), file),
     }));
   }
 
@@ -943,13 +943,26 @@ export class ProviderAccountStore {
   }
 }
 
+/**
+ * Where an account's credential files are named from. In home mode that is a home: the
+ * account's own directory, or for the default account the home its primary dir sits in.
+ */
+function credentialRoot(configDir: string, capability: ProviderAccountCapability): string {
+  const primary = path.normalize(capability.primaryDirName);
+  return providerAccountConfigDirMode(capability) === "home" &&
+    configDir.endsWith(path.sep + primary)
+    ? configDir.slice(0, -primary.length - 1)
+    : configDir;
+}
+
 export function isAccountAuthenticated(
   account: Pick<ProviderAccount, "configDir" | "provider">,
   capability: ProviderAccountCapability | undefined,
 ): boolean {
   const resolved = capability ?? findProviderAccountCapability(account.provider);
   if (!resolved) return false;
-  return resolved.credentialFiles.some((file) => existsSync(path.join(account.configDir, file)));
+  const root = credentialRoot(account.configDir, resolved);
+  return resolved.credentialFiles.some((file) => existsSync(path.join(root, file)));
 }
 
 /**

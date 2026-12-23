@@ -15,6 +15,12 @@ const CAPABILITIES: &[(&str, &str, &[&str], bool)] = &[
         &[".gemini/oauth_creds.json", ".gemini/google_accounts.json"],
         false,
     ),
+    (
+        "antigravity",
+        ".gemini/antigravity-cli",
+        &[".gemini/antigravity-cli/antigravity-oauth-token-unified"],
+        false,
+    ),
     ("opencode", ".config/opencode", &["auth.json"], false),
     ("pi", ".pi", &["auth.json"], false),
     ("copilot", ".copilot", &["apps.json", "hosts.json"], false),
@@ -83,7 +89,15 @@ pub fn snapshot_accounts(frogg_home: &Path, user_home: &Path, provider: &str) ->
     if entry.get("defaultRemoved") != Some(&Value::Bool(true))
         && !accounts.iter().any(|a| a["id"] == did.as_str())
     {
-        let dir: PathBuf = user_home.join(primary);
+        // Home-mode credential files are named from the home itself.
+        let from_home = credentials
+            .iter()
+            .any(|f| Path::new(f).starts_with(primary));
+        let dir: PathBuf = if from_home {
+            user_home.to_path_buf()
+        } else {
+            user_home.join(primary)
+        };
         accounts.push(json!({
             "id": did,
             "name": DEFAULT_NAME,

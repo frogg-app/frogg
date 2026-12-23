@@ -6,6 +6,7 @@ use leptos::prelude::*;
 const CLAUDE: &str = include_str!("../../assets/providers/claude.svg");
 const CODEX: &str = include_str!("../../assets/providers/codex.svg");
 const GEMINI: &str = include_str!("../../assets/providers/gemini.svg");
+const ANTIGRAVITY: &str = include_str!("../../assets/providers/antigravity.svg");
 const OPENCODE: &str = include_str!("../../assets/providers/opencode.svg");
 
 /// The inline SVG for a provider id (`claude`, `claude-acp`, `codex`, …), if one ships.
@@ -16,6 +17,7 @@ pub fn provider_svg(provider: &str) -> Option<&'static str> {
         "claude" | "anthropic" => CLAUDE,
         "codex" | "openai" => CODEX,
         "gemini" => GEMINI,
+        "antigravity" => ANTIGRAVITY,
         "opencode" => OPENCODE,
         _ => return None,
     })

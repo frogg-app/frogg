@@ -274,6 +274,18 @@ fn home_mode(cap: &Value) -> bool {
     cap["configDirMode"] == "home"
 }
 
+/// Where an account's credential files are named from. In home mode that is a home: the
+/// account's own directory, or for the default account the home its primary dir sits in.
+fn credential_root(config_dir: &str, cap: &Value) -> PathBuf {
+    let dir = Path::new(config_dir);
+    let primary = Path::new(cap["primaryDirName"].as_str().unwrap_or(""));
+    if home_mode(cap) && dir.ends_with(primary) {
+        let up = primary.components().count();
+        return dir.ancestors().nth(up).unwrap_or(dir).to_path_buf();
+    }
+    dir.to_path_buf()
+}
+
 fn strs(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|a| {
@@ -1079,9 +1091,11 @@ impl Store {
     }
 
     fn credential_paths(&self, config_dir: &str, cap: &Value) -> Res<Vec<(String, PathBuf)>> {
+        let root = credential_root(config_dir, cap);
+        let root = root.to_string_lossy();
         strs(&cap["credentialFiles"])
             .into_iter()
-            .map(|f| inside(config_dir, &f).map(|p| (f, p)))
+            .map(|f| inside(&root, &f).map(|p| (f, p)))
             .collect()
     }
 
@@ -1353,7 +1367,7 @@ fn authenticated(account: &Value, cap: Option<&Value>) -> bool {
             }
         }
     };
-    let dir = Path::new(account["configDir"].as_str().unwrap_or(""));
+    let dir = credential_root(account["configDir"].as_str().unwrap_or(""), cap);
     strs(&cap["credentialFiles"])
         .iter()
         .any(|f| dir.join(f).exists())
@@ -1757,6 +1771,7 @@ mod updates {
         Descriptor { provider: "copilot", binary: "copilot", kind: "npm", npm: Some("@github/copilot"), self_update: &[], manual: Some("https://github.com/github/copilot-cli"), native_unix: Some("curl -fsSL https://gh.io/copilot-install | bash"), native_windows: None, bin_dirs: &[".local/bin"] },
         Descriptor { provider: "opencode", binary: "opencode", kind: "npm", npm: Some("opencode-ai"), self_update: &["upgrade"], manual: Some("https://opencode.ai/docs"), native_unix: Some("curl -fsSL https://opencode.ai/install | bash"), native_windows: None, bin_dirs: &[".opencode/bin", ".local/bin"] },
         Descriptor { provider: "gemini", binary: "gemini", kind: "npm", npm: Some("@google/gemini-cli"), self_update: &[], manual: Some("https://github.com/google-gemini/gemini-cli"), native_unix: None, native_windows: None, bin_dirs: &[] },
+        Descriptor { provider: "antigravity", binary: "agy", kind: "native", npm: None, self_update: &["update"], manual: Some("https://antigravity.google/docs/cli"), native_unix: Some("curl -fsSL https://antigravity.google/cli/install.sh | bash"), native_windows: None, bin_dirs: &[".local/bin"] },
         Descriptor { provider: "hermes", binary: "hermes", kind: "native", npm: None, self_update: &[], manual: Some("https://hermesagent.com/docs/getting-started/installation"), native_unix: Some("curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --skip-browser"), native_windows: Some("& ([scriptblock]::Create((irm https://hermesagent.com/install.ps1))) -NonInteractive -SkipBrowser"), bin_dirs: if cfg!(windows) { &["AppData/Local/hermes/bin"] } else { &[".local/bin"] } },
         Descriptor { provider: "pi", binary: "pi", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },
         Descriptor { provider: "omp", binary: "omp", kind: "unmanaged", npm: None, self_update: &[], manual: None, native_unix: None, native_windows: None, bin_dirs: &[] },

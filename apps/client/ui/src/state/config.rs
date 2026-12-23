@@ -565,6 +565,7 @@ pub fn provider_label(id: &str) -> String {
         "copilot" => "Copilot".into(),
         "opencode" => "OpenCode".into(),
         "gemini" => "Gemini".into(),
+        "antigravity" => "Antigravity".into(),
         other => other.to_owned(),
     }
 }

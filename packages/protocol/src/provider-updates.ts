@@ -100,6 +100,16 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     manualInstallUrl: "https://github.com/google-gemini/gemini-cli",
   },
   {
+    provider: "antigravity",
+    binaryNames: ["agy"],
+    versionArgs: NPM_VERSION_ARGS,
+    kind: "native",
+    selfUpdateArgs: ["update"],
+    manualInstallUrl: "https://antigravity.google/docs/cli",
+    nativeInstall: { unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
+    nativeBinDirs: [".local/bin"],
+  },
+  {
     provider: "hermes",
     binaryNames: ["hermes"],
     versionArgs: NPM_VERSION_ARGS,

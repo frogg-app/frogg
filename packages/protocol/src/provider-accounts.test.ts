@@ -70,14 +70,21 @@ describe("PROVIDER_ACCOUNT_CAPABILITIES", () => {
     const providers = PROVIDER_ACCOUNT_CAPABILITIES.map((entry) => entry.provider);
     expect(providers).toContain("codex");
     expect(providers).toContain("gemini");
+    expect(providers).toContain("antigravity");
     expect(providers).toContain("opencode");
     expect(providers).toContain("pi");
     expect(providers).toContain("copilot");
   });
 
   it("has a unique config dir env per provider", () => {
-    const envs = PROVIDER_ACCOUNT_CAPABILITIES.map((entry) => entry.configDirEnv);
+    // Home-mode entries all redirect HOME, each only for its own process.
+    const envs = PROVIDER_ACCOUNT_CAPABILITIES.filter(
+      (entry) => entry.configDirMode !== "home",
+    ).map((entry) => entry.configDirEnv);
     expect(new Set(envs).size).toBe(envs.length);
+    // Account directories are named after the primary one, so those must differ too.
+    const dirs = PROVIDER_ACCOUNT_CAPABILITIES.map((entry) => entry.primaryDirName);
+    expect(new Set(dirs).size).toBe(dirs.length);
   });
 
   it("states a reason for every entry it does not enable", () => {
@@ -272,9 +279,9 @@ describe("configDirMode", () => {
     ).toBe(false);
   });
 
-  it("keeps every shipped entry but gemini in env mode", () => {
+  it("keeps every shipped entry but the Google ones in env mode", () => {
     for (const capability of PROVIDER_ACCOUNT_CAPABILITIES) {
-      const expected = capability.provider === "gemini" ? "home" : "env";
+      const expected = ["gemini", "antigravity"].includes(capability.provider) ? "home" : "env";
       expect([capability.provider, providerAccountConfigDirMode(capability)]).toEqual([
         capability.provider,
         expected,

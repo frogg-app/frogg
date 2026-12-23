@@ -55,6 +55,14 @@ pub const RECIPES: &[ProviderRecipe] = &[
         docs: "https://github.com/google-gemini/gemini-cli",
     },
     ProviderRecipe {
+        id: "antigravity",
+        recipe: InstallRecipe::Shell {
+            unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            windows: None,
+        },
+        docs: "https://antigravity.google/docs/cli",
+    },
+    ProviderRecipe {
         id: "hermes",
         recipe: InstallRecipe::Shell {
             unix: "curl -fsSL https://hermesagent.com/install.sh | bash",

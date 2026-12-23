@@ -340,6 +340,7 @@ pub fn provider_label(id: &str) -> String {
         "claude" => "Claude Code".into(),
         "codex" => "Codex".into(),
         "gemini" => "Gemini".into(),
+        "antigravity" => "Antigravity".into(),
         "opencode" => "OpenCode".into(),
         "copilot" => "Copilot".into(),
         "cursor" => "Cursor".into(),

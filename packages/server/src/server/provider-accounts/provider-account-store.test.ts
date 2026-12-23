@@ -619,6 +619,20 @@ describe("ProviderAccountStore with a home-mode provider", () => {
     expect(listed.authenticated).toBe(true);
   });
 
+  it("knows the default account's sign-in, which sits in the real home", () => {
+    const signedIn = () =>
+      store
+        .list("gemini", { includeImplicitDefault: true })
+        .map((account) => account.authenticated);
+    expect(signedIn()).toEqual([false]);
+    const credentials = path.join(homeDir, ".gemini", "oauth_creds.json");
+    writeFileSync(credentials, "{}");
+    expect(signedIn()).toEqual([true]);
+    store.signOut("default:gemini");
+    expect(existsSync(credentials)).toBe(false);
+    expect(signedIn()).toEqual([false]);
+  });
+
   it("supplies HOME as the env overlay for the active account", () => {
     const created = store.create({
       provider: "gemini",

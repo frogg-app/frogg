@@ -424,6 +424,7 @@ export class PluginService {
       features: this.opts.host?.features ?? [],
       workspaces: this.opts.host?.workspaces ?? null,
       todos: this.opts.host?.todos ?? null,
+      providers: this.opts.host?.providers ?? null,
       subscribeAttention: (listener) => this.subscribeAttention(listener),
       audit: (entry) => this.appendAudit(entry),
     };

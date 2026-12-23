@@ -349,7 +349,7 @@ pub const SECTIONS: &[Section] = &[
     ),
     sec(
         "models",
-        "Agents",
+        "Providers & Agents",
         H,
         &["providers", "accounts", "mcp", "plan"],
     ),
