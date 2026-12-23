@@ -1141,7 +1141,7 @@ pub fn DaemonUpdates() -> impl IntoView {
     }
 }
 
-fn last_text(r: &Value) -> String {
+pub(super) fn last_text(r: &Value) -> String {
     let when = r
         .get("at")
         .and_then(Value::as_str)

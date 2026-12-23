@@ -190,6 +190,8 @@ pub const ENTRIES: &[Entry] = &[
     e("about", "Host diagnostic", "Daemon, providers and runtime details", "debug"),
     e("about", "Report a bug", "Built on this device, editable before you share it", "feedback issue"),
     e("developer", "This app", "", "channel dev build"),
+    e("updates", "App updates", "", "check for updates client new version"),
+    e("updates", "Check all hosts", "Looks for a newer version on every connected host", "scan host daemon update new version"),
     e("updates", "Release notes", "Every release on GitHub", "changelog"),
 ];
 

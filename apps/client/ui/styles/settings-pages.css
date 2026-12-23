@@ -538,7 +538,7 @@
   margin-top: -6px;
 }
 
-/* ---- Top tabs: This device · Host · Project · About, then the zone picker ----
+/* ---- Top tabs: This device · Host · Project · Updates · About, then the zone picker ----
    The tabs are the shared Seg (components.css) and the picker a `select chip`; only layout here. */
 .set-tabs {
   flex: none;
@@ -568,6 +568,12 @@
 }
 .set-tabs.phone .set-tabs-seg {
   flex: 1 1 100%;
+  min-width: 0;
+}
+/* Five tabs share a 360px screen. */
+.set-tabs.phone .seg-opt {
+  flex: 1 1 auto;
+  padding-inline: 4px;
 }
 .set-tabs.phone .set-tabs-pick {
   flex: 1;

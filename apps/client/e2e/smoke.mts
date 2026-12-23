@@ -529,6 +529,12 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     log(`visited ${n} settings pages`);
   });
 
+  await step(page, "settings updates tab", async () => {
+    const tab = page.locator(".set-tabs-seg").getByText("Updates", { exact: true });
+    await tab.filter({ visible: true }).first().click();
+    await page.locator('[data-set-row="Check all hosts"]').waitFor({ timeout: STEP_TIMEOUT });
+  });
+
   // Every rail panel, against the open session's checkout.
   for (const tool of [
     "Search",

@@ -284,6 +284,8 @@ pub enum Zone {
     Host,
     /// The selected project's frogg.json on the selected host.
     Project,
+    /// This client's and every host's version, and updating them.
+    Updates,
     /// About & help, below the divider.
     About,
 }
@@ -295,6 +297,7 @@ impl Zone {
             Zone::Device => "Device",
             Zone::Host => "Host",
             Zone::Project => "Project",
+            Zone::Updates => "Updates",
             Zone::About => "Help",
         }
     }
@@ -335,7 +338,6 @@ pub const SECTIONS: &[Section] = &[
     sec("voice", "Voice", D, &["voice"]),
     sec("usage", "Usage meter", D, &["usage"]),
     sec("desktop", "Desktop app", D, &["desktop"]),
-    sec("updates", "Updates", D, &["updates"]),
     sec("backup", "Backup & move to phone", D, &["backup"]),
     // Host
     sec("host", "Overview", H, &["overview", "resources", "daemon"]),
@@ -372,6 +374,8 @@ pub const SECTIONS: &[Section] = &[
     sec("project", "CI & branches", P, &["ci"]),
     sec("metadata", "Generated text", P, &["metadata"]),
     sec("marketplace", "Marketplace", P, &["marketplace"]),
+    // Updates
+    sec("updates", "Updates", Zone::Updates, &["updates"]),
 ];
 
 /// Below the divider: diagnostics, walkthrough and the hidden dev pages.
@@ -639,6 +643,7 @@ fn zone_key(z: Zone) -> &'static str {
         Zone::Device => "device",
         Zone::Host => "host",
         Zone::Project => "project",
+        Zone::Updates => "updates",
         Zone::About => "about",
     }
 }
@@ -664,7 +669,7 @@ fn open_tab(z: Zone) {
     }
 }
 
-/// The top tabs: This device · Host · Project as a segmented row, the active scope's picker beside
+/// The top tabs: This device · Host · Project · Updates as a segmented row, the active scope's picker beside
 /// it, and About at the right end. On a phone the same row is a full-width segmented control.
 #[component]
 pub fn SettingsTabs() -> impl IntoView {
@@ -674,12 +679,14 @@ pub fn SettingsTabs() -> impl IntoView {
         ("device".to_owned(), "This device".to_owned()),
         ("host".to_owned(), "Host".to_owned()),
         ("project".to_owned(), "Project".to_owned()),
+        ("updates".to_owned(), "Updates".to_owned()),
         ("about".to_owned(), "About".to_owned()),
     ];
     let on_change = Callback::new(move |v: String| {
         open_tab(match v.as_str() {
             "host" => Zone::Host,
             "project" => Zone::Project,
+            "updates" => Zone::Updates,
             "about" => Zone::About,
             _ => Zone::Device,
         })
@@ -736,6 +743,7 @@ pub fn SettingsNav() -> impl IntoView {
         Zone::Device => "This device",
         Zone::Host => "On this host",
         Zone::Project => "In this project",
+        Zone::Updates => "App & hosts",
         Zone::About => "About & help",
     };
     view! {
@@ -898,6 +906,7 @@ mod section_tests {
         assert_eq!(resolve("models").0.id, "models");
         assert_eq!(resolve("models").0.zone, Zone::Host);
         assert_eq!(resolve("worktrees").0.zone, Zone::Project);
+        assert_eq!(resolve("updates").0.zone, Zone::Updates);
         assert_eq!(resolve("models").1, None);
         assert_eq!(resolve("nope").0.id, "appearance");
     }
