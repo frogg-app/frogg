@@ -26,6 +26,7 @@ test("custom defaults have independent identities and no upstream services", () 
   assert.equal(brand.distribution.releaseBase, null);
   assert.equal(brand.services.pairingUrl, null);
   assert.equal(brand.services.collectorUrl, null);
+  assert.equal(brand.services.bugReports, null);
   assert.equal(brand.distribution.iosStoreId, null);
   assert.equal(brand.next.enabled, false);
   assert.equal(brand.links.docs, null);
@@ -615,4 +616,30 @@ test("plugins block defaults and overrides", () => {
     }),
   );
   assert.throws(() => resolveBrandManifest({ ...minimal, plugins: { autoUpdate: "sometimes" } }));
+});
+
+test("a brand can default bug reports to a self-hosted tracker, without secrets", () => {
+  const brand = resolveBrandManifest({
+    ...minimal,
+    services: {
+      bugReports: { type: "gitlab", baseUrl: "https://git.example.test", project: "team/app" },
+    },
+  });
+  assert.deepEqual(brand.services.bugReports, {
+    type: "gitlab",
+    baseUrl: "https://git.example.test",
+    project: "team/app",
+  });
+  const withToken = BrandManifestSchema.safeParse({
+    ...minimal,
+    services: {
+      bugReports: {
+        type: "gitlab",
+        baseUrl: "https://git.example.test",
+        project: "team/app",
+        token: "secret",
+      },
+    },
+  });
+  assert.equal(withToken.success, false);
 });

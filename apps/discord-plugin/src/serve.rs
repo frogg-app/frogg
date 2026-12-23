@@ -147,6 +147,7 @@ pub fn router(app: App) -> Router {
         .route("/api/state", get(get_state))
         .route("/api/config", post(set_config))
         .route("/api/dispatch", post(kick))
+        .route("/api/report", post(report))
         .route("/api/daemon/test", post(daemon_test))
         .route("/api/pair", post(pair))
         .route("/api/discord/channels", get(discord_channels))
@@ -558,6 +559,25 @@ async fn kick(
         app.reconnect.notify_one();
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+/// A team bug report forwarded by the daemon (`daemon.bug_report.submit`).
+async fn report(
+    AxState(app): AxState<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<KeyQuery>,
+    Json(body): Json<Value>,
+) -> Response {
+    guard!(app, peer, headers, q);
+    match crate::bug_report::post(&app.ctx(), &body).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 async fn daemon_test(

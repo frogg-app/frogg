@@ -307,6 +307,8 @@ pub enum SessionMessage {
     DaemonConnectorUpdateRequest(DaemonConnectorUpdateRequest),
     #[serde(rename = "auth.device.set_role.request")]
     AuthDeviceSetRoleRequest(AuthDeviceSetRoleRequest),
+    #[serde(rename = "daemon.bug_report.submit.request")]
+    DaemonBugReportSubmitRequest(DaemonBugReportSubmitRequest),
     #[serde(rename = "daemon.config.reload.request")]
     DaemonConfigReloadRequest(DaemonConfigReloadRequest),
     #[serde(rename = "daemon.update.check.request")]
@@ -2151,6 +2153,25 @@ pub enum AuthDeviceSetRoleRequestRole {
     Operator,
     #[serde(rename = "viewer")]
     Viewer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonBugReportSubmitRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub kind: String,
+    pub title: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Vec<DaemonBugReportSubmitRequestDiagnosticsItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonBugReportSubmitRequestDiagnosticsItem {
+    pub label: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

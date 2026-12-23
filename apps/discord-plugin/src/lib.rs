@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod args;
+pub mod bug_report;
 pub mod card_reply;
 pub mod cards;
 pub mod cli;

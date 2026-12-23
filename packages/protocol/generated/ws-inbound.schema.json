@@ -4380,6 +4380,55 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.bug_report.submit.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "steps": {
+                  "type": "string"
+                },
+                "diagnostics": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "text"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "kind",
+                "title",
+                "description"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.config.reload.request"
                 },
                 "requestId": {

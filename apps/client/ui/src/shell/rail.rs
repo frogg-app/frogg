@@ -175,6 +175,7 @@ pub fn Rail() -> impl IntoView {
         }
         ctl.focus.set(false);
     };
+    let report_open = RwSignal::new(false);
     let toggle_pin = move |_| {
         let next = !app.prefs.rail_pinned();
         app.prefs.set("railPinned", next);
@@ -254,6 +255,19 @@ pub fn Rail() -> impl IntoView {
                 {group(1)}
                 <div class="spacer"></div>
                 {group(2)}
+                <Show when=super::bug_report::available>
+                    <button
+                        class="ri-press rail-pin rail-report"
+                        aria-label="Report a problem"
+                        on:click=move |_| report_open.set(true)
+                    >
+                        <span class="ri-icon">
+                            <Icon ico=Ico::Bug size=15.0 />
+                        </span>
+                        <span class="rail-pin-t" class:shown=move || open.get()>"Report a problem"</span>
+                    </button>
+                </Show>
+                <super::bug_report::BugReportSheet open=report_open />
                 <button
                     class="ri-press rail-pin"
                     aria-label=move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })
