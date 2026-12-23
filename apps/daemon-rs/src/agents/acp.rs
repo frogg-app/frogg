@@ -198,6 +198,9 @@ pub struct AcpConfig {
     pub levels_per_model: bool,
     /// `configFeatureOptions`: what it offers beside Auto Accept.
     pub feature: Option<&'static ConfigFeature>,
+    /// One background process runs the commands of every session, with the environment of the
+    /// agent that started it (Hermes's gateway): it is not told whose it is.
+    pub shared_process: bool,
 }
 
 fn default_client_capabilities() -> Value {
@@ -224,6 +227,7 @@ impl AcpConfig {
             kiro_commands: false,
             levels_per_model: false,
             feature: None,
+            shared_process: false,
         }
     }
 
@@ -252,6 +256,7 @@ impl AcpConfig {
             kiro_commands: false,
             levels_per_model: false,
             feature: Some(&COPILOT_AGENT),
+            shared_process: false,
         }
     }
 
@@ -294,10 +299,19 @@ impl AcpConfig {
             cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
         }
         cfg.levels_per_model = spec.id == "kimi" && !cfg.copilot;
+        cfg.shared_process = spec.id == "hermes" && !cfg.copilot;
         if !cfg.copilot {
             cfg.apply_params(&spec.params);
         }
         cfg
+    }
+
+    /// What of an agent's own environment its process gets.
+    fn session_env(&self, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+        if self.shared_process {
+            env.retain(|(k, _)| k != "FROGG_AGENT_ID" && k != "FROGG_AGENT_CWD");
+        }
+        env
     }
 
     /// Applies generic ACP provider `params`.
@@ -630,6 +644,10 @@ pub struct Translator {
     pub commands: Vec<Value>,
     /// The first command batch arrived (even an empty one).
     pub commands_ready: bool,
+    /// The context window fields of `AgentUsage`, from the last `usage_update`.
+    context: Map<String, Value>,
+    /// What the last turn reported (`map_usage`).
+    turn_usage: Map<String, Value>,
     copilot: bool,
 }
 
@@ -760,9 +778,39 @@ impl Translator {
                 self.commands_ready = true;
                 Vec::new()
             }
-            // `usage_update`, `user_message_chunk`.
+            "usage_update" => {
+                let number = |key: &str| update.get(key).and_then(Value::as_u64);
+                let (Some(max), Some(used)) = (number("size").filter(|n| *n > 0), number("used"))
+                else {
+                    return Vec::new();
+                };
+                self.context
+                    .insert("contextWindowMaxTokens".into(), json!(max));
+                self.context
+                    .insert("contextWindowUsedTokens".into(), json!(used));
+                let usage = self.usage();
+                vec![json!({ "type": "usage_updated", "provider": self.provider, "usage": usage })]
+            }
+            // `user_message_chunk`.
             _ => Vec::new(),
         }
+    }
+
+    /// The last turn's tokens and the context window as it is now.
+    fn usage(&self) -> Value {
+        let mut usage = self.turn_usage.clone();
+        usage.extend(self.context.clone());
+        Value::Object(usage)
+    }
+
+    /// The usage a finished turn reports. None when the agent gave none: an earlier turn's
+    /// tokens must not be counted again.
+    pub fn finish_usage(&mut self, usage: Option<&Value>) -> Option<Value> {
+        let Some(Value::Object(turn)) = map_usage(usage) else {
+            return None;
+        };
+        self.turn_usage = turn;
+        Some(self.usage())
     }
 
     fn resolve_message_id(&mut self, message_id: Option<&str>) -> String {
@@ -1209,13 +1257,16 @@ fn option_behavior(option: &Value) -> &'static str {
     }
 }
 
-/// `isACPChooserRequest`: two allow options of the same kind are choices.
+/// `isACPChooserRequest`: several allow options of one kind are choices. Several `allow_always`
+/// beside one `allow_once` are not: they are scopes of the same approval (Hermes: for the
+/// session, always).
 pub fn is_chooser(options: &[Value]) -> bool {
-    let mut seen = std::collections::HashSet::new();
-    options
-        .iter()
-        .filter_map(|o| str_at(o, "kind").filter(|k| k.starts_with("allow")))
-        .any(|k| !seen.insert(k))
+    let count = |kind: &str| {
+        let of_kind = options.iter().filter(|o| str_at(o, "kind") == Some(kind));
+        of_kind.count()
+    };
+    let once = count("allow_once");
+    once > 1 || (once == 0 && count("allow_always") > 1)
 }
 
 /// `mapPermissionRequest`.
@@ -1794,7 +1845,12 @@ impl Inner {
             args: args.to_vec(),
             cwd: cwd.into(),
             // The provider's own env setting wins over the account.
-            env: [account, self.cfg.env.clone(), agent_env].concat(),
+            env: [
+                account,
+                self.cfg.env.clone(),
+                self.cfg.session_env(agent_env),
+            ]
+            .concat(),
             tagged: true,
             own: false,
         };
@@ -2711,7 +2767,12 @@ impl Inner {
                                 self.canceled(&session, &lookup, &send).await
                             } else {
                                 let mut done = json!({ "type": "turn_completed", "provider": provider });
-                                if let Some(usage) = map_usage(response.get("usage")) {
+                                let usage = session
+                                    .state
+                                    .lock()
+                                    .unwrap()
+                                    .finish_usage(response.get("usage"));
+                                if let Some(usage) = usage {
                                     done["usage"] = usage;
                                 }
                                 done

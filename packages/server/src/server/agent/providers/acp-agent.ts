@@ -3568,18 +3568,15 @@ function selectPermissionOption(
   return null;
 }
 
+/**
+ * Several allow options of one kind are choices. Several `allow_always` beside one `allow_once`
+ * are not: they are scopes of the same approval (Hermes: for the session, always).
+ */
 function isACPChooserRequest(options: PermissionOption[]): boolean {
-  const allowKinds = new Set<PermissionOption["kind"]>();
-  for (const option of options) {
-    if (!option.kind.startsWith("allow")) {
-      continue;
-    }
-    if (allowKinds.has(option.kind)) {
-      return true;
-    }
-    allowKinds.add(option.kind);
-  }
-  return false;
+  const count = (kind: PermissionOption["kind"]) =>
+    options.filter((option) => option.kind === kind).length;
+  const once = count("allow_once");
+  return once > 1 || (once === 0 && count("allow_always") > 1);
 }
 
 function appendTerminalOutput(entry: TerminalEntry, chunk: string): void {
