@@ -535,18 +535,28 @@ impl DaemonClient {
         Ok(p["chats"].as_array().cloned().unwrap_or_default())
     }
 
-    /// One archived chat's user and assistant messages, read-only: `{ chat, messages }`.
+    /// One archived chat, read-only: `{ chat, messages, start?, total? }`. The last `limit`
+    /// messages, or the last before index `before`; a daemon that does not page sends them all
+    /// and no `start`.
     pub async fn archive_chats_get_transcript(
         &self,
         workspace_id: &str,
         agent_id: &str,
+        limit: u32,
+        before: Option<u64>,
     ) -> Result<Value> {
+        let mut params =
+            json!({ "workspaceId": workspace_id, "agentId": agent_id, "limit": limit });
+        if let Some(before) = before {
+            params["before"] = json!(before);
+        }
         let f = self
             .rpc_frame(
                 "archive.chats.get_transcript.request",
-                json!({ "workspaceId": workspace_id, "agentId": agent_id }),
+                params,
                 "archive.chats.get_transcript.response",
-                Some(30_000),
+                // The first opening of an older archive looks for the chats before its cuts.
+                Some(60_000),
             )
             .await?;
         let p = f.json()["payload"].clone();

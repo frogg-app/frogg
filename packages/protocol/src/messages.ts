@@ -2044,6 +2044,10 @@ export const ArchiveChatsGetTranscriptRequestSchema = z.object({
   type: z.literal("archive.chats.get_transcript.request"),
   workspaceId: z.string(),
   agentId: z.string(),
+  /** At most this many messages, the latest first to be sent. Older daemons send them all. */
+  limit: z.number().int().min(1).optional(),
+  /** Only messages before this index (`start` of the page after it). */
+  before: z.number().int().min(0).optional(),
   requestId: z.string(),
 });
 export type ArchiveChatsGetTranscriptRequest = z.infer<
@@ -6530,9 +6534,12 @@ export const ArchiveChatsSearchResponseSchema = z.object({
 });
 
 export const ArchivedChatMessageSchema = z.object({
-  role: z.enum(["user", "assistant"]),
+  /** `cut` is a clean cut (its summary in `text`); `tool` any other timeline row, in `item`. */
+  role: z.enum(["user", "assistant", "cut", "tool"]),
   text: z.string(),
   timestamp: z.string(),
+  /** The raw timeline item, for all but `assistant` messages. */
+  item: z.unknown().optional(),
 });
 
 export const ArchiveChatsGetTranscriptResponseSchema = z.object({
@@ -6541,6 +6548,9 @@ export const ArchiveChatsGetTranscriptResponseSchema = z.object({
     requestId: z.string(),
     chat: ArchivedChatSchema.nullable(),
     messages: z.array(ArchivedChatMessageSchema),
+    /** Index of the first message sent, and how many there are. Absent when all are sent. */
+    start: z.number().int().optional(),
+    total: z.number().int().optional(),
     error: z.string().nullable(),
   }),
 });

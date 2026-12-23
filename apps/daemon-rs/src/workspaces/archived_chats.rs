@@ -4,15 +4,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
-use super::archive_bundle::{bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
+use super::archive_bundle::{self, bundle_dir, minimal_session, MINIMAL_TRANSCRIPT_FILE};
 use super::{envelope, has_str, Outcome};
 use crate::agents::text_index::fold;
-use crate::agents::workspace::History;
+use crate::agents::workspace::{cut_links, held_sessions, History};
+use crate::agents::Hub;
 
 pub fn claims(message: &Value) -> bool {
     if !has_str(message, "requestId") {
@@ -116,9 +117,7 @@ pub fn backfill(
             let dir = bundle_dir(&home, &id);
             let minimal = json!({ "version": 1, "workspaceId": id, "archivedAt": archived_at,
                 "workspace": workspace, "sessions": sessions });
-            if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| {
-                std::fs::write(dir.join(MINIMAL_TRANSCRIPT_FILE), minimal.to_string())
-            }) {
+            if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| write(&dir, &minimal)) {
                 tracing::warn!(workspace = %id, %error, "failed to backfill archived chat");
             }
         }
@@ -263,8 +262,163 @@ fn search(transcripts: &[Value], query: &str, limit: usize) -> Vec<Value> {
     hits
 }
 
+/// Joins an archived chat to the conversations its clean cuts ended, for one archived before
+/// archives held them. Done as the chat is first opened: it reads the archive zip and the
+/// provider's own files. What it finds is saved in `transcript.json`.
+pub async fn join_earlier(message: &Value, home: &Path, hub: Option<&Arc<Hub>>) {
+    if message["type"] != "archive.chats.get_transcript.request" {
+        return;
+    }
+    let (Some(workspace), Some(agent)) = (
+        message["workspaceId"].as_str().map(str::to_owned),
+        message["agentId"].as_str().map(str::to_owned),
+    ) else {
+        return;
+    };
+    // One at a time: a second request then finds it done.
+    static ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _order = ORDER.lock().await;
+    let dir = bundle_dir(home, &workspace);
+    let id = agent.clone();
+    let stored = tokio::task::spawn_blocking({
+        let (home, dir) = (home.to_path_buf(), dir.clone());
+        move || {
+            let session = session_of(&read(&dir)?, &id)?.clone();
+            if session["joined"] == true {
+                return None;
+            }
+            Some((session, archive_bundle::read_bundle(&home, &workspace)))
+        }
+    });
+    let Ok(Some((session, bundle))) = stored.await else {
+        return;
+    };
+    let bundled = bundle.as_ref().and_then(|b| b["agents"].as_array());
+    let bundled = bundled.map(Vec::as_slice).unwrap_or_default();
+    let found = joined(&session, bundled, &agent, hub).await;
+    let saved = tokio::task::spawn_blocking(move || {
+        // Read again: the workspace may have been archived anew meanwhile.
+        let mut transcript = read(&dir)?;
+        let now = session_of(&transcript, &agent)?;
+        let count = |v: &Value| v["messages"].as_array().map_or(0, Vec::len);
+        if *now != session || count(&found) < count(&session) {
+            return None;
+        }
+        let sessions = transcript["sessions"].as_array_mut()?;
+        let now = sessions.iter_mut().find(|s| s["agentId"] == *agent)?;
+        now["messages"] = found["messages"].clone();
+        if found["joined"] == true {
+            now["joined"] = json!(true);
+        }
+        Some(write(&dir, &transcript))
+    });
+    if let Ok(Some(Err(error))) = saved.await {
+        tracing::warn!(%error, "failed to save the joined archived chat");
+    }
+}
+
+fn session_of<'a>(transcript: &'a Value, agent: &str) -> Option<&'a Value> {
+    let sessions = transcript["sessions"].as_array()?;
+    sessions.iter().find(|s| s["agentId"] == agent)
+}
+
+fn write(dir: &Path, transcript: &Value) -> std::io::Result<()> {
+    let path = dir.join(MINIMAL_TRANSCRIPT_FILE);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, transcript.to_string())?;
+    std::fs::rename(&tmp, &path)?;
+    // A second write within the clock's step keeps the file's time.
+    cache().lock().unwrap().remove(&path);
+    Ok(())
+}
+
+/// The minimal session of `agent` with every conversation before it that can still be read.
+async fn joined(session: &Value, bundled: &[Value], agent: &str, hub: Option<&Arc<Hub>>) -> Value {
+    // The hub still has the chats whose history could not be read as they were archived.
+    if let Some(hub) = hub {
+        if let Some((mut found, History::Complete)) = hub.archive_history(agent).await {
+            let rows = found["timeline"].as_array().cloned().unwrap_or_default();
+            if find_links(&mut found, rows, bundled, hub).await {
+                let mut minimal = minimal_session(&found);
+                minimal["joined"] = json!(true);
+                return minimal;
+            }
+        }
+    }
+    let stored = bundled.iter().find(|a| a["record"]["id"] == agent);
+    let mut found = stored.cloned().unwrap_or_else(|| json!({ "record": {} }));
+    let mut rows = found["timeline"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        let messages = session["messages"].as_array();
+        rows = archive_bundle::rows_of_messages(messages.map(Vec::as_slice).unwrap_or_default());
+    }
+    let read = match hub {
+        Some(hub) => find_links(&mut found, rows, bundled, hub).await,
+        None => {
+            found["timeline"] = json!(rows);
+            true
+        }
+    };
+    let mut minimal = minimal_session(&found);
+    if read {
+        // Looked for, whether or not anything was left to find.
+        minimal["joined"] = json!(true);
+    }
+    minimal
+}
+
+/// Puts what came before the clean cuts of `agent` in front of its `rows`. False when some of
+/// it could not be read this time.
+async fn find_links(agent: &mut Value, rows: Vec<Value>, bundled: &[Value], hub: &Hub) -> bool {
+    let record = agent["record"].as_object().cloned().unwrap_or_default();
+    let mut earlier = HashMap::new();
+    let mut chain = cut_links(&record).to_vec();
+    let history = if chain.is_empty() {
+        let id = record.get("id");
+        let others = bundled.iter().filter(|a| a["record"].get("id") != id);
+        let others = others.filter_map(|a| a["record"].as_object());
+        let others: Vec<String> = others.flat_map(held_sessions).collect();
+        chain = hub
+            .find_cut_links(&record, &rows, &others, &mut earlier)
+            .await;
+        History::Complete
+    } else {
+        let cuts = rows.iter().map(|r| archive_bundle::is_cut(&r["item"]));
+        let missing = archive_bundle::links_before(chain.len(), cuts);
+        hub.load_links(&record, missing, &mut earlier).await
+    };
+    let read = |_: &Value, session: &str| earlier.get(session).cloned().unwrap_or_default();
+    agent["timeline"] = json!(archive_bundle::chain_rows(&chain, rows, &read));
+    history != History::Failed
+}
+
 pub fn handle(message: &Value, home: &Path) -> Outcome {
     handle_with(message, home, &no_agents)
+}
+
+/// The most text one page carries, however few messages that is.
+const PAGE_BYTES: usize = 512 * 1024;
+
+/// The `limit` messages before message `before` (the end when not given), and where they begin.
+/// Without a limit, all of them.
+fn page(mut messages: Vec<Value>, message: &Value) -> (usize, Vec<Value>) {
+    let end = message["before"]
+        .as_u64()
+        .map_or(usize::MAX, |b| b as usize);
+    messages.truncate(end);
+    let Some(limit) = message["limit"].as_u64() else {
+        return (0, messages);
+    };
+    let mut start = messages.len();
+    let mut bytes = 0;
+    while start > 0 && messages.len() - start < (limit as usize).max(1) {
+        bytes += messages[start - 1].to_string().len();
+        if bytes > PAGE_BYTES && start < messages.len() {
+            break;
+        }
+        start -= 1;
+    }
+    (start, messages.split_off(start))
 }
 
 /// `handle`, filling empty archived sessions from `agents`.
@@ -298,8 +452,13 @@ pub fn handle_with(message: &Value, home: &Path, agents: Agents) -> Outcome {
         Some((chat, session["messages"].clone()))
     });
     let payload = match found {
-        Some((chat, messages)) => json!({ "requestId": request_id, "chat": chat,
-            "messages": messages, "error": null }),
+        Some((chat, messages)) => {
+            let messages = messages.as_array().cloned().unwrap_or_default();
+            let total = messages.len();
+            let (start, page) = page(messages, message);
+            json!({ "requestId": request_id, "chat": chat, "messages": page,
+                "start": start, "total": total, "error": null })
+        }
         None => json!({ "requestId": request_id, "chat": null, "messages": [],
             "error": "Archived chat not found" }),
     };

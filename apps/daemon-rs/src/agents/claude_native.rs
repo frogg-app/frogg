@@ -2316,6 +2316,13 @@ impl Provider for ClaudeNativeProvider {
             limit,
         )
     }
+    fn earlier_sessions(&self, cwd: String, limit: usize) -> BoxValue {
+        super::sidecar::claude_earlier_sessions(
+            super::sidecar::spec_config_dir(&self.spec),
+            cwd,
+            limit,
+        )
+    }
     fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
         self.handles.lock().unwrap().get(agent_id).cloned()
     }

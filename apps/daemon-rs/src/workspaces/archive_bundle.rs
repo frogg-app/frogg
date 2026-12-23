@@ -3,6 +3,7 @@
 //! minimal `transcript.json`, and `session.zip` with records, full timelines and
 //! attachments), reading it back for restore, and the checkout safety check.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -61,21 +62,22 @@ fn render_item(item: &Value) -> Option<String> {
     }
 }
 
-/// Drops the `<clean_cut_summary>` preamble a clean cut puts in front of the first prompt of
-/// the fresh provider session; what is left is what the user typed.
-pub fn strip_clean_cut_prompt(text: &str) -> &str {
-    let t = text.trim_start();
-    let Some(rest) = t.strip_prefix("<clean_cut_summary>") else {
-        return text;
-    };
-    let Some((_, after)) = rest.split_once("</clean_cut_summary>") else {
-        return text;
+/// Splits the first prompt of a session a clean cut began into the cut's summary and what the
+/// user typed (`prepend_clean_cut_summary` joins them). None for any other prompt.
+pub fn split_clean_cut_prompt(text: &str) -> Option<(&str, &str)> {
+    const FOLLOWS: &str = "The user's message follows.";
+    let rest = text.trim_start().strip_prefix("<clean_cut_summary>")?;
+    let (note, after) = rest.split_once("</clean_cut_summary>")?;
+    let note = note.trim();
+    let summary = match note.split_once("\n\n") {
+        Some((intro, summary)) if intro.starts_with("This conversation continues earlier work") => {
+            summary.trim()
+        }
+        _ => note,
     };
     let after = after.trim_start();
-    after
-        .strip_prefix("The user's message follows.")
-        .unwrap_or(after)
-        .trim_start()
+    let prompt = after.strip_prefix(FOLLOWS).unwrap_or(after).trim_start();
+    Some((summary, prompt))
 }
 
 /// Joins an agent's clean-cut chain into one timeline, oldest first: each earlier provider
@@ -96,8 +98,11 @@ pub fn chain_rows(
         current.remove(0);
     }
     let mut out: Vec<Value> = Vec::new();
+    // A session joins once, whatever the links say.
+    let mut seen = HashSet::new();
     for link in chain {
         let session = link.get("previousSessionId").and_then(Value::as_str);
+        let session = session.filter(|session| seen.insert(*session));
         let items = session.map(|session| earlier(link, session));
         for mut item in items.unwrap_or_default() {
             let at = item
@@ -109,7 +114,10 @@ pub fn chain_rows(
         }
         let at = s(link, "at").to_string();
         let mut marker = link.clone();
-        marker.as_object_mut().map(|o| o.remove("at"));
+        if let Some(marker) = marker.as_object_mut() {
+            marker.remove("at");
+            marker.remove("previousHandle");
+        }
         out.push(json!({ "seq": out.len(), "timestamp": at, "item":
             { "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker } }));
     }
@@ -209,86 +217,104 @@ fn transcript_file_name(record: &Value) -> String {
     }
 }
 
-/// `toMinimalSession`. Messages keep timeline order. `user` and `tool` messages carry their
-/// raw timeline `item` (sender, tool detail) so a reader renders them like a live timeline;
-/// `assistant` and `cut` are plain text.
+/// Appends to `messages`, joining text the provider streamed in pieces.
+fn push_message(messages: &mut Vec<Value>, role: &str, row: &Value, item: Option<Value>) {
+    messages.push(json!({ "role": role, "text": "", "timestamp": s(row, "timestamp") }));
+    if let (Some(item), Some(last)) = (item, messages.last_mut()) {
+        last["item"] = item;
+    }
+}
+
+/// `toMinimalSession`. Messages keep timeline order. All but `assistant` ones carry their raw
+/// timeline `item` (sender, tool detail, the cut's marker) so a reader renders them like a live
+/// timeline; `tool` stands for every row that is neither a message nor a cut.
 pub fn minimal_session(agent: &Value) -> Value {
-    // (role, text, timestamp, raw item)
-    let mut messages: Vec<(String, String, String, Option<Value>)> = Vec::new();
-    let mut chunking = false;
+    let mut messages: Vec<Value> = Vec::new();
+    // Where a tool call's row is, for its later states.
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    // The kind of streamed text the last message still takes.
+    let mut open = "";
     for row in rows(agent) {
         let item = &row["item"];
-        if s(item, "type") == "compaction" && item.get("cleanCut").is_some_and(|c| !c.is_null()) {
-            chunking = false;
-            messages.push((
-                "cut".into(),
-                s(&item["cleanCut"], "summary").into(),
-                s(row, "timestamp").into(),
-                None,
-            ));
+        let kind = s(item, "type");
+        let text = s(item, "text");
+        if !open.is_empty() && open == kind {
+            if let Some(last) = messages.last_mut() {
+                let last = match kind {
+                    "reasoning" => &mut last["item"]["text"],
+                    _ => &mut last["text"],
+                };
+                *last = json!(format!("{}{text}", last.as_str().unwrap_or_default()));
+            }
             continue;
         }
-        let role = match s(item, "type") {
-            "user_message" => "user",
-            "assistant_message" => "assistant",
-            "tool_call" => {
-                chunking = false;
-                messages.push((
-                    "tool".into(),
-                    String::new(),
-                    s(row, "timestamp").into(),
-                    Some(item.clone()),
-                ));
-                continue;
+        open = "";
+        match kind {
+            "compaction" if is_cut(item) => {
+                push_message(&mut messages, "cut", row, Some(item.clone()));
+                messages.last_mut().unwrap()["text"] = json!(s(&item["cleanCut"], "summary"));
+                calls.clear();
             }
-            _ => {
-                chunking = false;
-                continue;
-            }
-        };
-        if role == "assistant" && chunking {
-            if let Some(last) = messages.last_mut().filter(|m| m.0 == "assistant") {
-                last.1.push_str(s(item, "text"));
-                continue;
-            }
-        }
-        chunking = role == "assistant";
-        messages.push((
-            role.into(),
-            s(item, "text").into(),
-            s(row, "timestamp").into(),
-            (role == "user").then(|| item.clone()),
-        ));
-    }
-    let messages: Vec<Value> = messages
-        .into_iter()
-        .map(|(role, text, ts, item)| {
-            let text = if role == "user" {
-                strip_clean_cut_prompt(&text).trim().to_string()
-            } else {
-                text.trim().to_string()
-            };
-            (role, text, ts, item)
-        })
-        .filter(|(role, text, _, _)| role == "cut" || role == "tool" || !text.is_empty())
-        .map(|(role, text, ts, item)| {
-            let mut m = json!({ "role": role, "text": text, "timestamp": ts });
-            if let Some(mut item) = item {
-                if role == "user" {
-                    item["text"] = json!(text);
+            "user_message" => {
+                let mut item = item.clone();
+                if let Some((summary, prompt)) = split_clean_cut_prompt(text) {
+                    // The marker of this cut was lost: the prompt says where it was.
+                    if messages.last().is_none_or(|last| last["role"] != "cut") {
+                        let cut = json!({ "type": "compaction", "status": "completed",
+                            "trigger": "manual", "cleanCut": { "summary": summary } });
+                        push_message(&mut messages, "cut", row, Some(cut));
+                        messages.last_mut().unwrap()["text"] = json!(summary);
+                        calls.clear();
+                    }
+                    item["text"] = json!(prompt);
                 }
-                m["item"] = item;
+                let text = s(&item, "text").trim().to_string();
+                if !text.is_empty() {
+                    item["text"] = json!(text);
+                    push_message(&mut messages, "user", row, Some(item));
+                    messages.last_mut().unwrap()["text"] = json!(text);
+                }
             }
-            m
-        })
-        .collect();
+            "assistant_message" => {
+                push_message(&mut messages, "assistant", row, None);
+                messages.last_mut().unwrap()["text"] = json!(text);
+                open = "assistant_message";
+            }
+            "tool_call" => {
+                let id = s(item, "callId").to_string();
+                match calls.get(&id).filter(|_| !id.is_empty()) {
+                    Some(at) => messages[*at]["item"] = item.clone(),
+                    None => {
+                        calls.insert(id, messages.len());
+                        push_message(&mut messages, "tool", row, Some(item.clone()));
+                    }
+                }
+            }
+            "reasoning" => {
+                push_message(&mut messages, "tool", row, Some(item.clone()));
+                open = "reasoning";
+            }
+            "todo" | "error" | "compaction" => {
+                push_message(&mut messages, "tool", row, Some(item.clone()));
+            }
+            _ => {}
+        }
+    }
+    messages.retain_mut(|m| {
+        if m["role"] == "assistant" {
+            m["text"] = json!(s(m, "text").trim());
+        }
+        m["role"] != "assistant" || m["text"] != ""
+    });
     let record = &agent["record"];
     let model = record
         .pointer("/runtimeInfo/model")
         .or_else(|| record.get("model"))
         .cloned()
         .unwrap_or(Value::Null);
-    json!({
+    // Everything before the first message is known, or was looked for.
+    let joined = agent["joined"] == true && messages.first().is_none_or(|m| m["role"] != "cut");
+    let mut session = json!({
         "agentId": s(record, "id"),
         "title": record.get("title").cloned().unwrap_or(Value::Null),
         "provider": s(record, "provider"),
@@ -296,7 +322,27 @@ pub fn minimal_session(agent: &Value) -> Value {
         "status": record.get("status").cloned().unwrap_or(Value::Null),
         "createdAt": s(record, "createdAt"),
         "messages": messages,
-    })
+    });
+    if joined {
+        session["joined"] = json!(true);
+    }
+    session
+}
+
+/// A minimal session's messages as the timeline rows they came from.
+pub fn rows_of_messages(messages: &[Value]) -> Vec<Value> {
+    let rows = messages.iter().enumerate().map(|(seq, m)| {
+        let text = s(m, "text");
+        let item = match (s(m, "role"), &m["item"]) {
+            (_, item) if item.is_object() => item.clone(),
+            ("cut", _) => json!({ "type": "compaction", "status": "completed",
+                "trigger": "manual", "cleanCut": { "summary": text } }),
+            ("user", _) => json!({ "type": "user_message", "text": text }),
+            _ => json!({ "type": "assistant_message", "text": text }),
+        };
+        json!({ "seq": seq, "timestamp": m["timestamp"], "item": item })
+    });
+    rows.collect()
 }
 
 /// `collectAttachmentPaths`.
@@ -727,5 +773,53 @@ mod chain_tests {
             })
             .collect();
         assert_eq!(said, ["s0", "x", "two", "y"]);
+    }
+
+    #[test]
+    fn a_link_that_names_a_session_again_adds_it_once() {
+        let link = |s: &str| json!({ "summary": s, "previousSessionId": "s0", "at": "t" });
+        let said = |_: &Value, _: &str| vec![msg("user", "once")];
+        let out = chain_rows(&[link("x"), link("y")], Vec::new(), &said);
+        let kinds: Vec<&str> = out.iter().map(|r| s(&r["item"], "type")).collect();
+        assert_eq!(kinds, ["user_message", "compaction", "compaction"]);
+    }
+
+    #[test]
+    fn a_prompt_with_a_summary_becomes_the_cut_it_followed() {
+        let prompt = "<clean_cut_summary>\nThis conversation continues earlier work in this \
+            workspace. More.\n\n## Goal\n\nShip it\n</clean_cut_summary>\n\n\
+            The user's message follows.\n\ngo on";
+        assert_eq!(
+            split_clean_cut_prompt(prompt),
+            Some(("## Goal\n\nShip it", "go on"))
+        );
+        assert_eq!(split_clean_cut_prompt("go on"), None);
+        let row = |item: Value| json!({ "seq": 0, "timestamp": "t", "item": item });
+        let call = |status: &str| {
+            row(json!({ "type": "tool_call", "callId": "c", "name": "ls", "status": status }))
+        };
+        let think = |text: &str| row(json!({ "type": "reasoning", "text": text }));
+        let rows = vec![
+            row(msg("user", prompt)),
+            think("Hm"),
+            think("m."),
+            call("running"),
+            row(json!({ "type": "error", "message": "no" })),
+            call("completed"),
+        ];
+        let agent = json!({ "record": { "id": "a" }, "timeline": rows, "joined": true });
+        let minimal = minimal_session(&agent);
+        let m = minimal["messages"].as_array().unwrap();
+        let roles: Vec<&str> = m.iter().map(|m| s(m, "role")).collect();
+        assert_eq!(roles, ["cut", "user", "tool", "tool", "tool"]);
+        assert_eq!(m[0]["text"], "## Goal\n\nShip it");
+        assert_eq!(m[1]["item"]["text"], "go on");
+        assert_eq!(m[2]["item"]["text"], "Hmm.");
+        assert_eq!(m[3]["item"]["status"], "completed");
+        // What came before the cut is still to be looked for.
+        assert!(minimal.get("joined").is_none());
+        // The rows a session's messages came from give the same messages.
+        let agent = json!({ "record": { "id": "a" }, "timeline": rows_of_messages(m) });
+        assert_eq!(minimal_session(&agent)["messages"], minimal["messages"]);
     }
 }

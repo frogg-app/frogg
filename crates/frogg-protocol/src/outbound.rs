@@ -8547,6 +8547,10 @@ pub struct ArchiveChatsGetTranscriptResponsePayload {
     pub request_id: String,
     pub chat: serde_json::Value,
     pub messages: Vec<ArchiveChatsGetTranscriptResponsePayloadMessagesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
     pub error: Option<String>,
 }
 
@@ -8555,6 +8559,8 @@ pub struct ArchiveChatsGetTranscriptResponsePayloadMessagesItem {
     pub role: ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole,
     pub text: String,
     pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8563,6 +8569,10 @@ pub enum ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole {
     User,
     #[serde(rename = "assistant")]
     Assistant,
+    #[serde(rename = "cut")]
+    Cut,
+    #[serde(rename = "tool")]
+    Tool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -616,6 +616,8 @@ pub fn ArchivedTimeline(
     tl: timeline::Timeline,
     head: ArchivedHead,
     on_back: Callback<()>,
+    /// Loads the page before the first row (`Timeline::prepend`).
+    on_earlier: Callback<()>,
 ) -> impl IntoView {
     let provider = provider_label(&head.provider);
     let bucket = match head.status.as_str() {
@@ -649,6 +651,8 @@ pub fn ArchivedTimeline(
             lock.settle();
         });
     }
+    let has_older = tl.has_older.clone();
+    let loading_older = tl.loading_older.clone();
     let crumb = [Some(head.project.clone()), head.branch.clone()]
         .into_iter()
         .flatten()
@@ -692,6 +696,17 @@ pub fn ArchivedTimeline(
                 <div class="chat-scroll-wrap">
                     <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
                         <div class="chat-body" on:click=lightbox::on_image_click>
+                            <Show when=move || has_older.get()>
+                                <button class="tl-earlier t-mono" on:click=move |_| {
+                                    lock.keep_place();
+                                    on_earlier.run(());
+                                }>
+                                    {
+                                        let loading_older = loading_older.clone();
+                                        move || if loading_older.get() { "Loading…" } else { "Show earlier messages" }
+                                    }
+                                </button>
+                            </Show>
                             <For
                                 each=move || rows.get()
                                 key=|r| r.uid

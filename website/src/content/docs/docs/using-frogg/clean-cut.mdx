@@ -106,6 +106,25 @@ The cut leaves a **Clean cut: new conversation** divider in the timeline. Under 
 
 Clients that predate clean cuts show the divider as an ordinary compaction marker.
 
+## Archived sessions
+
+A clean cut splits one session into several provider conversations, and they are archived
+together. Archiving the session archives the conversation before each of its cuts too, back to the
+first, also in the provider's own store where it has an archive (Codex and OpenCode). Restoring
+the session brings all of them back. An earlier conversation that you have imported as a session
+of its own is left alone.
+
+In Frogg Next the **Archive** lists the session once. Opening it shows a single thread, oldest
+conversation first, with the same divider as the live chat at every cut. It opens at the end;
+**Show earlier messages** loads the rest a page at a time.
+
+Sessions archived by an older version are completed the first time you open them, from the
+provider's own files when those still exist. If the earlier conversation is gone, or Frogg cannot
+tell for certain which one it was, the thread starts at the divider, which still opens to the
+summary.
+
+Deleting an archived session forever does not delete the provider's own files.
+
 ## Subagents
 
 A manual clean cut also cuts the agent's Frogg subagents: agents it started with

@@ -4542,3 +4542,326 @@ async fn long_tool_output_is_previewed_and_fetched_by_call() {
     assert_eq!(one[0]["item"]["status"], "completed");
     assert_eq!(fetch(json!({ "callId": "gone" })).await, json!([]));
 }
+
+/// Keeps every conversation by session id with its times, and what is archived in its store.
+#[derive(Default)]
+struct Shelf {
+    open: Arc<Mutex<HashMap<String, String>>>,
+    stored: Arc<Mutex<Vec<(String, Vec<Value>)>>>,
+    archived: Arc<Mutex<Vec<String>>>,
+}
+
+impl Shelf {
+    fn add(&self, session: &str, items: Vec<Value>) {
+        self.stored.lock().unwrap().push((session.into(), items));
+    }
+}
+
+impl Provider for Shelf {
+    fn id(&self) -> &str {
+        "shelf"
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
+        let session = self.open.lock().unwrap().get(agent_id).cloned()?;
+        Some(
+            json!({ "provider": "shelf", "sessionId": session, "nativeHandle": session,
+            "metadata": {} }),
+        )
+    }
+    fn close(&self, agent_id: &str) -> provider::BoxResult {
+        self.open.lock().unwrap().remove(agent_id);
+        Box::pin(async { Ok(()) })
+    }
+    fn archive_native(&self, handle: Value, archived: bool) -> Option<provider::BoxResult> {
+        let session = handle["sessionId"].as_str().unwrap().to_string();
+        let mut list = self.archived.lock().unwrap();
+        list.retain(|s| *s != session);
+        if archived {
+            list.push(session);
+        }
+        Some(Box::pin(async { Ok(()) }))
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+    fn load_history(&self, handle: Value) -> provider::BoxHistory {
+        let stored = self.stored.lock().unwrap();
+        let found = stored.iter().find(|(id, _)| handle["sessionId"] == **id);
+        let items = found.map(|(_, items)| items.clone()).unwrap_or_default();
+        Box::pin(async move { Ok(items) })
+    }
+    fn importable_sessions(&self, cwd: Option<String>, _limit: usize) -> provider::BoxValue {
+        let stored = self.stored.lock().unwrap();
+        let list = stored.iter().map(|(id, items)| {
+            let at = items.last().unwrap()["_ts"].as_str().unwrap();
+            json!({ "providerHandleId": id, "cwd": cwd, "title": id,
+                "firstPromptPreview": items[0]["text"], "lastPromptPreview": null,
+                "lastActivityMs": super::idle::parse_iso_ms(at) })
+        });
+        let list = Value::Array(list.collect());
+        Box::pin(async move { Ok(list) })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let summary = provider::is_internal(&input.agent_id);
+        let answer = if summary { "## Goal" } else { "ok" };
+        let answer = json!({ "type": "assistant_message", "text": answer });
+        if !summary {
+            let mut open = self.open.lock().unwrap();
+            let session = open.entry(input.agent_id.clone()).or_insert_with(|| {
+                let resumed = input.persistence.as_ref();
+                let resumed = resumed.and_then(|p| p["sessionId"].as_str());
+                let fresh = || uuid::Uuid::new_v4().to_string();
+                resumed.map_or_else(fresh, str::to_owned)
+            });
+            let mut stored = self.stored.lock().unwrap();
+            if !stored.iter().any(|(id, _)| id == session) {
+                stored.push((session.clone(), Vec::new()));
+            }
+            let items = stored.iter_mut().find(|(id, _)| id == session).unwrap();
+            let user = json!({ "type": "user_message", "text": input.prompt });
+            for mut item in [user, answer.clone()] {
+                item["_ts"] = json!(now());
+                items.1.push(item);
+            }
+        }
+        Box::pin(async move {
+            let item = json!({ "type": "timeline", "item": answer });
+            for event in [item, json!({ "type": "turn_completed" })] {
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
+        })
+    }
+}
+
+/// A chat of four conversations, three clean cuts apart, in workspace `w`.
+async fn cut_three_times(home: &std::path::Path, shelf: &Arc<Shelf>) -> (Arc<Hub>, String) {
+    let hub = Hub::load_with(home, vec![shelf.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+            "config": { "provider": "shelf", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    hub.mutate(&id, |a| {
+        a.record.insert("workspaceId".into(), json!("w"));
+        Ok(())
+    })
+    .unwrap();
+    for (index, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        if index > 0 {
+            let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+            let reply = call(&hub, &conn(), cut).await;
+            assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+        }
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        run(&hub, &id, json!({ "text": text })).await;
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    (hub, id)
+}
+
+/// The archived chat a client gets: one `role:text` per message, and the payload.
+async fn opened(
+    home: &std::path::Path,
+    hub: Option<&Arc<Hub>>,
+    id: &str,
+    page: Value,
+) -> (Vec<String>, Value) {
+    use crate::workspaces::archived_chats;
+    let mut get = json!({ "type": "archive.chats.get_transcript.request", "requestId": "g",
+        "workspaceId": "w", "agentId": id });
+    let page = page.as_object().unwrap().clone();
+    get.as_object_mut().unwrap().extend(page);
+    archived_chats::join_earlier(&get, home, hub).await;
+    let mut reply = archived_chats::handle(&get, home).reply;
+    let payload = reply["message"]["payload"].take();
+    assert_eq!(payload["error"], Value::Null, "{payload}");
+    let said = payload["messages"].as_array().unwrap().iter();
+    let said = said.map(|m| {
+        format!(
+            "{}:{}",
+            m["role"].as_str().unwrap(),
+            m["text"].as_str().unwrap()
+        )
+    });
+    (said.collect(), payload)
+}
+
+const WHOLE_CHAIN: [&str; 11] = [
+    "user:one",
+    "assistant:ok",
+    "cut:## Goal",
+    "user:two",
+    "assistant:ok",
+    "cut:## Goal",
+    "user:three",
+    "assistant:ok",
+    "cut:## Goal",
+    "user:four",
+    "assistant:ok",
+];
+
+fn write_archive(home: &std::path::Path, agents: Vec<Value>) {
+    let bundle = json!({ "version": 1, "workspaceId": "w", "archivedAt": now(),
+        "workspace": null, "agents": agents });
+    crate::workspaces::archive_bundle::write_bundle(home, &bundle).unwrap();
+}
+
+#[tokio::test]
+async fn archiving_a_cut_chat_archives_every_conversation_before_it() {
+    let home = temp_home();
+    let shelf = Arc::new(Shelf::default());
+    let (hub, id) = cut_three_times(&home, &shelf).await;
+    let sessions: Vec<String> = {
+        let stored = shelf.stored.lock().unwrap();
+        stored.iter().map(|(id, _)| id.clone()).collect()
+    };
+    assert_eq!(sessions.len(), 4);
+    let shelved = |wanted: Vec<String>| {
+        let archived = shelf.archived.clone();
+        async move {
+            for _ in 0..500 {
+                if *archived.lock().unwrap() == wanted {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{wanted:?}, got {:?}", archived.lock().unwrap());
+        }
+    };
+    // None of them is offered as a chat of its own, before or after the archive.
+    let recent = json!({ "type": "fetch_recent_provider_sessions_request", "requestId": "i", "limit": 20,
+            "providers": ["shelf"] });
+    let offered = call(&hub, &conn(), recent.clone()).await;
+    assert_eq!(offered["payload"]["entries"], json!([]), "{offered}");
+
+    // Whether the timeline is live or was read again after a restart.
+    let reloaded = Hub::load_with(&home, vec![shelf.clone()]);
+    for hub in [&hub, &reloaded] {
+        let histories = hub.workspace_archive_histories("w").await;
+        assert_eq!(histories[0].1, workspace::History::Complete);
+        write_archive(&home, histories.into_iter().map(|(a, _)| a).collect());
+        let (said, payload) = opened(&home, None, &id, json!({})).await;
+        assert_eq!(said, WHOLE_CHAIN);
+        let cut = &payload["messages"][5]["item"]["cleanCut"];
+        assert_eq!(cut["previousSessionId"], sessions[1].as_str());
+        assert!(cut.get("previousHandle").is_none(), "{cut}");
+    }
+    // Pages end where the next begins.
+    let (said, payload) = opened(&home, None, &id, json!({ "limit": 4 })).await;
+    assert_eq!(said, WHOLE_CHAIN[7..]);
+    assert_eq!(
+        (&payload["start"], &payload["total"]),
+        (&json!(7), &json!(11))
+    );
+    let (said, payload) = opened(&home, None, &id, json!({ "limit": 9, "before": 7 })).await;
+    assert_eq!(said, WHOLE_CHAIN[..7]);
+    assert_eq!(payload["start"], 0);
+
+    reloaded.archive(&id).unwrap();
+    let latest_first: Vec<String> = sessions.iter().rev().cloned().collect();
+    shelved(latest_first).await;
+    let offered = call(&reloaded, &conn(), recent).await;
+    let entries = offered["payload"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{offered}");
+    assert_eq!(entries[0]["providerHandleId"], sessions[3].as_str());
+
+    // Purged once the archive holds it, then restored from there: all of them come back.
+    reloaded.purge_archived(&id).unwrap();
+    let bundle = crate::workspaces::archive_bundle::read_bundle(&home, "w").unwrap();
+    let mut record = bundle["agents"][0]["record"].as_object().unwrap().clone();
+    record.insert("archivedAt".into(), bundle["archivedAt"].clone());
+    let restored =
+        reloaded.restore_workspace_agents("w", bundle["archivedAt"].as_str(), vec![record]);
+    assert_eq!(restored, [id.clone()]);
+    shelved(Vec::new()).await;
+    run(&reloaded, &id, json!({ "text": "five" })).await;
+    let histories = reloaded.workspace_archive_histories("w").await;
+    write_archive(&home, histories.into_iter().map(|(a, _)| a).collect());
+    let (said, _) = opened(&home, None, &id, json!({})).await;
+    assert_eq!(said[..11], WHOLE_CHAIN);
+    assert_eq!(said[11..], ["user:five", "assistant:ok"]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+/// The archive as it was written before archives knew of clean cuts.
+fn age_archive(home: &std::path::Path, hub: &Hub, id: &str, keep_links: bool, shelf: &Shelf) {
+    let mut record = hub.state.lock().unwrap().agents[id].record.clone();
+    if !keep_links {
+        record.remove("cleanCutChain");
+    }
+    let last = shelf.stored.lock().unwrap().last().unwrap().1.clone();
+    let rows: Vec<Value> = last
+        .iter()
+        .map(|i| json!({ "seq": 0, "timestamp": i["_ts"], "item": i }))
+        .collect();
+    write_archive(home, vec![json!({ "record": record, "timeline": rows })]);
+    let messages: Vec<Value> = last
+        .iter()
+        .map(|i| {
+            let role = i["type"].as_str().unwrap().trim_end_matches("_message");
+            json!({ "role": role, "text": i["text"], "timestamp": i["_ts"] })
+        })
+        .collect();
+    let path = crate::workspaces::archive_bundle::bundle_dir(home, "w").join("transcript.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["sessions"][0]["messages"] = json!(messages);
+    std::fs::write(path, old.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn an_older_archive_of_a_cut_chat_is_joined_as_it_is_opened() {
+    // With the links on the record, and without them.
+    for keep_links in [true, false] {
+        let home = temp_home();
+        let shelf = Arc::new(Shelf::default());
+        let (hub, id) = cut_three_times(&home, &shelf).await;
+        age_archive(&home, &hub, &id, keep_links, &shelf);
+        hub.purge_archived(&id).unwrap();
+        let (said, _) = opened(&home, Some(&hub), &id, json!({})).await;
+        assert_eq!(said, WHOLE_CHAIN, "links: {keep_links}");
+        // Saved: the provider's files are not needed again.
+        shelf.stored.lock().unwrap().clear();
+        let (said, _) = opened(&home, Some(&hub), &id, json!({})).await;
+        assert_eq!(said, WHOLE_CHAIN);
+        std::fs::remove_dir_all(home).ok();
+    }
+}
+
+#[tokio::test]
+async fn an_older_archive_shows_its_cut_when_nothing_before_it_is_sure() {
+    for other_chat in [false, true] {
+        let home = temp_home();
+        let shelf = Arc::new(Shelf::default());
+        let (hub, id) = cut_three_times(&home, &shelf).await;
+        age_archive(&home, &hub, &id, false, &shelf);
+        let middle = {
+            let mut stored = shelf.stored.lock().unwrap();
+            if other_chat {
+                stored[1].1[0]["_ts"].clone()
+            } else {
+                stored.clear();
+                Value::Null
+            }
+        };
+        if other_chat {
+            // A chat of the same folder and time that no record names.
+            let item = |text: &str| json!({ "type": "user_message", "text": text, "_ts": middle });
+            shelf.add("stranger", vec![item("secret")]);
+        }
+        hub.purge_archived(&id).unwrap();
+        let (said, _) = opened(&home, Some(&hub), &id, json!({})).await;
+        assert_eq!(said, WHOLE_CHAIN[8..], "other chat: {other_chat}");
+        std::fs::remove_dir_all(home).ok();
+    }
+}

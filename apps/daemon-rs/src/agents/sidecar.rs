@@ -229,6 +229,25 @@ pub(super) fn claude_importable_sessions(
     })
 }
 
+/// `Provider::earlier_sessions` for Claude: every account keeps its own sessions.
+pub(super) fn claude_earlier_sessions(
+    config_dir: Option<PathBuf>,
+    cwd: String,
+    limit: usize,
+) -> BoxValue {
+    Box::pin(async move {
+        let list = move || {
+            let dirs = claude_config_dirs(config_dir);
+            let of =
+                |dir: &PathBuf| super::claude_history::importable_sessions(dir, Some(&cwd), limit);
+            Value::Array(dirs.iter().flat_map(of).collect())
+        };
+        tokio::task::spawn_blocking(list)
+            .await
+            .map_err(|e| e.to_string())
+    })
+}
+
 /// Claude's `AgentCapabilityFlags`, shared with the native provider.
 pub(super) fn claude_capabilities() -> Value {
     json!({
@@ -465,9 +484,19 @@ pub(super) fn claude_native_history(
     let cwd = persistence
         .pointer("/metadata/cwd")
         .and_then(Value::as_str)?;
-    // The provider's own (`spec_config_dir`), the default one, then every account's.
+    let dirs = claude_config_dirs(config_dir);
+    let path = super::claude_history::find_transcript(&dirs, cwd, session)?;
+    super::claude_history::load_path(&path)
+}
+
+/// Where Claude keeps its files: the provider's own folder (`spec_config_dir`), the default
+/// one, then every account's.
+fn claude_config_dirs(config_dir: Option<PathBuf>) -> Vec<PathBuf> {
     let default = super::claude_history::config_dir();
-    let mut dirs: Vec<PathBuf> = config_dir.into_iter().chain([default]).collect();
+    let mut dirs: Vec<PathBuf> = config_dir.into_iter().collect();
+    if !dirs.contains(&default) {
+        dirs.push(default);
+    }
     let config = crate::daemon_config::resolve_home()
         .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -489,8 +518,7 @@ pub(super) fn claude_native_history(
             }
         }
     }
-    let path = super::claude_history::find_transcript(&dirs, cwd, session)?;
-    super::claude_history::load_path(&path)
+    dirs
 }
 
 impl Provider for SidecarProvider {
@@ -523,6 +551,12 @@ impl Provider for SidecarProvider {
             return Box::pin(async { Ok(json!([])) });
         }
         claude_importable_sessions(self.config_dir.clone(), cwd, limit)
+    }
+    fn earlier_sessions(&self, cwd: String, limit: usize) -> BoxValue {
+        if !self.claude_based {
+            return Box::pin(async { Ok(json!([])) });
+        }
+        claude_earlier_sessions(self.config_dir.clone(), cwd, limit)
     }
     fn async_history(&self) -> bool {
         true

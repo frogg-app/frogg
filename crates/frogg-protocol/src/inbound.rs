@@ -1992,6 +1992,10 @@ pub struct ArchiveChatsGetTranscriptRequest {
     pub workspace_id: String,
     #[serde(rename = "agentId")]
     pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

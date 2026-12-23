@@ -1773,7 +1773,10 @@ impl Hub {
         let Some(mut marker) = last_cut(&agent.record).cloned() else {
             return;
         };
-        let at = marker.as_object_mut().and_then(|m| m.remove("at"));
+        let at = marker.as_object_mut().and_then(|m| {
+            m.remove("previousHandle");
+            m.remove("at")
+        });
         let seq = agent.timeline.next_seq;
         agent.timeline.rows.push(timeline::Row {
             seq,
@@ -5507,6 +5510,15 @@ impl Hub {
             let mut handles = HashSet::new();
             let mut sessions = HashSet::new();
             for agent in state.agents.values() {
+                // A conversation a clean cut ended is part of its chat, archived or not.
+                for link in workspace::cut_links(&agent.record) {
+                    if let (Some(provider), Some(session)) = (
+                        link["previousProvider"].as_str(),
+                        link["previousSessionId"].as_str(),
+                    ) {
+                        handles.insert((provider.to_string(), session.to_string()));
+                    }
+                }
                 if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
                     continue;
                 }
@@ -5525,7 +5537,9 @@ impl Hub {
                     handles.insert((provider.clone(), id.to_string()));
                 }
             }
-            (handles, sessions.len())
+            // How many more to list, so that `limit` are left without these.
+            let known = handles.len().max(sessions.len());
+            (handles, known)
         };
         let labels: HashMap<String, String> = self
             .provider_listing()
@@ -5581,10 +5595,7 @@ impl Hub {
                     continue;
                 }
                 let first = s("firstPromptPreview").trim_start();
-                if first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
-                    || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
-                    || first.starts_with(auto_title::PROMPT_PREFIX)
-                {
+                if is_internal_prompt(first) {
                     continue;
                 }
                 if handles.contains(&(id.clone(), s("providerHandleId").to_string())) {
@@ -5631,7 +5642,10 @@ impl Hub {
 
     /// The unarchived agent that holds a provider session already.
     pub(crate) fn holder_of(&self, provider: &str, handle: &str) -> Option<String> {
-        let state = self.state.lock().unwrap();
+        Self::holder_in(&self.state.lock().unwrap(), provider, handle)
+    }
+
+    fn holder_in(state: &State, provider: &str, handle: &str) -> Option<String> {
         let mut agents = state.agents.iter();
         agents
             .find(|(_, a)| {
@@ -6244,9 +6258,9 @@ impl Hub {
         }
         let agent = state.agents.get_mut(&id).unwrap();
         agent.process_closed();
-        let previous_session = agent
-            .record
-            .get("persistence")
+        let previous_handle = agent.record.get("persistence").cloned();
+        let previous_session = previous_handle
+            .as_ref()
             .and_then(|p| p.get("sessionId"))
             .cloned();
         let previous_provider = agent.str("provider").unwrap_or("").to_string();
@@ -6354,6 +6368,10 @@ impl Hub {
         link["at"] = json!(now());
         if let Some(account) = previous_account {
             link["previousProviderAccountId"] = account;
+        }
+        // The provider's own handle: some name more than the session's id (Pi's a file).
+        if let Some(handle) = previous_handle.filter(Value::is_object) {
+            link["previousHandle"] = handle;
         }
         let chain = agent
             .record
@@ -6892,6 +6910,11 @@ impl Hub {
 
     fn archive_one(&self, key: &str) -> Result<(String, String), String> {
         let at = now();
+        let earlier = {
+            let state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key)?;
+            self.earlier_conversations(&state, &state.agents[&id])
+        };
         let id = self.mutate(key, |agent| {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
@@ -6902,7 +6925,7 @@ impl Hub {
             self.clear_permissions(agent, &id, false, None);
             agent.clear_attention();
             agent.record.insert("archivedAt".into(), json!(at));
-            self.archive_native(agent);
+            self.archive_native(agent, earlier);
             agent.process_closed();
             Ok(())
         })?;
@@ -7864,6 +7887,13 @@ fn format_provider_diagnostic(name: &str, entries: &[(&str, String)]) -> String 
 /// `METADATA_GENERATION_PROMPT_PREFIX`: the daemon's own title-generation runs.
 const METADATA_GENERATION_PROMPT_PREFIX: &str =
     "Generate metadata for a coding agent based on the user prompt.";
+/// True for the first prompt of a session the daemon ran for itself (titles, summaries).
+fn is_internal_prompt(first: &str) -> bool {
+    first.starts_with(METADATA_GENERATION_PROMPT_PREFIX)
+        || first.starts_with(CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE)
+        || first.starts_with(auto_title::PROMPT_PREFIX)
+}
+
 /// `CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE`: clean-cut handover summaries.
 const CLEAN_CUT_SUMMARY_PROMPT_FIRST_LINE: &str = "You are writing a handover note so a fresh coding agent can continue a session without its history.";
 

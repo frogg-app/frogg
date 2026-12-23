@@ -1,10 +1,12 @@
 //! Archiving a chat also archives its conversation in the provider's own store, where the
 //! provider's app lists it (`syncNativeArchiveState`): Codex and OpenCode.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use super::{provider, Agent, Hub, Provider, Value};
+use super::workspace::{cut_links, link_session};
+use super::{provider, Agent, Hub, Provider, State, Value};
 
 /// How many archives run at once: each may start a process of the provider.
 static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -19,8 +21,11 @@ pub(super) struct NativeArchive {
     order: tokio::sync::Mutex<()>,
 }
 
+/// A conversation: its provider and its handle.
+type Conversation = (Arc<dyn Provider>, Value);
+
 /// The agent's provider and the handle of its conversation, once it has one.
-fn conversation(hub: &Hub, agent: &Agent) -> Option<(Arc<dyn Provider>, Value)> {
+fn conversation(hub: &Hub, agent: &Agent) -> Option<Conversation> {
     let handle = Hub::history_handle(agent)?;
     let session = handle["sessionId"].as_str().unwrap_or("");
     if provider::resume_id(Some(&handle), session).is_empty() {
@@ -30,12 +35,35 @@ fn conversation(hub: &Hub, agent: &Agent) -> Option<(Arc<dyn Provider>, Value)> 
 }
 
 impl Hub {
-    /// Closes the session of an agent being archived, then archives its conversation. The
-    /// agent is archived either way.
-    pub(super) fn archive_native(&self, agent: &Agent) {
-        let Some((provider, handle)) = conversation(self, agent) else {
+    /// The conversations the agent's clean cuts ended, latest first. One that another chat
+    /// holds now is left to that chat.
+    pub(super) fn earlier_conversations(&self, state: &State, agent: &Agent) -> Vec<Conversation> {
+        let own = agent.record.get("persistence");
+        let own = own.and_then(|p| p.get("sessionId")?.as_str());
+        let mut seen: HashSet<String> = own.map(str::to_owned).into_iter().collect();
+        let links = cut_links(&agent.record).iter().rev();
+        // Nothing was said in a session whose summary was carried over.
+        let links = links.filter(|link| link["reusedSummary"] != true);
+        links
+            .filter_map(|link| {
+                let (name, session, handle) = link_session(&agent.record, link)?;
+                let started = !provider::resume_id(Some(&handle), &session).is_empty();
+                let free = started
+                    && seen.insert(session.clone())
+                    && Self::holder_in(state, &name, &session).is_none();
+                Some((self.provider(&name).filter(|_| free)?, handle))
+            })
+            .collect()
+    }
+
+    /// Closes the session of an agent being archived, then archives its conversation and the
+    /// `earlier` ones it continues. The agent is archived either way.
+    pub(super) fn archive_native(&self, agent: &Agent, earlier: Vec<Conversation>) {
+        let current = conversation(self, agent);
+        if current.is_none() && earlier.is_empty() {
             return self.release(agent);
-        };
+        }
+        let live = self.provider_of(agent);
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
@@ -44,16 +72,20 @@ impl Hub {
         let id = agent.str("id").unwrap_or("").to_string();
         tokio::spawn(async move {
             let _order = native.order.lock().await;
-            if let Err(error) = provider.close(&id).await {
-                tracing::debug!(agent = %id, %error, "provider close failed");
+            if let Some(live) = live {
+                if let Err(error) = live.close(&id).await {
+                    tracing::debug!(agent = %id, %error, "provider close failed");
+                }
             }
             let _running = RUNNING.acquire().await;
-            if !native.wanted.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Some(archived) = provider.archive_native(handle, true) {
-                if let Err(error) = archived.await {
-                    tracing::warn!(agent = %id, %error, "the conversation stays unarchived in the provider");
+            for (provider, handle) in current.into_iter().chain(earlier) {
+                if !native.wanted.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(archived) = provider.archive_native(handle, true) {
+                    if let Err(error) = archived.await {
+                        tracing::warn!(agent = %id, %error, "the conversation stays unarchived in the provider");
+                    }
                 }
             }
         });
@@ -68,24 +100,34 @@ impl Hub {
 
     /// Unarchives the conversation of an agent that was unarchived, if that is still to do.
     pub(super) async fn restore_native(&self, id: &str) -> Result<(), String> {
-        let (native, found) = {
+        let (native, found, earlier) = {
             let state = self.state.lock().unwrap();
             let Some(agent) = state.agents.get(id) else {
                 return Ok(());
             };
-            (agent.native.clone(), conversation(self, agent))
+            let earlier = self.earlier_conversations(&state, agent);
+            (agent.native.clone(), conversation(self, agent), earlier)
         };
         let _order = native.order.lock().await;
         if !native.restore.swap(false, Ordering::SeqCst) {
             return Ok(());
         }
-        let Some(restored) = found.and_then(|(p, handle)| p.archive_native(handle, false)) else {
-            return Ok(());
-        };
-        restored.await.map_err(|error| {
-            native.restore.store(true, Ordering::SeqCst);
-            format!("The conversation could not be unarchived: {error}")
-        })
+        if let Some(restored) = found.and_then(|(p, handle)| p.archive_native(handle, false)) {
+            restored.await.map_err(|error| {
+                native.restore.store(true, Ordering::SeqCst);
+                format!("The conversation could not be unarchived: {error}")
+            })?;
+        }
+        // The chat goes on without the ones before it.
+        for (provider, handle) in earlier {
+            if let Some(Err(error)) = match provider.archive_native(handle, false) {
+                Some(restored) => Some(restored.await),
+                None => None,
+            } {
+                tracing::warn!(agent = %id, %error, "an earlier conversation stays archived in the provider");
+            }
+        }
+        Ok(())
     }
 
     /// Unarchives an agent's conversation ahead of the agent itself. On an error the agent

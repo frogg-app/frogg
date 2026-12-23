@@ -38474,7 +38474,9 @@
                             "type": "string",
                             "enum": [
                               "user",
-                              "assistant"
+                              "assistant",
+                              "cut",
+                              "tool"
                             ]
                           },
                           "text": {
@@ -38482,7 +38484,8 @@
                           },
                           "timestamp": {
                             "type": "string"
-                          }
+                          },
+                          "item": {}
                         },
                         "required": [
                           "role",
@@ -38491,6 +38494,16 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "start": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
                     },
                     "error": {
                       "type": [

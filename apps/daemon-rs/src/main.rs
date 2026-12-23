@@ -4013,6 +4013,12 @@ async fn handle_text(
                             tokio::spawn(async move {
                                 let home = hub.home().to_path_buf();
                                 let failed = standalone::failed(&message);
+                                workspaces::archived_chats::join_earlier(
+                                    &message,
+                                    &home,
+                                    Some(&hub),
+                                )
+                                .await;
                                 let runtime = tokio::runtime::Handle::current();
                                 let reply = tokio::task::spawn_blocking(move || {
                                     workspaces::archived_chats::handle_with(

@@ -272,6 +272,11 @@ pub trait Provider: Send + Sync {
     fn importable_sessions(&self, _cwd: Option<String>, _limit: usize) -> BoxValue {
         Box::pin(async { Ok(json!([])) })
     }
+    /// The sessions of a folder on every account, shaped as
+    /// [`Provider::importable_sessions`]: where the conversation before a clean cut is.
+    fn earlier_sessions(&self, cwd: String, limit: usize) -> BoxValue {
+        self.importable_sessions(Some(cwd), limit)
+    }
     /// What an imported session last ran with, for the new agent's config: `title`, `model`,
     /// `modeId`, `thinkingOptionId`, each only when known.
     fn import_config(&self, _handle: &str, _cwd: &str) -> BoxValue {

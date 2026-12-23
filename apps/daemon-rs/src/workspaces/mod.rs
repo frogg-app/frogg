@@ -285,6 +285,7 @@ pub async fn handle(
     if archived_chats::claims(message) {
         let message = message.clone();
         let home = git::Ctx::load().home;
+        archived_chats::join_earlier(&message, &home, generator.as_ref()).await;
         return match tokio::task::spawn_blocking(move || archived_chats::handle(&message, &home))
             .await
         {

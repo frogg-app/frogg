@@ -11,6 +11,10 @@
 - **Providers that plugins bring show up again.** The plugin service left them out of what it gives
   a plugin, so none were registered. In Frogg Next's settings, **Agents** is now
   **Providers & Agents**.
+- **Archived sessions show their whole conversation across clean cuts (Frogg Next).** Archiving a
+  session archives the conversation before each clean cut with it, and the Archive opens them as
+  one thread with the live chat's divider at every cut, a page at a time. Sessions archived earlier
+  are completed when opened, where the provider still has the files.
 
 - **Frogg Next loads faster while agents are busy.** The app was sent the full output of every
   running session, ahead of whatever it was loading, which made phones on slow links crawl. It
