@@ -181,10 +181,10 @@ pub fn Chat(
 
     // Subscribe and fetch the tail whenever the host is (back) online; drop the listeners on
     // close or before the next connection's.
-    let listeners = StoredValue::new_local(None::<(DaemonClient, u64, u64)>);
+    let listeners = StoredValue::new_local(None::<(DaemonClient, String, u64, u64)>);
     let drop_listeners = move || {
-        if let Some((c, a, b)) = listeners.try_update_value(Option::take).flatten() {
-            c.unsubscribe(a);
+        if let Some((c, agent, a, b)) = listeners.try_update_value(Option::take).flatten() {
+            timeline::unlisten(&c, a, &agent);
             c.unsubscribe(b);
         }
     };
@@ -206,7 +206,7 @@ pub fn Chat(
             let agent = id.get_value();
             let a = timeline::listen(&client, tl.clone(), agent.clone());
             let b = subwork::listen(&client, host.clone(), agent.clone(), work);
-            listeners.set_value(Some((client.clone(), a, b)));
+            listeners.set_value(Some((client.clone(), agent.clone(), a, b)));
             work.load(&client, &agent);
             spawn_local(timeline::open(client, tl.clone(), agent));
         });

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Frogg Next loads faster while agents are busy.** The app was sent the full output of every
+  running session, ahead of whatever it was loading, which made phones on slow links crawl. It
+  now gets only the session on screen.
+
 - **The daemon no longer slows down as it runs.** Every background git command copied the memory
   map of the whole daemon first, 50 ms for each GB it held, which kept a processor core busy for
   good. They now start in under 1 ms at any size. An open changes view takes about a tenth of the

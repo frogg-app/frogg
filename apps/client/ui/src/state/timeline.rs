@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use frogg_client_core::protocol::inbound;
-use frogg_client_core::{DaemonClient, Event, SessionFrame};
+use frogg_client_core::{ConnectionState, DaemonClient, Event, SessionFrame};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -500,7 +500,36 @@ pub fn entries_of(payload: &Value, field: &str) -> Vec<Entry> {
 
 thread_local! {
     static TIMELINES: RefCell<HashMap<String, Timeline>> = RefCell::new(HashMap::new());
-    static SUBSCRIBED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static VIEWED: RefCell<Viewed> = RefCell::default();
+}
+
+/// The agents with an open chat, by how many views show each.
+#[derive(Default)]
+struct Viewed(HashMap<String, usize>);
+
+impl Viewed {
+    fn add(&mut self, agent_id: &str) {
+        *self.0.entry(agent_id.to_owned()).or_default() += 1;
+    }
+
+    fn remove(&mut self, agent_id: &str) {
+        if let Some(n) = self.0.get_mut(agent_id) {
+            *n -= 1;
+            if *n == 0 {
+                self.0.remove(agent_id);
+            }
+        }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+}
+
+/// Asks the daemon for the streams of the agents viewed now, and no others.
+async fn sync_viewed(client: &DaemonClient) {
+    let ids = VIEWED.with(|v| v.borrow().ids());
+    let _ = client.set_agent_timeline_subscription(&ids).await;
 }
 
 /// The timeline of `agent_id` on `host_id`, created empty on first use.
@@ -543,16 +572,11 @@ async fn request_page(
     Ok(payload)
 }
 
-/// Subscribes the client to this agent's stream and fetches its tail.
+/// Subscribes the client to the viewed agents' streams ([`listen`]) and fetches this one's tail.
 pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
-    let ids: Vec<String> = SUBSCRIBED.with(|s| {
-        let mut s = s.borrow_mut();
-        s.insert(agent_id.clone());
-        s.iter().cloned().collect()
-    });
     loop {
         tl.syncing.update(|n| *n += 1);
-        let _ = client.set_agent_timeline_subscription(&ids).await;
+        sync_viewed(&client).await;
         let res = request_page(
             &client,
             &agent_id,
@@ -613,8 +637,9 @@ pub fn load_older(client: DaemonClient, tl: Timeline, agent_id: String) {
 }
 
 /// Routes this client's `agent_stream` pushes for `agent_id` into `tl`, and fetches it again when
-/// the daemon replaces it. Returns the listener id.
+/// the daemon replaces it. Returns the listener id, for [`unlisten`].
 pub fn listen(client: &DaemonClient, tl: Timeline, agent_id: String) -> u64 {
+    VIEWED.with(|v| v.borrow_mut().add(&agent_id));
     let fetcher = client.clone();
     client.subscribe(move |event| {
         let Event::Session(frame) = event else {
@@ -628,6 +653,20 @@ pub fn listen(client: &DaemonClient, tl: Timeline, agent_id: String) -> u64 {
             }
         }
     })
+}
+
+/// Ends a [`listen`]: the daemon stops streaming an agent no other view shows. Opening it again
+/// fetches the tail afresh.
+pub fn unlisten(client: &DaemonClient, listener: u64, agent_id: &str) {
+    client.unsubscribe(listener);
+    VIEWED.with(|v| v.borrow_mut().remove(agent_id));
+    let client = client.clone();
+    spawn_local(async move {
+        // A new connection starts without a subscription; `open` sends the one it needs.
+        if client.state() == ConnectionState::Connected {
+            sync_viewed(&client).await;
+        }
+    });
 }
 
 fn payload_of(frame: &SessionFrame, kind: &str, agent_id: &str) -> Option<Value> {
@@ -741,6 +780,20 @@ pub mod sent {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_agent_is_viewed_until_its_last_view_closes() {
+        let mut viewed = Viewed::default();
+        viewed.add("a");
+        viewed.add("a");
+        viewed.add("b");
+        viewed.remove("b");
+        viewed.remove("a");
+        assert_eq!(viewed.ids(), ["a"]);
+        viewed.remove("a");
+        viewed.remove("a");
+        assert!(viewed.ids().is_empty());
+    }
 
     fn e(seq: i64, turn: &str, item: Value) -> Entry {
         Entry {

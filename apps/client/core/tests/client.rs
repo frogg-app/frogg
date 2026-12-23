@@ -163,6 +163,7 @@ fn hello_then_connected_on_server_info_with_bearer_protocol() {
     let hello = &h.sent()[0];
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["clientId"], "cid_test");
+    assert_eq!(hello["capabilities"]["selective_agent_timeline"], true);
     assert_eq!(hello["capabilities"]["compact_provider_snapshots"], true);
     assert_eq!(hello["capabilities"]["provider_subagents"], true);
     assert_eq!(

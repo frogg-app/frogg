@@ -22,6 +22,9 @@ use crate::{Error, Result};
 /// matches the snake_case values, not the camelCase property names, and silently drops
 /// unknown keys (so a camelCase key leaves the feature off, e.g. no subagent pushes).
 const HELLO_CAPABILITIES: &[&str] = &[
+    // Without it the daemon streams every agent's output, not only the viewed ones'
+    // (`set_agent_timeline_subscription`).
+    "selective_agent_timeline",
     "custom_mode_icons",
     "reasoning_merge_enum",
     "terminal_reflowable_snapshot",
