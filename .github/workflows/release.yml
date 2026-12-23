@@ -30,11 +30,11 @@ on:
         required: true
         type: string
       only:
-        description: "Build one job group instead of the whole release"
+        description: "Build one job group instead of the whole release. mac-daemon: add the macOS daemon bundles to an existing release"
         required: false
         default: all
         type: choice
-        options: [all, android]
+        options: [all, android, mac-daemon]
       platforms:
         description: "Which platforms to build"
         required: false
@@ -272,6 +272,7 @@ jobs:
           PLATFORMS: ${{ github.event_name == 'workflow_dispatch' && inputs.platforms || '' }}
           LINE: ${{ steps.version.outputs.line }}
           CLIENT: ${{ steps.client.outputs.client }}
+          ONLY: ${{ inputs.only }}
         run: |
           if [ "$PLATFORMS" = "all" ] || { [ -z "$PLATFORMS" ] && [ "$LINE" = "stable" ]; }; then
             tier=full
@@ -320,6 +321,14 @@ jobs:
               ]}'
             fi
           fi
+          # `only: mac-daemon` adds the macOS bundles to a release that shipped without them.
+          if [ "$ONLY" = "mac-daemon" ]; then
+            publishable=false
+            daemon='{"include":[
+              {"runner":"macos-latest","target":"darwin-arm64"},
+              {"runner":"macos-latest","target":"darwin-x64"}
+            ]}'
+          fi
           {
             echo "build_all=$build_all"
             echo "publishable=$publishable"
@@ -333,7 +342,7 @@ jobs:
       # this tag's code and version (scripts/ci/resolve-ci-artifacts.mjs); otherwise build here.
       - name: Reuse the CI run's bundles
         id: reuse
-        if: inputs.only != 'android' && steps.client.outputs.client == 'frogg-next' && inputs.ci-run != ''
+        if: (inputs.only || 'all') == 'all' && steps.client.outputs.client == 'frogg-next' && inputs.ci-run != ''
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN: ${{ inputs.ci-run }}
@@ -380,6 +389,13 @@ jobs:
           # assets (--clobber) while a fresh run against an existing release cannot.
           printf '\n\n<!-- frogg-release-run-id: %s -->\n' "$GITHUB_RUN_ID" >> notes.md
           cat notes.md
+
+      # A release this run created would hold nothing but the macOS daemons.
+      - name: Require the release the macOS daemons are added to
+        if: inputs.only == 'mac-daemon'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$RELEASE_TAG" --json tagName
 
       - name: Create GitHub release if missing
         id: release
@@ -446,7 +462,7 @@ jobs:
     name: web ui export (${{ matrix.brand_channel }})
     needs: meta
     if: >-
-      inputs.only != 'android' &&
+      (inputs.only || 'all') == 'all' &&
       (needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta')
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -500,7 +516,7 @@ jobs:
     # The classic app ships on stable releases and, as frogg beta, on -beta.N; -next.N carries
     # Frogg Next.
     if: >-
-      inputs.only != 'android' &&
+      (inputs.only || 'all') == 'all' &&
       (needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -651,7 +667,9 @@ jobs:
   android:
     name: android apk ${{ matrix.abi }}
     needs: meta
-    if: needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta'
+    if: >-
+      inputs.only != 'mac-daemon' &&
+      (needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta')
     env:
       # frogg beta's APK has its own application id and artifact prefix.
       FROGG_BRAND_CHANNEL: ${{ needs.meta.outputs.brand_channel }}
@@ -813,7 +831,7 @@ jobs:
   next-rs:
     name: frogg next
     needs: meta
-    if: needs.meta.outputs.client == 'frogg-next' && needs.meta.outputs.reuse != 'true'
+    if: inputs.only != 'mac-daemon' && needs.meta.outputs.client == 'frogg-next' && needs.meta.outputs.reuse != 'true'
     permissions:
       contents: write
       # Reads the CI run's artifacts when reusing them.
@@ -970,7 +988,7 @@ jobs:
   docker:
     name: docker image
     needs: meta
-    if: inputs.only != 'android' && (needs.meta.outputs.docker == 'true')
+    if: (inputs.only || 'all') == 'all' && (needs.meta.outputs.docker == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:

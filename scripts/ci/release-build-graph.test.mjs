@@ -99,7 +99,11 @@ test("each release builds and requires only its own client", () => {
   assert.match(jobs.get("ui"), /FROGG_BRAND_CHANNEL: \$\{\{ matrix\.brand_channel \}\}/);
   assert.match(jobs.get("next-rs"), /if: .*needs\.meta\.outputs\.client == 'frogg-next'/);
   // The Rust client also runs on Android-only runs: it carries Frogg Next's APK.
-  assert.doesNotMatch(jobs.get("next-rs"), /inputs\.only/);
+  assert.doesNotMatch(jobs.get("next-rs"), /inputs\.only != 'android'/);
+  // `only: mac-daemon` adds bundles to an existing release: it builds no client.
+  assert.match(jobs.get("next-rs"), /if: inputs\.only != 'mac-daemon' &&/);
+  assert.match(jobs.get("android"), /inputs\.only != 'mac-daemon' &&/);
+  assert.doesNotMatch(jobs.get("daemon"), /mac-daemon/);
   for (const name of ["next-desktop", "next-android"])
     assert.equal(jobs.get(name), undefined, name);
   for (const name of ["daemon", "daemon-reuse"])

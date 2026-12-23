@@ -124,7 +124,8 @@ failed `attach …` job in the release run.
 Manual dispatch inputs:
 
 - `tag` (required): an existing tag to build.
-- `only`: `all` or `android`. `android` runs only `meta` and the client's APK job (`android` on
+- `only`: `all`, `android` or `mac-daemon`. `mac-daemon` adds the `darwin-arm64` and `darwin-x64`
+  daemon bundles to a release that already exists and builds nothing else. `android` runs only `meta` and the client's APK job (`android` on
   stable and `-beta.N`; on `-next.N`, `next-rs`, which builds every Frogg Next platform).
 - `platforms`: `default` builds the core set (below) as a draft. `all` builds the full matrix and
   publishes. `minimal` (`-next.N` only) builds the core set plus the `linux-arm64` daemon and
