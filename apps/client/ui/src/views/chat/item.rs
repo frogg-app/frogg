@@ -159,14 +159,21 @@ pub fn reply_turns(rows: impl Iterator<Item = (u64, String, String)>) -> ReplyTu
 #[derive(Clone, Copy)]
 pub struct ReplyActs {
     pub agent_id: StoredValue<String>,
+    pub session: Memo<Option<crate::state::Session>>,
     pub turns: Memo<ReplyTurns>,
     pub idle: Signal<bool>,
 }
 
-/// Copy and Retry under a turn's reply. Bracket themes show them on hover; themes without the
+/// Copy and Fork under each turn's reply; Retry and Clean cut (which act on the conversation as it
+/// stands) under the last one while the session is idle. Bracket themes show them on hover; themes without the
 /// author head (`data-author="none"`) always (CSS).
 #[component]
-fn ReplyActions(uid: u64, text: Signal<String>, acts: ReplyActs) -> impl IntoView {
+fn ReplyActions(
+    uid: u64,
+    text: Signal<String>,
+    message_id: Signal<Option<String>>,
+    acts: ReplyActs,
+) -> impl IntoView {
     let end = Memo::new(move |_| acts.turns.with(|t| t.find(uid).is_some()));
     let retry = Memo::new(move |_| {
         if !acts.idle.get() {
@@ -179,6 +186,33 @@ fn ReplyActions(uid: u64, text: Signal<String>, acts: ReplyActs) -> impl IntoVie
             })
             .flatten()
     });
+    let last = Memo::new(move |_| acts.turns.with(|t| t.is_last(uid)));
+    // A reply without an id can only stand for the whole conversation, so only the last one may.
+    let can_fork = Memo::new(move |_| {
+        super::session_state::has_feature("agentForkContext")
+            && (last.get() || message_id.with(Option::is_some))
+    });
+    let forking = RwSignal::new(false);
+    let fork = move |_| {
+        let Some(s) = acts.session.get_untracked() else {
+            return;
+        };
+        fork_from(s, message_id.get_untracked(), forking, || {});
+    };
+    let can_cut = Memo::new(move |_| {
+        last.get() && acts.idle.get() && super::session_state::has_feature("agentCleanCut")
+    });
+    let cutting =
+        Memo::new(move |_| super::session_state::op_of(&acts.agent_id.get_value()).is_some());
+    let cut = move |_| {
+        use super::session_state as ops;
+        let id = acts.agent_id.get_value();
+        ops::run_session_op(
+            &id.clone(),
+            ops::cut_text(),
+            ops::clean_cut(id, Default::default()),
+        );
+    };
     let copied = RwSignal::new(false);
     let copy = move |_| {
         let t = text.get_untracked();
@@ -236,6 +270,28 @@ fn ReplyActions(uid: u64, text: Signal<String>, acts: ReplyActs) -> impl IntoVie
                         <Icon ico=Ico::RotateCcw size=14.0 />
                     </button>
                 })}
+                <Show when=move || can_fork.get()>
+                    <button
+                        class="icon-btn tl-act"
+                        aria-label="Fork from here"
+                        title="Fork from here"
+                        disabled=move || forking.get()
+                        on:click=fork
+                    >
+                        <Icon ico=Ico::GitFork size=14.0 />
+                    </button>
+                </Show>
+                <Show when=move || can_cut.get()>
+                    <button
+                        class="icon-btn tl-act"
+                        aria-label="Clean cut"
+                        title="Clean cut: summarise, continue in a fresh context"
+                        disabled=move || cutting.get()
+                        on:click=cut
+                    >
+                        <Icon ico=Ico::Scissors size=14.0 />
+                    </button>
+                </Show>
             </div>
         </Show>
     }
@@ -274,6 +330,29 @@ mod reply_tests {
     }
 }
 
+/// Forks `session` up to `message_id` (all of it when `None`) and opens the new session.
+fn fork_from(
+    session: crate::state::Session,
+    message_id: Option<String>,
+    busy: RwSignal<bool>,
+    done: impl FnOnce() + 'static,
+) {
+    if busy.get_untracked() {
+        return;
+    }
+    busy.set(true);
+    spawn_local(async move {
+        match super::session_menu::fork(&session, message_id.as_deref()).await {
+            Ok(id) => {
+                done();
+                crate::state::get().ui.select(Some(id));
+            }
+            Err(e) => super::toast_err("Fork failed", e),
+        }
+        let _ = busy.try_set(false);
+    });
+}
+
 /// Where a timeline selection sits: its text, the message it lies in, and the chip's anchor.
 #[derive(Clone, PartialEq)]
 struct Picked {
@@ -282,6 +361,11 @@ struct Picked {
     top: f64,
     left: f64,
 }
+
+/// The least distance of the chip's anchor from the window's top (chat header and chip height)
+/// and left edge (half the chip's width).
+const CHIP_TOP: f64 = 140.0;
+const CHIP_SIDE: f64 = 90.0;
 
 /// The nearest `[data-sel-msg]` element at or above `n`.
 fn sel_message(n: Option<web_sys::Node>) -> Option<web_sys::Element> {
@@ -318,9 +402,28 @@ fn read_selection() -> Option<Picked> {
     Some(Picked {
         text,
         message_id: mid,
-        top: r.top(),
-        left: r.left() + r.width() / 2.0,
+        // On screen even when the selection starts above the view or hugs a side.
+        top: r.top().max(CHIP_TOP),
+        left: (r.left() + r.width() / 2.0).max(CHIP_SIDE),
     })
+}
+
+/// Runs `f` on every `selectionchange` until the current owner is cleaned up. The event fires on
+/// the document and does not bubble, so a window listener never hears it.
+fn on_selection_change(f: impl Fn() + 'static) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let doc = document();
+    let cb = Closure::<dyn Fn()>::new(f);
+    let _ = doc.add_event_listener_with_callback("selectionchange", cb.as_ref().unchecked_ref());
+    let held = StoredValue::new_local(Some(cb));
+    on_cleanup(move || {
+        if let Some(cb) = held.try_update_value(Option::take).flatten() {
+            let _ = document().remove_event_listener_with_callback(
+                "selectionchange",
+                cb.as_ref().unchecked_ref(),
+            );
+        }
+    });
 }
 
 /// A Reply / Fork chip floating above a text selection inside one timeline message (ui-next
@@ -329,7 +432,7 @@ fn read_selection() -> Option<Picked> {
 #[component]
 pub fn SelectionChip(session: Memo<Option<crate::state::Session>>) -> impl IntoView {
     let picked = RwSignal::new(None::<Picked>);
-    let handle = window_event_listener(leptos::ev::selectionchange, move |_| {
+    on_selection_change(move || {
         match read_selection() {
             Some(p) => {
                 let _ = picked.try_set(Some(p));
@@ -346,7 +449,6 @@ pub fn SelectionChip(session: Memo<Option<crate::state::Session>>) -> impl IntoV
             ),
         }
     });
-    on_cleanup(move || handle.remove());
     let clear = move || {
         if let Some(sel) = web_sys::window().and_then(|w| w.get_selection().ok().flatten()) {
             let _ = sel.remove_all_ranges();
@@ -368,19 +470,8 @@ pub fn SelectionChip(session: Memo<Option<crate::state::Session>>) -> impl IntoV
         let (Some(p), Some(s)) = (picked.get_untracked(), session.get_untracked()) else {
             return;
         };
-        if forking.get_untracked() {
-            return;
-        }
-        forking.set(true);
-        spawn_local(async move {
-            match super::session_menu::fork(&s, p.message_id.as_deref()).await {
-                Ok(id) => {
-                    let _ = picked.try_set(None);
-                    crate::state::get().ui.select(Some(id));
-                }
-                Err(e) => super::toast_err("Fork failed", e),
-            }
-            let _ = forking.try_set(false);
+        fork_from(s, p.message_id, forking, move || {
+            let _ = picked.try_set(None);
         });
     };
     let can_fork = move || super::session_state::has_feature("agentForkContext");
@@ -478,19 +569,23 @@ pub fn TimelineItem(
                 _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued left=left legacy=legacy /> }.into_any(),
             }
         }
-        "assistant_message" => view! {
-            <div class="tl-reply m-enter" data-sel-msg=entry.with_untracked(|e| e.str("messageId").unwrap_or("").to_owned())>
+        "assistant_message" => {
+            let message_id =
+                Signal::derive(move || entry.with(|e| e.str("messageId").map(str::to_owned)));
+            view! {
+            <div class="tl-reply m-enter" data-sel-msg=move || message_id.get().unwrap_or_default()>
                 <div class="tl-reply-head">
                     <span class="tl-diamond"></span>
                     <span class="tl-who">{move || provider.get()}</span>
                 </div>
                 <RevealReply text=text streaming=streaming on_link=on_link() />
                 {uid.zip(use_context::<ReplyActs>()).map(|(uid, acts)| view! {
-                    <ReplyActions uid=uid text=text acts=acts />
+                    <ReplyActions uid=uid text=text message_id=message_id acts=acts />
                 })}
             </div>
+            }
+            .into_any()
         }
-        .into_any(),
         "reasoning" => {
             // The row gets the provider's display label; map it back to its id for the override.
             let label = provider.get_untracked();

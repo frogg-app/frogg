@@ -275,7 +275,7 @@ pub fn Chat(
             all_rows.with(|r| sender::has_others(r, v.as_ref()))
         }),
     });
-    // Copy under each turn's reply; Retry under the last one while the session is idle.
+    // Copy and Fork under each turn's reply; Retry and Clean cut under the last one while idle.
     {
         let rows = tl.rows.clone();
         let turns = Memo::new(move |_| {
@@ -288,6 +288,7 @@ pub fn Chat(
         });
         provide_context(item::ReplyActs {
             agent_id: id,
+            session,
             turns,
             idle: Signal::derive(move || {
                 session.with(|s| {

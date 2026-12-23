@@ -395,6 +395,21 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await acts
       .locator('[aria-label="Retry"]')
       .waitFor({ state: "attached", timeout: STEP_TIMEOUT });
+    await acts.locator('[aria-label="Fork from here"]').waitFor({ state: "attached" });
+    await acts.locator('[aria-label="Clean cut"]').waitFor({ state: "attached" });
+  });
+
+  await step(page, "selection reply", async () => {
+    // Selecting reply text floats Reply / Fork above it; Reply quotes the text in the composer.
+    await page.locator(".tl-reply-body p").last().click({ clickCount: 3 });
+    const selChip = page.locator(".sel-chip");
+    await selChip.getByRole("button", { name: "Fork" }).waitFor({ timeout: STEP_TIMEOUT });
+    if (shots) await page.screenshot({ path: path.join(shots, "selection-chip.png") });
+    await selChip.getByRole("button", { name: "Reply" }).click();
+    await selChip.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    const box = page.locator(".chat-composer textarea").first();
+    if (!(await box.inputValue()).startsWith("> ")) throw new Error("Reply did not quote");
+    await box.fill("");
   });
 
   await step(page, "usage meter", async () => {
