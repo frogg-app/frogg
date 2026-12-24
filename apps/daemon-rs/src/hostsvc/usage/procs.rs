@@ -11,6 +11,7 @@ pub enum What {
     Stat,
     Statm,
     Cmdline,
+    Environ,
 }
 
 /// Where processes are read from.
@@ -53,6 +54,8 @@ struct Seen {
     kind: Kind,
     /// Read once, and only for the head of a tree nobody claims.
     cwd: Option<Option<String>>,
+    /// `FROGG_AGENT_ID` in its environment, read once.
+    agent: Option<Option<String>>,
     pass: u64,
 }
 
@@ -224,6 +227,15 @@ fn classify(comm: &Comm, mut cmdline: impl FnMut() -> Vec<u8>) -> Kind {
     })
 }
 
+/// `FROGG_AGENT_ID` of an environment block.
+fn agent_id(environ: &[u8]) -> Option<String> {
+    let value = environ
+        .split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(b"FROGG_AGENT_ID="))?;
+    let value = std::str::from_utf8(value).ok()?;
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
 /// Whether `dir` is `root` or inside it.
 fn inside(dir: &str, root: &str) -> bool {
     dir.strip_prefix(root)
@@ -342,6 +354,7 @@ impl Tracker {
                             ticks: stat.ticks,
                             kind,
                             cwd: None,
+                            agent: None,
                             pass: self.pass,
                         },
                     );
@@ -409,6 +422,9 @@ impl Tracker {
                 if row.pid == daemon {
                     break Owner::Daemon;
                 }
+                if let Some(a) = self.started_by(proc, row.pid, leads) {
+                    break Owner::Agent(a);
+                }
                 let parent = self.at(row.ppid).filter(|p| {
                     // Orphans land on init or the user's service manager.
                     let r = &self.rows[*p];
@@ -427,6 +443,20 @@ impl Tracker {
             .into_iter()
             .map(|o| o.unwrap_or(Owner::Other))
             .collect()
+    }
+
+    /// The agent a process says it belongs to. Claude's sessions share one sidecar, so the
+    /// daemon knows no process of theirs; what they start inherits the variable.
+    fn started_by(&mut self, proc: &mut dyn Proc, pid: i32, leads: &[Lead]) -> Option<usize> {
+        let seen = self.seen.get_mut(&pid)?;
+        let buf = &mut self.buf;
+        let agent = seen.agent.get_or_insert_with(|| {
+            proc.read(pid, What::Environ, buf)
+                .then(|| agent_id(buf))
+                .flatten()
+        });
+        let agent = agent.as_deref()?;
+        leads.iter().position(|l| l.agent_id == agent)
     }
 
     /// The agent whose folder an unclaimed tree runs in: browsers and servers that outlive the
@@ -480,10 +510,13 @@ impl Proc for SystemProc {
             What::Stat => "stat",
             What::Statm => "statm",
             What::Cmdline => "cmdline",
+            What::Environ => "environ",
         };
+        // A command line can be megabytes long; the flags looked for come early. A variable
+        // may come last.
+        let most = if what == What::Environ { 256 } else { 16 } * 1024;
         std::fs::File::open(format!("/proc/{pid}/{file}"))
-            // A command line can be megabytes long; the flags looked for come early.
-            .and_then(|f| f.take(16 * 1024).read_to_end(buf))
+            .and_then(|f| f.take(most).read_to_end(buf))
             .is_ok()
     }
 
@@ -515,6 +548,7 @@ pub(super) mod tests {
         pub ticks: u64,
         pub start: u64,
         pub cwd: Option<&'static str>,
+        pub env: &'static str,
     }
 
     pub fn p(pid: i32, ppid: i32, comm: &'static str, ticks: u64) -> FakeProc {
@@ -559,6 +593,7 @@ pub(super) mod tests {
                 ),
                 What::Statm => "100 30 10 1 0 1 0".into(),
                 What::Cmdline => p.args.replace(' ', "\0"),
+                What::Environ => p.env.replace(' ', "\0"),
             }
             .into_bytes();
             true
@@ -611,6 +646,38 @@ pub(super) mod tests {
 
     fn leads() -> Vec<Lead> {
         vec![lead("one", 200, "/w/one"), lead("two", 300, "/w/two/")]
+    }
+
+    #[test]
+    fn agents_that_share_a_sidecar_are_told_apart() {
+        let env = |mut p: FakeProc, env: &'static str| {
+            p.env = env;
+            p
+        };
+        let one = "HOME=/home/u FROGG_AGENT_ID=one PATH=/bin";
+        let mut proc = Fake {
+            procs: vec![
+                p(1, 0, "systemd", 0),
+                // A daemon an agent started: its own agents are not that one's.
+                env(p(DAEMON, 1, "frogg-daemond", 0), "FROGG_AGENT_ID=gone"),
+                p(150, DAEMON, "node", 0),
+                env(p(200, 150, "claude", 0), one),
+                env(p(210, 200, "bash", 0), one),
+                env(p(300, 150, "claude", 0), "FROGG_AGENT_ID=two"),
+                // Outlived what started it, outside the agent's folder.
+                env(p(400, 1, "vite", 0), one),
+                env(p(500, 1, "claude", 0), "FROGG_AGENT_ID=elsewhere"),
+            ],
+            cmdline_reads: 0,
+        };
+        let leads = ["one", "two"].map(|id| Lead {
+            agent_id: id.into(),
+            ..Lead::default()
+        });
+        let table = Tracker::default().pass(&mut proc, DAEMON, &leads, None);
+        let counts = table.agents.iter().map(|g| g.processes);
+        assert_eq!(counts.collect::<Vec<_>>(), [3, 1]);
+        assert_eq!((table.daemon.processes, table.other.processes), (2, 2));
     }
 
     #[test]

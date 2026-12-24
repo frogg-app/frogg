@@ -100,6 +100,8 @@ fn pair_links(app: state::AppState) {
             app.ui.set_new_session(true, Some(text));
         } else if let Some(target) = crate::shell::agent_link::parse(&url) {
             crate::shell::agent_link::open(app, target);
+        } else if let Some(server) = crate::shell::agent_link::parse_performance(&url) {
+            crate::shell::agent_link::open_performance(app, &server);
         } else if frogg_client_core::backup::is_backup_url(&url) {
             app.ui.backup_link.set(Some(url));
             app.ui.set_tool(state::Tool::Settings);
@@ -128,6 +130,7 @@ fn pair_links(app: state::AppState) {
         } else if native::share_text(&url).is_some()
             || state::notify::parse_link(&url).is_some()
             || crate::shell::agent_link::parse(&url).is_some()
+            || crate::shell::agent_link::parse_performance(&url).is_some()
             || frogg_client_core::backup::is_backup_url(&url)
         {
             route(url);

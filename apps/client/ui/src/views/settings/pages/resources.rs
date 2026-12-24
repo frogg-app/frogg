@@ -62,8 +62,8 @@ pub fn ResourcesStorage() -> impl IntoView {
                 })}
             </RpcStatus>
             {(config::feature_untracked(usage::FEATURE) == Some(true)).then(|| view! {
-                <Row label="What's using it" hint="Load per agent, advice, and limits for agents are on the host's page">
-                    <Button label="Open host" on_press=Callback::new(|_| usage::open(crate::state::get())) />
+                <Row label="What's using it" hint="Load per agent, advice, and limits for agents are in the host page's Performance section">
+                    <Button label="Open Performance" on_press=Callback::new(|_| usage::open(crate::state::get())) />
                 </Row>
             })}
         </Section>

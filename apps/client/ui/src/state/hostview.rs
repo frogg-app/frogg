@@ -20,6 +20,8 @@ pub struct HostView {
     /// Phone: the detail is pushed over the list.
     pub pushed: RwSignal<bool>,
     pub dialog: RwSignal<Option<HostDialog>>,
+    /// The active host's page should scroll to its Performance section.
+    pub performance: RwSignal<bool>,
     /// The Deploy to host wizard: `Some(None)` for a new host, `Some(Some(id))` to redeploy a
     /// saved one (starts at Probe with its saved SSH target).
     pub deploy: RwSignal<Option<Option<String>>>,
@@ -34,6 +36,7 @@ pub fn init() -> HostView {
         view_id: RwSignal::new(None),
         pushed: RwSignal::new(false),
         dialog: RwSignal::new(None),
+        performance: RwSignal::new(false),
         deploy: RwSignal::new(None),
     };
     STORE.with(|s| s.set(Some(v)));

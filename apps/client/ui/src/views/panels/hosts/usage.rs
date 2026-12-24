@@ -20,6 +20,7 @@ const POLL_MS: u32 = 5000;
 /// The host may be showing its own password dialog.
 const APPLY_TIMEOUT_MS: u64 = 150_000;
 const LIMITS_ID: &str = "host-limits";
+const SECTION_ID: &str = "host-performance";
 /// Device pref: no more "this host is short of" toasts.
 const MUTE_PREF: &str = "hostPressureMuted";
 /// Epoch ms of the last such toast, by host.
@@ -129,7 +130,18 @@ fn parse(data: &Value) -> Usage {
 }
 
 /// The host's usage while a page shows it; its polling is what keeps the host sampling.
-fn use_usage() -> (Rpc, Memo<Option<Usage>>) {
+#[derive(Clone, Copy)]
+pub struct Reading {
+    rpc: Rpc,
+    usage: Memo<Option<Usage>>,
+}
+
+/// None where the host does not offer it to this device.
+pub fn reading() -> Option<Reading> {
+    if config::feature_untracked(FEATURE) != Some(true) || !untrack(offered) {
+        return None;
+    }
+
     let app = crate::state::get();
     let rpc = config::use_rpc(
         |c: DaemonClient| async move { ns(&c, "daemon.host.get_usage.request", json!({})).await },
@@ -138,7 +150,7 @@ fn use_usage() -> (Rpc, Memo<Option<Usage>>) {
         Some(POLL_MS),
     );
     let usage = Memo::new(move |_| rpc.data.get().map(|d| parse(&d)));
-    (rpc, usage)
+    Some(Reading { rpc, usage })
 }
 
 /// Whether this device may ask: viewers see no processes.
@@ -146,25 +158,71 @@ fn offered() -> bool {
     config::feature(FEATURE) == Some(true) && config::caller_role().as_deref() != Some("viewer")
 }
 
-/// Advice above the host page's cards and, below it, who uses the host and the limits.
-#[component]
-pub fn HostUsage(owner: bool) -> impl IntoView {
-    if config::feature_untracked(FEATURE) != Some(true) || !untrack(offered) {
-        return ().into_any();
+/// "Performance", or how many problems it has something to say about.
+fn problems_label(problems: usize) -> String {
+    match problems {
+        0 => "Performance".into(),
+        1 => "1 problem to look at".into(),
+        n => format!("{n} problems to look at"),
     }
-    let (rpc, usage) = use_usage();
+}
+
+/// In the page's Load card: the way down to [`Performance`], which says when something is wrong.
+#[component]
+pub fn PerformanceLink(reading: Reading) -> impl IntoView {
+    let problems = Memo::new(move |_| {
+        reading.usage.with(|u| {
+            u.iter()
+                .flat_map(|u| &u.advisories)
+                .filter(|a| a.severity != "info")
+                .count()
+        })
+    });
+    view! {
+        <button class="hu-link" class:warn=move || { problems.get() > 0 } on:click=move |_| { show_section(); }>
+            {move || problems_label(problems.get())}
+            <Icon ico=Ico::ArrowDown size=12.0 />
+        </button>
+    }
+}
+
+fn show_section() -> bool {
+    let section = document().get_element_by_id(SECTION_ID);
+    if let Some(el) = &section {
+        el.scroll_into_view();
+    }
+    section.is_some()
+}
+
+/// The host page's last section: advice, who uses the host and the limits. [`open`] and
+/// `frogg://h/<serverId>/performance` lead straight to it.
+#[component]
+pub fn Performance(reading: Reading, owner: bool) -> impl IntoView {
+    let Reading { rpc, usage } = reading;
+    let wanted = crate::state::hostview::get().performance;
+    // Once there is something to show: until then the page is too short to scroll that far.
+    Effect::new(move |_| {
+        let ready = usage.with(Option::is_some) || rpc.error.with(Option::is_some);
+        if wanted.get() && ready {
+            request_animation_frame(move || {
+                if show_section() {
+                    wanted.set(false);
+                }
+            });
+        }
+    });
     // Problems come before the load that shows them; hints after everything.
     view! {
-        <div class="hu">
+        <section class="hu" id=SECTION_ID aria-labelledby="host-performance-t">
+            <h2 class="hu-title" id="host-performance-t">"Performance"</h2>
             <AdviceList usage=usage hints=false owner=owner rpc=rpc />
             <div class="hu-cards">
                 <Consumers rpc=rpc usage=usage />
                 {owner.then(|| view! { <Limits /> })}
             </div>
             <AdviceList usage=usage hints=true owner=owner rpc=rpc />
-        </div>
+        </section>
     }
-    .into_any()
 }
 
 /// The advisories that are hints (`info`), or those that are not. Keyed: a poll must not close a
@@ -553,9 +611,11 @@ fn pressed(app: AppState, p: &Value) {
     );
 }
 
-/// Opens the active host's page.
+/// Opens the active host's page at its Performance section.
 pub fn open(app: AppState) {
-    crate::state::hostview::get().view(None, true);
+    let hv = crate::state::hostview::get();
+    hv.view(None, true);
+    hv.performance.set(true);
     app.ui.set_tool(Tool::Hosts);
 }
 
@@ -643,6 +703,13 @@ mod tests {
         let l = choices(&[("auto", "Auto")], &[4, 8], "5");
         assert_eq!(l.len(), 4);
         assert_eq!(l[2].value, "5");
+    }
+
+    #[test]
+    fn the_link_counts_problems() {
+        assert_eq!(problems_label(0), "Performance");
+        assert_eq!(problems_label(1), "1 problem to look at");
+        assert_eq!(problems_label(3), "3 problems to look at");
     }
 
     #[test]

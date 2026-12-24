@@ -21,8 +21,8 @@ pub struct Target {
     pub agent_id: String,
 }
 
-/// The target of a session link; None for any other url.
-pub fn parse(url: &str) -> Option<Target> {
+/// What follows the host prefix of a link, in parts; None for any other url.
+fn host_path(url: &str) -> Option<Vec<&str>> {
     let url = url.trim();
     let rest = ["frogg://h/", "frogg-next://h/", "https://frogg.app/open/h/"]
         .iter()
@@ -30,7 +30,48 @@ pub fn parse(url: &str) -> Option<Target> {
     if rest.contains(['?', '#']) {
         return None;
     }
-    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    Some(rest.split('/').filter(|s| !s.is_empty()).collect())
+}
+
+/// The daemon whose Performance section `…/h/<serverId>/performance` links to.
+pub fn parse_performance(url: &str) -> Option<String> {
+    let parts = host_path(url)?;
+    let [server, "performance"] = parts.as_slice() else {
+        return None;
+    };
+    decode(server).filter(|s| !s.is_empty())
+}
+
+/// Switches to that host and opens its page there; an unpaired one is offered for pairing.
+pub fn open_performance(app: AppState, server_id: &str) {
+    let host = app.hosts.hosts.with_untracked(|hs| {
+        hs.iter()
+            .find(|h| h.server_id.as_deref() == Some(server_id))
+            .map(|h| h.id.clone())
+    });
+    let Some(host) = host else {
+        return unpaired(app);
+    };
+    if app.hosts.active_id.get_untracked().as_ref() != Some(&host) {
+        app.conn.activate(&host);
+    }
+    crate::views::panels::hosts::usage::open(app);
+}
+
+fn unpaired(app: AppState) {
+    app.toasts.push(
+        Toast::new(ToastKind::Error, t("deeplink.unpaired.title"))
+            .detail(lines(t("deeplink.unpaired.detail")))
+            .action(t("deeplink.pair"), move || {
+                app.ui.host_sheet_open.set(true);
+            })
+            .sticky(),
+    );
+}
+
+/// The target of a session link; None for any other url.
+pub fn parse(url: &str) -> Option<Target> {
+    let parts = host_path(url)?;
     let [server, "agent", agent] = parts.as_slice() else {
         return None;
     };
@@ -73,15 +114,7 @@ pub fn open(app: AppState, target: Target) {
             .map(|h| (h.id.clone(), h.name.clone()))
     });
     let Some((host_id, host_name)) = host else {
-        app.toasts.push(
-            Toast::new(ToastKind::Error, t("deeplink.unpaired.title"))
-                .detail(lines(t("deeplink.unpaired.detail")))
-                .action(t("deeplink.pair"), move || {
-                    app.ui.host_sheet_open.set(true);
-                })
-                .sticky(),
-        );
-        return;
+        return unpaired(app);
     };
     if app.conn.link_untracked(&host_id).paused {
         app.conn.retry_once(&host_id);
@@ -186,6 +219,15 @@ mod tests {
             tg("srv", "ag1")
         );
         assert_eq!(parse("frogg://h/s%20v/agent/a"), tg("s v", "a"));
+    }
+
+    #[test]
+    fn parses_performance_links() {
+        let srv = Some("srv".to_owned());
+        assert_eq!(parse_performance("frogg://h/srv/performance"), srv);
+        assert_eq!(parse_performance("frogg-next://h/srv/performance/"), srv);
+        assert_eq!(parse_performance("frogg://h/srv/agent/a"), None);
+        assert_eq!(parse("frogg://h/srv/performance"), None);
     }
 
     #[test]

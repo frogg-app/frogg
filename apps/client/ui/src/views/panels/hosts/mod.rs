@@ -412,6 +412,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
             )
         });
         let fp = host_s.get_value().fingerprint;
+        let reading = usage::reading();
         let role_t = role.clone();
         view! {
             <Head name=name.clone() eyebrow=eyebrow status=status on_back=on_back>
@@ -421,7 +422,6 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
             </Head>
             <conflicts::DaemonConflictWarning host_id=hid.get_value() />
             <crate::views::settings::pages::service::ServiceHint host_id=hid.get_value() />
-            <usage::HostUsage owner=owner />
             <div class="hd-grid">
                 <Card title="Load">
                     {move || match metrics.get() {
@@ -446,6 +446,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                             }.into_any()
                         }
                     }}
+                    {reading.map(|r| view! { <usage::PerformanceLink reading=r /> })}
                 </Card>
                 {owner.then(|| view! { <here::HereNow owner=owner role=role.clone() /> })}
                 <Card title="Connections">
@@ -460,6 +461,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                 <here::TailscaleCard host=host_s.get_value() info=raw_info />
                 <look::HostLook host_id=hid.get_value() />
             </div>
+            {reading.map(|r| view! { <usage::Performance reading=r owner=owner /> })}
         }
         .into_any()
     };
