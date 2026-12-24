@@ -222,13 +222,26 @@ pub fn HostDetail() -> impl IntoView {
     view! { <HostDetailView on_back=None /> }
 }
 
+/// The parts of a saved host its page is built from. A change to any of them rebuilds the page
+/// (every card reloads and the scroll position jumps), so what the cards read for themselves
+/// (the look) and what the active host's page does not show (last online) stay out.
+fn page_host(mut h: Host, active: bool) -> Host {
+    h.appearance = None;
+    if active {
+        h.last_online_at = None;
+    }
+    h
+}
+
 #[component]
 fn HostDetailView(on_back: Option<Callback<()>>) -> impl IntoView {
     let app = crate::state::get();
     let hv = hostview::get();
     let host = Memo::new(move |_| {
-        let id = hv.view_id.get().or_else(|| app.hosts.active_id.get())?;
-        app.hosts.find(&id)
+        let active = app.hosts.active_id.get();
+        let id = hv.view_id.get().or_else(|| active.clone())?;
+        let is_active = active.as_ref() == Some(&id);
+        app.hosts.find(&id).map(|h| page_host(h, is_active))
     });
     let active = Memo::new(move |_| {
         host.get()
@@ -328,8 +341,11 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
     let kind = host_kind(&host);
     let name = host.name.clone();
     let host_s = StoredValue::new(host);
-    move || {
-        if !online.get() {
+    let sessions = Memo::new(move |_| app.agents.list(Some(&hid.get_value())).len());
+    // Rebuilds the whole page, so it may track `online` and nothing else: anything live belongs
+    // in a memo read by the element that shows it.
+    let page = move |online: bool| {
+        if !online {
             // Only the link's state re-renders the head; the offline banner stays mounted.
             let head_btn = move || {
                 let link = app.conn.active_link();
@@ -395,7 +411,6 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                 .unwrap_or_default()
             )
         });
-        let sessions = app.agents.list(Some(&hid.get_value())).len();
         let fp = host_s.get_value().fingerprint;
         let role_t = role.clone();
         view! {
@@ -422,9 +437,10 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                                 {disk.map(|(u, t)| view! { <MeterLine label="Disk" pct=Some(u / t * 100.0) detail=format!("{} / {}", gb(u), gb(t)) /> })}
                                 <span class="t-mono faint">
                                     {format!(
-                                        "daemon pid {} · {} MiB · {sessions} sessions",
+                                        "daemon pid {} · {} MiB · {} sessions",
                                         f("/daemon/pid").unwrap_or(0.0),
-                                        (f("/daemon/rssBytes").unwrap_or(0.0) / 1024f64.powi(2)).round()
+                                        (f("/daemon/rssBytes").unwrap_or(0.0) / 1024f64.powi(2)).round(),
+                                        sessions.get()
                                     )}
                                 </span>
                             }.into_any()
@@ -446,6 +462,10 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
             </div>
         }
         .into_any()
+    };
+    move || {
+        let online = online.get();
+        untrack(|| page(online))
     }
 }
 

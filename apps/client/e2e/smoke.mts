@@ -385,6 +385,44 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await prompt.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
   });
 
+  // While the mock session streams, its updates must not rebuild the host page: every card would
+  // drop back to its loading line and the page would jump.
+  await step(page, "host page holds still", async () => {
+    await openTool(page, "Hosts");
+    const colour = page.locator('.host-detail .hl-swatches [role="radio"]').nth(2);
+    await colour.waitFor({ timeout: STEP_TIMEOUT });
+    const loading = page.locator(".host-detail").getByText(/^(Reading|Measuring).*…$/);
+    await loading.first().waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    // A rebuild may keep the card elements and restart what is in them, so watch for the loading
+    // lines themselves; they can be gone again within a frame or two.
+    await page.evaluate(() => {
+      const w = window as unknown as { smokeReloads: string[] };
+      w.smokeReloads = [];
+      new MutationObserver((changes) => {
+        for (const node of changes.flatMap((c) => [...c.addedNodes])) {
+          const line = /(Reading|Measuring)[^…]*…/.exec(node.textContent ?? "");
+          if (line) w.smokeReloads.push(line[0]);
+        }
+      }).observe(document.querySelector(".host-detail")!, { childList: true, subtree: true });
+    });
+    const still = async (when: string) => {
+      const lines = await page.evaluate(
+        () => (window as unknown as { smokeReloads: string[] }).smokeReloads,
+      );
+      if (lines.length) throw new Error(`host page reloaded ${when}: ${lines.join(", ")}`);
+    };
+    // The turn's end is an update the daemon always sends; the status bar shows it arrive.
+    const running = page.getByText("1 running").filter({ visible: true });
+    if (!(await running.count())) throw new Error("the session finished before the check began");
+    await running.first().waitFor({ state: "detached", timeout: 40_000 });
+    await page.waitForTimeout(250);
+    await still("when a session updated");
+    await colour.click();
+    await page.waitForTimeout(250);
+    await still("on a colour change");
+    await openTool(page, "Sessions");
+  });
+
   await step(page, "streamed reply", async () => {
     await page.locator(".tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
     // The mock stream runs about ten seconds and ends with a fixed line.
