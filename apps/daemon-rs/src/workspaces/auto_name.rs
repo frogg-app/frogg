@@ -6,10 +6,13 @@
 //! Only used with `FROGG_RS_NATIVE_AGENTS` on; without it the create handlers hand
 //! the naming to Node's `WorkspaceAutoName` (`/internal/front/workspace-create`).
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
 use super::git;
 use super::registry::Registry;
@@ -303,6 +306,22 @@ async fn prompt(cwd: &str, seed: &str) -> String {
     .join("\n\n")
 }
 
+/// Each name is a one-shot turn in a provider process of its own (about 100 MB for Claude), so
+/// many sessions started together take turns. Nothing waits for a name.
+static NAMING: Semaphore = Semaphore::const_new(2);
+/// A provider that hangs gives its place back.
+const NAMING_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs `work` once a place in `slots` is free; `None` when it takes longer than `limit`.
+async fn in_turn<T>(
+    slots: &Semaphore,
+    limit: Duration,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let _slot = slots.acquire().await.ok()?;
+    tokio::time::timeout(limit, work).await.ok()
+}
+
 /// `generateBranchNameFromFirstAgentContext`: (title, branch).
 pub async fn generate(
     hub: &Hub,
@@ -316,7 +335,12 @@ pub async fn generate(
         json_schema: BRANCH_NAME_SCHEMA,
         validate: &validate,
     };
-    match hub.generate_structured(cwd, &prompt, &schema, focus).await {
+    let work = hub.generate_structured(cwd, &prompt, &schema, focus);
+    let Some(result) = in_turn(&NAMING, NAMING_TIMEOUT, work).await else {
+        tracing::warn!("structured branch name generation timed out");
+        return None;
+    };
+    match result {
         Ok(v) => {
             let field = |k: &str| {
                 v.get(k)
@@ -490,6 +514,25 @@ pub fn spawn_for_directory(
 mod tests {
     use super::super::testutil::*;
     use super::*;
+
+    #[tokio::test]
+    async fn names_take_turns_and_a_hung_one_gives_its_place_back() {
+        let slots = Semaphore::new(2);
+        let long = Duration::from_secs(30);
+        let work = || async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            slots.available_permits()
+        };
+        let free = futures_util::future::join_all((0..6).map(|_| in_turn(&slots, long, work())));
+        let free = free.await;
+        assert!(free.iter().all(Option::is_some), "{free:?}");
+        assert_eq!((free[0], slots.available_permits()), (Some(0), 2));
+
+        let hung = std::future::pending::<()>();
+        let limit = Duration::from_millis(5);
+        assert_eq!(in_turn(&slots, limit, hung).await, None);
+        assert_eq!(slots.available_permits(), 2);
+    }
 
     #[test]
     fn prompts_carry_their_attachments() {

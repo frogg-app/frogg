@@ -25,6 +25,7 @@ pub mod chat;
 pub mod claude_history;
 pub mod claude_native;
 mod claude_tasks;
+mod coalesce;
 pub mod codex;
 mod diagnostics;
 mod features;
@@ -4227,13 +4228,34 @@ impl Hub {
         rx: &mut mpsc::Receiver<ProviderEvent>,
     ) -> Option<Value> {
         let mut terminal: Option<Value> = None;
-        while let Some(event) = rx.recv().await {
+        let mut text = coalesce::TextCoalescer::default();
+        loop {
+            let received = match text.due() {
+                Some(due) => match tokio::time::timeout_at(due, rx.recv()).await {
+                    Ok(received) => received,
+                    Err(_) => {
+                        if let Some(event) = text.take(tokio::time::Instant::now()) {
+                            self.apply_stream(id, turn_id, event);
+                        }
+                        continue;
+                    }
+                },
+                None => rx.recv().await,
+            };
+            if !matches!(received, Some(ProviderEvent::Stream(_))) {
+                if let Some(event) = text.take(tokio::time::Instant::now()) {
+                    self.apply_stream(id, turn_id, event);
+                }
+            }
+            let Some(event) = received else { break };
             match event {
                 ProviderEvent::Stream(event) => {
                     if provider::is_terminal(&event) {
                         terminal = Some(event.clone());
                     }
-                    self.apply_stream(id, turn_id, event);
+                    for event in text.push(event, tokio::time::Instant::now()) {
+                        self.apply_stream(id, turn_id, event);
+                    }
                 }
                 ProviderEvent::Permission { request, reply } => {
                     self.add_permission(id, turn_id, request, Some(reply), None);
