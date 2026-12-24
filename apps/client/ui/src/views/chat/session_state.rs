@@ -23,7 +23,7 @@ use super::subwork::SubWork;
 use crate::components::{Button, ButtonKind, StatusGlyph};
 use crate::shell::toast::{Toast, ToastKind};
 use crate::state::timeline::{with_settled, Entry, Row};
-use crate::state::{bucket_of, Agent, Bucket, Session};
+use crate::state::{turn_bucket, Agent, Bucket, Session};
 
 // ----- operations ---------------------------------------------------------------------------
 
@@ -438,7 +438,7 @@ pub fn SessionState(
 ) -> impl IntoView {
     let app = crate::state::get();
     let scm = crate::state::scm::store();
-    let bucket = Memo::new(move |_| session.get().map(|s| bucket_of(&s.agent)));
+    let bucket = Memo::new(move |_| session.get().map(|s| turn_bucket(&s.agent)));
     // The review button counts the checkout's live diff once loaded, else files this session edited.
     Effect::new(move |_| {
         if online.get() && bucket.get() == Some(Bucket::Review) {

@@ -17,6 +17,7 @@ use crate::state::projects::{self, local, Project};
 use crate::state::scm::Status;
 use crate::state::sessions::{self as list, ago, paths, SessionExt, Sheet};
 use crate::state::terminals;
+use crate::state::{bucket_of, Bucket};
 use std::collections::HashMap;
 
 /// One card's figures, derived from the sessions and workspaces the host already sent.
@@ -132,7 +133,10 @@ pub fn ProjectsPanel() -> impl IntoView {
                     is_git: st.map(|s| s.is_git).unwrap_or_else(|| p.is_git()),
                     dirty: st.is_some_and(|s| s.is_dirty),
                     sessions: mine.len(),
-                    working: mine.iter().filter(|s| s.agent.status == "running").count(),
+                    working: mine
+                        .iter()
+                        .filter(|s| bucket_of(&s.agent) == Bucket::Working)
+                        .count(),
                     needs: mine
                         .iter()
                         .any(|s| s.agent.requires_attention == Some(true)),
@@ -427,7 +431,10 @@ fn other_cards() -> Vec<Card> {
                         is_git: p.is_git(),
                         dirty: false,
                         sessions: mine.len(),
-                        working: mine.iter().filter(|s| s.agent.status == "running").count(),
+                        working: mine
+                            .iter()
+                            .filter(|s| bucket_of(&s.agent) == Bucket::Working)
+                            .count(),
                         needs: mine
                             .iter()
                             .any(|s| s.agent.requires_attention == Some(true)),

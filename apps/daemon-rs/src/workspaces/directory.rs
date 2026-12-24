@@ -230,6 +230,12 @@ fn basename(path: &str) -> String {
     super::placement::basename(path)
 }
 
+/// Sub-agents, background commands or started agents that outlive its turn.
+fn has_background_work(agent: &Value) -> bool {
+    let work = agent["backgroundWork"].as_object();
+    work.is_some_and(|w| w.values().any(|n| n.as_u64().is_some_and(|n| n > 0)))
+}
+
 /// `deriveAgentStateBucket`.
 fn agent_bucket(agent: &Value) -> &'static str {
     let pending = agent["pendingPermissions"].as_array().map_or(0, Vec::len);
@@ -239,7 +245,7 @@ fn agent_bucket(agent: &Value) -> &'static str {
         "needs_input"
     } else if status == Some("error") || reason == Some("error") {
         "failed"
-    } else if status == Some("running") {
+    } else if status == Some("running") || has_background_work(agent) {
         "running"
     } else if agent["requiresAttention"] == true {
         "attention"

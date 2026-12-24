@@ -84,7 +84,7 @@ See [security and access](/docs/self-hosting/security/) for how these combine.
 | `daemon.appendSystemPrompt`       | string  | `""`    | Text appended to every agent's system prompt |
 | `daemon.autoArchiveAfterMerge`    | boolean | `false` | Archive agents after their branch merges |
 | `daemon.autoArchiveIdleAgentsAfterDays` | integer | `0` | Archive agents that are not running and idle this many days (checked at start, then hourly); `0` is off |
-| `daemon.agentProcessIdleUnloadMinutes` | number | `20` | Close an idle agent's provider process after this many minutes; the agent, its timeline and session stay and it resumes on the next message. Idle means no running turn, pending permission or queued message. [More](/docs/using-frogg/agents/#idle-agents-and-provider-processes). `0` is off |
+| `daemon.agentProcessIdleUnloadMinutes` | number | `20` | Close an idle agent's provider process after this many minutes; the agent, its timeline and session stay and it resumes on the next message. Idle means no running turn, background work, pending permission or queued message. [More](/docs/using-frogg/agents/#idle-agents-and-provider-processes). `0` is off |
 | `daemon.agentProcessWarnThreshold` | integer | `10` | Warn connected apps when more provider processes than this are live; `0` is off |
 | `daemon.usageStats`               | boolean | `false` | Send this daemon's [usage statistics](/docs/using-frogg/usage-statistics/) (version, OS, enabled provider count) to the brand's collector. Does nothing when the brand has no `services.collectorUrl` |
 | `daemon.autoResumeOnUsageLimit`   | boolean | `true`  | When a session hits its provider usage limit, send a resume prompt a minute after the limit resets. The composer shows a countdown that cancels it |

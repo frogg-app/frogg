@@ -62,7 +62,7 @@ impl Hub {
                     .and_then(parse_iso_ms);
                 !archived
                     && !internal
-                    && a.status != "running"
+                    && !a.is_working()
                     && last.is_some_and(|l| (l as f64) < cutoff)
             })
             .map(|(id, _)| id.clone())
@@ -80,7 +80,7 @@ impl Hub {
                 .unwrap()
                 .agents
                 .get(&id)
-                .is_some_and(|a| a.status == "running");
+                .is_some_and(|a| a.is_working());
             if busy {
                 continue;
             }

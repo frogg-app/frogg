@@ -15,7 +15,7 @@ use crate::components::{
     ModelPicker, SelectOption, Sheet as Dialog,
 };
 use crate::state::timeline::{self, with_settled};
-use crate::state::Session;
+use crate::state::{background_work, Session};
 
 const CUT_HINT: &str = "A provider can't read another provider's history, so a cheap model summarises this conversation and a fresh one starts there. Workspace changes are kept; the old conversation stays visible to you.";
 const REUSE_HINT: &str = "Already a clean cut: nothing new has been said since the last summary, so it carries over as is. No re-summary, no extra cost.";
@@ -169,8 +169,11 @@ pub fn ProviderChip(
             return vec![];
         };
         let op = ops::op_of(&s.agent.id);
-        let can_cut = s.agent.status != "running";
-        let hint = if !can_cut {
+        let background = background_work(&s.agent).in_session() > 0;
+        let can_cut = s.agent.status != "running" && !background;
+        let hint = if background {
+            "Wait for its background work to finish".to_owned()
+        } else if !can_cut {
             "Wait for the turn to finish".to_owned()
         } else if let Some(o) = &op {
             format!("{}…", o.label)
@@ -411,7 +414,7 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
         let a = s.agent;
         let cur = current.get().map(|c| c.id);
         let op = ops::op_of(&a.id);
-        let idle = a.status != "running";
+        let idle = a.status != "running" && background_work(&a).in_session() == 0;
         let can_move = idle && has_feature("agentProviderAccountTransfer");
         let can_cut = idle && has_feature("agentCleanCut");
         let busy = op.map(|o| format!("{}…", o.label));

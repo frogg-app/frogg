@@ -21,6 +21,7 @@ pub mod acp;
 pub mod agent_message;
 mod auto_cut;
 mod auto_title;
+mod background;
 pub mod chat;
 pub mod claude_history;
 pub mod claude_native;
@@ -412,6 +413,8 @@ struct Agent {
     /// When the session went live, and when its last turn ended (unix ms).
     process_since_ms: Option<i64>,
     idle_since_ms: Option<i64>,
+    /// What goes on after its turn ([`background`]).
+    work: background::Work,
     /// `create_agent_request.env`, for every launch until the daemon stops. Not stored, as it
     /// may hold secrets.
     env: Vec<(String, String)>,
@@ -865,7 +868,7 @@ impl Hub {
             while let Some(event) = events.recv().await {
                 if let ProviderEvent::Stream(event) = event {
                     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-                    if matches!(kind, "timeline" | "provider_subagent") {
+                    if matches!(kind, "timeline" | "provider_subagent" | "background_tasks") {
                         self.apply_stream(&id, &turn_id, event);
                     }
                 }
@@ -1444,6 +1447,7 @@ impl Hub {
                 "unloaded"
             }),
         );
+        s.insert("backgroundWork".into(), agent.background_work());
         s.insert(
             "activeTurn".into(),
             match &agent.active_turn {
@@ -1639,6 +1643,7 @@ impl Hub {
                 "generation": self.generation, "seq": state.sync_seq,
             }}),
         );
+        self.follow_work(state, agent_id);
     }
 
     fn persist(&self, agent: &Agent) {
@@ -2789,7 +2794,7 @@ impl Hub {
         key: &str,
         account: Option<String>,
     ) -> Result<String, String> {
-        let (provider, current, model, session, cwd, running) = {
+        let (provider, current, model, session, cwd, running, background) = {
             let state = self.state.lock().unwrap();
             let id = Self::resolve(&state, key)?;
             let agent = &state.agents[&id];
@@ -2813,6 +2818,7 @@ impl Hub {
                 persistence.map(|_| session),
                 agent.str("cwd").unwrap_or("").to_string(),
                 agent.status == "running",
+                agent.check_session_work("moving it"),
             )
         };
         if current.as_ref() == Some(&account) {
@@ -2821,6 +2827,7 @@ impl Hub {
         if running {
             return Err("Wait for the agent to finish its turn before moving it.".into());
         }
+        background?;
         let user_home = PathBuf::from(user_home());
         provider_rpc::check_account_change(
             &self.home,
@@ -2861,6 +2868,7 @@ impl Hub {
             if agent.status == "running" {
                 return Err("Wait for the agent to finish its turn before moving it.".into());
             }
+            agent.check_session_work("moving it")?;
             let config = agent.record.entry("config").or_insert_with(|| json!({}));
             if let Some(config) = config.as_object_mut() {
                 config.insert("providerAccountId".into(), json!(account));
@@ -4293,7 +4301,12 @@ impl Hub {
                     json!({ "type": "agent.provider_subagents.update", "payload": payload }),
                 );
             }
+            self.note_subagent(&mut state, id, event.get("event").unwrap_or(&Value::Null));
             return;
+        }
+        // For the daemon only: clients read the agent's `backgroundWork`.
+        if event.get("type").and_then(Value::as_str) == Some("background_tasks") {
+            return self.note_background_tasks(&mut state, id, &event);
         }
         let Some(agent) = state.agents.get_mut(id) else {
             return;
@@ -4943,7 +4956,7 @@ impl Hub {
                     .unwrap()
                     .agents
                     .get(&child)
-                    .is_some_and(|a| a.status == "running");
+                    .is_some_and(|a| a.in_turn() || a.has_session_work());
                 if running {
                     result["status"] = json!("skipped");
                     result["reason"] = json!("running");
@@ -6119,6 +6132,7 @@ impl Hub {
                     "Wait for the agent to finish its turn before making a clean cut.".to_string(),
                 );
             }
+            agent.check_session_work("a clean cut")?;
             let rows = &agent.timeline.rows;
             let start = rows
                 .iter()
@@ -6269,7 +6283,7 @@ impl Hub {
                 "The agent started another turn before the clean cut was made. Try again when it is done."
                     .to_string(),
             ),
-            Some(a) => Ok(self.provider_of(a)),
+            Some(a) => a.check_session_work("a clean cut").map(|()| self.provider_of(a)),
         }
         };
         let old_provider = idle(self.state.lock().unwrap().agents.get(&id));
@@ -6570,6 +6584,9 @@ impl Hub {
         }
         let auto_archive = if queued {
             None
+        } else if agent.is_working() {
+            Self::hold_auto_archive(agent);
+            None
         } else {
             agent.auto_archive.take()
         };
@@ -6580,19 +6597,26 @@ impl Hub {
         if let Some(worktree) = auto_archive {
             let hub = self.clone();
             let id = id.to_string();
-            tokio::spawn(async move { hub.auto_archive(&id, worktree).await });
+            tokio::spawn(async move { hub.auto_archive(&id, worktree, AUTO_ARCHIVE_GRACE).await });
         }
         queued
     }
 
     /// `registerAgentAutoArchive`: the agent's turn ended; archive it, and the
     /// worktree made for it.
-    async fn auto_archive(self: &Arc<Self>, id: &str, worktree: Option<Value>) {
+    async fn auto_archive(self: &Arc<Self>, id: &str, worktree: Option<Value>, grace: Duration) {
         // Node arms auto-archive only after `agent_created` is out, and its archive does
         // slower async work first, so a client reading the new worktree straight after
         // the create still sees it. A turn that ends at once (fakes, cached replies)
         // must not archive before that read; wait a beat.
-        tokio::time::sleep(AUTO_ARCHIVE_GRACE).await;
+        tokio::time::sleep(grace).await;
+        // At work again: it is due when that ends.
+        if let Some(agent) = self.state.lock().unwrap().agents.get_mut(id) {
+            if agent.is_working() {
+                agent.auto_archive = Some(worktree);
+                return Self::hold_auto_archive(agent);
+            }
+        }
         if let Err(error) = self.archive(id) {
             tracing::warn!(agent = %id, %error, "auto-archive failed");
         }
@@ -6885,6 +6909,7 @@ impl Hub {
                 "kind": "remove", "agentId": id, "generation": self.generation, "seq": state.sync_seq,
             }}),
         );
+        self.forget_work(&mut state, &id, &agent);
         Ok(id)
     }
 
@@ -7239,6 +7264,7 @@ impl Agent {
             held_provider: None,
             process_since_ms: None,
             idle_since_ms: None,
+            work: Default::default(),
         }
     }
 
@@ -7294,6 +7320,7 @@ impl Agent {
         self.setup_note = None;
         self.process_since_ms = None;
         self.idle_since_ms = None;
+        self.work.session_closed();
     }
 
     /// Stops asking for attention for a permission prompt that is gone.

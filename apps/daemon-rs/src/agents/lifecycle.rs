@@ -99,13 +99,11 @@ pub(super) fn iso(ms: i64) -> String {
 }
 
 impl Hub {
-    /// Whether any agent is in a turn (a scheduled daemon update waits for it).
+    /// Whether any agent is working, in a turn or in the background (a scheduled daemon update
+    /// waits for it).
     pub fn any_running(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state
-            .agents
-            .values()
-            .any(|a| a.status == "running" || a.active_turn.is_some())
+        state.agents.values().any(|a| a.is_working())
     }
 
     /// Folders of the agents that are not archived or still have a process.
@@ -135,8 +133,11 @@ fn busy_reason(agent: &Agent) -> Option<&'static str> {
     if !agent.permissions.is_empty() {
         return Some("pending_permission");
     }
-    if agent.status == "running" || agent.active_turn.is_some() {
+    if agent.in_turn() {
         return Some("running");
+    }
+    if agent.is_working() {
+        return Some("background_work");
     }
     if !agent.queue.is_empty() {
         return Some("queued");
@@ -328,7 +329,8 @@ impl Hub {
         let mut marked = Vec::new();
         let mut state = self.state.lock().unwrap();
         for (id, agent) in state.agents.iter_mut() {
-            let mid_turn = agent.status == "running" || agent.active_turn.is_some();
+            // Its sub-agents stop with the daemon, and it would wait for them for ever.
+            let mid_turn = agent.in_turn() || agent.has_running_subagents();
             let has_session = agent
                 .record
                 .get("persistence")

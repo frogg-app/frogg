@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use leptos::prelude::*;
 use serde_json::Value;
 
-use crate::state::agents::{bucket_of, Bucket};
+use crate::state::agents::{turn_bucket, Bucket};
 
 /// The notification kind (a `deliver` key) a bucket change raises, if any.
 pub fn transition(prev: Bucket, next: Bucket) -> Option<&'static str> {
@@ -374,7 +374,7 @@ pub fn install() {
                     .iter()
                     .filter(|(_, s)| s.agent.archived_at.is_none())
                     .map(|(id, s)| {
-                        let bucket = bucket_of(&s.agent);
+                        let bucket = turn_bucket(&s.agent);
                         Snap {
                             agent: id.clone(),
                             bucket,

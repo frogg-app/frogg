@@ -57,7 +57,7 @@ use crate::shell::toast::Toasts;
 use crate::theme::layout::Viewport;
 use crate::theme::ThemeStore;
 
-pub use agents::{bucket_of, Agent, Agents, Bucket, Session};
+pub use agents::{background_work, bucket_of, turn_bucket, Agent, Agents, Bucket, Session};
 pub use connection::{Conn, Connections, Link};
 pub use hosts::{Host, Hosts};
 pub use prefs::Prefs;

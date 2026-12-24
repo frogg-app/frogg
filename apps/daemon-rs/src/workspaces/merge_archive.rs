@@ -5,12 +5,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::archive::{archive_by_scope, Deps, Request, Scope};
 use super::git::Ctx;
 use super::registry::Registry;
+
+const WORK_POLL: Duration = Duration::from_secs(15);
+const WORK_SETTLE: Duration = Duration::from_secs(10);
 
 /// Open change-request url per cwd (Node's `openPullRequestUrlsByCwd` latch).
 #[derive(Default)]
@@ -79,6 +83,23 @@ fn safe(git: &Value) -> bool {
             .is_none_or(|n| n <= 0.0)
 }
 
+/// Waits until no agent there works, in a turn or in the background, and has not for a moment:
+/// one whose background work ends starts a turn to read the results. True when it waited.
+async fn wait_for_work(hub: &crate::agents::Hub, cwd: &str) -> bool {
+    let mut waited = false;
+    loop {
+        let mut quiet = true;
+        while hub.working_in(cwd) {
+            (waited, quiet) = (true, false);
+            tokio::time::sleep(WORK_POLL).await;
+        }
+        if quiet {
+            return waited;
+        }
+        tokio::time::sleep(WORK_SETTLE).await;
+    }
+}
+
 /// Called with the cwds whose git/forge snapshot changed.
 pub fn on_change(cwds: &[String], registry: &Arc<Registry>, hub: &Arc<crate::agents::Hub>) {
     let on = enabled(registry.home());
@@ -91,7 +112,14 @@ pub fn on_change(cwds: &[String], registry: &Arc<Registry>, hub: &Arc<crate::age
         let git = snap.map(|s| s.git).unwrap_or(Value::Null);
         let (registry, hub, cwd) = (registry.clone(), hub.clone(), cwd.clone());
         tokio::spawn(async move {
-            if safe(&git) {
+            let git = if wait_for_work(&hub, &cwd).await {
+                // Unknown by now: left for the user to archive.
+                let unknown = serde_json::json!({ "isDirty": true });
+                super::git_runtime::peek(&cwd).map_or(unknown, |s| s.git)
+            } else {
+                git
+            };
+            if safe(&git) && enabled(registry.home()) {
                 archive_cwd(&registry, &hub, &cwd, &url).await;
             }
             let mut l = latch().lock().unwrap();

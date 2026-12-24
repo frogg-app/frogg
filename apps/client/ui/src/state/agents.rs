@@ -132,7 +132,58 @@ impl Bucket {
     }
 }
 
+/// What still runs outside a session's turn (`backgroundWork`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackgroundWork {
+    pub subagents: u64,
+    /// Background shells and monitors.
+    pub tasks: u64,
+    /// Working sessions it started.
+    pub agents: u64,
+}
+
+impl BackgroundWork {
+    /// What ends when the session's provider process does.
+    pub fn in_session(self) -> u64 {
+        self.subagents + self.tasks
+    }
+
+    pub fn any(self) -> bool {
+        self.in_session() + self.agents > 0
+    }
+}
+
+/// None from a daemon that does not report it.
+fn reported_work(a: &Agent) -> Option<BackgroundWork> {
+    let work = a.raw.get("backgroundWork")?;
+    let n = |key: &str| work.get(key).and_then(Value::as_u64).unwrap_or(0);
+    Some(BackgroundWork {
+        subagents: n("subagents"),
+        tasks: n("tasks"),
+        agents: n("agents"),
+    })
+}
+
+/// A session's background work; from an older daemon, the subagents known to run.
+pub fn background_work(a: &Agent) -> BackgroundWork {
+    reported_work(a).unwrap_or_else(|| BackgroundWork {
+        subagents: crate::state::sessions::subwork::running_subagents(&a.id) as u64,
+        ..Default::default()
+    })
+}
+
+/// The group a session is shown in, everywhere. One whose turn is over but that still has
+/// subagents, background commands or sessions of its own running is Working, never idle.
 pub fn bucket_of(a: &Agent) -> Bucket {
+    match turn_bucket(a) {
+        Bucket::Review | Bucket::Idle if background_work(a).any() => Bucket::Working,
+        bucket => bucket,
+    }
+}
+
+/// Where the session's last turn left it, whatever still runs in the background: for what a
+/// finished reply raises (alerts, the unread dot, the Inbox).
+pub fn turn_bucket(a: &Agent) -> Bucket {
     let reason = a.attention_reason.as_deref();
     if !a.pending_permissions.is_empty() || reason == Some("permission") {
         Bucket::Needs
@@ -155,7 +206,8 @@ fn is_news(before: Option<&Session>, now: &Session) -> bool {
     };
     let a = &now.agent;
     b.status != a.status
-        || bucket_of(b) != bucket_of(a)
+        || turn_bucket(b) != turn_bucket(a)
+        || reported_work(b) != reported_work(a)
         || b.requires_attention != a.requires_attention
         || b.pending_permissions != a.pending_permissions
         || b.title != a.title
@@ -258,12 +310,7 @@ impl Agents {
             {
                 let subs = crate::state::sessions::subwork::running_subagents(&s.agent.id);
                 b.subagents += subs;
-                // Same rule as the session list: an idle session with running subagents is Working.
-                let bucket = match bucket_of(&s.agent) {
-                    Bucket::Idle if subs > 0 => Bucket::Working,
-                    x => x,
-                };
-                match bucket {
+                match bucket_of(&s.agent) {
                     Bucket::Needs => b.needs += 1,
                     Bucket::Failed => b.failed += 1,
                     Bucket::Review => b.review += 1,
@@ -414,6 +461,38 @@ mod tests {
         assert_eq!(
             bucket_of(&Agent::from_value(&agent("error")).unwrap()),
             Bucket::Failed
+        );
+    }
+
+    #[test]
+    fn background_work_keeps_a_session_working() {
+        let bucket = |status: &str, reason: Option<&str>, work: Value| {
+            let mut v = agent(status);
+            v["backgroundWork"] = work;
+            if let Some(reason) = reason {
+                v["requiresAttention"] = json!(true);
+                v["attentionReason"] = json!(reason);
+            }
+            bucket_of(&Agent::from_value(&v).unwrap())
+        };
+        let work = |s: u64, t: u64, a: u64| json!({"subagents": s, "tasks": t, "agents": a});
+        for some in [work(1, 0, 0), work(0, 2, 0), work(0, 0, 1)] {
+            assert_eq!(bucket("idle", None, some.clone()), Bucket::Working);
+            assert_eq!(
+                bucket("idle", Some("finished"), some.clone()),
+                Bucket::Working
+            );
+            // What waits on the user still comes first.
+            assert_eq!(
+                bucket("idle", Some("permission"), some.clone()),
+                Bucket::Needs
+            );
+            assert_eq!(bucket("error", None, some), Bucket::Failed);
+        }
+        assert_eq!(bucket("idle", None, work(0, 0, 0)), Bucket::Idle);
+        assert_eq!(
+            bucket("idle", Some("finished"), work(0, 0, 0)),
+            Bucket::Review
         );
     }
 

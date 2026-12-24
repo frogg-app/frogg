@@ -3388,6 +3388,10 @@ impl BetweenTurns {
                 event = events.recv() => event,
             };
             let (Some(event), Some(session)) = (event, self.session.upgrade()) else {
+                // Its sub-agents went with it.
+                let event = json!({ "type": "background_tasks", "closed": true });
+                let agent_id = self.agent_id;
+                let _ = self.sink.send(Background::Event { agent_id, event });
                 return;
             };
             if matches!(str_of(&event, "type"), Some("agent_start" | "turn_start")) {

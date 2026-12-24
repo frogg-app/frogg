@@ -70,9 +70,22 @@ struct Router {
     map: Mutex<RouteMap>,
     next: AtomicU64,
     background: Mutex<Option<mpsc::UnboundedSender<Background>>>,
+    /// Agents that had background work in this sidecar, to be told when it dies.
+    with_background: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Router {
+    /// The sidecar died, and everything that ran in it.
+    fn lost(&self) {
+        let sink = self.background.lock().unwrap().clone();
+        for agent_id in std::mem::take(&mut *self.with_background.lock().unwrap()) {
+            if let Some(sink) = &sink {
+                let event = json!({ "type": "background_tasks", "closed": true });
+                let _ = sink.send(Background::Event { agent_id, event });
+            }
+        }
+    }
+
     /// Routes the agent's events to a new turn, replacing any current one.
     fn open(&self, map: &mut RouteMap, agent: &str) -> (u64, mpsc::UnboundedReceiver<Value>) {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -89,6 +102,13 @@ impl Router {
         agent: &str,
         event: Value,
     ) {
+        let kind = event.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("provider_subagent" | "background_tasks")) {
+            let mut with = self.with_background.lock().unwrap();
+            if !with.contains(agent) {
+                with.insert(agent.to_string());
+            }
+        }
         if let Some((_, route)) = map.get(agent) {
             let _ = route.send(event);
             return;
@@ -127,7 +147,7 @@ impl Router {
             }
             // The timeline: turns another process added to the conversation, a terminal say.
             // A failure: Claude died between turns, with what it ran in the background.
-            Some("provider_subagent" | "timeline" | "turn_failed") => {
+            Some("provider_subagent" | "background_tasks" | "timeline" | "turn_failed") => {
                 let _ = sink.send(Background::Event {
                     agent_id: agent.to_string(),
                     event,
@@ -453,6 +473,7 @@ async fn ensure_process(
                     for (_, route) in routes.map.lock().unwrap().values() {
                         let _ = route.send(failure.clone());
                     }
+                    routes.lost();
                     // The next turn starts a new sidecar (unless one already replaced this).
                     let mut slot = shared.lock().await;
                     if slot
@@ -1217,6 +1238,30 @@ mod tests {
         };
         assert_eq!(agent_id, "a1");
         assert_eq!(event["item"]["text"], "from a terminal");
+    }
+
+    #[tokio::test]
+    async fn background_shells_reach_the_manager_and_end_with_the_sidecar() {
+        let Some(provider) = fake() else { return };
+        let (sink, mut background) = mpsc::unbounded_channel();
+        provider.watch_background(sink);
+        collect(&provider, input("a1", "then shell"), None).await;
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
+            let Ok(Some(Background::Event { agent_id, event })) = next.await else {
+                panic!("no event");
+            };
+            assert_eq!(agent_id, "a1");
+            seen.push(event);
+        }
+        assert_eq!(
+            seen,
+            [
+                json!({ "type": "background_tasks", "count": 1 }),
+                json!({ "type": "background_tasks", "closed": true }),
+            ]
+        );
     }
 
     /// Another daemon's turn holds the conversation, so the session does not answer yet.

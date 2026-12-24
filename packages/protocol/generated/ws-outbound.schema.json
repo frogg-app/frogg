@@ -6147,6 +6147,26 @@
                                 "unloaded"
                               ]
                             },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -7511,6 +7531,26 @@
                             "live",
                             "unloaded"
                           ]
+                        },
+                        "backgroundWork": {
+                          "type": "object",
+                          "properties": {
+                            "subagents": {
+                              "type": "number"
+                            },
+                            "tasks": {
+                              "type": "number"
+                            },
+                            "agents": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "subagents",
+                            "tasks",
+                            "agents"
+                          ],
+                          "additionalProperties": false
                         },
                         "providerAccountId": {
                           "type": [
@@ -13987,6 +14027,26 @@
                                 "unloaded"
                               ]
                             },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -19814,6 +19874,26 @@
                             "unloaded"
                           ]
                         },
+                        "backgroundWork": {
+                          "type": "object",
+                          "properties": {
+                            "subagents": {
+                              "type": "number"
+                            },
+                            "tasks": {
+                              "type": "number"
+                            },
+                            "agents": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "subagents",
+                            "tasks",
+                            "agents"
+                          ],
+                          "additionalProperties": false
+                        },
                         "providerAccountId": {
                           "type": [
                             "string",
@@ -20963,6 +21043,26 @@
                                   "live",
                                   "unloaded"
                                 ]
+                              },
+                              "backgroundWork": {
+                                "type": "object",
+                                "properties": {
+                                  "subagents": {
+                                    "type": "number"
+                                  },
+                                  "tasks": {
+                                    "type": "number"
+                                  },
+                                  "agents": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "subagents",
+                                  "tasks",
+                                  "agents"
+                                ],
+                                "additionalProperties": false
                               },
                               "providerAccountId": {
                                 "type": [
@@ -22328,6 +22428,26 @@
                                   "live",
                                   "unloaded"
                                 ]
+                              },
+                              "backgroundWork": {
+                                "type": "object",
+                                "properties": {
+                                  "subagents": {
+                                    "type": "number"
+                                  },
+                                  "tasks": {
+                                    "type": "number"
+                                  },
+                                  "agents": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "subagents",
+                                  "tasks",
+                                  "agents"
+                                ],
+                                "additionalProperties": false
                               },
                               "providerAccountId": {
                                 "type": [
@@ -25558,6 +25678,26 @@
                                 "unloaded"
                               ]
                             },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -26749,6 +26889,26 @@
                                 "live",
                                 "unloaded"
                               ]
+                            },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
                             },
                             "providerAccountId": {
                               "type": [
@@ -36233,6 +36393,26 @@
                                 "unloaded"
                               ]
                             },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -37397,6 +37577,26 @@
                               "live",
                               "unloaded"
                             ]
+                          },
+                          "backgroundWork": {
+                            "type": "object",
+                            "properties": {
+                              "subagents": {
+                                "type": "number"
+                              },
+                              "tasks": {
+                                "type": "number"
+                              },
+                              "agents": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "subagents",
+                              "tasks",
+                              "agents"
+                            ],
+                            "additionalProperties": false
                           },
                           "providerAccountId": {
                             "type": [
@@ -46167,6 +46367,26 @@
                                 "live",
                                 "unloaded"
                               ]
+                            },
+                            "backgroundWork": {
+                              "type": "object",
+                              "properties": {
+                                "subagents": {
+                                  "type": "number"
+                                },
+                                "tasks": {
+                                  "type": "number"
+                                },
+                                "agents": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "subagents",
+                                "tasks",
+                                "agents"
+                              ],
+                              "additionalProperties": false
                             },
                             "providerAccountId": {
                               "type": [

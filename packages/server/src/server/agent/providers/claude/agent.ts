@@ -65,6 +65,7 @@ import {
   type ClaudeReplayParentFacts,
   type ClaudeSubagentMeta,
 } from "./subagents/replay-source.js";
+import { ClaudeBackgroundTasks } from "./background-tasks.js";
 import { foldSubagentObservations, type SubagentObservation } from "./subagents/observation.js";
 import {
   observeReplayWorkflows,
@@ -2206,6 +2207,10 @@ class ClaudeAgentSession implements AgentSession {
   private activeForegroundTurnId: string | null = null;
   private autonomousTurn: AutonomousTurnState | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private onBackgroundTasks: ((count: number) => void) | null = null;
+  private readonly backgroundTasks = new ClaudeBackgroundTasks((count) =>
+    this.onBackgroundTasks?.(count),
+  );
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
@@ -2541,6 +2546,10 @@ class ClaudeAgentSession implements AgentSession {
       }
       throw error;
     }
+  }
+
+  watchBackgroundTasks(callback: (count: number) => void): void {
+    this.onBackgroundTasks = callback;
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -3369,6 +3378,7 @@ class ClaudeAgentSession implements AgentSession {
     const options = await this.buildOptions();
     this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
     this.input = input;
+    this.backgroundTasks.reset();
     this.query = claudeQuery(
       { prompt: input.iterable, options },
       {
@@ -3997,6 +4007,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private failRunningRuntimeTasks(): void {
+    this.backgroundTasks.reset();
     this.dispatchEvents(
       foldSubagentObservations(this.taskProtocolSource.failRunningTasks()).map(
         (event): AgentStreamEvent => ({
@@ -4072,6 +4083,7 @@ class ClaudeAgentSession implements AgentSession {
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
       logRawMessage(message);
       consecutiveInterruptAbortRecoveries = 0;
+      if (this.query === activeQuery) this.backgroundTasks.observe(message);
       if (await this.handleMissingResumedConversation(message, activeQuery)) {
         return true;
       }

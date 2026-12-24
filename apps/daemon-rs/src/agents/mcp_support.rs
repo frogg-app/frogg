@@ -329,6 +329,7 @@ impl Hub {
             let _ = waiter.send(());
         }
         self.release(agent);
+        agent.process_closed();
         self.persist(agent);
         self.publish(&mut state, id);
         drop(state);

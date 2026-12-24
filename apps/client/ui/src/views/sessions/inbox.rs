@@ -11,7 +11,7 @@ use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::shell::panel_head::{GroupHead, PanelHead};
 use crate::state::projects;
 use crate::state::sessions::{ago, parse_ms, provider_label, SessionExt};
-use crate::state::{bucket_of, Bucket, Session, Tool};
+use crate::state::{turn_bucket, Bucket, Session, Tool};
 
 const GROUPS: [(Bucket, &str); 3] = [
     (Bucket::Needs, "Needs you"),
@@ -39,7 +39,7 @@ fn bucketed(b: Bucket) -> Vec<Session> {
     let mut v: Vec<Session> = crate::state::get()
         .sessions()
         .into_iter()
-        .filter(|s| bucket_of(&s.agent) == b)
+        .filter(|s| turn_bucket(&s.agent) == b)
         .collect();
     v.sort_by(|a, b| parse_ms(&b.agent.updated_at).total_cmp(&parse_ms(&a.agent.updated_at)));
     v
@@ -177,7 +177,7 @@ pub fn InboxDetail(
                     return view! { <div></div> }.into_any();
                 };
                 let a = s.agent.clone();
-                let bucket = bucket_of(&a);
+                let bucket = turn_bucket(&a);
                 let place = [s.project.as_ref().map(|p| p.project_name.clone()), s.branch()]
                     .into_iter()
                     .flatten()

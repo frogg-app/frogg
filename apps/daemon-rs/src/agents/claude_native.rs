@@ -207,7 +207,10 @@ impl Session {
             Frame::CanUseTool { .. } => {}
             Frame::Events(events) => {
                 for event in events {
-                    if str_of(event, "type") == Some("provider_subagent") {
+                    if matches!(
+                        str_of(event, "type"),
+                        Some("provider_subagent" | "background_tasks")
+                    ) {
                         let _ = sink.send(Background::Event {
                             agent_id: owner.input.agent_id.clone(),
                             event: event.clone(),

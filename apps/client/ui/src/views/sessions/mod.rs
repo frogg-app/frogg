@@ -26,7 +26,7 @@ use crate::components::{
 };
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
-use crate::state::{bucket_of, Bucket, Conn, Session};
+use crate::state::{bucket_of, turn_bucket, Bucket, Conn, Session};
 use crate::views::chat::subwork::model::{Item as SubItem, Status as SubStatus};
 use menus::{At, DisplayMenu, ScopeMenu, SessionMenu, SubagentMenu};
 
@@ -293,17 +293,6 @@ fn scope_name(scope: &str, d: &Directory) -> String {
     }
 }
 
-/// A row's bucket: an idle session whose background subagents are still running reads as
-/// Working, for its icon, grouping and sort, so ongoing work never looks idle.
-fn row_bucket(a: &crate::state::Agent) -> Bucket {
-    let b = bucket_of(a);
-    if b == Bucket::Idle && list::subwork::running_subagents(&a.id) > 0 {
-        Bucket::Working
-    } else {
-        b
-    }
-}
-
 /// "N agents running" while any of a session's subagents still run; "N of M" once some have
 /// settled. While every listed subagent is running the list may still be arriving (Claude
 /// announces background subagents one by one), so a total would read "2 of 2" then "3 of 3".
@@ -442,7 +431,7 @@ fn order_keys(pool: &[Item], open: Option<&str>) -> HashMap<String, OrderKey> {
                 let a = &x.s.agent;
                 let k = m.advance(
                     &key,
-                    row_bucket(a),
+                    bucket_of(a),
                     &a.updated_at,
                     a.status == "running",
                     behind.as_deref(),
@@ -494,7 +483,7 @@ fn sort_items(
     // Rank on the live state (what the row's icon shows), so a stale anchor never misplaces it;
     // only a reviewed row that is still open keeps its Ready to review spot.
     let live = |x: &Item, o: &OrderKey| {
-        let b = row_bucket(&x.s.agent);
+        let b = bucket_of(&x.s.agent);
         if o.bucket == Bucket::Review && b == Bucket::Idle {
             Bucket::Review
         } else {
@@ -694,7 +683,7 @@ fn model(needle: &str) -> Model {
             continue;
         }
         total += 1;
-        let b = row_bucket(&pool[i].s.agent);
+        let b = bucket_of(&pool[i].s.agent);
         *counts.entry(b).or_insert(0) += 1;
         let w = worst.entry(r).or_insert(4);
         *w = (*w).min(order[&pool[i].key()].bucket.rank());
@@ -1639,8 +1628,8 @@ fn Row(
         <div
             class="srow2"
             data-k=fallback.with_value(Item::key)
-            data-st=move || crate::components::status_icon::state_of(row_bucket(&it().s.agent))
-            class:unread=move || bucket_of(&it().s.agent) == Bucket::Review
+            data-st=move || crate::components::status_icon::state_of(bucket_of(&it().s.agent))
+            class:unread=move || turn_bucket(&it().s.agent) == Bucket::Review
             class:on=move || selected.get()
             class:hidden-row=hidden
             class:nested=move || it().nested
@@ -1715,7 +1704,7 @@ fn Row(
             })}
             // Clean (#217): one status icon, the title, then provider mark · account · age. The
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
-            <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) />
+            <StatusIcon bucket=Signal::derive(move || bucket_of(&it().s.agent)) />
             <div class="sl-mid">
                 <span class="sl-t">
                     {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
@@ -1774,7 +1763,7 @@ fn Row(
                     {move || if chat {
                         view! { <Icon ico=Ico::MessageSquare size=12.0 class="muted" /> }.into_any()
                     } else {
-                        view! { <StatusGlyph bucket=row_bucket(&it().s.agent) /> }.into_any()
+                        view! { <StatusGlyph bucket=bucket_of(&it().s.agent) /> }.into_any()
                     }}
                 </span>
                 <span class="srow2-title">
@@ -2087,7 +2076,7 @@ mod tests {
                 s: Session::from_entry(&a, None).unwrap(),
                 ..item(id)
             };
-            let bucket = row_bucket(&x.s.agent);
+            let bucket = bucket_of(&x.s.agent);
             let k = m.advance(&x.key(), bucket, at, *status == "running", None, false);
             order.insert(x.key(), k);
             match groups.iter_mut().find(|g| g.label == *project) {

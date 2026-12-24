@@ -2290,6 +2290,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
     pub provider_unavailable: Option<bool>,
     #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
     pub process_state: Option<HubExecutionAgentUpdatePayloadAgentProcessState>,
+    #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
+    pub background_work: Option<HubExecutionAgentUpdatePayloadAgentBackgroundWork>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -2795,6 +2797,13 @@ pub enum HubExecutionAgentUpdatePayloadAgentProcessState {
     Live,
     #[serde(rename = "unloaded")]
     Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentBackgroundWork {
+    pub subagents: f64,
+    pub tasks: f64,
+    pub agents: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4859,6 +4868,8 @@ pub struct AgentStatusPayloadInfo {
     pub provider_unavailable: Option<bool>,
     #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
     pub process_state: Option<AgentStatusPayloadInfoProcessState>,
+    #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
+    pub background_work: Option<AgentStatusPayloadInfoBackgroundWork>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -5366,6 +5377,13 @@ pub enum AgentStatusPayloadInfoProcessState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoBackgroundWork {
+    pub subagents: f64,
+    pub tasks: f64,
+    pub agents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponse {
     pub payload: FetchAgentsResponsePayload,
 }
@@ -5487,6 +5505,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
     pub provider_unavailable: Option<bool>,
     #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
     pub process_state: Option<FetchAgentsResponsePayloadEntriesItemAgentProcessState>,
+    #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
+    pub background_work: Option<FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -5998,6 +6018,13 @@ pub enum FetchAgentsResponsePayloadEntriesItemAgentProcessState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork {
+    pub subagents: f64,
+    pub tasks: f64,
+    pub agents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponsePayloadEntriesItemProject {
     #[serde(rename = "projectKey")]
     pub project_key: String,
@@ -6214,6 +6241,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
     pub provider_unavailable: Option<bool>,
     #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
     pub process_state: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentProcessState>,
+    #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
+    pub background_work: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -6726,6 +6755,13 @@ pub enum FetchAgentHistoryResponsePayloadEntriesItemAgentProcessState {
     Live,
     #[serde(rename = "unloaded")]
     Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork {
+    pub subagents: f64,
+    pub tasks: f64,
+    pub agents: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7791,6 +7827,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
     pub provider_unavailable: Option<bool>,
     #[serde(rename = "processState", skip_serializing_if = "Option::is_none")]
     pub process_state: Option<ClearAgentAttentionResponsePayloadAgentsItemProcessState>,
+    #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
+    pub background_work: Option<ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -8300,6 +8338,13 @@ pub enum ClearAgentAttentionResponsePayloadAgentsItemProcessState {
     Live,
     #[serde(rename = "unloaded")]
     Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork {
+    pub subagents: f64,
+    pub tasks: f64,
+    pub agents: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

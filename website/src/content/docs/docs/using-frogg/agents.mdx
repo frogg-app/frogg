@@ -152,6 +152,18 @@ the agent keeps its history, and the app opens it and confirms with a toast. In 
 frogg agent detach <child-id>
 ```
 
+## Background work
+
+A session stays **Working** after its turn ends for as long as something it started still runs:
+a provider subagent, a background shell or monitor (Claude), or another Frogg agent that is
+itself working. You can still send it a message at any time.
+
+While it works in the background, the daemon does not unload it, archive it (when idle, after
+a merge, or with auto-archive), make an automatic clean cut or install an automatic update. A
+clean cut or an account move you ask for is refused until subagents and background shells are
+done. A command that never ends, such as a dev server, keeps the session working until it is
+stopped.
+
 ## Idle agents and provider processes
 
 An agent's provider process (the `claude`, Codex app-server, ACP or Pi process behind it)
@@ -160,7 +172,8 @@ starts with its first turn. After the agent has been idle for
 (20 minutes by default) the daemon closes that process to free memory. The agent itself
 stays: its timeline, settings and provider session are kept, and the next message or command
 resumes the session transparently. An agent is idle when no turn is running, no permission
-prompt is waiting and nothing is queued. Internal agents are never unloaded.
+prompt is waiting, nothing is queued and it has no [background work](#background-work).
+Internal agents are never unloaded.
 
 Agents report `processState` (`live` or `unloaded`) so the app can show which ones hold a
 process. When more processes are live than

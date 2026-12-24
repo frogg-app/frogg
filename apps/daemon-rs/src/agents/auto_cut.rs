@@ -87,6 +87,9 @@ impl Hub {
             if agent.status == "running" {
                 return ("skipped", "running".into());
             }
+            if agent.has_session_work() {
+                return ("skipped", "background_work".into());
+            }
             let session = agent.record.get("persistence").map(|p| &p["sessionId"]);
             if session.and_then(Value::as_str).is_none_or(|s| s.is_empty()) {
                 return ("skipped", "no_provider_session".into());

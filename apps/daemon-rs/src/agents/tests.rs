@@ -1,22 +1,22 @@
 use super::*;
 
-fn temp_home() -> PathBuf {
+pub(super) fn temp_home() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frogg-agents-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn conn() -> ConnRef {
+pub(super) fn conn() -> ConnRef {
     Arc::new(Mutex::new(Conn::default()))
 }
 
-async fn call(hub: &Arc<Hub>, conn: &ConnRef, message: Value) -> Value {
+pub(super) async fn call(hub: &Arc<Hub>, conn: &ConnRef, message: Value) -> Value {
     let mut frames = hub.handle(&message, conn).await;
     assert_eq!(frames.len(), 1, "one reply for {message}");
     frames.remove(0)["message"].clone()
 }
 
-async fn create(hub: &Arc<Hub>, cwd: &str) -> String {
+pub(super) async fn create(hub: &Arc<Hub>, cwd: &str) -> String {
     let reply = call(
         hub,
         &conn(),

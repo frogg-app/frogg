@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for provider-sidecar.js speaking its JSON-RPC protocol (sidecar.rs tests)."""
 import json
+import os
 import sys
 import threading
 import time
@@ -68,6 +69,9 @@ for line in sys.stdin:
                 time.sleep(0.3)
                 event(agent, {"type": "timeline", "provider": "claude",
                               "item": {"type": "user_message", "text": "from a terminal"}})
+            if "shell" in params.get("prompt", ""):
+                event(agent, {"type": "background_tasks", "count": 1})
+                os._exit(3)
             if "die" in params.get("prompt", ""):
                 event(agent, {"type": "turn_failed", "provider": "claude", "error": "Claude stopped unexpectedly"})
             if "wake" in params.get("prompt", ""):

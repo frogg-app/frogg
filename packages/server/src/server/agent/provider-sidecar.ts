@@ -19,7 +19,8 @@
  *   session.close   { agentId }                               -> {}
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
- *   session.event   { agentId, event }   every AgentStreamEvent of the session
+ *   session.event   { agentId, event }   every AgentStreamEvent of the session, and
+ *                                        { type: "background_tasks", count }
  */
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
 import { createInterface } from "node:readline";
@@ -335,6 +336,10 @@ export async function runProviderSidecar(
       // Background sub-agents make the session open turns of its own; steer into those too.
       if (event.type === "turn_started" && event.turnId) open.turnId = event.turnId;
       notify("session.event", { agentId, event });
+    });
+    // For the daemon only, so not an event of the session: it keeps the agent working.
+    session.watchBackgroundTasks?.((count) => {
+      notify("session.event", { agentId, event: { type: "background_tasks", count } });
     });
     sessions.set(agentId, open);
     return { persistence: session.describePersistence() };

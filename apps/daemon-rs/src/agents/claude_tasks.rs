@@ -28,6 +28,10 @@ fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "Task" | "Agent" | "Workflow")
 }
 
+fn is_subagent_task(kind: &str) -> bool {
+    matches!(kind, "local_agent" | "local_workflow")
+}
+
 /// The one-line summary of a tool call (`buildToolCallDisplayModel`).
 fn summary_of(item: &Value) -> Option<String> {
     let detail = item.get("detail")?;
@@ -117,6 +121,14 @@ pub struct Tasks {
     started_workflows: Vec<String>,
     /// Workflow run directories already matched to a workflow.
     claimed_runs: HashSet<String>,
+    /// Background shells and monitors, by task id: from `background_tasks_changed`, which lists
+    /// them all, else (older CLIs) from the frames about each.
+    background: HashSet<String>,
+    lists_background: bool,
+    /// Housekeeping tasks, which are nobody's work.
+    ambient: HashSet<String>,
+    /// How many were last reported.
+    reported: usize,
 }
 
 fn wrap(event: Value) -> Value {
@@ -124,8 +136,79 @@ fn wrap(event: Value) -> Value {
 }
 
 impl Tasks {
-    /// The events a frame means for sub-agents and their cards.
+    /// The events a frame means for sub-agents and their cards, and for background shells.
     pub fn observe(&mut self, frame: &Value) -> Vec<Value> {
+        let mut events = self.sub_agent_events(frame);
+        if frame.get("type").and_then(Value::as_str) == Some("system") {
+            self.observe_background(frame);
+            events.extend(self.background_event());
+        }
+        events
+    }
+
+    fn observe_background(&mut self, frame: &Value) {
+        let subtype = frame.get("subtype").and_then(Value::as_str);
+        if subtype == Some("background_tasks_changed") {
+            self.lists_background = true;
+            let tasks = frame.get("tasks").and_then(Value::as_array);
+            self.background = tasks
+                .into_iter()
+                .flatten()
+                .filter(|t| t.get("ambient") != Some(&json!(true)))
+                .filter(|t| !text(t, "task_type").is_some_and(|k| is_subagent_task(&k)))
+                .filter_map(|t| text(t, "task_id"))
+                .collect();
+            return;
+        }
+        let Some(task) = text(frame, "task_id") else {
+            return;
+        };
+        if subtype == Some("task_started") && frame.get("skip_transcript") == Some(&json!(true)) {
+            self.ambient.insert(task.clone());
+        }
+        if self.lists_background || self.by_task.contains_key(&task) {
+            return;
+        }
+        let patch = &frame["patch"];
+        let ended = |v: &Value| {
+            text(v, "status").is_some_and(|s| status_of(&s).is_some_and(|s| s != "running"))
+        };
+        match subtype {
+            Some("task_started")
+                if frame.get("is_backgrounded") == Some(&json!(true))
+                    && !text(frame, "task_type").is_some_and(|k| is_subagent_task(&k)) =>
+            {
+                self.background.insert(task);
+            }
+            Some("task_updated") if ended(patch) => {
+                self.background.remove(&task);
+            }
+            Some("task_updated") => match patch.get("is_backgrounded").and_then(Value::as_bool) {
+                Some(true) => {
+                    self.background.insert(task);
+                }
+                Some(false) => {
+                    self.background.remove(&task);
+                }
+                None => {}
+            },
+            Some("task_notification") => {
+                self.background.remove(&task);
+            }
+            _ => {}
+        }
+    }
+
+    /// `background_tasks`, when the number of them changed.
+    fn background_event(&mut self) -> Option<Value> {
+        let count = self.background.difference(&self.ambient).count();
+        if std::mem::replace(&mut self.reported, count) == count {
+            return None;
+        }
+        Some(json!({ "type": "background_tasks", "provider": "claude", "count": count }))
+    }
+
+    fn sub_agent_events(&mut self, frame: &Value) -> Vec<Value> {
         if let Some(parent) = text(frame, "parent_tool_use_id") {
             return self.message(frame, &parent);
         }
@@ -252,9 +335,12 @@ impl Tasks {
         self.settle("canceled", |child| !child.backgrounded)
     }
 
-    /// Every sub-agent dies with the process.
+    /// Every sub-agent and background shell dies with the process.
     pub fn fail_running(&mut self) -> Vec<Value> {
-        self.settle("failed", |_| true)
+        let mut events = self.settle("failed", |_| true);
+        self.background.clear();
+        events.extend(self.background_event());
+        events
     }
 
     /// Workflows announced since the last call, whose own sub-agents have to be looked for.
@@ -301,7 +387,7 @@ impl Tasks {
         // Shell commands (`local_bash`) are announced too, with a call id of their own.
         let kind = text(frame, "task_type");
         let is_subagent = match kind.as_deref() {
-            Some(kind) => matches!(kind, "local_agent" | "local_workflow"),
+            Some(kind) => is_subagent_task(kind),
             None => text(frame, "subagent_type").is_some(),
         };
         let (Some(id), Some(task)) = (text(frame, "tool_use_id"), text(frame, "task_id")) else {
@@ -551,6 +637,58 @@ mod tests {
         let stray = json!({ "type": "assistant", "parent_tool_use_id": "c1",
                             "message": { "content": [{ "type": "text", "text": "x" }] } });
         assert!(tasks.observe(&stray).is_empty());
+    }
+
+    fn counts(events: &[Value]) -> Vec<u64> {
+        events
+            .iter()
+            .filter(|e| e["type"] == "background_tasks")
+            .map(|e| e["count"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn background_shells_are_counted_from_the_full_list() {
+        let mut tasks = Tasks::default();
+        let list = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks });
+        let task =
+            |id: &str, kind: &str| json!({ "task_id": id, "task_type": kind, "description": "d" });
+        let some = list(json!([
+            task("b1", "local_bash"),
+            task("b2", "monitor"),
+            task("t1", "local_agent")
+        ]));
+        assert_eq!(counts(&tasks.observe(&some)), [2]);
+        assert!(tasks.observe(&some).is_empty());
+        // The frames about each change nothing: the list is the whole truth.
+        let mut again = start("b3", "c3", "local_bash");
+        again["is_backgrounded"] = json!(true);
+        assert!(counts(&tasks.observe(&again)).is_empty());
+        // Housekeeping is announced after the list that has it.
+        let hidden = list(json!([task("b1", "local_bash"), task("h1", "local_bash")]));
+        assert!(tasks.observe(&hidden).is_empty());
+        let mut ambient = start("h1", "c4", "local_bash");
+        ambient["skip_transcript"] = json!(true);
+        assert_eq!(counts(&tasks.observe(&ambient)), [1]);
+        // An end that was never announced cannot leave one behind.
+        assert_eq!(counts(&tasks.observe(&list(json!([])))), [0]);
+    }
+
+    #[test]
+    fn an_older_cli_has_its_background_shells_counted_one_by_one() {
+        let mut tasks = Tasks::default();
+        let updated = |id: &str, patch: Value| json!({ "type": "system", "subtype": "task_updated", "task_id": id, "patch": patch });
+        // In the foreground until it is moved.
+        assert!(tasks.observe(&start("b1", "c1", "local_bash")).is_empty());
+        let moved = updated("b1", json!({ "is_backgrounded": true }));
+        assert_eq!(counts(&tasks.observe(&moved)), [1]);
+        let mut second = start("b2", "c2", "local_bash");
+        second["is_backgrounded"] = json!(true);
+        assert_eq!(counts(&tasks.observe(&second)), [2]);
+        let done = updated("b1", json!({ "status": "completed" }));
+        assert_eq!(counts(&tasks.observe(&done)), [1]);
+        // The rest ends with the process.
+        assert_eq!(counts(&tasks.fail_running()), [0]);
     }
 
     #[test]

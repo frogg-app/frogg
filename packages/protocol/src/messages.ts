@@ -1285,6 +1285,17 @@ export const AgentSnapshotPayloadSchema = z.object({
   // Whether the provider holds a session (process) for this agent. "unloaded" agents
   // resume on their next prompt; absent from daemons without idle unload.
   processState: z.enum(["live", "unloaded"]).optional(),
+  // COMPAT(agentBackgroundWork): added in v1.8.0, remove after 2027-12-24.
+  // What still runs outside the agent's turn: its provider's sub-agents, its background
+  // shells and monitors, and the working agents it started. With any of it the agent is
+  // working, whatever `status` (the turn's own state) says. Absent from older daemons.
+  backgroundWork: z
+    .object({
+      subagents: z.number(),
+      tasks: z.number(),
+      agents: z.number(),
+    })
+    .optional(),
   /**
    * COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
    * The account this agent launched with, echoed back so the composer can show
@@ -8824,7 +8835,7 @@ export const AgentProcessesUnloadIdleResponseSchema = z.object({
     skipped: z.array(
       z.object({
         agentId: z.string(),
-        // running | pending_permission | queued | internal | not_live | not_found
+        // running | background_work | pending_permission | queued | internal | not_live | not_found
         reason: z.string(),
       }),
     ),
