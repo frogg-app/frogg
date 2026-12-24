@@ -2907,6 +2907,7 @@ async fn daemon_diagnostics_answers_natively() {
         "Daemon process",
         "System",
         "Agents",
+        "Memory",
         "Workspaces",
         "Providers",
         "Tools",

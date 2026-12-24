@@ -376,9 +376,12 @@ fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
     let account = input.provider_account_id.clone().map(|a| json!(a));
     // Chats load no skills.
     let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    let provider = config.get("provider").and_then(Value::as_str).unwrap_or("");
+    let caps = crate::resources::sidecar_session_env(provider, input.cwd.as_ref(), &input.env);
     let env: Map<String, Value> = input
         .env
         .iter()
+        .chain(&caps)
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     json!({ "agentId": input.agent_id, "config": config, "handle": input.persistence,
@@ -424,7 +427,7 @@ async fn ensure_process(
         tagged: true,
         own: true,
     };
-    let (process, mut incoming) = RpcProcess::spawn(&spec)
+    let (process, mut incoming) = RpcProcess::spawn_agent(&spec)
         .map_err(|e| format!("could not start the {provider} sidecar: {e}"))?;
     let routes = routes.clone();
     let provider = provider.to_string();

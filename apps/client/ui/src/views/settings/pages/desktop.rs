@@ -42,6 +42,15 @@ pub fn DesktopApp() -> impl IntoView {
             }
         })
         .unwrap_or_else(|| "WebGL unavailable: software rendering or disabled".into());
+    let (graphics, graphics_tint, graphics_hint) = match nd::is_software(gpu.as_ref()) {
+        Some(true) => (
+            "Software rendering",
+            "amber",
+            "The CPU draws this app, so animations are costly and start turned off (Appearance › Motion). A graphics driver or hardware acceleration would help.",
+        ),
+        Some(false) => ("Hardware accelerated", "mint", "The GPU draws this app"),
+        None => ("Unknown", "muted", "The webview doesn't say what draws this app"),
+    };
     let gpu = StoredValue::new(gpu);
 
     spawn_local(async move {
@@ -196,6 +205,7 @@ pub fn DesktopApp() -> impl IntoView {
                 <Value text="Frogg Next" />
             </Row>
             <Row label="Webview" hint=Signal::derive(move || info.with(|i| i.as_ref().map(|i| i.webview.clone())).unwrap_or_else(|| "…".into())) />
+            <Row label="Graphics" hint=graphics_hint><Pill text=graphics tint=graphics_tint /></Row>
             <Row label="GPU & renderer" hint=gpu_text />
             <Row label="Diagnostics report" hint="Versions, GPU, settings and folders; no secrets or chat content">
                 <Acts>

@@ -50,7 +50,11 @@ pub fn Appearance() -> impl IntoView {
             <Row label="Motion" hint="Rail indicator, bracket and panel transitions. Your system's reduced-motion setting always wins.">
                 <Toggle
                     value=Signal::derive(move || look::motion(prefs))
-                    on_change=Callback::new(move |v: bool| prefs.set("motion", v))
+                    on_change=Callback::new(move |v: bool| {
+                        // The user's own choice now, not one made for software rendering.
+                        prefs.set("motionAuto", false);
+                        prefs.set("motion", v);
+                    })
                     label="Motion"
                 />
             </Row>

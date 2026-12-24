@@ -12,7 +12,7 @@
 //! ([`super::background_fetch`]).
 
 use super::forge::batch::Poll;
-use super::git::{self, Ctx, READ};
+use super::git::{self, Ctx, PROBE, READ};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const TICK: Duration = Duration::from_secs(1);
 const FULL_EVERY: Duration = Duration::from_secs(10);
-const FULL_WATCHED: Duration = Duration::from_secs(60);
+const FULL_WATCHED: Duration = Duration::from_secs(300);
 /// How long a failed watch setup waits before it is tried again.
 const WATCH_RETRY: Duration = Duration::from_secs(60);
 const PR_FAST: Duration = Duration::from_secs(20);
@@ -114,7 +114,7 @@ fn mtime_ns(path: &Path) -> u128 {
 
 /// HEAD, index, reflog, packed and loose branch refs, FETCH_HEAD: what a commit,
 /// checkout, stage, fetch or push moves.
-fn fingerprint(cwd: &str) -> Option<Vec<u128>> {
+fn fingerprint(cwd: &str, base: Option<&str>) -> Option<Vec<u128>> {
     let dot = Path::new(cwd).join(".git");
     let git_dir = if dot.is_dir() {
         dot
@@ -136,12 +136,23 @@ fn fingerprint(cwd: &str) -> Option<Vec<u128>> {
     let head_hash = head
         .iter()
         .fold(0u128, |h, b| h.wrapping_mul(131).wrapping_add(*b as u128));
+    let own_ref = std::str::from_utf8(&head)
+        .ok()
+        .and_then(|h| h.trim().strip_prefix("ref:"))
+        .map(str::trim)
+        .filter(|r| !r.contains(".."));
     Some(vec![
         head_hash,
         mtime_ns(&git_dir.join("index")),
         mtime_ns(&git_dir.join("logs/HEAD")),
         mtime_ns(&common.join("packed-refs")),
-        mtime_ns(&common.join("refs/heads")),
+        // The checkout's own branch only: `refs/heads` itself moves whenever any
+        // worktree of the repository commits, which would re-read all of them.
+        own_ref.map_or(0, |r| mtime_ns(&common.join(r))),
+        // And the branch it is compared with, where that is a local one: without a
+        // remote, a merge into it elsewhere is what moves this checkout's counts.
+        base.filter(|b| !b.contains(".."))
+            .map_or(0, |b| mtime_ns(&common.join("refs/heads").join(b))),
         mtime_ns(&common.join("refs/remotes/origin")),
         mtime_ns(&common.join("FETCH_HEAD")),
     ])
@@ -183,9 +194,14 @@ fn parse_shortstat(text: &str) -> Option<(u64, u64)> {
 }
 
 async fn shortstat(cwd: &str, args: &[&str]) -> Option<(u64, u64)> {
+    shortstat_checked(cwd, args).await.unwrap_or(None)
+}
+
+/// [`shortstat`], telling "no changes" from "git did not answer".
+async fn shortstat_checked(cwd: &str, args: &[&str]) -> anyhow::Result<Option<(u64, u64)>> {
     let mut full = vec!["diff", "--shortstat"];
     full.extend_from_slice(args);
-    parse_shortstat(&git::run(cwd, &full, READ).await.ok()?.stdout)
+    Ok(parse_shortstat(&git::run(cwd, &full, READ).await?.stdout))
 }
 
 /// `countUntrackedAdditions`.
@@ -232,6 +248,65 @@ async fn untracked_additions(cwd: &str) -> u64 {
     .unwrap_or(0)
 }
 
+/// Committed-change stats by `(comparison commit, HEAD commit)`. The merge-tree and
+/// tree diff behind them cost about a CPU-second on a large repository and depend on
+/// nothing but those two commits, so every checkout at the same pair shares one read
+/// and an unchanged checkout never repeats it.
+fn committed_cache() -> &'static Mutex<HashMap<(String, String), Option<(u64, u64)>>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Option<(u64, u64)>>>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+const COMMITTED_CACHE_MAX: usize = 1024;
+
+/// What `HEAD` adds over `comparison`, working tree aside. Outer `None`: no merge base.
+async fn committed_stat(cwd: &str, comparison: &str) -> Option<Option<(u64, u64)>> {
+    let revs = git::run(cwd, &["rev-parse", "HEAD", comparison], READ)
+        .await
+        .ok()?;
+    let mut oids = revs.stdout.lines().map(|l| l.trim().to_string());
+    let (head, base) = (oids.next()?, oids.next()?);
+    let key = (head.clone(), base.clone());
+    if let Some(hit) = committed_cache().lock().unwrap().get(&key) {
+        return Some(*hit);
+    }
+    // By commit id from here on: a commit or fetch meanwhile must not be filed under
+    // the pair that was asked about.
+    let (head, base) = (head.as_str(), base.as_str());
+    let merge_base = git::run(cwd, &["merge-base", head, base], READ)
+        .await
+        .ok()?
+        .stdout
+        .trim()
+        .to_string();
+    if merge_base.is_empty() {
+        return None;
+    }
+    // Exit 1 is a conflict, which is an answer; a timeout or a failed start is not one
+    // and must not be remembered as if it were.
+    let merged = git::run(cwd, &["merge-tree", "--write-tree", base, head], PROBE).await;
+    let mut sure = merged.is_ok();
+    let merged_tree = merged
+        .ok()
+        .filter(|m| m.code == 0)
+        .and_then(|m| m.stdout.lines().next().map(|l| l.trim().to_string()))
+        .filter(|t| !t.is_empty());
+    let stat = match &merged_tree {
+        Some(tree) => shortstat_checked(cwd, &[base, tree.as_str()]).await,
+        // Conflicts with the base: fall back to what the branch itself committed.
+        None => shortstat_checked(cwd, &[merge_base.as_str(), head]).await,
+    };
+    sure &= stat.is_ok();
+    let stat = stat.unwrap_or(None);
+    if sure {
+        let mut cache = committed_cache().lock().unwrap();
+        if cache.len() >= COMMITTED_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(key, stat);
+    }
+    Some(stat)
+}
+
 /// `getCheckoutShortstat`.
 pub async fn diff_stat(cwd: &str, branch: Option<&str>, ctx: &Ctx) -> Option<(u64, u64)> {
     let branch = branch?;
@@ -246,39 +321,16 @@ pub async fn diff_stat(cwd: &str, branch: Option<&str>, ctx: &Ctx) -> Option<(u6
             remote
         }
     };
-    let merge_base = git::run(cwd, &["merge-base", "HEAD", &comparison], READ)
-        .await
-        .ok()?
-        .stdout
-        .trim()
-        .to_string();
-    if merge_base.is_empty() {
-        return None;
-    }
-    let merge_args = ["merge-tree", "--write-tree", comparison.as_str(), "HEAD"];
-    let merged = git::run(cwd, &merge_args, READ).await;
-    let merged_tree = merged
-        .ok()
-        .and_then(|m| m.stdout.lines().next().map(|l| l.trim().to_string()))
-        .filter(|t| !t.is_empty());
-    let (tracked, untracked) = tokio::join!(
-        async {
-            match &merged_tree {
-                None => shortstat(cwd, &[&merge_base]).await,
-                Some(tree) => {
-                    let committed = [comparison.as_str(), tree.as_str()];
-                    let (c, u) =
-                        tokio::join!(shortstat(cwd, &committed), shortstat(cwd, &["HEAD"]));
-                    match (c, u) {
-                        (None, b) => b,
-                        (a, None) => a,
-                        (Some(a), Some(b)) => Some((a.0 + b.0, a.1 + b.1)),
-                    }
-                }
-            }
-        },
+    let (committed, uncommitted, untracked) = tokio::join!(
+        committed_stat(cwd, &comparison),
+        shortstat(cwd, &["HEAD"]),
         untracked_additions(cwd)
     );
+    let tracked = match (committed?, uncommitted) {
+        (None, b) => b,
+        (a, None) => a,
+        (Some(a), Some(b)) => Some((a.0 + b.0, a.1 + b.1)),
+    };
     match tracked {
         Some((a, d)) => Some((a + untracked, d)),
         None if untracked > 0 => Some((untracked, 0)),
@@ -437,7 +489,12 @@ impl Entry {
 /// Re-reads the git half of `cwd` when it is due. True when its snapshot changed.
 async fn read_checkout(cwd: &str, watched: bool, ctx: &Ctx) -> bool {
     let now = Instant::now();
-    let fp = fingerprint(cwd);
+    let base = {
+        let st = state().lock().unwrap();
+        let snap = st.entries.get(cwd).and_then(|e| e.snap.as_ref());
+        snap.and_then(|s| s.git["baseRef"].as_str().map(str::to_string))
+    };
+    let fp = fingerprint(cwd, base.as_deref());
     {
         let mut st = state().lock().unwrap();
         let e = st.entries.entry(cwd.to_string()).or_default();

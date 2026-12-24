@@ -66,6 +66,11 @@ desktop bundles and the Android APK, and attaches them to `-next.N` releases.
 `apps/client/e2e/smoke.mts` walks every screen against a throwaway mock daemon (see its header);
 `SMOKE_WARN=1` on a debug build also prints reactive-graph warnings.
 
+The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
+without a GPU they cost a large part of a core for as long as the browser is open. To capture
+motion, open it with `?motion=on`, store `frogg.motion` = `on` in `localStorage`, or pass
+`--motion` to `scripts/shot.mjs`.
+
 Release wasm size at the time of writing: about 5.5 MB raw, 2.1 MB gzip.
 
 ## Status

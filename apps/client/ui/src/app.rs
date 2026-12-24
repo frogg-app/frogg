@@ -51,6 +51,8 @@ pub fn App() -> impl IntoView {
     state::merge_offer::install(app);
     state::branches::install(app);
     state::processes::install(app);
+    crate::views::panels::hosts::usage::install(app);
+    native::desktop::calm_software_rendering(app.prefs);
     state::profile::install(app);
     crate::views::chat::people::install(app);
     view! {

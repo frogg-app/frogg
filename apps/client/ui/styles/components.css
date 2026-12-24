@@ -514,7 +514,19 @@
   border-radius: 2px;
   background: var(--wash2);
 }
+/* One light band two windows wide, so bars that start together light up together. It moves as a
+   layer (transform), a whole band per cycle, clipped to the bar. */
 .sweep {
+  position: relative;
+  overflow: hidden;
+}
+.sweep::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -200vw;
+  width: 400vw;
   background-image: linear-gradient(
     90deg,
     var(--wash2) 0%,
@@ -523,9 +535,13 @@
     var(--wash2) 65%,
     var(--wash2) 100%
   );
-  background-size: 200% 100%;
-  background-attachment: fixed;
-  animation: shimmer calc(1.6s * var(--motion)) linear infinite;
+  background-size: 200vw 100%;
+  animation: sweep-band calc(0.8s * var(--motion)) linear infinite;
+}
+@keyframes sweep-band {
+  to {
+    transform: translateX(200vw);
+  }
 }
 
 /* ---- Brackets (Brackets.tsx, in place) ---- */

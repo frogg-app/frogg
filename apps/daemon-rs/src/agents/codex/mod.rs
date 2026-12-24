@@ -1277,7 +1277,7 @@ async fn connect(
         tagged: false,
         own: false,
     };
-    let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
+    let (rpc, incoming) = RpcProcess::spawn_agent(&launch).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "Codex binary not found. Install the Codex CLI (https://github.com/openai/codex) and ensure it is available in your shell PATH.".to_string()
         } else {

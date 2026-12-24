@@ -20,7 +20,7 @@ use super::{
 use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
-use crate::state::timeline::{sent, Entry};
+use crate::state::timeline::{sent, Row};
 use crate::state::Session;
 
 /// Images up to this size go to the model inline; anything else uploads as a file.
@@ -463,7 +463,7 @@ pub fn Composer(
     session: Memo<Option<Session>>,
     /// The timeline, for the provider chip and whether a clean cut has anything to summarise.
     #[prop(into)]
-    rows: Signal<Vec<Entry>>,
+    rows: Signal<Vec<Row>>,
     #[prop(into)] online: Signal<bool>,
     #[prop(into)] provider: Signal<String>,
     #[prop(optional)] compact: bool,
@@ -557,7 +557,10 @@ pub fn Composer(
     let cut_blocked = Memo::new(move |_| {
         if running.get() {
             Some("Wait for the turn to finish to make a clean cut")
-        } else if !rows.with(|r| r.iter().any(|e| e.kind() == "user_message")) {
+        } else if !rows.with(|r| {
+            r.iter()
+                .any(|x| x.entry.with_untracked(|e| e.kind() == "user_message"))
+        }) {
             Some("Nothing to summarise yet")
         } else {
             None

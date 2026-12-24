@@ -16,6 +16,7 @@ import {
   CleanCutSummaryModelSchema,
   DEFAULT_STORAGE_ALERTS,
   HostSettingsSectionSchema,
+  MutableResourcesConfigSchema,
   MutableStorageAlertsConfigSchema,
   TerminalProfileSchema,
 } from "@frogg/protocol/messages";
@@ -395,6 +396,8 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        /** Rust daemon: what agents and worktree setups may take of the host. */
+        resources: MutableResourcesConfigSchema.partial().optional(),
         autoUpdate: z
           .object({
             enabled: z.boolean().optional(),

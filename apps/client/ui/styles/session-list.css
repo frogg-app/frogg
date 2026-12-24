@@ -286,7 +286,8 @@
   background: transparent;
   box-shadow: none;
   transition: background-color calc(700ms * var(--motion)) ease;
-  will-change: transform;
+  /* Its own stacking context; a glide promotes a row to a layer only while it moves. */
+  isolation: isolate;
 }
 :root[data-session-list="clean"] .slist .srow2::before,
 :root[data-session-list="clean"] .slist .srow2::after {

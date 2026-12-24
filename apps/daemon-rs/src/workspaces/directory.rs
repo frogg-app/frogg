@@ -81,6 +81,12 @@ pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Regi
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    // Timeline rows change no descriptor: a streaming agent would
+                    // otherwise rebuild the directory on every text delta.
+                    use crate::agents::EventKind as K;
+                    if matches!(event.kind, K::Stream | K::Replacement | K::ReplacementRows) {
+                        continue;
+                    }
                     if let Some((_, Some(ws))) = d.hub.agent_place(&event.agent_id) {
                         d.mark([ws]);
                     } else {

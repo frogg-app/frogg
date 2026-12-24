@@ -86,11 +86,19 @@ fn required_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<St
 
 /// The text of each registry file as it last parsed, so a file that turns unreadable while the
 /// daemon runs does not look like an empty registry.
-static LAST_GOOD: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+/// What a registry file last held when it could be read, and the records that text parses
+/// to. The registry is read on every agent publish and sweep, so an unchanged file is not
+/// parsed again: the text is compared, which a stat could not promise.
+struct Good {
+    text: String,
+    parsed: Box<dyn std::any::Any + Send>,
+}
 
-/// Only a missing file is an empty registry. Any other failure is an error: whoever writes the
-/// file back after it would erase what is in there.
-fn try_load_array<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec<T>> {
+static LAST_GOOD: Mutex<Option<HashMap<PathBuf, Good>>> = Mutex::new(None);
+
+fn try_load_array<T: DeserializeOwned + Clone + Send + 'static>(
+    path: &Path,
+) -> std::io::Result<Vec<T>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -100,12 +108,26 @@ fn try_load_array<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec<T>> {
         }
         Err(e) => return Err(unreadable(path, &e)),
     };
-    let records = serde_json::from_str(&text).map_err(|e| unreadable(path, &e))?;
-    let mut good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
-    let good = good.get_or_insert_with(HashMap::new);
-    if good.get(path) != Some(&text) {
-        good.insert(path.to_path_buf(), text);
+    {
+        let good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = good
+            .as_ref()
+            .and_then(|g| g.get(path))
+            .filter(|g| g.text == text)
+            .and_then(|g| g.parsed.downcast_ref::<Vec<T>>());
+        if let Some(records) = hit {
+            return Ok(records.clone());
+        }
     }
+    let records: Vec<T> = serde_json::from_str(&text).map_err(|e| unreadable(path, &e))?;
+    let mut good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
+    good.get_or_insert_with(HashMap::new).insert(
+        path.to_path_buf(),
+        Good {
+            text,
+            parsed: Box::new(records.clone()),
+        },
+    );
     Ok(records)
 }
 
@@ -117,12 +139,12 @@ fn unreadable(path: &Path, error: &dyn std::fmt::Display) -> std::io::Error {
 }
 
 /// For reads: an unreadable file gives what it held when it last could be read.
-fn load_array<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+fn load_array<T: DeserializeOwned + Clone + Send + 'static>(path: &Path) -> Vec<T> {
     try_load_array(path).unwrap_or_else(|error| {
         tracing::error!(path = %path.display(), %error, "failed to load registry file");
         let good = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
         good.as_ref()
-            .and_then(|g| serde_json::from_str(g.get(path)?).ok())
+            .and_then(|g| serde_json::from_str(&g.get(path)?.text).ok())
             .unwrap_or_default()
     })
 }
@@ -137,13 +159,17 @@ pub fn ensure_readable(home: &Path) -> std::io::Result<()> {
 }
 
 /// Later duplicates win, as with Node's `Map#set` cache.
-fn dedupe<T, K: PartialEq>(records: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
+fn dedupe<T, K: std::hash::Hash + Eq>(records: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
     let mut out: Vec<T> = Vec::with_capacity(records.len());
+    let mut at: std::collections::HashMap<K, usize> =
+        std::collections::HashMap::with_capacity(records.len());
     for record in records {
-        if let Some(i) = out.iter().position(|r| key(r) == key(&record)) {
-            out[i] = record;
-        } else {
-            out.push(record);
+        match at.entry(key(&record)) {
+            std::collections::hash_map::Entry::Occupied(e) => out[*e.get()] = record,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(out.len());
+                out.push(record);
+            }
         }
     }
     out

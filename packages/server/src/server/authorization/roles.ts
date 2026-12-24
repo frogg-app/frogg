@@ -145,6 +145,10 @@ const INBOUND_ROLE = {
   "daemon.set_security_finding_acknowledged.request": "owner",
   "daemon.get_status.request": "viewer",
   "daemon.host.get_metrics.request": "viewer",
+  // Names agents and their processes: operators, as agent.processes.list.
+  "daemon.host.get_usage.request": "operator",
+  // Changes system settings on the host.
+  "daemon.host.apply_fix.request": "owner",
   "daemon.skills.get_content.request": "operator",
   "daemon.skills.list.request": "operator",
   "daemon.skills.set_enabled.request": "owner",

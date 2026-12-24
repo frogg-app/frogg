@@ -1765,13 +1765,26 @@ body:has(.chat-composer) .ob-chip-place.phone {
   }
 }
 
-/* ---- Appearance → Motion off ---- */
+/* ---- Appearance → Motion off, and pages driven by a script ---- */
 [data-motion="off"] *,
 [data-motion="off"] *::before,
 [data-motion="off"] *::after {
   animation-duration: calc(0.001ms * var(--motion)) !important;
   animation-iteration-count: 1 !important;
-  transition-duration: calc(0.001ms * var(--motion)) !important;
+  /* None, not a short duration: that makes every element transition all its properties, which
+     doubles the cost of each style change. */
+  transition-property: none !important;
+}
+/* Its delay is what keeps a quick switch from flashing it. */
+[data-motion="off"] .chat-sync {
+  transition-property: opacity !important;
+  transition-duration: 0.001ms !important;
+}
+/* Nobody sees a hidden page: hold its animations where they are (state/look.rs). */
+[data-hidden] *,
+[data-hidden] *::before,
+[data-hidden] *::after {
+  animation-play-state: paused !important;
 }
 [data-density="compact"] .srow,
 [data-density="compact"] .set-nav-item,

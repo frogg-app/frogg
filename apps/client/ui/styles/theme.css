@@ -585,13 +585,19 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer calc(2s * var(--motion)) linear infinite;
+  /* Text can only be repainted, not moved as a layer: 30 times a second is smooth for a band this
+     soft and half the work. */
+  animation: shimmer calc(2s * var(--motion)) steps(60) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: calc(1ms * var(--motion)) !important;
     animation-iteration-count: 1 !important;
-    transition-duration: calc(1ms * var(--motion)) !important;
+    transition-property: none !important;
+  }
+  .chat-sync {
+    transition-property: opacity !important;
+    transition-duration: 1ms !important;
   }
 }

@@ -97,6 +97,25 @@ See [security and access](/docs/self-hosting/security/) for how these combine.
 | `daemon.git.maxProcessesPerSecond` | integer | `2048` | Git process spawn rate limit |
 | `daemon.git.maxProcessConcurrency` | integer | `8`    | Concurrent git processes |
 
+### Limits for agents
+
+What agents and worktree setups may take of the host. Frogg Next only. Owners can also set them
+on the [host's page](/docs/self-hosting/daemon/#what-is-using-the-host), under **Limits for agents**.
+
+| Key                                    | Type                        | Default  | Meaning |
+| -------------------------------------- | --------------------------- | -------- | ------- |
+| `daemon.resources.buildJobs`           | `"auto"`, `"off"` or 1-1024 | `"auto"` | Jobs one Cargo or CMake build may run. Sets `CARGO_BUILD_JOBS` and `CMAKE_BUILD_PARALLEL_LEVEL` for agents and worktree setups. `"auto"` is a quarter of the CPU cores (rounded up) or one per 8 GB of memory, whichever is less, but at least 2 and at most 8. `"off"` sets neither |
+| `daemon.resources.lowerAgentPriority`  | boolean                     | `true`   | Run agents and worktree setups, with everything they start, at a lower CPU priority: nice 10 on Linux and macOS, below normal on Windows. Your own terminals keep normal priority |
+| `daemon.resources.maxConcurrentSetups` | `"auto"` or 1-64            | `"auto"` | Worktree setups that run at once. `"auto"` is 1 below 16 GB of memory, 2 from 16, 3 from 32 and 4 from 64. The rest wait in order and show `Waiting for another setup to finish`. A setup running longer than 10 minutes no longer holds up the next one |
+
+`buildJobs` never replaces a value you set: a variable in the daemon's environment or the
+provider's `env` wins, and so does `build.jobs` in a `.cargo/config.toml` that Cargo would read. Build and priority changes apply to agents started afterwards.
+
+:::caution
+Node daemons (1.7 and earlier) refuse to start with `daemon.resources` in the file. Remove it
+before you downgrade.
+:::
+
 ### Updates
 
 | Key                                  | Type                    | Default    | Meaning |
@@ -321,7 +340,7 @@ Clients see only `server_info.features.bugReport`.
 `daemon.trustedProxies`, `daemon.auth.trustLan`, `daemon.auth.claimMode`, `daemon.git.*`,
 `daemon.autoArchiveAfterMerge`, `daemon.autoArchiveIdleAgentsAfterDays`, `daemon.autoResumeOnUsageLimit`,
 `daemon.agentProcessIdleUnloadMinutes`, `daemon.agentProcessWarnThreshold`, `daemon.hostSettings.hiddenSections`,
-`daemon.storage.alerts`, `daemon.autoUpdate`, `daemon.enableTerminalAgentHooks`,
+`daemon.storage.alerts`, `daemon.resources`, `daemon.autoUpdate`, `daemon.enableTerminalAgentHooks`,
 `daemon.appendSystemPrompt`, `daemon.terminalProfiles`,
 `app.pairingBaseUrl` and `agents.*`.
 

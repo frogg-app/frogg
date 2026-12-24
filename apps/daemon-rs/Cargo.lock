@@ -494,6 +494,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "inotify",
  "jiff",
  "libc",
  "libloading",

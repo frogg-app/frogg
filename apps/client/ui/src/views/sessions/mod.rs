@@ -981,7 +981,7 @@ pub fn SessionList() -> impl IntoView {
     let spots = StoredValue::new_local(glide::Spots::default());
     Effect::new(move |_| {
         m.track();
-        let animate = crate::state::look::motion(app.prefs);
+        let animate = crate::state::look::animate(app.prefs);
         request_animation_frame(move || glide::play(scroll, spots, animate));
     });
     let scope_at = RwSignal::new(None::<At>);

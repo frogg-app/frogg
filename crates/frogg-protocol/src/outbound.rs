@@ -270,6 +270,12 @@ pub enum SessionMessage {
     DaemonGetStatusResponse(DaemonGetStatusResponse),
     #[serde(rename = "daemon.host.get_metrics.response")]
     DaemonHostGetMetricsResponse(DaemonHostGetMetricsResponse),
+    #[serde(rename = "daemon.host.get_usage.response")]
+    DaemonHostGetUsageResponse(DaemonHostGetUsageResponse),
+    #[serde(rename = "daemon.host.apply_fix.response")]
+    DaemonHostApplyFixResponse(DaemonHostApplyFixResponse),
+    #[serde(rename = "daemon.host.pressure")]
+    DaemonHostPressure(DaemonHostPressure),
     #[serde(rename = "daemon.storage.list.response")]
     DaemonStorageListResponse(DaemonStorageListResponse),
     #[serde(rename = "daemon.storage.clean.response")]
@@ -8437,6 +8443,47 @@ pub struct DaemonHostGetMetricsResponsePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostGetUsageResponse {
+    pub payload: DaemonHostGetUsageResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostGetUsageResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub usage: serde_json::Value,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostApplyFixResponse {
+    pub payload: DaemonHostApplyFixResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostApplyFixResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub applied: bool,
+    pub reason: Option<String>,
+    pub command: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostPressure {
+    pub payload: DaemonHostPressurePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonHostPressurePayload {
+    pub kind: String,
+    pub percent: f64,
+    #[serde(rename = "topCause")]
+    pub top_cause: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStorageListResponse {
     pub payload: DaemonStorageListResponsePayload,
 }
@@ -9331,6 +9378,8 @@ pub struct GetDaemonConfigResponsePayloadConfig {
     pub host_settings: Option<GetDaemonConfigResponsePayloadConfigHostSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<GetDaemonConfigResponsePayloadConfigStorage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<GetDaemonConfigResponsePayloadConfigResources>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9504,6 +9553,16 @@ pub enum GetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetDaemonConfigResponsePayloadConfigResources {
+    #[serde(rename = "buildJobs")]
+    pub build_jobs: serde_json::Value,
+    #[serde(rename = "lowerAgentPriority")]
+    pub lower_agent_priority: bool,
+    #[serde(rename = "maxConcurrentSetups")]
+    pub max_concurrent_setups: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetDaemonConfigResponse {
     pub payload: SetDaemonConfigResponsePayload,
 }
@@ -9577,6 +9636,8 @@ pub struct SetDaemonConfigResponsePayloadConfig {
     pub host_settings: Option<SetDaemonConfigResponsePayloadConfigHostSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<SetDaemonConfigResponsePayloadConfigStorage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<SetDaemonConfigResponsePayloadConfigResources>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9747,6 +9808,16 @@ pub enum SetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt {
     Warn,
     #[serde(rename = "critical")]
     Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDaemonConfigResponsePayloadConfigResources {
+    #[serde(rename = "buildJobs")]
+    pub build_jobs: serde_json::Value,
+    #[serde(rename = "lowerAgentPriority")]
+    pub lower_agent_priority: bool,
+    #[serde(rename = "maxConcurrentSetups")]
+    pub max_concurrent_setups: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1000,7 +1000,11 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
         if let Some(env) = &env {
             worktree_terminals(&hub, &job, env, false).await;
         }
-        let item = match setup::run_setup(&job, &None).await {
+        let on_wait = |detail: Value| {
+            hub.append_timeline_item(&agent_id, setup_item("running", detail, Value::Null));
+        };
+        let queue = super::setup_queue::global();
+        let item = match setup::run_setup_in(queue, &job, &None, &on_wait).await {
             Ok(results) => setup_item(
                 "completed",
                 setup::setup_detail(&job.worktree_path, &job.branch_name, &results),

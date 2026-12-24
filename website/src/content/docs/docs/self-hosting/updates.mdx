@@ -149,6 +149,12 @@ renames made since the upgrade are lost too. With no backup, the daemon either n
 version 1 file or was set up on 1.5.29 or later. In that case, remove `principals.json` and
 claim the daemon again after rolling back.
 
+### Rolling back from Frogg Next to 1.7
+
+If you set any [limits for agents](/docs/reference/configuration/#limits-for-agents), delete
+`daemon.resources` from `config.json` first. The 1.7 daemon does not know the key and will not
+start with it.
+
 ## Prerelease daemons
 
 Prereleases carry the same daemon bundles as stable releases, under the same identity. Install

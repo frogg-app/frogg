@@ -418,9 +418,19 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Viewer,
     ),
     (
+        "daemon.host.apply_fix.request",
+        Permission::DaemonManage,
+        Role::Owner,
+    ),
+    (
         "daemon.host.get_metrics.request",
         Permission::DaemonRead,
         Role::Viewer,
+    ),
+    (
+        "daemon.host.get_usage.request",
+        Permission::DaemonRead,
+        Role::Developer,
     ),
     (
         "daemon.service.get_status.request",
@@ -1695,9 +1705,18 @@ pub const OUTBOUND: &[(&str, Option<Permission>)] = &[
     ),
     ("daemon.get_status.response", Some(Permission::DaemonRead)),
     (
+        "daemon.host.apply_fix.response",
+        Some(Permission::DaemonManage),
+    ),
+    (
         "daemon.host.get_metrics.response",
         Some(Permission::DaemonRead),
     ),
+    (
+        "daemon.host.get_usage.response",
+        Some(Permission::DaemonRead),
+    ),
+    ("daemon.host.pressure", Some(Permission::DaemonRead)),
     (
         "daemon.service.get_status.response",
         Some(Permission::DaemonManage),

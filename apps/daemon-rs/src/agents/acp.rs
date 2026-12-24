@@ -1556,7 +1556,8 @@ impl Terminals {
             kill: Arc::new(Notify::new()),
         });
         let id = uuid::Uuid::new_v4().to_string();
-        match cmd.spawn() {
+        crate::resources::cap_builds(&mut cmd);
+        match crate::resources::spawn_low(cmd, |mut cmd| cmd.spawn()) {
             Err(error) => {
                 entry.append(&format!("{error}\n"));
                 let _ = exit_tx.send(Some(json!({ "exitCode": null, "signal": null })));
@@ -1854,7 +1855,7 @@ impl Inner {
             tagged: true,
             own: false,
         };
-        let (rpc, incoming) = RpcProcess::spawn(&launch).map_err(|e| {
+        let (rpc, incoming) = RpcProcess::spawn_agent(&launch).map_err(|e| {
             if !std::path::Path::new(cwd).is_dir() {
                 format!(
                     "failed to start {}: folder '{cwd}' does not exist",

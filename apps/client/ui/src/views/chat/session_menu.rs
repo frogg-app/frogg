@@ -15,7 +15,7 @@ use crate::components::{
     Button, ButtonKind, Ico, Icon, Menu, MenuItem, Sheet as Dialog, StatusGlyph, TextInput,
 };
 use crate::shell::toast::{Toast, ToastKind};
-use crate::state::timeline::Entry;
+use crate::state::timeline::{with_settled, Entry, Row};
 use crate::state::{Bucket, Session, Tool};
 
 /// A fork's conversation context, waiting to ride along with the new session's first message.
@@ -123,7 +123,7 @@ pub struct Target {
     pub files: usize,
 }
 
-pub fn last_user_message(entries: &[Entry]) -> Option<Target> {
+pub fn last_user_message(entries: &[&Entry]) -> Option<Target> {
     let i = entries
         .iter()
         .rposition(|e| e.kind() == "user_message" && e.str("messageId").is_some())?;
@@ -135,7 +135,7 @@ pub fn last_user_message(entries: &[Entry]) -> Option<Target> {
             .iter()
             .filter(|e| matches!(e.kind(), "user_message" | "assistant_message"))
             .count(),
-        files: ops::edited_files(after.iter()),
+        files: ops::edited_files(after.iter().copied()),
     })
 }
 
@@ -183,11 +183,11 @@ fn do_fork(session: Memo<Option<Session>>) {
 
 /// The ⋯ button and its menu and dialogs.
 #[component]
-pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> impl IntoView {
+pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> impl IntoView {
     let app = crate::state::get();
     let menu = RwSignal::new(false);
     let open = RwSignal::new(None::<Open>);
-    let target = Memo::new(move |_| rows.with(|r| last_user_message(r)));
+    let target = Memo::new(move |_| rows.with(|r| with_settled(r, last_user_message)));
     let items = move || {
         let s = session.get()?;
         let a = s.agent.clone();
@@ -733,7 +733,7 @@ mod tests {
             e(json!({"type":"tool_call","callId":"c1","detail":{"type":"write","filePath":"x"}})),
             e(json!({"type":"assistant_message","text":"b"})),
         ];
-        let t = last_user_message(&rows).unwrap();
+        let t = last_user_message(&rows.iter().collect::<Vec<_>>()).unwrap();
         assert_eq!(t.message_id, "m2");
         assert_eq!((t.removes, t.files), (2, 1));
         assert_eq!(

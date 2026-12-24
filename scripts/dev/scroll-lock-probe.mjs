@@ -41,6 +41,8 @@ const offer = await fetch(`http://127.0.0.1:${daemonPort}/api/setup/offer`, {
 const browser = await chromium.launch({ headless: !args.includes("--headed") });
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 page.on("pageerror", (e) => console.log("pageerror:", e.message));
+// The app keeps still on a scripted page; this probe times the unfold animation.
+await page.addInitScript(() => localStorage.setItem("frogg.motion", "on"));
 if (process.env.PROBE_DEBUG) {
   page.on("console", (m) => console.log("  console:", m.text()));
   await page.addInitScript(() => (window.__debug = true));

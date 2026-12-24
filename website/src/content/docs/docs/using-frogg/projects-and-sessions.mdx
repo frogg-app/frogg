@@ -128,6 +128,10 @@ The app nudges you with **Set up worktree scripts** until a project has setup co
 Agents start while setup is still running. They can read and edit code straight away, and
 Frogg tells them to wait for setup before installing dependencies, building or testing.
 
+Frogg Next limits how many setups run at once, by the host's memory. The others wait and show
+`Waiting for another setup to finish`. Change the limit with
+[`daemon.resources.maxConcurrentSetups`](/docs/reference/configuration/#limits-for-agents).
+
 ## Scripts and services
 
 `frogg.json` scripts run in a session. A **service** gets its own port, env vars and a

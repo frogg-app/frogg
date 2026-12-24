@@ -368,6 +368,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // status the no-worker front broadcasts.
     let storage = n.workspaces || n.files || n.agents;
     on("hostResources", storage);
+    // daemon.host.get_usage, apply_fix and the pressure push (hostsvc/usage).
+    on("hostUsage", storage);
     on("storageAlerts", storage);
     on("storageScan", storage);
     on("storageListDir", storage);

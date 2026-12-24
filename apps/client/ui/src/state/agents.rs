@@ -4,6 +4,7 @@
 //! Agents decode into a local struct with the fields the shell reads; `raw` keeps the whole
 //! snapshot so later views can read anything else without a second fetch.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ pub struct Agent {
 
 impl Agent {
     pub fn from_value(v: &Value) -> Option<Self> {
-        let mut a: Agent = serde_json::from_value(v.clone()).ok()?;
+        let mut a = Agent::deserialize(v).ok()?;
         a.raw = Arc::new(v.clone());
         Some(a)
     }
@@ -91,7 +92,7 @@ impl Session {
             agent: Agent::from_value(agent)?,
             project: project
                 .filter(|p| !p.is_null())
-                .and_then(|p| serde_json::from_value(p.clone()).ok())
+                .and_then(|p| Placement::deserialize(p).ok())
                 .map(Arc::new),
         })
     }
@@ -144,6 +145,29 @@ pub fn bucket_of(a: &Agent) -> Bucket {
     } else {
         Bucket::Idle
     }
+}
+
+/// Whether a push says something the user may be waiting on (a session appeared, changed state,
+/// asks for something or was renamed), rather than a running one reporting progress.
+fn is_news(before: Option<&Session>, now: &Session) -> bool {
+    let Some(b) = before.map(|s| &s.agent) else {
+        return true;
+    };
+    let a = &now.agent;
+    b.status != a.status
+        || bucket_of(b) != bucket_of(a)
+        || b.requires_attention != a.requires_attention
+        || b.pending_permissions != a.pending_permissions
+        || b.title != a.title
+}
+
+/// The least time between two redraws for sessions merely reporting progress. A running agent
+/// pushes its whole snapshot several times a second, and each redraw re-sorts the session list.
+const PROGRESS_MS: f64 = 150.0;
+
+thread_local! {
+    /// When progress last went out, and whether a timer is set to send what came since.
+    static PROGRESS: Cell<(f64, bool)> = const { Cell::new((0.0, false)) };
 }
 
 /// Sessions of every connected host, by host id then agent id.
@@ -292,38 +316,77 @@ impl Agents {
         });
     }
 
-    /// Applies an `agent_update` / `agent_deleted` push's payload.
+    /// Applies an `agent_update` / `agent_deleted` push's payload. The store is current at once;
+    /// what follows it hears of progress at most every [`PROGRESS_MS`], and of news right away.
     pub(crate) fn apply_push(&self, host_id: &str, kind: &str, payload: &Value) {
+        if self.store_push(host_id, kind, payload) {
+            self.by_host.notify();
+        } else {
+            self.notify_progress();
+        }
+    }
+
+    fn notify_progress(&self) {
+        // Unit tests have neither the clock nor timers.
+        if cfg!(not(target_arch = "wasm32")) {
+            return self.by_host.notify();
+        }
+        let now = js_sys::Date::now();
+        let (last, waiting) = PROGRESS.with(Cell::get);
+        // By the clock too: a hidden page's timers may run only once a minute.
+        if (now - last).abs() >= PROGRESS_MS {
+            PROGRESS.with(|p| p.set((now, waiting)));
+            self.by_host.notify();
+        } else if !waiting {
+            PROGRESS.with(|p| p.set((last, true)));
+            let by_host = self.by_host;
+            set_timeout(
+                move || {
+                    PROGRESS.with(|p| p.set((js_sys::Date::now(), false)));
+                    by_host.notify();
+                },
+                std::time::Duration::from_millis(PROGRESS_MS as u64),
+            );
+        }
+    }
+
+    /// Stores a push without notifying; returns whether it is news.
+    fn store_push(&self, host_id: &str, kind: &str, payload: &Value) -> bool {
         let agent_id = payload.get("agentId").and_then(Value::as_str);
         let archiving = self.archiving.get_untracked();
-        self.by_host.update(|m| {
-            let sessions = m.entry(host_id.to_owned()).or_default();
-            match (kind, payload.get("kind").and_then(Value::as_str)) {
-                ("agent_deleted", _) | ("agent_update", Some("remove")) => {
-                    if let Some(id) = agent_id {
-                        sessions.remove(id);
+        self.by_host
+            .try_update_untracked(|m| {
+                let mut news = !m.contains_key(host_id);
+                let sessions = m.entry(host_id.to_owned()).or_default();
+                match (kind, payload.get("kind").and_then(Value::as_str)) {
+                    ("agent_deleted", _) | ("agent_update", Some("remove")) => {
+                        if let Some(id) = agent_id {
+                            news |= sessions.remove(id).is_some();
+                        }
                     }
+                    ("agent_update", Some("upsert")) => {
+                        let Some(agent) = payload.get("agent") else {
+                            return news;
+                        };
+                        let project = payload.get("project");
+                        let Some(mut s) = Session::from_entry(agent, project) else {
+                            return news;
+                        };
+                        if s.agent.archived_at.is_some() || archiving.contains(&s.agent.id) {
+                            return sessions.remove(&s.agent.id).is_some() || news;
+                        }
+                        let before = sessions.get(&s.agent.id);
+                        if s.project.is_none() && project.is_none() {
+                            s.project = before.and_then(|p| p.project.clone());
+                        }
+                        news |= is_news(before, &s);
+                        sessions.insert(s.agent.id.clone(), s);
+                    }
+                    _ => {}
                 }
-                ("agent_update", Some("upsert")) => {
-                    let Some(agent) = payload.get("agent") else {
-                        return;
-                    };
-                    let project = payload.get("project");
-                    let Some(mut s) = Session::from_entry(agent, project) else {
-                        return;
-                    };
-                    if s.agent.archived_at.is_some() || archiving.contains(&s.agent.id) {
-                        sessions.remove(&s.agent.id);
-                        return;
-                    }
-                    if s.project.is_none() && project.is_none() {
-                        s.project = sessions.get(&s.agent.id).and_then(|p| p.project.clone());
-                    }
-                    sessions.insert(s.agent.id.clone(), s);
-                }
-                _ => {}
-            }
-        });
+                news
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -388,6 +451,30 @@ mod tests {
         agents.end_archive("h", "a1", removed);
         assert!(agents.get_untracked("h", "a1").is_some());
         assert!(agents.archiving.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn only_progress_waits() {
+        let _owner = Owner::new();
+        let agents = Agents::init();
+        let push = |change: fn(&mut Value)| {
+            let mut p = upsert("a1");
+            change(&mut p["agent"]);
+            agents.store_push("h", "agent_update", &p)
+        };
+        assert!(push(|_| ()), "a new session");
+        assert!(!push(|a| a["updatedAt"] = json!("t2")));
+        // Stored at once all the same.
+        let at = agents.get_untracked("h", "a1").unwrap().agent.updated_at;
+        assert_eq!(at, "t2");
+        assert!(push(|a| a["status"] = json!("running")));
+        assert!(push(|a| {
+            a["status"] = json!("running");
+            a["pendingPermissions"] = json!([{"id":"p"}]);
+        }));
+        let gone = json!({"kind":"remove","agentId":"a1"});
+        assert!(agents.store_push("h", "agent_update", &gone));
+        assert!(!agents.store_push("h", "agent_update", &gone));
     }
 
     #[test]

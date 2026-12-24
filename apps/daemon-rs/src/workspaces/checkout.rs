@@ -345,7 +345,28 @@ async fn ahead_behind(
         && upstream_ref.map_or(true, |u| {
             normalize_remote_tracking_ref(u) != normalize_remote_tracking_ref(&comparison)
         });
-    let range = format!("{comparison}...{branch}");
+    // The counts depend on the two commits alone, and the patch-id walk and trial merge
+    // behind them are the dear part of a status read: once per pair, not once per poll.
+    let key = match git::run(cwd, &["rev-parse", &comparison, branch], READ).await {
+        Ok(out) => {
+            let mut oids = out.stdout.lines().map(|l| l.trim().to_string());
+            oids.next().zip(oids.next()).map(|(c, b)| (c, b, landed))
+        }
+        Err(_) => None,
+    };
+    if let Some(hit) = key
+        .as_ref()
+        .and_then(|k| ahead_behind_cache().lock().unwrap().get(k).copied())
+    {
+        return Ok(hit);
+    }
+    // By commit id where known: a commit or fetch meanwhile must not be filed under the
+    // pair that was asked about.
+    let (left, right) = match &key {
+        Some((c, b, _)) => (c.as_str(), b.as_str()),
+        None => (comparison.as_str(), branch),
+    };
+    let range = format!("{left}...{right}");
     let mut args = vec!["rev-list", "--left-right", "--count"];
     if landed {
         args.push("--cherry-pick");
@@ -353,33 +374,65 @@ async fn ahead_behind(
     args.push(&range);
     let out = git::run(cwd, &args, READ).await?;
     let mut parts = out.stdout.split_whitespace().map(|p| p.parse::<u64>());
-    let (Some(Ok(behind)), Some(Ok(mut ahead))) = (parts.next(), parts.next()) else {
-        return Ok(None);
+    // Whether every command answered: only then is the result worth keeping.
+    let mut sure = true;
+    let counts = match (parts.next(), parts.next()) {
+        (Some(Ok(behind)), Some(Ok(mut ahead))) => {
+            if landed && ahead > 0 {
+                let merged = fully_merged(cwd, left, key.as_ref().map(|k| k.1.as_str())).await;
+                sure = merged.is_some();
+                if merged == Some(true) {
+                    ahead = 0;
+                }
+            }
+            Some((ahead, behind))
+        }
+        _ => None,
     };
-    if landed && ahead > 0 && fully_merged(cwd, &comparison).await {
-        ahead = 0;
+    if let Some(key) = key.filter(|_| sure) {
+        let mut cache = ahead_behind_cache().lock().unwrap();
+        if cache.len() >= AHEAD_BEHIND_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(key, counts);
     }
-    Ok(Some((ahead, behind)))
+    Ok(counts)
 }
 
-/// `resolveUnmergedComparison(...).fullyMerged`.
-async fn fully_merged(cwd: &str, comparison: &str) -> bool {
+/// (comparison commit, branch commit, landed) to (ahead, behind).
+type AheadBehindCache =
+    std::sync::Mutex<std::collections::HashMap<(String, String, bool), Option<(u64, u64)>>>;
+const AHEAD_BEHIND_CACHE_MAX: usize = 1024;
+fn ahead_behind_cache() -> &'static AheadBehindCache {
+    static CACHE: std::sync::OnceLock<AheadBehindCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// `resolveUnmergedComparison(...).fullyMerged`. `None` when git did not answer.
+async fn fully_merged(cwd: &str, comparison: &str, head: Option<&str>) -> Option<bool> {
     let tree = format!("{comparison}^{{tree}}");
-    let merge_args = ["merge-tree", "--write-tree", comparison, "HEAD"];
+    let merge_args = [
+        "merge-tree",
+        "--write-tree",
+        comparison,
+        head.unwrap_or("HEAD"),
+    ];
     let tree_args = ["rev-parse", tree.as_str()];
+    // Exit 1 from merge-tree is a conflict: an answer, and not "merged".
     let (merged, base) = tokio::join!(
-        git::run(cwd, &merge_args, READ),
+        git::run(cwd, &merge_args, git::PROBE),
         git::run(cwd, &tree_args, READ)
     );
-    match (merged, base) {
-        (Ok(m), Ok(b)) => m
-            .stdout
-            .lines()
-            .next()
-            .map(str::trim)
-            .is_some_and(|t| !t.is_empty() && t == b.stdout.trim()),
-        _ => false,
-    }
+    let (merged, base) = (merged.ok()?, base.ok()?);
+    Some(
+        merged.code == 0
+            && merged
+                .stdout
+                .lines()
+                .next()
+                .map(str::trim)
+                .is_some_and(|t| !t.is_empty() && t == base.stdout.trim()),
+    )
 }
 
 // ---------------------------------------------------------------------------

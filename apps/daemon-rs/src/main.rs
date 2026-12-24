@@ -13,6 +13,8 @@ mod auth;
 mod auth_rate_limit;
 mod authz;
 mod authz_table;
+#[cfg(target_os = "linux")]
+mod autogroup;
 mod browser;
 mod cli;
 mod command;
@@ -68,6 +70,7 @@ mod pty;
 mod push;
 mod realpath;
 mod relay;
+mod resources;
 mod scripts;
 mod sdnotify;
 mod search;
@@ -171,6 +174,7 @@ impl AppState {
 }
 
 fn main() -> anyhow::Result<()> {
+    memory_trim::cap_arenas();
     startup_env::prepare();
     if parent::wanted() {
         std::process::exit(parent::run()?);
@@ -193,6 +197,7 @@ async fn run() -> anyhow::Result<()> {
         store::atomic::secure_home(home);
         // `startupPersisted`, for `daemon.config.reload`'s restart-required paths.
         daemon_config_store::snapshot_startup(home);
+        resources::init(home);
     }
     // A supervised run without the worker (`standalone.rs`): `--no-worker`, or the env.
     if let Some(spec) = cli.supervise.as_mut() {
@@ -584,6 +589,7 @@ async fn run() -> anyhow::Result<()> {
     }
     if home.is_some() && !state.expects_upstream {
         workspaces::owned_storage::start_alert_monitor(state.push.clone());
+        hostsvc::usage::start(state.agents.clone());
         workspaces::branch_hygiene::start_sweep();
         workspaces::owned_storage::start_stale_sweep();
         workspaces::owned_storage::start_debris_sweep();
@@ -3898,6 +3904,30 @@ async fn handle_text(
                                 workspaces::storage::handle(&message, &push, can_manage).await;
                                 drop(push);
                                 let _ = forward.await;
+                            });
+                            return true;
+                        }
+                    }
+                }
+            }
+            // Host usage and system fixes (hostsvc/usage): a sample or a password dialog on the
+            // host takes a while, so never on this loop.
+            if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
+                if hostsvc::usage::may_claim(raw.get()) {
+                    let tx = native
+                        .map(|(tx, _)| tx)
+                        .or(files_native.map(|(tx, _)| tx))
+                        .or(agents_native.map(|(tx, ..)| tx));
+                    if let (Some(tx), Ok(message)) =
+                        (tx, serde_json::from_str::<serde_json::Value>(raw.get()))
+                    {
+                        if hostsvc::usage::claims(&message) {
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                if let Some(reply) = hostsvc::usage::handle(&message).await {
+                                    let frame = json!({ "type": "session", "message": reply });
+                                    let _ = tx.send(NativeOut::Client(frame.to_string())).await;
+                                }
                             });
                             return true;
                         }

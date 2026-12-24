@@ -1,0 +1,146 @@
+/* Host page: advice, who uses the host, and the limits for agents (panels/hosts/usage.rs). */
+.hu-advice {
+  margin-bottom: 12px;
+}
+.hu-advice.crit {
+  background: color-mix(in srgb, var(--coral) 8%, var(--panel));
+  border-left-color: var(--coral);
+}
+.hu-advice .hu-ico {
+  display: flex;
+}
+.hu-advice.crit .amber {
+  color: var(--coral);
+}
+.hu-advice .set-acts {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.hu-err {
+  color: var(--coral);
+}
+.hu-change {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.hu-change pre {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: var(--bw) solid var(--line);
+  color: var(--text);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hu-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.hu-rows {
+  display: flex;
+  flex-direction: column;
+}
+.hu-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 84px;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0;
+}
+.hu-row + .hu-row {
+  border-top: var(--bw) solid var(--line);
+}
+.hu-row > :last-child {
+  text-align: right;
+}
+.hu-head {
+  padding-top: 0;
+}
+.hu-who {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.hu-name {
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.hu-name {
+  cursor: pointer;
+  transition: color 0.16s var(--ease, ease-out);
+}
+button.hu-name:hover {
+  color: var(--cyan2);
+}
+.hu-sub,
+.hu-note {
+  font-size: calc(12px * var(--text-scale));
+  line-height: 17px;
+}
+.hu-num {
+  font-size: calc(12px * var(--text-scale));
+  white-space: nowrap;
+}
+.hu-cpu {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hu-cpu .hu-num {
+  width: 38px;
+  text-align: right;
+}
+.hu-track {
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  background: var(--line);
+}
+.hu-fill {
+  display: block;
+  height: 100%;
+  background: var(--cyan2);
+  transform-origin: left;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.hu-cpu.warn .hu-fill {
+  background: var(--amber);
+}
+.hu-cpu.crit .hu-fill {
+  background: var(--coral);
+}
+.hu-limits .set-row {
+  padding-left: 0;
+  padding-right: 0;
+}
+.root.phone .hu-row {
+  grid-template-columns: minmax(0, 1fr) 44px 72px;
+  gap: 10px;
+}
+.root.phone .hu-track {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hu-fill {
+    transition: none;
+  }
+}
+[data-motion="off"] .hu-fill {
+  transition: none;
+}

@@ -14,7 +14,7 @@ use crate::components::{
     Button, ButtonKind, Check, Floating, Ico, Icon, MenuHead, MenuList, MenuRow, MenuSep,
     ModelPicker, SelectOption, Sheet as Dialog,
 };
-use crate::state::timeline::Entry;
+use crate::state::timeline::{self, with_settled};
 use crate::state::Session;
 
 const CUT_HINT: &str = "A provider can't read another provider's history, so a cheap model summarises this conversation and a fresh one starts there. Workspace changes are kept; the old conversation stays visible to you.";
@@ -124,7 +124,7 @@ fn chip_menu(open: RwSignal<bool>, rows: Signal<Vec<Row>>, width: u32) -> impl I
 #[component]
 pub fn ProviderChip(
     session: Memo<Option<Session>>,
-    rows: Signal<Vec<Entry>>,
+    rows: Signal<Vec<timeline::Row>>,
     #[prop(optional)] compact: bool,
 ) -> impl IntoView {
     let cfg = crate::state::config::get();
@@ -161,7 +161,7 @@ pub fn ProviderChip(
             })
             .unwrap_or_else(|| provider_label(&p))
     });
-    let reuses = Memo::new(move |_| rows.with(|r| ends_at_clean_cut(r)));
+    let reuses = Memo::new(move |_| rows.with(|r| with_settled(r, ends_at_clean_cut)));
     let open = RwSignal::new(false);
     let target = RwSignal::new(None::<SwitchTarget>);
     let menu_rows = Signal::derive(move || {

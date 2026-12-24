@@ -336,6 +336,19 @@ export const MutableStorageConfigPatchSchema = z
   .object({ alerts: MutableStorageAlertsConfigSchema.partial().optional() })
   .passthrough();
 
+/** What agents and worktree setups may take of the host. */
+export const MutableResourcesConfigSchema = z
+  .object({
+    /** Jobs per Cargo and CMake build of an agent or setup. */
+    buildJobs: z.union([z.enum(["auto", "off"]), z.number().int().min(1).max(1024)]),
+    /** Run agents and setups below the host's other programs. */
+    lowerAgentPriority: z.boolean(),
+    /** Worktree setups that run at once; the rest wait. */
+    maxConcurrentSetups: z.union([z.literal("auto"), z.number().int().min(1).max(64)]),
+  })
+  .passthrough();
+export type MutableResourcesConfig = z.infer<typeof MutableResourcesConfigSchema>;
+
 /** The level Frogg-owned storage sits at, with the totals it was judged on. */
 export const StorageAlertSchema = z.object({
   level: StorageAlertLevelSchema,
@@ -481,6 +494,8 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(storageAlerts): added in v1.6.11; absent means an older daemon
     // without the growing-storage alert.
     storage: MutableStorageConfigSchema.optional(),
+    // COMPAT(hostResources): added in v1.8.0-next.30; absent means an older daemon without the limits.
+    resources: MutableResourcesConfigSchema.optional(),
   })
   .passthrough();
 
@@ -507,6 +522,7 @@ export const MutableDaemonConfigPatchSchema = z
     autoUpdate: DaemonAutoUpdateConfigSchema.partial().optional(),
     hostSettings: MutableHostSettingsConfigSchema.partial().optional(),
     storage: MutableStorageConfigPatchSchema.optional(),
+    resources: MutableResourcesConfigSchema.partial().optional(),
   })
   .partial()
   .passthrough();
@@ -2007,6 +2023,29 @@ export const DaemonHostGetMetricsRequestSchema = z.object({
   requestId: z.string(),
 });
 export type DaemonHostGetMetricsRequest = z.infer<typeof DaemonHostGetMetricsRequestSchema>;
+
+/**
+ * What is using this host: load per agent, the daemon and everything else, plus advisories.
+ * Asking samples at most every few seconds, however many clients poll. Gated on
+ * `features.hostUsage`.
+ */
+export const DaemonHostGetUsageRequestSchema = z.object({
+  type: z.literal("daemon.host.get_usage.request"),
+  requestId: z.string(),
+});
+export type DaemonHostGetUsageRequest = z.infer<typeof DaemonHostGetUsageRequestSchema>;
+
+/**
+ * Owner-only: apply one of the daemon's own built-in system fixes, after the user approved the
+ * change it shows. The daemon runs fixed commands; nothing in this request reaches a shell.
+ */
+export const DaemonHostApplyFixRequestSchema = z.object({
+  type: z.literal("daemon.host.apply_fix.request"),
+  requestId: z.string(),
+  /** An advisory action's `fix`: "inotify-limits". */
+  fix: z.string().min(1).max(64),
+});
+export type DaemonHostApplyFixRequest = z.infer<typeof DaemonHostApplyFixRequestSchema>;
 
 /** Sizes of the storage Frogg owns. Cached daemon-side; `refresh` forces a new walk. */
 export const DaemonStorageListRequestSchema = z.object({
@@ -4358,6 +4397,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonHostGetMetricsRequestSchema,
+  DaemonHostGetUsageRequestSchema,
+  DaemonHostApplyFixRequestSchema,
   DaemonStorageListRequestSchema,
   DaemonStorageCleanRequestSchema,
   DaemonStorageGetStatusRequestSchema,
@@ -5225,6 +5266,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         // daemon.host.get_metrics, daemon.storage.list and daemon.storage.clean are available.
         hostResources: z.boolean().optional(),
+        // COMPAT(hostUsage): added in v1.8.0, remove gate after 2027-12-24.
+        // daemon.host.get_usage, daemon.host.apply_fix and the daemon.host.pressure push.
+        hostUsage: z.boolean().optional(),
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.
         // daemon.skills.list, daemon.skills.set_enabled and daemon.skills.get_content are available.
         skillsManagement: z.boolean().optional(),
@@ -6463,6 +6507,100 @@ export const DaemonHostGetMetricsResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+
+/** One consumer of the host. Null figures are not known, never zero. */
+export const HostUsageRowSchema = z.object({
+  /** agent | daemon | other */
+  kind: z.string(),
+  agentId: z.string().nullable(),
+  title: z.string().nullable(),
+  provider: z.string().nullable(),
+  /** Other agents served by the same process, whose load is counted in this row. */
+  sharedWith: z.array(z.string()),
+  /** 0-100 of the whole host. */
+  cpuPercent: z.number().nullable(),
+  /** Resident memory less shared pages. */
+  memoryBytes: z.number().nullable(),
+  processCount: z.number().nullable(),
+  compilerCount: z.number().nullable(),
+  browserCount: z.number().nullable(),
+});
+export type HostUsageRow = z.infer<typeof HostUsageRowSchema>;
+
+export const HostAdvisoryActionSchema = z.object({
+  /** copy | ask_agent | setting | apply | recheck; clients skip kinds they do not know. */
+  kind: z.string(),
+  label: z.string(),
+  /** copy, ask_agent: the text. */
+  text: z.string().optional(),
+  /** ask_agent: who gets it. */
+  agentId: z.string().optional(),
+  /** setting: the config key, as a dotted path. */
+  setting: z.string().optional(),
+  /** apply: the `fix` for daemon.host.apply_fix, and every change it makes. */
+  fix: z.string().optional(),
+  changes: z.array(z.string()).optional(),
+});
+export type HostAdvisoryAction = z.infer<typeof HostAdvisoryActionSchema>;
+
+export const HostAdvisorySchema = z.object({
+  id: z.string(),
+  /** info | warning | critical */
+  severity: z.string(),
+  title: z.string(),
+  detail: z.string(),
+  actions: z.array(HostAdvisoryActionSchema),
+});
+export type HostAdvisory = z.infer<typeof HostAdvisorySchema>;
+
+export const HostUsageSchema = z.object({
+  sampledAt: z.string(),
+  /** Seconds the CPU figures cover; null before there are any. */
+  windowSeconds: z.number().nullable(),
+  /** Why `rows` is empty: this platform has no per-process breakdown. */
+  unavailable: z.string().nullable(),
+  rows: z.array(HostUsageRowSchema),
+  swap: z.object({ totalBytes: z.number(), usedBytes: z.number() }).nullable(),
+  advisories: z.array(HostAdvisorySchema),
+});
+export type HostUsage = z.infer<typeof HostUsageSchema>;
+
+export const DaemonHostGetUsageResponseSchema = z.object({
+  type: z.literal("daemon.host.get_usage.response"),
+  payload: z.object({
+    requestId: z.string(),
+    usage: HostUsageSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonHostGetUsageResponse = z.infer<typeof DaemonHostGetUsageResponseSchema>;
+
+export const DaemonHostApplyFixResponseSchema = z.object({
+  type: z.literal("daemon.host.apply_fix.response"),
+  payload: z.object({
+    requestId: z.string(),
+    applied: z.boolean(),
+    /** Not applied: why, and the command to run by hand. */
+    reason: z.string().nullable(),
+    command: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonHostApplyFixResponse = z.infer<typeof DaemonHostApplyFixResponseSchema>;
+
+/** Server push, at most hourly: the host's CPU or memory has been short for a minute. */
+export const DaemonHostPressureSchema = z.object({
+  type: z.literal("daemon.host.pressure"),
+  payload: z.object({
+    /** cpu | memory */
+    kind: z.string(),
+    /** Percent of the CPU or memory in use. */
+    percent: z.number(),
+    /** The largest consumer, when known. */
+    topCause: z.string().nullable(),
+  }),
+});
+export type DaemonHostPressure = z.infer<typeof DaemonHostPressureSchema>;
 
 export const OwnedStorageCategorySchema = z.object({
   /** Stable id (logs, agents, projects, worktrees, agent_worktrees, provider_accounts, uploads, project_import_staging, tts_cache, models, daemon_versions, temp); unknown ids may appear. */
@@ -9583,6 +9721,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonHostGetMetricsResponseSchema,
+  DaemonHostGetUsageResponseSchema,
+  DaemonHostApplyFixResponseSchema,
+  DaemonHostPressureSchema,
   DaemonStorageListResponseSchema,
   DaemonStorageCleanResponseSchema,
   DaemonStorageGetStatusResponseSchema,

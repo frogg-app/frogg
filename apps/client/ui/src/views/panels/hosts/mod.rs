@@ -12,6 +12,7 @@ pub mod pair;
 pub mod routes;
 pub mod scan;
 pub mod service_url;
+pub mod usage;
 pub mod versions;
 
 use leptos::prelude::*;
@@ -405,6 +406,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
             </Head>
             <conflicts::DaemonConflictWarning host_id=hid.get_value() />
             <crate::views::settings::pages::service::ServiceHint host_id=hid.get_value() />
+            <usage::HostUsage owner=owner />
             <div class="hd-grid">
                 <Card title="Load">
                     {move || match metrics.get() {

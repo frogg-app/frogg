@@ -198,6 +198,13 @@ const FIELDS: &[(&str, Test)] = &[
     ("/storage/alerts/notifyAt", |v| {
         matches!(v.as_str(), Some("warn" | "critical"))
     }),
+    ("/resources", Value::is_object),
+    ("/resources/buildJobs", crate::resources::is_build_jobs),
+    ("/resources/lowerAgentPriority", Value::is_boolean),
+    (
+        "/resources/maxConcurrentSetups",
+        crate::resources::is_max_setups,
+    ),
 ];
 
 /// Err names the first value that does not fit; nothing of the change may be written then.
@@ -257,6 +264,10 @@ mod tests {
             json!({ "autoUpdate": { "quietHours": [1] } }),
             json!({ "storage": { "alerts": { "warnBytes": 5 } } }),
             json!({ "storage": { "alerts": { "notifyAt": "ok" } } }),
+            json!({ "resources": { "buildJobs": 0 } }),
+            json!({ "resources": { "buildJobs": "some" } }),
+            json!({ "resources": { "lowerAgentPriority": 1 } }),
+            json!({ "resources": { "maxConcurrentSetups": "off" } }),
             json!({ "cleanCut": { "idleThresholdMinutes": 0 } }),
             json!({ "cleanCut": { "providers": { "a": { "idleThresholdMinutes": 43201 } } } }),
             json!({ "cleanCut": { "summaryModel": { "provider": "a" } } }),
@@ -282,6 +293,9 @@ mod tests {
             json!({ "autoUpdate": { "checkIntervalHours": 0.5, "quietHours": [22, 6] } }),
             json!({ "storage": { "alerts": { "warnBytes": 1u64 << 30, "notifyAt": "critical" } } }),
             json!({ "autoArchiveIdleAgentsAfterDays": 0, "usageStats": null }),
+            json!({ "resources": { "buildJobs": "off", "lowerAgentPriority": false,
+                "maxConcurrentSetups": "auto" } }),
+            json!({ "resources": { "buildJobs": 4, "maxConcurrentSetups": 2.0 } }),
             json!({ "providers": { "a": { "enabled": false, "command": ["x"],
                 "additionalModels": [{ "id": "m", "label": "M" }] } }, "removeProviders": ["b"] }),
             json!({ "hostSettings": { "hiddenSections": ["usage"] }, "terminalProfiles": [

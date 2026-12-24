@@ -28,6 +28,20 @@ Under **Settings → Appearance → Session list**:
 - **Rows**: Comfortable (two lines, with age) or Compact (one line).
 - **Status icons**: `!` (default) or a diamond for sessions that need you.
 
+## Motion
+
+**Settings → Appearance → Motion** turns animations on or off. Your system's reduced-motion
+setting always wins. Animations also pause while the window is hidden.
+
+Without a GPU the CPU draws every frame, so Frogg Next starts with motion off when it detects
+software rendering, unless you have set **Motion** yourself. Turn it on and it stays on. If a GPU
+is found later, motion comes back by itself. In the desktop app, **Settings → Desktop app →
+Diagnostics → Graphics** says **Hardware accelerated**, **Software rendering** or **Unknown**.
+
+A page driven by a script (Playwright, WebDriver) shows no animations, whatever the setting. To
+test or record them, open the app with `?motion=on`, or store `frogg.motion` = `on` in
+`localStorage` before it loads.
+
 ## Pick a theme
 
 1. Open **Settings → Appearance**.

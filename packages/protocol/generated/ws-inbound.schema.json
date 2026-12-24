@@ -3845,6 +3845,44 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.host.get_usage.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.host.apply_fix.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "fix": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "fix"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.storage.list.request"
                 },
                 "requestId": {
@@ -5319,6 +5357,44 @@
                             }
                           },
                           "additionalProperties": {}
+                        }
+                      },
+                      "additionalProperties": {}
+                    },
+                    "resources": {
+                      "type": "object",
+                      "properties": {
+                        "buildJobs": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "auto",
+                                "off"
+                              ]
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 1024
+                            }
+                          ]
+                        },
+                        "lowerAgentPriority": {
+                          "type": "boolean"
+                        },
+                        "maxConcurrentSetups": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "const": "auto"
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 64
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": {}

@@ -2,6 +2,7 @@
 //! node (`tailscale.rs`) and `server_info`. `FROGG_RS_NATIVE_HOST` moves the usage reporter here.
 //! With a worker, Node builds `server_info` and the front patches host facts on
 //! (`server_info.rs`); without one, `hello.rs` answers the handshake and builds it here.
+//! What uses the machine, and advice about it: `usage/`.
 
 #![allow(dead_code)]
 
@@ -9,6 +10,7 @@ pub mod hello;
 pub mod security;
 pub mod server_info;
 pub mod tailscale;
+pub mod usage;
 pub mod usage_stats;
 
 pub fn enabled() -> bool {

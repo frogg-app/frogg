@@ -52,12 +52,72 @@ impl ImageRoot {
 
 thread_local! {
     /// Loaded data URLs by `scope\ncwd\npath`: a streamed reply re-renders its last block often.
-    static CACHE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<ImageCache> = RefCell::default();
+}
+
+/// Most data URL bytes kept: a few full-size screenshots' worth. Dropped ones are read again when
+/// they next show.
+const CACHE_BYTES: usize = 48 * 1024 * 1024;
+
+/// Data URLs by key, the least recently used dropped first past a size.
+#[derive(Default)]
+struct ImageCache {
+    urls: HashMap<String, (u64, String)>,
+    bytes: usize,
+    uses: u64,
+}
+
+impl ImageCache {
+    fn get(&mut self, key: &str) -> Option<String> {
+        self.uses += 1;
+        let (used, url) = self.urls.get_mut(key)?;
+        *used = self.uses;
+        Some(url.clone())
+    }
+
+    fn insert(&mut self, key: String, url: String, max: usize) {
+        self.uses += 1;
+        self.bytes += url.len();
+        if let Some((_, old)) = self.urls.insert(key, (self.uses, url)) {
+            self.bytes -= old.len();
+        }
+        // The newest always stays, whatever its size.
+        while self.bytes > max && self.urls.len() > 1 {
+            let oldest = self.urls.iter().min_by_key(|(_, (used, _))| *used);
+            let Some(key) = oldest.map(|(k, _)| k.clone()) else {
+                return;
+            };
+            if let Some((_, old)) = self.urls.remove(&key) {
+                self.bytes -= old.len();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::ImageCache;
+
+    #[test]
+    fn keeps_recently_used_images_within_its_size() {
+        let mut c = ImageCache::default();
+        for k in ["a", "b", "c"] {
+            c.insert(k.into(), "x".repeat(10), 30);
+        }
+        assert!(c.get("a").is_some());
+        c.insert("d".into(), "x".repeat(10), 30);
+        assert!(c.get("b").is_none() && c.get("a").is_some());
+        c.insert("a".into(), "x".repeat(5), 30);
+        assert_eq!(c.bytes, 25);
+        c.insert("big".into(), "x".repeat(100), 30);
+        assert!(c.get("big").is_some());
+        assert_eq!((c.urls.len(), c.bytes), (1, 100));
+    }
 }
 
 /// Drops every cached host image (call on a host switch).
 pub fn clear_image_cache() {
-    CACHE.with(|c| c.borrow_mut().clear());
+    CACHE.with(|c| *c.borrow_mut() = ImageCache::default());
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +159,7 @@ pub fn HostImage(#[prop(into)] src: String, #[prop(into)] alt: String) -> impl I
             return state.set(State::Failed("Not connected".into()));
         };
         let key = format!("{}\n{cwd}\n{path}", root.scope.get_untracked());
-        if let Some(u) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        if let Some(u) = CACHE.with(|c| c.borrow_mut().get(&key)) {
             return state.set(State::Ready(u));
         }
         state.set(State::Loading);
@@ -113,7 +173,7 @@ pub fn HostImage(#[prop(into)] src: String, #[prop(into)] alt: String) -> impl I
             }
             match res {
                 Ok(u) => {
-                    CACHE.with(|c| c.borrow_mut().insert(key, u.clone()));
+                    CACHE.with(|c| c.borrow_mut().insert(key, u.clone(), CACHE_BYTES));
                     state.set(State::Ready(u));
                 }
                 // A failed read (offline, not yet written) retries on the next mount.

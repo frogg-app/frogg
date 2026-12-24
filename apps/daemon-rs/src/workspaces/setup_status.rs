@@ -39,6 +39,20 @@ pub fn begin(job: &setup::Job) {
     running.insert(job.worktree_path.clone(), Running { commands, file });
 }
 
+/// Whether the setup is waiting for others to finish (`setup_queue`): its status stays
+/// "running", but no process of it is alive yet.
+pub fn queued(worktree_path: &str, queued: bool) {
+    let running = RUNNING.lock().unwrap();
+    let Some(entry) = running.get(worktree_path).filter(|e| e.file.exists()) else {
+        return;
+    };
+    let mut status = json!({ "status": "running" });
+    if queued {
+        status["queued"] = json!(true);
+    }
+    let _ = crate::store::atomic::write_file_atomic(&entry.file, format!("{status}\n").as_bytes());
+}
+
 /// `status` is "completed" or "failed".
 pub fn finish(worktree_path: &str, status: &str) {
     let entry = RUNNING.lock().unwrap().remove(worktree_path);
@@ -70,6 +84,6 @@ pub fn prompt_for(cwd: &str) -> Option<String> {
         format!("- `{}`", command.join("; "))
     }));
     lines.push("Until setup finishes, dependencies and build output may be missing or incomplete. That is expected: do not install dependencies, run the setup commands yourself, or build, test or start the project, because two installs in one folder corrupt each other. Reading and editing source files is fine.".into());
-    lines.push(format!("Setup status is in `{}`. Before your first command that needs dependencies, wait in one shell command until its status is no longer \"running\" (or the file is gone). On \"completed\", carry on. On \"failed\", setup has stopped and you may run the remaining setup commands yourself. If it is still \"running\" after 15 minutes, check whether the setup processes are alive before doing anything else.", entry.file.display()));
+    lines.push(format!("Setup status is in `{}`. Before your first command that needs dependencies, wait in one shell command until its status is no longer \"running\" (or the file is gone). On \"completed\", carry on. On \"failed\", setup has stopped and you may run the remaining setup commands yourself. If the file also says \"queued\", setup is waiting for other worktrees' setups and has not started: keep waiting. If it is still \"running\" and not queued after 15 minutes, check whether the setup processes are alive before doing anything else.", entry.file.display()));
     Some(lines.join("\n"))
 }

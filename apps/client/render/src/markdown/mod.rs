@@ -18,6 +18,7 @@ pub use path::{file_path, FilePath};
 
 use crate::code::CodeFence;
 use leptos::prelude::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -62,11 +63,46 @@ pub fn Markdown(
         <div class="fr-md">
             <For
                 each=move || blocks.get()
-                key=|b| (b.index, b.hash)
-                children=move |b| node_view(&b.node, ctx)
+                key=block_key
+                children=move |b| match b.node {
+                    Node::Code { lang, text } => {
+                        fence_view(blocks, b.index, lang, text).into_any()
+                    }
+                    node => node_view(&node, ctx),
+                }
             />
         </div>
     }
+}
+
+/// A block's identity: its place and source. A code fence's is its place and language, so one
+/// streaming in stays mounted and only the lines that change render.
+fn block_key(b: &Block) -> (usize, u64) {
+    match &b.node {
+        Node::Code { lang, .. } => {
+            let mut h = DefaultHasher::new();
+            ("fence", lang).hash(&mut h);
+            (b.index, h.finish())
+        }
+        _ => (b.index, b.hash),
+    }
+}
+
+/// A top-level code fence, following its block's text.
+fn fence_view(blocks: Memo<Vec<Block>>, index: usize, lang: String, text: String) -> AnyView {
+    let code = Memo::new_owning(move |prev: Option<String>| {
+        let shown = prev.as_ref().unwrap_or(&text);
+        let next = blocks.with(|b| match b.get(index).map(|b| &b.node) {
+            Some(Node::Code { text, .. }) if text != shown => Some(text.clone()),
+            _ => None,
+        });
+        match (next, prev) {
+            (Some(t), _) => (t, true),
+            (None, Some(t)) => (t, false),
+            (None, None) => (text.clone(), true),
+        }
+    });
+    view! { <CodeFence code=code lang=lang /> }.into_any()
 }
 
 fn nodes_view(nodes: &[Node], ctx: Ctx) -> AnyView {

@@ -134,17 +134,19 @@ impl ReplyTurns {
 
 /// The closing reply of each turn from `(uid, kind, text)` rows: the last assistant message
 /// before the next user message, with that turn's prompt.
-pub fn reply_turns(rows: impl Iterator<Item = (u64, String, String)>) -> ReplyTurns {
+pub fn reply_turns<'a>(rows: impl Iterator<Item = (u64, &'a str, &'a str)>) -> ReplyTurns {
     let mut ends = Vec::new();
     let mut prompt: Option<String> = None;
     let mut last: Option<u64> = None;
     for (uid, kind, text) in rows {
-        match kind.as_str() {
+        match kind {
             "user_message" => {
                 if let Some(u) = last.take() {
                     ends.push((u, prompt.clone()));
                 }
-                prompt = Some(text).filter(|t| !t.trim().is_empty());
+                prompt = Some(text)
+                    .filter(|t| !t.trim().is_empty())
+                    .map(str::to_owned);
             }
             "assistant_message" => last = Some(uid),
             _ => {}
@@ -302,8 +304,8 @@ fn ReplyActions(
 mod reply_tests {
     use super::reply_turns;
 
-    fn r(uid: u64, kind: &str, text: &str) -> (u64, String, String) {
-        (uid, kind.to_owned(), text.to_owned())
+    fn r(uid: u64, kind: &'static str, text: &'static str) -> (u64, &'static str, &'static str) {
+        (uid, kind, text)
     }
 
     #[test]

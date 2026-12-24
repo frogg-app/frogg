@@ -48,6 +48,7 @@ impl Hub {
         sections.push(format_section("System", &system_entries()));
         sections.push(format_section("Disk", &disk_entries(&home)));
         sections.push(format_section("Agents", &self.agent_entries()));
+        sections.push(format_section("Memory", &self.memory_entries()));
         sections.push(format_section("Workspaces", &self.workspace_entries()));
         sections.push(format_section("Providers", &self.provider_entries()));
         sections.push(format_section("Tools", &tool_entries().await));
@@ -77,6 +78,83 @@ impl Hub {
             e("By lifecycle", format_counts(&by_lifecycle)),
             e("Pending permissions", pending.to_string()),
         ]
+    }
+
+    /// What the daemon holds in memory, structure by structure, so growth can be put
+    /// down to something. Sizes are the rows' JSON length, a floor for what they cost.
+    fn memory_entries(&self) -> Entries {
+        struct Count(u64);
+        impl std::io::Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len() as u64;
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        fn size(timeline: &crate::store::timeline::Timeline) -> u64 {
+            let mut count = Count(0);
+            let _ = serde_json::to_writer(&mut count, &timeline.rows);
+            count.0
+        }
+        // One agent at a time: measuring everything under the lock would stall every
+        // agent for as long as it takes to walk hundreds of megabytes.
+        let (agent_ids, subagent_ids): (Vec<String>, Vec<(String, String)>) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.agents.keys().cloned().collect(),
+                state.subagents.keys().cloned().collect(),
+            )
+        };
+        let (mut loaded, mut rows, mut bytes, mut largest) = (0usize, 0usize, 0u64, 0u64);
+        for id in &agent_ids {
+            let state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get(id).filter(|a| !a.timeline.rows.is_empty()) else {
+                continue;
+            };
+            let b = size(&agent.timeline);
+            loaded += 1;
+            rows += agent.timeline.rows.len();
+            bytes += b;
+            largest = largest.max(b);
+        }
+        let (mut sub_rows, mut sub_bytes) = (0usize, 0u64);
+        for id in &subagent_ids {
+            let state = self.state.lock().unwrap();
+            if let Some(sub) = state.subagents.get(id) {
+                sub_rows += sub.timeline.rows.len();
+                sub_bytes += size(&sub.timeline);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(rss) = proc_status_kib("VmRSS") {
+            out.push(e("Resident", format_bytes(rss * 1024)));
+        }
+        if let Some(peak) = proc_status_kib("VmHWM") {
+            out.push(e("Resident peak", format_bytes(peak * 1024)));
+        }
+        out.push(e(
+            "Agent timelines",
+            format!(
+                "{} in {rows} rows of {loaded} agents (largest {})",
+                format_bytes(bytes),
+                format_bytes(largest)
+            ),
+        ));
+        out.push(e(
+            "Subagent timelines",
+            format!(
+                "{} in {sub_rows} rows of {} subagents",
+                format_bytes(sub_bytes),
+                subagent_ids.len()
+            ),
+        ));
+        out.push(e(
+            "Archived transcript cache",
+            format_bytes(crate::workspaces::archived_chats::cache_bytes() as u64),
+        ));
+        out
     }
 
     fn workspace_entries(&self) -> Entries {

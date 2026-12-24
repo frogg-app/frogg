@@ -89,6 +89,27 @@ impl RpcProcess {
     pub fn spawn(
         launch: &Launch,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::start(launch, super::procs::spawn)
+    }
+
+    /// [`RpcProcess::spawn`] for a program that runs agents (`resources`).
+    pub fn spawn_agent(
+        launch: &Launch,
+    ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::start(launch, |command| {
+            if launch.own {
+                // It serves agents in many folders, whose builds are capped one by one.
+                crate::resources::spawn_low(command, super::procs::spawn)
+            } else {
+                crate::resources::spawn(command)
+            }
+        })
+    }
+
+    fn start(
+        launch: &Launch,
+        spawn: impl FnOnce(tokio::process::Command) -> std::io::Result<Child>,
+    ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let mut command = crate::command::tool_for(&launch.command, &launch.env);
         crate::command::args(&mut command, &launch.args);
         command
@@ -103,7 +124,7 @@ impl RpcProcess {
         if !launch.own {
             crate::command::without_daemon_env(&mut command);
         }
-        let mut child = super::procs::spawn(command)?;
+        let mut child = spawn(command)?;
         let pid = child.id();
         super::procs::track(pid, &launch.command);
         let stdin = child.stdin.take().expect("piped stdin");

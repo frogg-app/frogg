@@ -271,6 +271,10 @@ pub fn resolve(persisted: &Value) -> Value {
             .unwrap_or_else(|| json!([])) }),
     );
     o.insert("storage".into(), json!({ "alerts": alerts }));
+    o.insert(
+        "resources".into(),
+        crate::resources::resolve(at("/resources").as_ref()),
+    );
     o.insert("autoUpdate".into(), auto_update);
     o.insert(
         "enableTerminalAgentHooks".into(),
@@ -435,6 +439,19 @@ pub fn merge_patch(persisted: &Value, patch: &Value) -> Value {
             alerts[k] = v.clone();
         }
         daemon["storage"] = json!({ "alerts": alerts });
+    }
+    if let Some(Value::Object(changed)) = patch.get("resources") {
+        let mut resources = daemon
+            .get("resources")
+            .cloned()
+            .filter(is_record)
+            .unwrap_or_else(|| json!({}));
+        for key in ["buildJobs", "lowerAgentPriority", "maxConcurrentSetups"] {
+            if let Some(v) = changed.get(key) {
+                resources[key] = v.clone();
+            }
+        }
+        daemon["resources"] = resources;
     }
     for key in [
         "autoArchiveAfterMerge",
@@ -648,6 +665,7 @@ const RELOADABLE: &[(&str, &str)] = &[
         "hostSettings.hiddenSections",
     ),
     ("daemon.storage.alerts", "storage.alerts"),
+    ("daemon.resources", "resources"),
     ("daemon.autoUpdate", "autoUpdate"),
     (
         "daemon.enableTerminalAgentHooks",
@@ -947,6 +965,25 @@ mod tests {
     }
 
     #[test]
+    fn one_resource_setting_changes_without_the_others() {
+        let h = home();
+        let auto = json!({ "buildJobs": "auto", "lowerAgentPriority": true,
+            "maxConcurrentSetups": "auto" });
+        assert_eq!(get(&h)["resources"], auto);
+        patch(&h, &json!({ "resources": { "buildJobs": 4 } })).unwrap();
+        let next = patch(&h, &json!({ "resources": { "lowerAgentPriority": false } })).unwrap();
+        assert_eq!(
+            next["resources"],
+            json!({ "buildJobs": 4, "lowerAgentPriority": false, "maxConcurrentSetups": "auto" })
+        );
+        assert_eq!(
+            load(&h)["daemon"]["resources"],
+            json!({ "buildJobs": 4, "lowerAgentPriority": false })
+        );
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn a_change_with_a_value_out_of_range_writes_nothing() {
         let h = home();
         // Already in the file: no reason to refuse another change.
@@ -1023,6 +1060,12 @@ mod tests {
             serde_json::from_str(include_str!("../tests/fixtures/daemon-config/cases.json"))
                 .unwrap();
         let mut failures = Vec::new();
+        // Node has no `resources`.
+        let resolve = |persisted: &Value| {
+            let mut config = resolve(persisted);
+            config.as_object_mut().unwrap().shift_remove("resources");
+            config
+        };
         for case in fixture["resolve"].as_array().unwrap() {
             let got = resolve(&case["persisted"]);
             if got != case["expected"] {

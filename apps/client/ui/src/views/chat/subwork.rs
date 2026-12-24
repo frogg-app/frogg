@@ -803,61 +803,74 @@ impl SubWork {
         let now = RwSignal::new(now_ms());
         // The background-command staleness cut needs only a coarse clock.
         let minute = Memo::new(move |_| (now.get() / 60_000.0).floor());
+        // The parent and its children, apart from the merge: agent pushes come all the time and
+        // rarely touch either.
+        let family = Memo::new(move |_| {
+            let (host, parent) = ctx.get()?;
+            app.agents.by_host.with(|m| {
+                let sessions = m.get(&host);
+                let workspace = sessions
+                    .and_then(|s| s.get(&parent))
+                    .and_then(|s| s.agent.raw.get("workspaceId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let mut children: Vec<ChildSrc> = sessions
+                    .into_iter()
+                    .flat_map(|s| s.values())
+                    .filter(|s| {
+                        s.agent.archived_at.is_none()
+                            && s.agent
+                                .raw
+                                .get("labels")
+                                .and_then(|l| l.get(PARENT_LABEL))
+                                .and_then(Value::as_str)
+                                == Some(parent.as_str())
+                    })
+                    .map(|s| ChildSrc {
+                        bucket: bucket_of(&s.agent),
+                        id: s.agent.id.clone(),
+                        title: s.agent.title.clone(),
+                        created_at: s.agent.created_at.clone(),
+                        updated_at: s.agent.updated_at.clone(),
+                    })
+                    .collect();
+                children.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                Some((host, parent, workspace, children))
+            })
+        });
         let items = Memo::new(move |_| {
-            let Some((host, parent)) = ctx.get() else {
+            let Some((host, parent, workspace, children)) = family.get() else {
                 return Vec::new();
             };
-            let session = app.agents.get(&host, &parent);
-            let workspace = session
-                .as_ref()
-                .and_then(|s| s.agent.raw.get("workspaceId"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let children: Vec<ChildSrc> = app
-                .agents
-                .list(Some(&host))
-                .into_iter()
-                .filter(|s| {
-                    s.agent
-                        .raw
-                        .get("labels")
-                        .and_then(|l| l.get(PARENT_LABEL))
-                        .and_then(Value::as_str)
-                        == Some(parent.as_str())
-                })
-                .map(|s| ChildSrc {
-                    bucket: bucket_of(&s.agent),
-                    id: s.agent.id,
-                    title: s.agent.title,
-                    created_at: s.agent.created_at,
-                    updated_at: s.agent.updated_at,
-                })
-                .collect();
             let tl = timeline::get(&host, &parent);
-            let entries: Vec<timeline::Entry> =
-                tl.rows.with(|r| r.iter().map(|x| x.entry.get()).collect());
-            let rows = entries
-                .iter()
-                .map(|e| model::TimelineSrc {
-                    timestamp: e.timestamp.as_deref(),
-                    item: &e.item,
-                })
-                .collect();
             let subs = subagents.get();
             let sc = scripts.get();
             let te = terminals.get();
-            model::merge(
-                &parent,
-                workspace.as_deref(),
-                &model::Sources {
-                    subagents: &subs,
-                    children: &children,
-                    timeline: rows,
-                    terminals: &te,
-                    scripts: &sc,
-                },
-                minute.get() * 60_000.0,
-            )
+            let now = minute.get() * 60_000.0;
+            // Background commands are tool calls, so a streaming reply changes nothing here.
+            tl.rows.with(|r| {
+                timeline::with_settled(r, |entries| {
+                    let timeline = entries
+                        .iter()
+                        .map(|e| model::TimelineSrc {
+                            timestamp: e.timestamp.as_deref(),
+                            item: &e.item,
+                        })
+                        .collect();
+                    model::merge(
+                        &parent,
+                        workspace.as_deref(),
+                        &model::Sources {
+                            subagents: &subs,
+                            children: &children,
+                            timeline,
+                            terminals: &te,
+                            scripts: &sc,
+                        },
+                        now,
+                    )
+                })
+            })
         });
         let this = Self {
             ctx,
@@ -1052,6 +1065,13 @@ impl SubWork {
                 if kind == Some("remove") {
                     self.subagents.update(|l| l.retain(|x| x.id != id));
                 } else {
+                    // Only the log on screen follows along; opening one fetches it afresh.
+                    let open = self.detail.with_untracked(|d| {
+                        d.as_deref().and_then(|d| d.strip_prefix("sub:")) == Some(id)
+                    });
+                    if !open {
+                        return;
+                    }
                     let tl = sub_timeline(host, parent, id);
                     if tl.loaded.get_untracked() {
                         tl.apply_row(p);
@@ -1148,6 +1168,13 @@ pub fn listen(client: &DaemonClient, host: String, parent: String, work: SubWork
             frame.kind.as_str(),
             "agent.provider_subagents.update" | "script_status_update" | "terminals_changed"
         ) {
+            return;
+        }
+        // No log open: subagents' output has nowhere to go.
+        if frame.kind == "agent.provider_subagents.update"
+            && work.detail.with_untracked(Option::is_none)
+            && crate::state::sessions::subwork::is_timeline_row(frame)
+        {
             return;
         }
         if let Ok(p) = frame.payload::<Value>() {

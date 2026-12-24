@@ -6,8 +6,10 @@
 //! call settling re-renders that one row and never the list. Items stay `serde_json::Value`: the
 //! generated item union is wide and still moving, and the views read only a few fields.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 
 use frogg_client_core::protocol::inbound;
 use frogg_client_core::{ConnectionState, DaemonClient, Event, SessionFrame};
@@ -78,38 +80,24 @@ fn str_of(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// What folding one entry into a list does (`mergeEntry`).
+/// Where an entry lands in a list (`mergeEntry`).
 #[derive(Debug, PartialEq)]
-pub enum Fold {
+enum Fold {
     /// Streamed text joins the last row.
-    Append(usize, Entry),
+    Append(usize),
     /// A tool call's later state replaces its row.
-    Replace(usize, Entry),
-    Push(Entry),
+    Replace(usize),
+    Push,
 }
 
 /// Streamed chunks of one assistant message (or reasoning) fold into the last row; a tool call
-/// update replaces the row with its call id; anything else is a new row.
-pub fn fold(list: &[&Entry], e: Entry) -> Fold {
-    fold_with(
-        list.len(),
-        list.last().copied(),
-        |id| {
-            list.iter()
-                .rposition(|x| x.kind() == "tool_call" && x.str("callId") == Some(id))
-                .map(|i| (i, list[i].seq_start))
-        },
-        e,
-    )
-}
-
-/// `fold` over any row store: `last` is the last entry, `find_call` the row (and its first seq)
-/// holding a tool call id.
-pub fn fold_with(
+/// update replaces the row with its call id; anything else is a new row. `last` is the last
+/// entry, `find_call` the row holding a tool call id.
+fn fold(
     len: usize,
     last: Option<&Entry>,
-    find_call: impl Fn(&str) -> Option<(usize, i64)>,
-    e: Entry,
+    find_call: impl Fn(&str) -> Option<usize>,
+    e: &Entry,
 ) -> Fold {
     let k = e.kind();
     if let Some(last) = last {
@@ -118,23 +106,30 @@ pub fn fold_with(
             && last.turn_id == e.turn_id
             && (e.item.get("messageId").is_none() || e.str("messageId") == last.str("messageId"))
         {
-            let mut merged = e.clone();
-            let text = format!("{}{}", last.text(), e.text());
-            merged.item["text"] = Value::String(text);
-            merged.seq_start = last.seq_start;
-            return Fold::Append(len - 1, merged);
+            return Fold::Append(len - 1);
         }
     }
     if k == "tool_call" {
-        if let Some(id) = e.str("callId") {
-            if let Some((i, start)) = find_call(id) {
-                let mut e = e;
-                e.seq_start = start;
-                return Fold::Replace(i, e);
-            }
+        if let Some(i) = e.str("callId").and_then(find_call) {
+            return Fold::Replace(i);
         }
     }
-    Fold::Push(e)
+    Fold::Push
+}
+
+/// Puts `e` in the place of `old`, whose first sequence it keeps. With `join`, its text follows
+/// the old one's, grown in place: copying the whole reply for every chunk is quadratic.
+fn merge_into(old: &mut Entry, mut e: Entry, join: bool) {
+    if join {
+        let mut text = match old.item.get_mut("text").map(Value::take) {
+            Some(Value::String(t)) => t,
+            _ => String::new(),
+        };
+        text.push_str(e.text());
+        e.item["text"] = Value::String(text);
+    }
+    e.seq_start = old.seq_start;
+    *old = e;
 }
 
 #[derive(Clone)]
@@ -145,6 +140,24 @@ pub struct Row {
     /// `key` still swaps in the new entry signal.
     pub uid: u64,
     pub entry: ArcRwSignal<Entry>,
+}
+
+/// Runs `f` over the entries of `rows`, tracking each one except replies and reasoning. Those
+/// change with every streamed chunk while what the chat derives from the whole list (prompts,
+/// tool calls, cuts) does not depend on their text; a row's kind never changes.
+pub fn with_settled<R>(rows: &[Row], f: impl FnOnce(&[&Entry]) -> R) -> R {
+    let held: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            let e = r.entry.read_untracked();
+            if !matches!(e.kind(), "assistant_message" | "reasoning") {
+                r.entry.track();
+            }
+            e
+        })
+        .collect();
+    let refs: Vec<&Entry> = held.iter().map(|e| e.deref()).collect();
+    f(&refs)
 }
 
 fn next_uid() -> u64 {
@@ -169,6 +182,13 @@ struct Meta {
     replaced_by: Option<String>,
 }
 
+/// A streamed entry waiting for the next flush.
+struct Live {
+    entry: Entry,
+    seq: Option<i64>,
+    epoch: Option<String>,
+}
+
 /// One agent's timeline. Cheap to clone; every field is a shared signal.
 #[derive(Clone)]
 pub struct Timeline {
@@ -184,6 +204,8 @@ pub struct Timeline {
     /// Bumped on every change, rows included (scroll anchoring follows it).
     pub tick: ArcRwSignal<u64>,
     meta: ArcRwSignal<Meta>,
+    /// Streamed entries not folded in yet: they land together, once per frame ([`flush_soon`]).
+    queue: Arc<Mutex<Vec<Live>>>,
 }
 
 impl Timeline {
@@ -197,6 +219,7 @@ impl Timeline {
             syncing: ArcRwSignal::new(0),
             tick: ArcRwSignal::new(0),
             meta: ArcRwSignal::new(Meta::default()),
+            queue: Arc::default(),
         }
     }
 
@@ -216,21 +239,32 @@ impl Timeline {
         key
     }
 
-    /// Folds entries into rows, the way streamed and fetched entries both arrive.
-    fn fold_into(meta: &mut Meta, rows: &mut Vec<Row>, entries: Vec<Entry>) {
+    /// Folds entries into rows, the way streamed and fetched entries both arrive. Existing rows
+    /// change in place without notifying; returns the ones that did.
+    fn fold_into(meta: &mut Meta, rows: &mut Vec<Row>, entries: Vec<Entry>) -> Vec<Row> {
+        let mut changed: Vec<Row> = Vec::new();
         for e in entries {
-            let last = rows.last().map(|r| r.entry.get_untracked());
-            let len = rows.len();
-            let found = |id: &str| {
-                let key = format!("tool:{id}");
-                rows.iter()
-                    .rposition(|r| r.key == key || r.key.starts_with(&format!("{key}#")))
-                    .map(|i| (i, rows[i].entry.with_untracked(|x| x.seq_start)))
+            let find_call = |id: &str| {
+                rows.iter().rposition(|r| {
+                    r.key
+                        .strip_prefix("tool:")
+                        .and_then(|k| k.strip_prefix(id))
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
+                })
             };
-            let f = fold_with(len, last.as_ref(), found, e);
+            let f = {
+                let last = rows.last().map(|r| r.entry.read_untracked());
+                fold(rows.len(), last.as_deref(), find_call, &e)
+            };
             match f {
-                Fold::Append(i, e) | Fold::Replace(i, e) => rows[i].entry.set(e),
-                Fold::Push(e) => {
+                Fold::Append(i) | Fold::Replace(i) => {
+                    let join = matches!(f, Fold::Append(_));
+                    merge_into(&mut rows[i].entry.write_untracked(), e, join);
+                    if !changed.iter().any(|r| r.uid == rows[i].uid) {
+                        changed.push(rows[i].clone());
+                    }
+                }
+                Fold::Push => {
                     let key = Self::unique_key(meta, &e);
                     rows.push(Row {
                         key,
@@ -240,6 +274,7 @@ impl Timeline {
                 }
             }
         }
+        changed
     }
 
     /// Replaces the timeline with a fetched tail.
@@ -249,6 +284,7 @@ impl Timeline {
 
     /// Replaces the timeline with the entries under `field` (`rows` for a subagent timeline).
     pub fn reset_from(&self, payload: &Value, field: &str) {
+        self.flush();
         let entries = entries_of(payload, field);
         let mut meta = Meta {
             epoch: str_of(payload, "epoch"),
@@ -298,6 +334,7 @@ impl Timeline {
 
     /// Puts a tool call's whole output in its row, unless the row has moved on meanwhile.
     fn fill_output(&self, full: Entry) -> bool {
+        self.flush();
         let row = self.rows.with_untracked(|rows| {
             rows.iter()
                 .rfind(|r| {
@@ -318,6 +355,7 @@ impl Timeline {
 
     /// Prepends a page of older entries.
     pub fn prepend(&self, payload: &Value) {
+        self.flush();
         let entries = entries_of(payload, "entries");
         let mut meta = self.meta.get_untracked();
         let epoch = str_of(payload, "epoch");
@@ -381,36 +419,72 @@ impl Timeline {
         );
     }
 
-    fn push_live(&self, mut e: Entry, seq: Option<i64>, epoch: Option<String>) {
-        if let Some(title) = tool_notice(&e.item) {
-            let t = crate::shell::toast::Toast::new(
-                crate::shell::toast::ToastKind::Info,
-                title.to_owned(),
-            )
-            .detail(tool_notice_detail(e.text()));
-            crate::state::get().toasts.push(t);
+    fn push_live(&self, entry: Entry, seq: Option<i64>, epoch: Option<String>) {
+        self.queue_live(entry, seq, epoch);
+        flush_soon(self);
+    }
+
+    fn queue_live(&self, entry: Entry, seq: Option<i64>, epoch: Option<String>) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push(Live { entry, seq, epoch });
+        }
+    }
+
+    /// Folds the queued stream entries in, in order, notifying each changed row once.
+    fn flush(&self) {
+        let queued = match self.queue.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => return,
+        };
+        if queued.is_empty() {
             return;
         }
-        let mut meta = self.meta.get_untracked();
-        if let Some(s) = seq {
-            let same_epoch = epoch.is_none() || meta.epoch.is_none() || epoch == meta.epoch;
-            if same_epoch && s <= meta.max_seq && self.loaded.get_untracked() {
+        let loaded = self.loaded.get_untracked();
+        let mut fresh = Vec::with_capacity(queued.len());
+        let (changed, pushed) = {
+            let mut meta = self.meta.write_untracked();
+            for Live {
+                mut entry,
+                seq,
+                epoch,
+            } in queued
+            {
+                if let Some(title) = tool_notice(&entry.item) {
+                    let t = crate::shell::toast::Toast::new(
+                        crate::shell::toast::ToastKind::Info,
+                        title.to_owned(),
+                    )
+                    .detail(tool_notice_detail(entry.text()));
+                    crate::state::get().toasts.push(t);
+                    continue;
+                }
+                if let Some(s) = seq {
+                    let same_epoch = epoch.is_none() || meta.epoch.is_none() || epoch == meta.epoch;
+                    if same_epoch && s <= meta.max_seq && loaded {
+                        continue;
+                    }
+                    meta.max_seq = meta.max_seq.max(s);
+                    entry.seq_start = s;
+                    entry.seq_end = s;
+                }
+                if epoch.is_some() && meta.epoch.is_none() {
+                    meta.epoch = epoch;
+                }
+                fresh.push(entry);
+            }
+            if fresh.is_empty() {
                 return;
             }
-            meta.max_seq = meta.max_seq.max(s);
-            e.seq_start = s;
-            e.seq_end = s;
+            let mut rows = self.rows.write_untracked();
+            let before = rows.len();
+            let changed = Self::fold_into(&mut meta, &mut rows, fresh);
+            (changed, rows.len() != before)
+        };
+        for r in changed {
+            r.entry.notify();
         }
-        if epoch.is_some() && meta.epoch.is_none() {
-            meta.epoch = epoch;
-        }
-        let mut rows = self.rows.get_untracked();
-        let before = rows.len();
-        Self::fold_into(&mut meta, &mut rows, vec![e]);
-        let pushed = rows.len() != before;
-        self.meta.set(meta);
         if pushed {
-            self.rows.set(rows);
+            self.rows.notify();
         }
         self.bump();
     }
@@ -552,8 +626,75 @@ pub fn entries_of(payload: &Value, field: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// Longest a streamed entry waits when no frame is drawn (a hidden or very busy page).
+const FLUSH_MAX: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The frame and the fallback timer of a scheduled flush.
+type FlushTimers = (Option<AnimationFrameRequestHandle>, Option<TimeoutHandle>);
+
+/// Flushes `tl` with the next frame, or after [`FLUSH_MAX`] when none comes: however fast
+/// chunks stream in, the views they change render once per frame.
+fn flush_soon(tl: &Timeline) {
+    let first = PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        if !p.iter().any(|x| Arc::ptr_eq(&x.queue, &tl.queue)) {
+            p.push(tl.clone());
+        }
+        p.len() == 1
+    });
+    if first && FLUSH.with(|f| f.borrow().is_none()) {
+        let frame = request_animation_frame_with_handle(flush_pending).ok();
+        let timer = set_timeout_with_handle(flush_pending, FLUSH_MAX).ok();
+        FLUSH.with(|f| *f.borrow_mut() = Some((frame, timer)));
+    }
+}
+
+fn flush_pending() {
+    if let Some((frame, timer)) = FLUSH.with(|f| f.borrow_mut().take()) {
+        if let Some(h) = frame {
+            h.cancel();
+        }
+        if let Some(h) = timer {
+            h.clear();
+        }
+    }
+    for tl in PENDING.with(|p| std::mem::take(&mut *p.borrow_mut())) {
+        tl.flush();
+    }
+}
+
+/// Timelines kept for reopening at once; past this the longest unused ones are dropped (their
+/// next open loads them afresh). One a view still holds always stays.
+const KEEP_TIMELINES: usize = 24;
+
+/// A cached timeline and when it was last asked for ([`USES`]).
+struct Kept {
+    tl: Timeline,
+    used: u64,
+}
+
+/// Drops the longest unused timelines past `keep` that nothing else holds.
+fn evict(kept: &mut HashMap<String, Kept>, keep: usize) {
+    let over = kept.len().saturating_sub(keep);
+    if over == 0 {
+        return;
+    }
+    let mut idle: Vec<(u64, String)> = kept
+        .iter()
+        .filter(|(_, k)| Arc::strong_count(&k.tl.queue) == 1)
+        .map(|(id, k)| (k.used, id.clone()))
+        .collect();
+    idle.sort();
+    for (_, id) in idle.into_iter().take(over) {
+        kept.remove(&id);
+    }
+}
+
 thread_local! {
-    static TIMELINES: RefCell<HashMap<String, Timeline>> = RefCell::new(HashMap::new());
+    static TIMELINES: RefCell<HashMap<String, Kept>> = RefCell::new(HashMap::new());
+    static USES: Cell<u64> = const { Cell::new(0) };
+    static PENDING: RefCell<Vec<Timeline>> = const { RefCell::new(Vec::new()) };
+    static FLUSH: RefCell<Option<FlushTimers>> = const { RefCell::new(None) };
     static VIEWED: RefCell<Viewed> = RefCell::default();
 }
 
@@ -589,11 +730,26 @@ async fn sync_viewed(client: &DaemonClient) {
 /// The timeline of `agent_id` on `host_id`, created empty on first use.
 pub fn get(host_id: &str, agent_id: &str) -> Timeline {
     let key = format!("{host_id}\u{0}{agent_id}");
+    let used = USES.with(|u| {
+        u.set(u.get() + 1);
+        u.get()
+    });
     TIMELINES.with(|t| {
-        t.borrow_mut()
-            .entry(key)
-            .or_insert_with(Timeline::new)
-            .clone()
+        let mut t = t.borrow_mut();
+        if let Some(k) = t.get_mut(&key) {
+            k.used = used;
+            return k.tl.clone();
+        }
+        let tl = Timeline::new();
+        t.insert(
+            key,
+            Kept {
+                tl: tl.clone(),
+                used,
+            },
+        );
+        evict(&mut t, KEEP_TIMELINES);
+        tl
     })
 }
 
@@ -765,11 +921,25 @@ pub fn unlisten(client: &DaemonClient, listener: u64, agent_id: &str) {
 }
 
 fn payload_of(frame: &SessionFrame, kind: &str, agent_id: &str) -> Option<Value> {
+    // Which agent it is for, before decoding a whole item that may be another chat's.
+    #[derive(serde::Deserialize)]
+    struct For<'a> {
+        #[serde(rename = "agentId", borrow, default)]
+        agent_id: Option<std::borrow::Cow<'a, str>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Peek<'a> {
+        #[serde(borrow)]
+        payload: For<'a>,
+    }
     if frame.kind != kind {
         return None;
     }
-    let p: Value = frame.payload().ok()?;
-    (p.get("agentId").and_then(Value::as_str) == Some(agent_id)).then_some(p)
+    let peek: Peek = serde_json::from_str(frame.raw.get()).ok()?;
+    if peek.payload.agent_id.as_deref() != Some(agent_id) {
+        return None;
+    }
+    frame.payload().ok()
 }
 
 /// What rode along with messages this device sent (ui-next `chat/sentAttachments.ts`), keyed by
@@ -900,40 +1070,116 @@ mod tests {
         }
     }
 
+    /// A timeline the entries streamed into, `per_flush` at a time.
+    fn streamed(entries: &[Entry], per_flush: usize) -> Timeline {
+        let tl = Timeline::new();
+        for batch in entries.chunks(per_flush) {
+            for x in batch {
+                tl.queue_live(x.clone(), Some(x.seq_start), Some("e".into()));
+            }
+            tl.flush();
+        }
+        tl
+    }
+
     #[test]
     fn assistant_chunks_join() {
-        let a = e(1, "t", json!({"type":"assistant_message","text":"Hel"}));
-        let b = e(2, "t", json!({"type":"assistant_message","text":"lo"}));
-        match fold(&[&a], b) {
-            Fold::Append(0, m) => {
-                assert_eq!(m.text(), "Hello");
-                assert_eq!(m.seq_start, 1);
-            }
-            f => panic!("{f:?}"),
+        let text = |seq, turn, kind: &str, t: &str| e(seq, turn, json!({"type":kind,"text":t}));
+        let list = [
+            text(1, "t", "assistant_message", "Hel"),
+            text(2, "t", "assistant_message", "lo"),
+            text(3, "u", "assistant_message", "x"),
+            text(4, "u", "reasoning", "y"),
+            text(5, "u", "reasoning", "z"),
+        ];
+        // Batched or one by one, the rows come out the same.
+        for per_flush in [1, 2, 3, 5] {
+            let got = streamed(&list, per_flush).entries_untracked();
+            let texts: Vec<_> = got
+                .iter()
+                .map(|e| (e.seq_start, e.seq_end, e.text()))
+                .collect();
+            assert_eq!(texts, [(1, 2, "Hello"), (3, 3, "x"), (4, 5, "yz")]);
         }
-        let c = e(3, "u", json!({"type":"assistant_message","text":"x"}));
-        assert!(matches!(fold(&[&a], c), Fold::Push(_)));
-        let r = e(3, "t", json!({"type":"reasoning","text":"x"}));
-        assert!(matches!(fold(&[&a], r), Fold::Push(_)));
     }
 
     #[test]
     fn tool_calls_replace() {
-        let run = e(
-            1,
-            "t",
-            json!({"type":"tool_call","callId":"c1","status":"running"}),
-        );
-        let msg = e(2, "t", json!({"type":"assistant_message","text":"x"}));
-        let done = e(
-            3,
-            "t",
-            json!({"type":"tool_call","callId":"c1","status":"completed"}),
-        );
-        match fold(&[&run, &msg], done) {
-            Fold::Replace(0, x) => assert_eq!(x.str("status"), Some("completed")),
-            f => panic!("{f:?}"),
+        let call = |seq, id: &str, status: &str| {
+            e(
+                seq,
+                "t",
+                json!({"type":"tool_call","callId":id,"status":status}),
+            )
+        };
+        let list = [
+            call(1, "c1", "running"),
+            call(2, "c10", "running"),
+            e(3, "t", json!({"type":"assistant_message","text":"x"})),
+            call(4, "c1", "completed"),
+        ];
+        for per_flush in [1, 4] {
+            let got = streamed(&list, per_flush).entries_untracked();
+            assert_eq!(got.len(), 3);
+            assert_eq!(got[0].str("status"), Some("completed"));
+            assert_eq!((got[0].seq_start, got[0].seq_end), (1, 4));
+            assert_eq!(got[1].str("status"), Some("running"));
         }
+    }
+
+    #[test]
+    fn a_fetch_covers_what_was_still_queued() {
+        let tl = Timeline::new();
+        let text = |t: &str| json!({"type":"assistant_message","text":t});
+        tl.reset_with(&json!({ "epoch": "e", "entries": [row(1, text("a"))] }));
+        let live = |seq, t: &str| {
+            tl.queue_live(e(seq, "t", text(t)), Some(seq), Some("e".into()));
+        };
+        live(2, "b");
+        tl.reset_with(&json!({ "epoch": "e", "entries": [
+            { "seqStart": 1, "seqEnd": 2, "turnId": "t", "item": text("ab") }
+        ] }));
+        live(2, "b"); // sent before the fetch, delivered after it
+        live(3, "c");
+        tl.flush();
+        assert_eq!(tl.entries_untracked()[0].text(), "abc");
+    }
+
+    #[test]
+    fn eviction_keeps_held_and_recent_timelines() {
+        let mut kept: HashMap<String, Kept> = (0..5)
+            .map(|i| {
+                let tl = Timeline::new();
+                (format!("a{i}"), Kept { tl, used: i })
+            })
+            .collect();
+        let open = kept["a0"].tl.clone();
+        evict(&mut kept, 3);
+        let mut left: Vec<_> = kept.keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["a0", "a3", "a4"]);
+        drop(open);
+        evict(&mut kept, 2);
+        assert!(!kept.contains_key("a0"));
+    }
+
+    #[test]
+    fn only_this_agents_frames_decode() {
+        let frame = |agent: &str| {
+            SessionFrame {
+            kind: "agent_stream".into(),
+            request_id: None,
+            raw: serde_json::value::to_raw_value(
+                &json!({"type":"agent_stream","payload":{"event":{"type":"timeline"},"agentId":agent}}),
+            )
+            .unwrap(),
+        }
+        };
+        assert!(payload_of(&frame("a"), "agent_stream", "a").is_some());
+        assert!(payload_of(&frame("b"), "agent_stream", "a").is_none());
+        assert!(payload_of(&frame("a"), "agent_update", "a").is_none());
+        // An id the JSON had to escape still matches.
+        assert!(payload_of(&frame("a\"b"), "agent_stream", "a\"b").is_some());
     }
 
     fn tail(entries: Value) -> Value {

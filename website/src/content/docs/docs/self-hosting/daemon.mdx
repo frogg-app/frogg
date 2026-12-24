@@ -141,6 +141,34 @@ Host settings → **Resources** is its own section when the daemon supports it
   total passes a threshold: a warning banner here, and a notification on each step up. Only the
   host's owner can change the thresholds.
 
+### What is using the host
+
+In Frogg Next, the host's page (**Hosts**, then the host) shows who uses the machine
+(`features.hostUsage`; owners and operators):
+
+- **What's using this host.** CPU and memory of every live agent with everything it started,
+  and how many compilers and browsers are among them; the Frogg daemon with its terminals and
+  scripts; and everything else. CPU is a share of the whole host. Memory leaves out pages that
+  programs share. Linux only for now: on macOS and Windows the page says the breakdown is not
+  available.
+- **Advice** when agents run many headless browsers or many compilers at once, memory or swap
+  runs short, the Linux file-watch limits are low, or the host has no GPU for browsers. Each has
+  something to do about it, such as instructions to copy or send to the agent.
+- **Limits for agents** (owners): how many jobs a build may run, a lower priority for agents, and
+  how many worktree setups run at once. They are the
+  [`daemon.resources`](/docs/reference/configuration/#limits-for-agents) keys.
+
+**Raise limits** is the only advice Frogg can apply itself, for owners, and it shows the change
+first. It writes `/etc/sysctl.d/60-frogg.conf` with `fs.inotify.max_user_watches` at least
+1048576 and `fs.inotify.max_user_instances` at least 1024, never lower than they are, and loads
+that file. It needs the daemon to run as root, `sudo` without a password, or a desktop session
+on the host that can show the system's own password dialog. Otherwise copy the command and run it
+yourself. Frogg never asks for the password.
+
+When CPU use stays above 90%, or less than 10% of memory is available, for a minute, the app
+says so, at most once an hour per host, and names the largest consumer where the breakdown is
+available. **Don't show again** turns these messages off on that device. On macOS only CPU counts.
+
 ### Stale worktrees
 
 A worktree is stale when it is not locked, has no uncommitted or untracked changes, it is not

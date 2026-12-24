@@ -993,7 +993,7 @@ fn spawn_session(
         command.env(k, v);
     }
     crate::command::without_daemon_env(&mut command);
-    let mut child = super::procs::spawn(command)?;
+    let mut child = crate::resources::spawn(command)?;
     let pid = child.id();
     super::procs::track(pid, "claude");
     let stdin = child.stdin.take().expect("piped stdin");

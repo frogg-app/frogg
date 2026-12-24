@@ -41,6 +41,18 @@ mod trim {
     }
 }
 
+/// Keeps glibc to two malloc arenas. By default it makes up to eight per core, one per
+/// thread that ever contended, and each keeps the most its threads ever needed: 99 arenas
+/// held about 720 MB of a 1 GB daemon. Small allocations go through per-thread caches
+/// either way. Call before any thread starts.
+pub fn cap_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: sets an allocator parameter; nothing else runs yet.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    }
+}
+
 /// Trims in the background for as long as the daemon runs. Nothing to do where the allocator
 /// gives memory back by itself.
 pub fn spawn() {

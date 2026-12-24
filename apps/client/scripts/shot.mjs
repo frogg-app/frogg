@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Screenshot a page in headless Chromium (dev tool, not shipped).
-//   node apps/client/scripts/shot.mjs <url> <out.png> [width=1440] [height=900] [--wait=ms] [--eval=js] [--init=js] [--hover=x,y]
+//   node apps/client/scripts/shot.mjs <url> <out.png> [width=1440] [height=900] [--wait=ms] [--eval=js] [--init=js] [--hover=x,y] [--motion]
 // Waits for network idle, then `--wait` ms more (default 600) so animations settle.
 // `--eval` runs a snippet in the page before the shot (open a menu, hover the rail, …);
 // `--init` runs before the app loads (seed localStorage: saved hosts, theme).
+// The app keeps still on a page driven by a script; `--motion` turns its animations on.
 import { chromium } from "playwright";
 
 const args = process.argv.slice(2);
@@ -27,6 +28,9 @@ try {
     if (m.type() === "error" || m.type() === "warning") logs.push(`${m.type()}: ${m.text()}`);
   });
   page.on("pageerror", (e) => logs.push(`pageerror: ${e.message}`));
+  if ("motion" in flags) {
+    await page.addInitScript(() => localStorage.setItem("frogg.motion", "on"));
+  }
   if (flags.init) await page.addInitScript(flags.init);
   await page.goto(url, { waitUntil: "networkidle" });
   // Park the pointer mid-page so hover-driven chrome (the rail) stays at rest.

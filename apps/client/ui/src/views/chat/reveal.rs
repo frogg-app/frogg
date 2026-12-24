@@ -216,16 +216,17 @@ fn collect(root: &web_sys::Node, out: &mut Vec<TextNode>, total: &mut usize, top
         child = n.next_sibling();
         if let Some(t) = n.dyn_ref::<web_sys::Text>() {
             let chars: Vec<char> = t.data().chars().collect();
+            let len = chars.len();
             // Only text inside an element the markdown owns: a bare top-level node could be
             // one Leptos tracks for removal.
             if !top {
                 out.push(TextNode {
                     node: t.clone(),
                     start: *total,
-                    chars: chars.clone(),
+                    chars,
                 });
             }
-            *total += chars.len();
+            *total += len;
         } else if let Some(el) = n.dyn_ref::<web_sys::Element>() {
             let tag = el.tag_name();
             if tag == "PRE" || tag == "IMG" || tag == "svg" || el.class_list().contains("fr-code") {
@@ -421,6 +422,12 @@ pub fn RevealReply(
     Effect::new(move |_| {
         shown.track();
         let m = mode.get();
+        if !m.spans() {
+            // Nothing to draw: skip walking the reply. Should a mode be turned on later, what is
+            // there by then is history.
+            *track.borrow_mut() = Arrivals::default();
+            return;
+        }
         let track = track.clone();
         request_animation_frame(move || {
             if let Some(el) = body.try_get_untracked().flatten() {

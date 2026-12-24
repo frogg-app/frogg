@@ -9,12 +9,16 @@
 //! watch. In the git dirs, `objects/`, `logs/`, `hooks/` and `worktrees/` are pruned
 //! as `getPrunedGitMetadataPaths` does. A watch that can't be set up (inotify limits,
 //! too many directories) yields `None` and the caller keeps polling.
+//!
+//! On Linux every checkout shares one inotify instance and one thread ([`backend`]).
+//! `notify`'s inotify backend is not used there: it subscribes to `IN_OPEN`, so every
+//! file an agent's grep, compiler or `git status` opens woke the daemon, and it needs
+//! an instance and two threads per checkout, which runs into
+//! `fs.inotify.max_user_instances` (128 by default) on a busy host.
 
-use notify::event::{ModifyKind, RenameMode};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -42,7 +46,8 @@ impl Handle {
 
 struct Inner {
     tx: watch::Sender<u64>,
-    _watcher: Arc<Mutex<RecommendedWatcher>>,
+    /// Releases the OS watches when the last handle drops.
+    _guard: backend::Guard,
 }
 
 struct Tree {
@@ -50,6 +55,23 @@ struct Tree {
     git_dirs: Vec<PathBuf>,
     ignored: HashSet<PathBuf>,
     watched: HashSet<PathBuf>,
+}
+
+/// Adds one non-recursive directory watch. `false` when the OS refused it.
+trait DirWatcher {
+    fn watch(&mut self, dir: &Path) -> bool;
+    fn unwatch(&mut self, dir: &Path);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Create,
+    Remove,
+    /// Renamed away from this path.
+    MovedFrom,
+    /// Renamed, and maybe to this path.
+    Renamed,
+    Other,
 }
 
 fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Inner>>> {
@@ -202,7 +224,7 @@ impl Tree {
 
     /// Drops the watches at and under `dir`. After a rename the system keeps them and would
     /// report under the old path.
-    fn forget(&mut self, w: &mut RecommendedWatcher, dir: &Path) {
+    fn forget(&mut self, w: &mut dyn DirWatcher, dir: &Path) {
         if !self.watched.contains(dir) {
             return;
         }
@@ -210,17 +232,17 @@ impl Tree {
         self.watched = kept;
         let gone: HashSet<PathBuf> = gone;
         for d in gone {
-            let _ = w.unwatch(&d);
+            w.unwatch(&d);
         }
     }
 
-    fn add(&mut self, w: &mut RecommendedWatcher, dir: &Path) -> bool {
+    fn add(&mut self, w: &mut dyn DirWatcher, dir: &Path) -> bool {
         let mut dirs = Vec::new();
         if !self.collect(dir, &mut dirs) {
             return false;
         }
         for d in dirs {
-            if w.watch(&d, RecursiveMode::NonRecursive).is_err() {
+            if !w.watch(&d) {
                 // Vanished in between is fine; a limit is not.
                 if d.exists() {
                     return false;
@@ -231,11 +253,90 @@ impl Tree {
         }
         true
     }
+
+    /// Watches every directory that should be and is not. After the system dropped events,
+    /// folders made meanwhile are otherwise never followed.
+    fn rescan(&mut self, w: &mut dyn DirWatcher) {
+        let mut stack = vec![self.root.clone()];
+        stack.extend(self.git_dirs.iter().cloned());
+        let mut seen = 0usize;
+        while let Some(d) = stack.pop() {
+            seen += 1;
+            if self.ignored(&d) || seen > MAX_DIRS {
+                continue;
+            }
+            if !self.watched.contains(&d) && w.watch(&d) {
+                self.watched.insert(d.clone());
+            }
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    stack.push(e.path());
+                }
+            }
+        }
+    }
+
+    /// Whether `path` is another branch's ref. Every worktree of a repository shares
+    /// `refs/heads`, so without this one agent's commit re-read all of them.
+    fn other_branch(&self, path: &Path) -> bool {
+        let Some(rel) = self
+            .in_git_dir(path)
+            .and_then(|g| path.strip_prefix(g).ok())
+            .filter(|rel| rel.starts_with("refs/heads"))
+        else {
+            return false;
+        };
+        let head = self
+            .git_dirs
+            .first()
+            .and_then(|g| std::fs::read_to_string(g.join("HEAD")).ok())
+            .unwrap_or_default();
+        let Some(own) = head.trim().strip_prefix("ref:").map(str::trim) else {
+            // Detached: no branch ref is this checkout's.
+            return true;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        rel != own && rel.strip_suffix(".lock") != Some(own)
+    }
+
+    /// Folds one raw change into the tree (following new directories) and says
+    /// whether consumers should re-read.
+    fn apply(&mut self, w: &mut dyn DirWatcher, p: &Path, kind: Kind) -> bool {
+        if self.ignored(p) {
+            return false;
+        }
+        if matches!(kind, Kind::MovedFrom | Kind::Renamed) {
+            self.forget(w, p);
+        }
+        // A folder that is new at this path.
+        let new_dir = matches!(kind, Kind::Create | Kind::Renamed)
+            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        // node_modules-like dirs created after setup are skipped too.
+        if new_dir && self.in_git_dir(p).is_none() && is_ignored_by_git(&self.root, p) {
+            self.ignored.insert(p.to_path_buf());
+            return false;
+        }
+        if new_dir {
+            let _ = self.add(w, p);
+        }
+        if kind == Kind::Remove {
+            // Not just forgotten here: the system can keep a deleted folder's watch alive
+            // (a shell still sits in it), and a folder made anew at this path must get its own.
+            self.forget(w, p);
+        }
+        if p.file_name().is_some_and(|n| n == ".gitignore") {
+            self.ignored = ignored_dirs(&self.root);
+        }
+        !self.other_branch(p)
+    }
 }
 
-fn open(root: &Path) -> Option<Arc<Inner>> {
+fn new_tree(root: &Path) -> Tree {
     let git_dirs = git_dirs(root);
-    let mut tree = Tree {
+    Tree {
         root: root.to_path_buf(),
         ignored: if git_dirs.is_empty() {
             HashSet::new()
@@ -244,100 +345,382 @@ fn open(root: &Path) -> Option<Arc<Inner>> {
         },
         git_dirs,
         watched: HashSet::new(),
-    };
-    let (ev_tx, ev_rx) = mpsc::channel::<notify::Result<Event>>();
-    let mut watcher = notify::recommended_watcher(move |res| {
-        let _ = ev_tx.send(res);
-    })
-    .ok()?;
-    if !tree.add(&mut watcher, root) {
-        return None;
     }
-    for g in tree.git_dirs.clone() {
-        if !tree.add(&mut watcher, &g) {
-            return None;
-        }
-    }
-    let (tx, _) = watch::channel(0u64);
-    let watcher = Arc::new(Mutex::new(watcher));
-    let inner = Arc::new(Inner {
-        tx,
-        _watcher: watcher.clone(),
-    });
-    let weak_watcher = Arc::downgrade(&watcher);
-    let weak_inner = Arc::downgrade(&inner);
-    drop(watcher);
-    std::thread::Builder::new()
-        .name("frogg-watch".into())
-        .spawn(move || pump(tree, ev_rx, weak_watcher, weak_inner))
-        .ok()?;
-    Some(inner)
 }
 
-/// Filters raw events, follows new directories, and bumps the generation. Ends when
-/// the watcher (and with it the event sender) is dropped.
-fn pump(
-    mut tree: Tree,
-    rx: mpsc::Receiver<notify::Result<Event>>,
-    watcher: Weak<Mutex<RecommendedWatcher>>,
-    inner: Weak<Inner>,
-) {
-    while let Ok(res) = rx.recv() {
-        let Some(inner) = inner.upgrade() else { return };
-        let relevant = match res {
-            // Overflow or a watcher error: say something changed.
-            Err(_) => true,
-            Ok(ev) => {
-                if matches!(ev.kind, EventKind::Access(_)) {
-                    false
-                } else {
-                    let mut any = ev.need_rescan();
-                    for p in &ev.paths {
-                        if tree.ignored(p) {
+fn open(root: &Path) -> Option<Arc<Inner>> {
+    backend::open(new_tree(root))
+}
+
+/// Watches the tree's root and git dirs through `w`. `false`: fall back to polling.
+fn add_roots(tree: &mut Tree, w: &mut dyn DirWatcher) -> bool {
+    let root = tree.root.clone();
+    if !tree.add(w, &root) {
+        return false;
+    }
+    for g in tree.git_dirs.clone() {
+        if !tree.add(w, &g) {
+            return false;
+        }
+    }
+    true
+}
+
+/// One inotify instance and one reader thread for every watched checkout.
+#[cfg(target_os = "linux")]
+mod backend {
+    use super::{add_roots, DirWatcher, Inner, Kind, Tree};
+    use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
+    use std::collections::{HashMap, HashSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    use tokio::sync::watch;
+
+    struct Slot {
+        tree: Arc<Mutex<Tree>>,
+        inner: Weak<Inner>,
+    }
+
+    struct Shared {
+        watches: Watches,
+        /// Watched directory to its descriptor and the trees that asked for it. The
+        /// shared git dir of a repository's worktrees is one watch, not one each.
+        dirs: HashMap<PathBuf, (WatchDescriptor, HashSet<u64>)>,
+        /// The paths a descriptor stands for. More than one when the same folder is reached
+        /// by two paths (a moved checkout, a bind mount): the system has one watch per folder.
+        by_wd: HashMap<WatchDescriptor, HashSet<PathBuf>>,
+        trees: HashMap<u64, Slot>,
+        next_id: u64,
+    }
+
+    static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
+
+    // Lock order: a tree, then `Shared`. Never the other way round.
+    fn shared() -> Option<&'static Mutex<Shared>> {
+        if let Some(shared) = SHARED.get() {
+            return Some(shared);
+        }
+        // A failure is not kept: out of descriptors now may not be so in a minute.
+        static INIT: Mutex<()> = Mutex::new(());
+        let _init = INIT.lock().unwrap_or_else(|e| e.into_inner());
+        if SHARED.get().is_none() {
+            let inotify = Inotify::init().ok()?;
+            let watches = inotify.watches();
+            let _ = SHARED.set(Mutex::new(Shared {
+                watches,
+                dirs: HashMap::new(),
+                by_wd: HashMap::new(),
+                trees: HashMap::new(),
+                next_id: 0,
+            }));
+            // Reads nothing before a watch is added, which needs `SHARED`.
+            if std::thread::Builder::new()
+                .name("frogg-watch".into())
+                .spawn(move || read(inotify))
+                .is_err()
+            {
+                tracing::error!("workspace watch thread did not start; checkouts are polled");
+            }
+        }
+        SHARED.get()
+    }
+
+    pub struct Guard(u64);
+
+    impl Shared {
+        /// Tree `id` no longer wants `dir`; the watch goes with its last tree.
+        fn release(&mut self, id: u64, dir: &Path) {
+            let Some((wd, trees)) = self.dirs.get_mut(dir) else {
+                return;
+            };
+            if trees.remove(&id) && trees.is_empty() {
+                let wd = wd.clone();
+                self.dirs.remove(dir);
+                self.unmap(&wd, dir);
+            }
+        }
+    }
+
+    impl Shared {
+        /// `dir` no longer stands behind `wd`; the system's watch goes with its last path.
+        fn unmap(&mut self, wd: &WatchDescriptor, dir: &Path) {
+            let Some(paths) = self.by_wd.get_mut(wd) else {
+                return;
+            };
+            paths.remove(dir);
+            if paths.is_empty() {
+                self.by_wd.remove(wd);
+                let _ = self.watches.remove(wd.clone());
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let Some(shared) = SHARED.get() else { return };
+            let mut sh = shared.lock().unwrap();
+            sh.trees.remove(&self.0);
+            let mine: Vec<PathBuf> = sh
+                .dirs
+                .iter()
+                .filter(|(_, (_, trees))| trees.contains(&self.0))
+                .map(|(dir, _)| dir.clone())
+                .collect();
+            for dir in mine {
+                sh.release(self.0, &dir);
+            }
+        }
+    }
+
+    struct Adder(u64);
+
+    impl DirWatcher for Adder {
+        fn watch(&mut self, dir: &Path) -> bool {
+            let Some(shared) = shared() else { return false };
+            let mut sh = shared.lock().unwrap();
+            // Asked of the system every time, also for a path already known: the folder
+            // there may be a new one, whose descriptor then differs.
+            // No IN_OPEN / IN_ACCESS / IN_CLOSE_NOWRITE: reads are not changes.
+            let mask = WatchMask::ATTRIB
+                | WatchMask::CREATE
+                | WatchMask::DELETE
+                | WatchMask::CLOSE_WRITE
+                | WatchMask::MODIFY
+                | WatchMask::MOVED_FROM
+                | WatchMask::MOVED_TO
+                | WatchMask::ONLYDIR;
+            let Ok(wd) = sh.watches.add(dir, mask) else {
+                return false;
+            };
+            let mut trees = HashSet::from([self.0]);
+            if let Some((old, known)) = sh.dirs.remove(dir) {
+                trees.extend(known);
+                if old != wd {
+                    sh.unmap(&old, dir);
+                }
+            }
+            sh.by_wd
+                .entry(wd.clone())
+                .or_default()
+                .insert(dir.to_path_buf());
+            sh.dirs.insert(dir.to_path_buf(), (wd, trees));
+            true
+        }
+
+        fn unwatch(&mut self, dir: &Path) {
+            if let Some(shared) = shared() {
+                shared.lock().unwrap().release(self.0, dir);
+            }
+        }
+    }
+
+    pub fn open(tree: Tree) -> Option<Arc<Inner>> {
+        let shared = shared()?;
+        let id = {
+            let mut sh = shared.lock().unwrap();
+            sh.next_id += 1;
+            sh.next_id
+        };
+        let (tx, _) = watch::channel(0u64);
+        let inner = Arc::new(Inner {
+            tx,
+            _guard: Guard(id),
+        });
+        // Registered before the first watch so nothing created during setup is
+        // missed: the reader waits on the tree lock until setup is done.
+        let tree = Arc::new(Mutex::new(tree));
+        let mut setup = tree.lock().unwrap();
+        shared.lock().unwrap().trees.insert(
+            id,
+            Slot {
+                tree: tree.clone(),
+                inner: Arc::downgrade(&inner),
+            },
+        );
+        // On failure dropping `inner` releases whatever was added.
+        add_roots(&mut setup, &mut Adder(id)).then(|| inner.clone())
+    }
+
+    fn bump(inner: &Inner) {
+        inner.tx.send_modify(|g| *g = g.wrapping_add(1));
+    }
+
+    fn read(mut inotify: Inotify) {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let raw: Vec<(WatchDescriptor, EventMask, Option<std::ffi::OsString>)> =
+                match inotify.read_events_blocking(&mut buf) {
+                    Ok(events) => events
+                        .map(|e| (e.wd, e.mask, e.name.map(|n| n.to_os_string())))
+                        .collect(),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        continue;
+                    }
+                };
+            let Some(shared) = SHARED.get() else { continue };
+            for (wd, mask, name) in raw {
+                if mask.contains(EventMask::Q_OVERFLOW) {
+                    // Events were lost: look for what was made meanwhile, and say
+                    // everything changed.
+                    let all: Vec<(u64, Arc<Mutex<Tree>>, Weak<Inner>)> = {
+                        let sh = shared.lock().unwrap();
+                        let slot = |(id, s): (&u64, &Slot)| (*id, s.tree.clone(), s.inner.clone());
+                        sh.trees.iter().map(slot).collect()
+                    };
+                    for (id, tree, inner) in all {
+                        let Some(inner) = inner.upgrade() else {
                             continue;
-                        }
-                        let renamed = match ev.kind {
-                            // Told apart from its two halves only on Linux, after both.
-                            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => None,
-                            EventKind::Modify(ModifyKind::Name(mode)) => Some(mode),
-                            _ => None,
                         };
-                        if renamed.is_some() {
-                            if let Some(w) = watcher.upgrade() {
-                                tree.forget(&mut w.lock().unwrap(), p);
+                        tree.lock().unwrap().rescan(&mut Adder(id));
+                        bump(&inner);
+                    }
+                    continue;
+                }
+                let targets: Vec<(PathBuf, Vec<(u64, Arc<Mutex<Tree>>, Weak<Inner>)>)> = {
+                    let mut sh = shared.lock().unwrap();
+                    if mask.contains(EventMask::IGNORED) {
+                        // The directory is gone and the kernel dropped its watch.
+                        for dir in sh.by_wd.remove(&wd).unwrap_or_default() {
+                            if sh.dirs.get(&dir).is_some_and(|d| d.0 == wd) {
+                                sh.dirs.remove(&dir);
                             }
                         }
-                        // A folder that is new at this path.
-                        let new_dir = (matches!(ev.kind, EventKind::Create(_))
-                            || renamed.is_some_and(|mode| mode != RenameMode::From))
-                            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-                        // node_modules-like dirs created after setup are skipped too.
-                        if new_dir
-                            && tree.in_git_dir(p).is_none()
-                            && is_ignored_by_git(&tree.root, p)
-                        {
-                            tree.ignored.insert(p.clone());
+                        continue;
+                    }
+                    let dirs: Vec<PathBuf> = sh
+                        .by_wd
+                        .get(&wd)
+                        .map(|paths| paths.iter().cloned().collect())
+                        .unwrap_or_default();
+                    dirs.into_iter()
+                        .map(|dir| {
+                            let ids = sh.dirs.get(&dir).map(|d| d.1.clone()).unwrap_or_default();
+                            let slots = ids
+                                .into_iter()
+                                .filter_map(|id| {
+                                    let s = sh.trees.get(&id)?;
+                                    Some((id, s.tree.clone(), s.inner.clone()))
+                                })
+                                .collect();
+                            (dir, slots)
+                        })
+                        .collect()
+                };
+                let kind = if mask.contains(EventMask::CREATE) {
+                    Kind::Create
+                } else if mask.contains(EventMask::MOVED_TO) {
+                    Kind::Renamed
+                } else if mask.contains(EventMask::MOVED_FROM) {
+                    Kind::MovedFrom
+                } else if mask.contains(EventMask::DELETE) {
+                    Kind::Remove
+                } else {
+                    Kind::Other
+                };
+                for (dir, slots) in targets {
+                    let path = match &name {
+                        Some(n) => dir.join(n),
+                        None => dir,
+                    };
+                    for (id, tree, inner) in slots {
+                        let Some(inner) = inner.upgrade() else {
                             continue;
+                        };
+                        let relevant = tree.lock().unwrap().apply(&mut Adder(id), &path, kind);
+                        if relevant {
+                            bump(&inner);
                         }
-                        any = true;
-                        if new_dir {
-                            if let Some(w) = watcher.upgrade() {
-                                let _ = tree.add(&mut w.lock().unwrap(), p);
-                            }
-                        }
-                        if matches!(ev.kind, EventKind::Remove(_)) {
-                            tree.watched.retain(|d| !d.starts_with(p));
-                        }
-                        if p.file_name().is_some_and(|n| n == ".gitignore") {
-                            tree.ignored = ignored_dirs(&tree.root);
-                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `notify`'s native watcher (FSEvents, ReadDirectoryChangesW, kqueue), one per tree.
+#[cfg(not(target_os = "linux"))]
+mod backend {
+    use super::{add_roots, DirWatcher, Inner, Kind, Tree};
+    use notify::event::{ModifyKind, RenameMode};
+    use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+    use std::path::Path;
+    use std::sync::{mpsc, Arc, Mutex, Weak};
+    use tokio::sync::watch;
+
+    pub struct Guard(#[allow(dead_code)] Arc<Mutex<RecommendedWatcher>>);
+
+    impl DirWatcher for RecommendedWatcher {
+        fn watch(&mut self, dir: &Path) -> bool {
+            Watcher::watch(self, dir, RecursiveMode::NonRecursive).is_ok()
+        }
+
+        fn unwatch(&mut self, dir: &Path) {
+            let _ = Watcher::unwatch(self, dir);
+        }
+    }
+
+    pub fn open(mut tree: Tree) -> Option<Arc<Inner>> {
+        let (ev_tx, ev_rx) = mpsc::channel::<notify::Result<Event>>();
+        let mut watcher = notify::recommended_watcher(move |res| {
+            let _ = ev_tx.send(res);
+        })
+        .ok()?;
+        if !add_roots(&mut tree, &mut watcher) {
+            return None;
+        }
+        let (tx, _) = watch::channel(0u64);
+        let watcher = Arc::new(Mutex::new(watcher));
+        let inner = Arc::new(Inner {
+            tx,
+            _guard: Guard(watcher.clone()),
+        });
+        let weak_watcher = Arc::downgrade(&watcher);
+        let weak_inner = Arc::downgrade(&inner);
+        drop(watcher);
+        std::thread::Builder::new()
+            .name("frogg-watch".into())
+            .spawn(move || pump(tree, ev_rx, weak_watcher, weak_inner))
+            .ok()?;
+        Some(inner)
+    }
+
+    /// Filters raw events, follows new directories, and bumps the generation. Ends
+    /// when the watcher (and with it the event sender) is dropped.
+    fn pump(
+        mut tree: Tree,
+        rx: mpsc::Receiver<notify::Result<Event>>,
+        watcher: Weak<Mutex<RecommendedWatcher>>,
+        inner: Weak<Inner>,
+    ) {
+        while let Ok(res) = rx.recv() {
+            let Some(inner) = inner.upgrade() else { return };
+            let relevant = match res {
+                // Overflow or a watcher error: say something changed.
+                Err(_) => true,
+                Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => false,
+                Ok(ev) => {
+                    let kind = match ev.kind {
+                        EventKind::Create(_) => Kind::Create,
+                        EventKind::Remove(_) => Kind::Remove,
+                        // Told apart from its two halves only on Linux, after both.
+                        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => Kind::Other,
+                        EventKind::Modify(ModifyKind::Name(RenameMode::From)) => Kind::MovedFrom,
+                        EventKind::Modify(ModifyKind::Name(_)) => Kind::Renamed,
+                        _ => Kind::Other,
+                    };
+                    let mut any = ev.need_rescan();
+                    let Some(w) = watcher.upgrade() else { return };
+                    for p in &ev.paths {
+                        any |= tree.apply(&mut *w.lock().unwrap(), p, kind);
                     }
                     any
                 }
+            };
+            if relevant {
+                inner.tx.send_modify(|g| *g = g.wrapping_add(1));
             }
-        };
-        if relevant {
-            inner.tx.send_modify(|g| *g = g.wrapping_add(1));
         }
     }
 }
@@ -437,5 +820,30 @@ mod tests {
         assert!(!fires("out/deep/x.txt").await);
         std::fs::rename(repo.join("out"), repo.join("c")).unwrap();
         assert!(fires("c/deep/x.txt").await);
+    }
+
+    /// A folder deleted while something still sits in it keeps its old watch for a while;
+    /// the folder made anew at that path must be followed all the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_recreated_under_a_lingering_process_is_followed() {
+        let repo = temp_repo();
+        std::fs::create_dir_all(repo.join("held")).unwrap();
+        let h = subscribe_async(repo.to_str().unwrap()).await.unwrap();
+        let mut sitter = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(repo.join("held"))
+            .spawn()
+            .unwrap();
+        std::fs::remove_dir(repo.join("held")).unwrap();
+        std::fs::create_dir_all(repo.join("held")).unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let mut rx = h.changes();
+        rx.borrow_and_update();
+        std::fs::write(repo.join("held/x.txt"), "x").unwrap();
+        let seen = tokio::time::timeout(Duration::from_secs(3), next_change(&mut rx)).await;
+        let _ = sitter.kill();
+        let _ = sitter.wait();
+        assert!(seen.is_ok(), "edit in the recreated folder seen");
     }
 }

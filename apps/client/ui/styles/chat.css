@@ -175,7 +175,7 @@
   top: 0;
   bottom: 0;
   width: 45%;
-  left: -45%;
+  left: 0;
   background: linear-gradient(90deg, transparent, var(--cyan2), transparent);
   animation: summary-beam calc(1.7s * var(--motion)) cubic-bezier(0.45, 0, 0.55, 1) infinite;
   animation-play-state: paused;
@@ -185,7 +185,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-sync::after {
-    left: 0;
     width: 100%;
     animation: none;
     background: color-mix(in srgb, var(--cyan2) 45%, transparent);

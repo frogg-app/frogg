@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 use serde_json::Value;
 
-use crate::state::timeline::Row;
+use crate::state::timeline::{with_settled, Row};
 
 /// The tool name daemons give a background task's notice.
 pub const TASK_NOTICE: &str = "task_notification";
@@ -187,18 +187,12 @@ pub struct ToolCwd {
 pub fn provide(rows: Signal<Vec<Row>>, workspace: Signal<Option<String>>) {
     let map = Memo::new(move |_| {
         rows.with(|r| {
-            let info: Vec<(u64, bool, Option<String>)> = r
-                .iter()
-                .map(|x| {
-                    x.entry.with(|e| {
-                        (
-                            x.uid,
-                            e.item.get("type").and_then(Value::as_str) == Some("tool_call"),
-                            entry_cwd(&e.item),
-                        )
-                    })
-                })
-                .collect();
+            let info: Vec<(u64, bool, Option<String>)> = with_settled(r, |entries| {
+                r.iter()
+                    .zip(entries)
+                    .map(|(x, e)| (x.uid, e.kind() == "tool_call", entry_cwd(&e.item)))
+                    .collect()
+            });
             let flat: Vec<_> = info.iter().map(|(_, t, c)| (*t, c.clone())).collect();
             info.iter()
                 .zip(place(&flat))

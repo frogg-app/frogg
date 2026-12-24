@@ -385,7 +385,8 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
         }
     }
     crate::command::without_daemon_env(&mut command);
-    let mut child = super::procs::spawn(command)
+    // One server serves agents in many folders: their builds are capped by `agent_env`.
+    let mut child = crate::resources::spawn_low(command, super::procs::spawn)
         .map_err(|e| format!("Failed to start OpenCode ({}): {e}", launch.command))?;
     super::procs::track(child.id(), &launch.command);
     let stdout = child.stdout.take().ok_or("OpenCode stdout unavailable")?;
@@ -1434,7 +1435,10 @@ async fn run_inner(
     let http = server.http.clone();
     server.learn_windows(&input.cwd);
     let session = ensure_session(&http, &ctx.sessions, &input).await?;
-    if let Err(error) = agent_env::bind(&ctx.launch.home, &session, input.agent_env()) {
+    let mut env = input.agent_env();
+    let set = [launch.env.as_slice(), env.as_slice()].concat();
+    env.extend(crate::resources::build_env(input.cwd.as_ref(), &set));
+    if let Err(error) = agent_env::bind(&ctx.launch.home, &session, env) {
         tracing::warn!(%error, "commands of this OpenCode session will not know their agent");
     }
     let _ = out

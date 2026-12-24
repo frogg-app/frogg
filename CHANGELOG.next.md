@@ -2,6 +2,16 @@
 
 Short notes for each Frogg Next release, newest first.
 
+## 1.8.0-next.30 — 2026-12-24
+
+- The host's page shows CPU and memory per agent (Linux hosts), with advice on what to do.
+- A message tells you when a host is short of CPU or memory.
+- Limits for agents: build jobs, lower CPU priority and worktree setups at once. On by default;
+  remove `daemon.resources` from `config.json` before downgrading to 1.7.
+- Motion starts off without a GPU and in scripted browsers, and pauses while the app is hidden.
+- Desktop diagnostics show whether the GPU draws the app; host diagnostics gain a Memory section.
+- Less CPU and memory use with many agents, in both the daemon and the app.
+
 ## 1.7.3-next.6 — 2026-12-16
 
 - Fixes and stability.

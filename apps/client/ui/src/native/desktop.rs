@@ -141,7 +141,90 @@ pub fn gpu_renderer() -> Option<(String, String)> {
             .and_then(|v| v.as_string())
             .unwrap_or_default()
     };
-    Some((param(vendor_id), param(renderer_id)))
+    let found = (param(vendor_id), param(renderer_id));
+    // Browsers keep only a few contexts alive; this one has served.
+    if let Some(ext) = call(
+        &gl,
+        "getExtension",
+        &[JsValue::from_str("WEBGL_lose_context")],
+    ) {
+        call(&ext, "loseContext", &[]);
+    }
+    Some(found)
+}
+
+/// Whether a renderer draws on the CPU. No WebGL at all counts as software; a renderer whose
+/// name is hidden or says nothing is unknown.
+pub fn is_software(gpu: Option<&(String, String)>) -> Option<bool> {
+    let Some((vendor, renderer)) = gpu else {
+        return Some(true);
+    };
+    let name = format!("{vendor} {renderer}").to_lowercase();
+    const SOFTWARE: [&str; 7] = [
+        "swiftshader",
+        "llvmpipe",
+        "softpipe",
+        "lavapipe",
+        "swrast",
+        "microsoft basic render",
+        "software",
+    ];
+    if SOFTWARE.iter().any(|s| name.contains(s)) {
+        return Some(true);
+    }
+    // What browsers answer in place of the real name.
+    let renderer = renderer.trim().to_lowercase();
+    let hidden = ["", "webkit webgl", "mozilla", "webgl"].contains(&renderer.as_str());
+    (!hidden).then_some(false)
+}
+
+/// Whether this app is drawn by the CPU; None when that cannot be told. Looked up once: the
+/// answer needs a WebGL context.
+pub fn software_rendering() -> Option<bool> {
+    thread_local! {
+        static SOFTWARE: Option<bool> = is_software(gpu_renderer().as_ref());
+    }
+    SOFTWARE.with(|s| *s)
+}
+
+/// The motion preference ([`crate::state::look::motion`]).
+const MOTION: &str = "motion";
+/// Set while [`MOTION`] was turned off here and not by the user.
+const MOTION_AUTO: &str = "motionAuto";
+
+/// What to do with the motion preference: `Some(Some(v))` stores `v`, `Some(None)` clears what
+/// was stored here before. A choice the user made is left alone.
+fn motion_change(stored: Option<bool>, auto: bool, software: Option<bool>) -> Option<Option<bool>> {
+    match (stored, software) {
+        (None, Some(true)) => Some(Some(false)),
+        // The GPU is back.
+        (Some(false), Some(false)) if auto => Some(None),
+        _ => None,
+    }
+}
+
+/// Turns motion off where every frame is drawn by the CPU, shortly after start. Settings ›
+/// Appearance › Motion turns it back on, for good.
+pub fn calm_software_rendering(prefs: crate::state::Prefs) {
+    use leptos::prelude::*;
+    set_timeout(
+        move || {
+            let read = |k: &str| prefs.all.with_untracked(|m| m.get(k)?.as_bool());
+            let auto = read(MOTION_AUTO) == Some(true);
+            match motion_change(read(MOTION), auto, software_rendering()) {
+                Some(Some(v)) => prefs.all.update(|m| {
+                    m.insert(MOTION.into(), v.into());
+                    m.insert(MOTION_AUTO.into(), true.into());
+                }),
+                Some(None) => prefs.all.update(|m| {
+                    m.remove(MOTION);
+                    m.remove(MOTION_AUTO);
+                }),
+                None => {}
+            }
+        },
+        std::time::Duration::from_millis(1500),
+    );
 }
 
 /// Everything a bug report needs from this device, as plain text.
@@ -215,6 +298,43 @@ mod tests {
         assert!(!is_desktop_platform(Platform::Web));
         assert!(!is_desktop_platform(Platform::Android));
         assert!(!is_desktop_platform(Platform::Ios));
+    }
+
+    #[test]
+    fn software_renderers_are_recognised() {
+        let is = |v: &str, r: &str| is_software(Some(&(v.to_owned(), r.to_owned())));
+        for r in [
+            "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+            "Google SwiftShader",
+            "llvmpipe (LLVM 17.0.6, 256 bits)",
+            "softpipe",
+            "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "Apple Software Renderer",
+        ] {
+            assert_eq!(is("", r), Some(true), "{r}");
+        }
+        for r in [
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "Apple GPU",
+            "Mesa Intel(R) UHD Graphics 620 (KBL GT2)",
+        ] {
+            assert_eq!(is("x", r), Some(false), "{r}");
+        }
+        assert_eq!(is("Mesa", ""), None);
+        assert_eq!(is("WebKit", "WebKit WebGL"), None);
+        assert_eq!(is_software(None), Some(true), "no WebGL");
+    }
+
+    #[test]
+    fn motion_follows_the_renderer_until_the_user_chooses() {
+        assert_eq!(motion_change(None, false, Some(true)), Some(Some(false)));
+        assert_eq!(motion_change(None, false, None), None);
+        assert_eq!(motion_change(None, false, Some(false)), None);
+        // Turned back on in Appearance, software rendering or not.
+        assert_eq!(motion_change(Some(true), true, Some(true)), None);
+        assert_eq!(motion_change(Some(false), true, Some(false)), Some(None));
+        // Turned off by the user.
+        assert_eq!(motion_change(Some(false), false, Some(false)), None);
     }
 
     #[test]

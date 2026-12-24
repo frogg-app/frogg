@@ -112,6 +112,10 @@ rquickjs = { version = "0.15", features = ["loader", "classes", "properties"] }
 # The C++ exception guard for native speech (src/voice/sherpa_guard.cc).
 cc = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The workspace watch drives inotify itself: see src/workspaces/watch.rs.
+inotify = { version = "0.11", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",

@@ -69,6 +69,53 @@ pub fn motion(prefs: super::Prefs) -> bool {
         .unwrap_or(true)
 }
 
+/// Where a script asks for motion: `?motion=on` in the address, or `on` stored under this key.
+const SCRIPT_MOTION: &str = "frogg.motion";
+
+/// For a page driven by a script (Playwright, WebDriver), whether it moves; `None` for a
+/// person's. Agents run this UI that way on machines without a GPU, where the CPU draws every
+/// animated frame, so it stands still there unless the script asks for motion.
+fn scripted_motion() -> Option<bool> {
+    let w = web_sys::window()?;
+    let driven = js_sys::Reflect::get(&w.navigator(), &"webdriver".into()).ok()?;
+    if driven.as_bool() != Some(true) {
+        return None;
+    }
+    let query = w
+        .location()
+        .search()
+        .ok()
+        .and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok())
+        .and_then(|q| q.get("motion"));
+    let asked = query.or_else(|| w.local_storage().ok()??.get_item(SCRIPT_MOTION).ok()?);
+    Some(asked.as_deref() == Some("on"))
+}
+
+/// Whether anything moves here: the user's setting, except on a script's page.
+pub fn animate(prefs: super::Prefs) -> bool {
+    thread_local! {
+        static SCRIPTED: Option<bool> = scripted_motion();
+    }
+    let wanted = motion(prefs);
+    SCRIPTED.with(|s| s.unwrap_or(wanted))
+}
+
+/// Marks `<html data-hidden>` while the page is hidden; CSS holds every animation meanwhile.
+fn track_hidden() {
+    let mark = || {
+        let d = document();
+        if let Some(el) = d.document_element() {
+            let _ = el.toggle_attribute_with_force("data-hidden", d.hidden());
+        }
+    };
+    mark();
+    // For the app's life.
+    std::mem::forget(window_event_listener(
+        leptos::ev::visibilitychange,
+        move |_| mark(),
+    ));
+}
+
 pub fn font_body(prefs: super::Prefs) -> String {
     text(prefs, "fontBody", "inter")
 }
@@ -120,6 +167,7 @@ fn body_stack(id: &str) -> Option<&'static str> {
 }
 
 pub fn init() {
+    track_hidden();
     let app = super::get();
     let prefs = app.prefs;
     let theme = app.theme;
@@ -136,7 +184,7 @@ pub fn init() {
             .look
             .density;
         let density = effective_density(&density(prefs), theme_density);
-        let motion = motion(prefs);
+        let motion = animate(prefs);
         let body = font_body(prefs);
         let mono = font_mono(prefs);
         let text = scale(&text_size(prefs));

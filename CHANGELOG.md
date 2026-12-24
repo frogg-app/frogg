@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **See what is using a host, and what to do about it (Frogg Next).** The host's page lists CPU
+  and memory per agent with its compilers and browsers, the daemon and the rest (Linux hosts), and
+  advises on too many browsers or builds, short memory and low file-watch limits, which it can
+  raise after you approve the change. A message appears when CPU or memory runs short for a minute.
+- **Agents leave room for the rest of the host (Frogg Next).** Agents and worktree setups now run
+  at a lower CPU priority, their Cargo and CMake builds use a limited number of jobs, and setups
+  take turns on hosts with little memory. Change or turn off the limits on the host's page or with
+  `daemon.resources` in `config.json`; remove that key before downgrading to 1.7, whose daemon
+  refuses it.
+- **Less CPU and memory with many agents (Frogg Next).** The daemon repeats less git work, watches
+  files with one inotify instance on Linux, and keeps less in memory. The app redraws less while
+  agents stream, pauses animations while hidden, and starts with motion off when the CPU draws it
+  or a script drives it. The desktop app's diagnostics say which draws it, and the host report has
+  a **Memory** section.
+
 - **Google's Antigravity is a provider (Frogg Next).** Add a provider → Antigravity installs
   `agy`, signs in to Google with a link and a code, and runs it over ACP, without Node. It takes
   Gemini CLI's place in that list, since Google ended personal sign-ins there; a Gemini CLI you

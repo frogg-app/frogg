@@ -36,26 +36,93 @@ pub fn claims(message: &Value) -> bool {
 }
 
 /// Parsed transcripts by path, kept while the file's mtime holds, so search and the
-/// list don't re-read and re-parse every archive on each keystroke.
-type Cache = Mutex<HashMap<PathBuf, (SystemTime, Value)>>;
-fn cache() -> &'static Cache {
-    static C: OnceLock<Cache> = OnceLock::new();
+/// list don't re-read and re-parse every archive on each keystroke. Bounded: one Archive
+/// listing used to leave every transcript the host has in memory for good.
+#[derive(Default)]
+struct Cache {
+    map: HashMap<PathBuf, Cached>,
+    /// File sizes of what is held, the measure of the bound.
+    bytes: usize,
+    tick: u64,
+}
+
+struct Cached {
+    at: SystemTime,
+    value: Value,
+    bytes: usize,
+    used: u64,
+}
+
+const CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+impl Cache {
+    fn get(&mut self, path: &Path, at: SystemTime) -> Option<Value> {
+        self.tick += 1;
+        let tick = self.tick;
+        let hit = self.map.get_mut(path).filter(|c| c.at == at)?;
+        hit.used = tick;
+        Some(hit.value.clone())
+    }
+
+    fn remove(&mut self, path: &Path) {
+        if let Some(gone) = self.map.remove(path) {
+            self.bytes -= gone.bytes;
+        }
+    }
+
+    fn put(&mut self, path: PathBuf, at: SystemTime, value: Value, bytes: usize, max: usize) {
+        self.tick += 1;
+        let cached = Cached {
+            at,
+            value,
+            bytes,
+            used: self.tick,
+        };
+        if let Some(old) = self.map.insert(path, cached) {
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        // Least recently used first, down to the bound.
+        while self.bytes > max && self.map.len() > 1 {
+            let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, c)| c.used)
+                .map(|(p, _)| p.clone())
+            else {
+                break;
+            };
+            if let Some(gone) = self.map.remove(&oldest) {
+                self.bytes -= gone.bytes;
+            }
+        }
+    }
+}
+
+fn cache() -> &'static Mutex<Cache> {
+    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// What the transcript cache holds, in file bytes, for the diagnostics report.
+pub fn cache_bytes() -> usize {
+    cache().lock().unwrap().bytes
 }
 
 fn read(dir: &Path) -> Option<Value> {
     let path = dir.join(MINIMAL_TRANSCRIPT_FILE);
     let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
-    if let Some((at, v)) = cache().lock().unwrap().get(&path) {
-        if *at == mtime {
-            return Some(v.clone());
-        }
+    if let Some(v) = cache().lock().unwrap().get(&path, mtime) {
+        return Some(v);
     }
     let raw = std::fs::read_to_string(&path).ok()?;
     let v = serde_json::from_str::<Value>(&raw)
         .ok()
         .filter(Value::is_object)?;
-    cache().lock().unwrap().insert(path, (mtime, v.clone()));
+    cache()
+        .lock()
+        .unwrap()
+        .put(path, mtime, v.clone(), raw.len(), CACHE_MAX_BYTES);
     Some(v)
 }
 

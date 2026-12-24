@@ -38033,6 +38033,330 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.host.get_usage.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "sampledAt": {
+                              "type": "string"
+                            },
+                            "windowSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "unavailable": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "rows": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "agentId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "title": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "provider": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "sharedWith": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "cpuPercent": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "memoryBytes": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "processCount": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "compilerCount": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "browserCount": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "agentId",
+                                  "title",
+                                  "provider",
+                                  "sharedWith",
+                                  "cpuPercent",
+                                  "memoryBytes",
+                                  "processCount",
+                                  "compilerCount",
+                                  "browserCount"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "swap": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "totalBytes": {
+                                      "type": "number"
+                                    },
+                                    "usedBytes": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "totalBytes",
+                                    "usedBytes"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "advisories": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  },
+                                  "actions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "type": "string"
+                                        },
+                                        "text": {
+                                          "type": "string"
+                                        },
+                                        "agentId": {
+                                          "type": "string"
+                                        },
+                                        "setting": {
+                                          "type": "string"
+                                        },
+                                        "fix": {
+                                          "type": "string"
+                                        },
+                                        "changes": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "label"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "severity",
+                                  "title",
+                                  "detail",
+                                  "actions"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "sampledAt",
+                            "windowSeconds",
+                            "unavailable",
+                            "rows",
+                            "swap",
+                            "advisories"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "usage",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.host.apply_fix.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "applied": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "command": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "applied",
+                    "reason",
+                    "command",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.host.pressure"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "percent": {
+                      "type": "number"
+                    },
+                    "topCause": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "percent",
+                    "topCause"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.storage.list.response"
                 },
                 "payload": {
@@ -41691,6 +42015,49 @@
                             "alerts"
                           ],
                           "additionalProperties": {}
+                        },
+                        "resources": {
+                          "type": "object",
+                          "properties": {
+                            "buildJobs": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "auto",
+                                    "off"
+                                  ]
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1024
+                                }
+                              ]
+                            },
+                            "lowerAgentPriority": {
+                              "type": "boolean"
+                            },
+                            "maxConcurrentSetups": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "const": "auto"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 64
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "buildJobs",
+                            "lowerAgentPriority",
+                            "maxConcurrentSetups"
+                          ],
+                          "additionalProperties": {}
                         }
                       },
                       "required": [
@@ -42225,6 +42592,49 @@
                           },
                           "required": [
                             "alerts"
+                          ],
+                          "additionalProperties": {}
+                        },
+                        "resources": {
+                          "type": "object",
+                          "properties": {
+                            "buildJobs": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "auto",
+                                    "off"
+                                  ]
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1024
+                                }
+                              ]
+                            },
+                            "lowerAgentPriority": {
+                              "type": "boolean"
+                            },
+                            "maxConcurrentSetups": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "const": "auto"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 64
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "buildJobs",
+                            "lowerAgentPriority",
+                            "maxConcurrentSetups"
                           ],
                           "additionalProperties": {}
                         }

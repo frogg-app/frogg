@@ -490,7 +490,7 @@ pub mod subwork {
     use leptos::task::spawn_local;
     use serde_json::Value;
 
-    use frogg_client_core::{DaemonClient, Event};
+    use frogg_client_core::{DaemonClient, Event, SessionFrame};
 
     /// Session id -> (subagent id -> descriptor), ordered by id so the list holds still.
     type Map = HashMap<String, BTreeMap<String, Value>>;
@@ -554,6 +554,17 @@ pub mod subwork {
         std::mem::forget(owner);
         STORE.with(|c| c.set(Some(s)));
         s
+    }
+
+    /// Whether a subagent push only carries a row of its timeline, without decoding the row.
+    pub fn is_timeline_row(f: &SessionFrame) -> bool {
+        #[derive(serde::Deserialize)]
+        struct P {
+            #[serde(default)]
+            kind: Option<String>,
+        }
+        f.payload::<P>()
+            .is_ok_and(|p| p.kind.as_deref() == Some("timeline"))
     }
 
     fn apply(p: &Value) {
@@ -623,6 +634,10 @@ pub mod subwork {
                 let Event::Session(f) = e else { return };
                 let script = f.kind == "script_status_update";
                 if f.kind != "agent.provider_subagents.update" && !script {
+                    return;
+                }
+                // Every running subagent's output comes this way too; only the list matters here.
+                if !script && is_timeline_row(f) {
                     return;
                 }
                 if let Ok(p) = f.payload::<Value>() {

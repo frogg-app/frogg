@@ -22,7 +22,7 @@ use super::people::{Person, Pick};
 use super::subwork::SubWork;
 use crate::components::{Button, ButtonKind, StatusGlyph};
 use crate::shell::toast::{Toast, ToastKind};
-use crate::state::timeline::Entry;
+use crate::state::timeline::{with_settled, Entry, Row};
 use crate::state::{bucket_of, Agent, Bucket, Session};
 
 // ----- operations ---------------------------------------------------------------------------
@@ -260,7 +260,7 @@ pub fn has_feature(name: &str) -> bool {
 
 /// True when the timeline ends at a clean cut with no user message after it: that cut's summary
 /// still stands, so moving again carries it over and the daemon runs no summariser.
-pub fn ends_at_clean_cut(entries: &[Entry]) -> bool {
+pub fn ends_at_clean_cut(entries: &[&Entry]) -> bool {
     for e in entries.iter().rev() {
         match e.kind() {
             "user_message" => return false,
@@ -433,7 +433,7 @@ pub fn SessionState(
     // the `<Show>` around this card and be disposed while its effects still run when a send hides
     // it (#157).
     online: Memo<bool>,
-    rows: Signal<Vec<Entry>>,
+    rows: Signal<Vec<Row>>,
     work: SubWork,
 ) -> impl IntoView {
     let app = crate::state::get();
@@ -487,7 +487,7 @@ pub fn SessionState(
             return None;
         }
         // An older daemon keeps the error a clean cut moved past; the cut marker is the latest word.
-        if b != Bucket::Failed || rows.with(|r| ends_at_clean_cut(r)) {
+        if b != Bucket::Failed || rows.with(|r| with_settled(r, ends_at_clean_cut)) {
             return None;
         }
         let err = a
@@ -591,8 +591,8 @@ mod tests {
         let cut = entry(json!({"type":"compaction","cleanCut":{}}));
         let user = entry(json!({"type":"user_message","text":"hi"}));
         let reply = entry(json!({"type":"assistant_message","text":"ok"}));
-        assert!(ends_at_clean_cut(&[user.clone(), cut.clone(), reply]));
-        assert!(!ends_at_clean_cut(&[cut, user]));
+        assert!(ends_at_clean_cut(&[&user, &cut, &reply]));
+        assert!(!ends_at_clean_cut(&[&cut, &user]));
         assert!(!ends_at_clean_cut(&[]));
     }
 

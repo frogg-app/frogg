@@ -4,12 +4,13 @@
 //! `resolveWorktreeRuntimeEnv`) and the setup detail half of `worktree-bootstrap.ts`.
 //!
 //! Setup commands run as child processes with streamed progress, as in TS (they
-//! never ran in terminals). The `worktree.terminals` bootstrap for a native agent
-//! (`create::spawn_agent_setup`) starts them in Node's terminals.
+//! never ran in terminals); `setup_queue.rs` limits how many run at once. The
+//! `worktree.terminals` bootstrap for a native agent (`create::spawn_agent_setup`)
+//! starts them in Node's terminals.
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -17,7 +18,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
 use super::project_config::lifecycle;
-use super::{envelope, git, worktree_create};
+use super::{envelope, git, setup_queue, worktree_create};
 use crate::agents::procs;
 
 /// Where progress for one setup run goes: the creating client's connection.
@@ -368,7 +369,7 @@ async fn run_command(
         cmd.env(k, v);
     }
     crate::command::without_daemon_env(&mut cmd);
-    let mut child = match procs::spawn(cmd) {
+    let mut child = match crate::resources::spawn(cmd) {
         Ok(child) => child,
         Err(e) => {
             result.stderr = e.to_string();
@@ -426,9 +427,23 @@ pub struct Job {
     pub should_bootstrap: bool,
 }
 
+/// The log of a setup that has not started because of [`setup_queue`].
+const WAITING: &str = "Waiting for another setup to finish";
+
 /// Runs setup commands, emitting `workspace_setup_progress` to `push` and
 /// caching the snapshot. Ok(results) on success; Err((message, started)).
 pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (String, bool)> {
+    run_setup_in(setup_queue::global(), job, push, &|_| {}).await
+}
+
+/// [`run_setup`] in its turn in `queue`; `on_wait` gets the detail to show when it has to wait
+/// and again when it starts.
+pub async fn run_setup_in(
+    queue: &Arc<setup_queue::Queue>,
+    job: &Job,
+    push: &Push,
+    on_wait: &(dyn Fn(Value) + Sync),
+) -> Result<Vec<CommandResult>, (String, bool)> {
     let _running = Running::new(&job.worktree_path);
     let (cancel_tx, mut cancel) = watch::channel(false);
     runs()
@@ -436,12 +451,8 @@ pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (St
         .unwrap()
         .cancels
         .insert(job.workspace_id.clone(), cancel_tx);
-    let emit = |status: &str, results: &[CommandResult], error: Option<&str>| {
-        let snapshot = json!({
-            "status": status,
-            "detail": setup_detail(&job.worktree_path, &job.branch_name, results),
-            "error": error,
-        });
+    let emit_detail = |status: &str, detail: Value, error: Option<&str>| {
+        let snapshot = json!({ "status": status, "detail": detail, "error": error });
         runs()
             .lock()
             .unwrap()
@@ -453,6 +464,11 @@ pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (St
             let _ = push.try_send(envelope("workspace_setup_progress", payload));
         }
     };
+    let detail =
+        |results: &[CommandResult]| setup_detail(&job.worktree_path, &job.branch_name, results);
+    let emit = |status: &str, results: &[CommandResult], error: Option<&str>| {
+        emit_detail(status, detail(results), error)
+    };
     emit("running", &[], None);
     let outcome = async {
         if !job.should_bootstrap {
@@ -462,6 +478,26 @@ pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (St
         if commands.is_empty() {
             return Ok(Vec::new());
         }
+        let mut waited = false;
+        let slot = queue
+            .acquire(&mut cancel, || {
+                waited = true;
+                super::setup_status::queued(&job.worktree_path, true);
+                let mut waiting = detail(&[]);
+                waiting["log"] = json!(WAITING);
+                emit_detail("running", waiting.clone(), None);
+                on_wait(waiting);
+            })
+            .await;
+        if waited {
+            super::setup_status::queued(&job.worktree_path, false);
+            emit("running", &[], None);
+            on_wait(detail(&[]));
+        }
+        let Some(_slot) = slot else {
+            // Counts as started: it was stopped, and did not fail to start.
+            return Err(("Worktree setup was cancelled".into(), true));
+        };
         let env = runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root)
             .map_err(|e| (e, false))?;
         let mut results: Vec<CommandResult> = Vec::new();
@@ -628,6 +664,51 @@ mod tests {
         assert_eq!(size(), before);
         assert!(!beat.with_file_name("second").exists());
         assert!(run.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_setup_in_line_says_so_and_can_be_stopped() {
+        let queue = setup_queue::Queue::new(Duration::from_secs(600), || 1);
+        let (_keep, mut cancel) = watch::channel(false);
+        let busy = queue.acquire(&mut cancel, || {}).await;
+        let config = json!({ "worktree": { "setup": "touch ran" } });
+        let (job, _) = job("wks_queued", config).await;
+        super::super::setup_status::begin(&job);
+        let file = git::worktree_metadata_path(Path::new(&job.worktree_path))
+            .with_file_name("setup-status.json");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let start = || {
+            let (queue, job, seen) = (queue.clone(), job.clone(), seen.clone());
+            tokio::spawn(async move {
+                let on_wait = |detail: Value| seen.lock().unwrap().push(detail["log"].clone());
+                run_setup_in(&queue, &job, &None, &on_wait).await
+            })
+        };
+        let waiting = || {
+            snapshot("wks_queued")
+                .is_some_and(|s| s["status"] == "running" && s["detail"]["log"] == WAITING)
+        };
+        let run = start();
+        while !waiting() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let status = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(status, "{\"status\":\"running\",\"queued\":true}\n");
+        stop("wks_queued").await;
+        let (message, started) = run.await.unwrap().unwrap_err();
+        assert!(started && message.contains("cancelled"), "{message}");
+        assert_eq!(snapshot("wks_queued").unwrap()["status"], "failed");
+        let ran = Path::new(&job.worktree_path).join("ran");
+        assert!(!ran.exists());
+        // The next one runs when its turn comes.
+        let run = start();
+        while !waiting() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(busy);
+        assert_eq!(run.await.unwrap().unwrap().len(), 1);
+        assert!(ran.exists());
+        assert_eq!(*seen.lock().unwrap(), [WAITING, "", WAITING, ""]);
     }
 
     #[tokio::test]

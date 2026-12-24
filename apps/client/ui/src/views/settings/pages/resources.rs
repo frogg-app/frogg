@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::components::Button;
 use crate::state::config::{self, fmt_bytes, fmt_uptime, ns, s};
+use crate::views::panels::hosts::usage;
 use crate::views::settings::kit::*;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -60,6 +61,11 @@ pub fn ResourcesStorage() -> impl IntoView {
                     }
                 })}
             </RpcStatus>
+            {(config::feature_untracked(usage::FEATURE) == Some(true)).then(|| view! {
+                <Row label="What's using it" hint="Load per agent, advice, and limits for agents are on the host's page">
+                    <Button label="Open host" on_press=Callback::new(|_| usage::open(crate::state::get())) />
+                </Row>
+            })}
         </Section>
         <Section title="Storage">
             <Row label="Clean up disk space" hint="Analyse, clean by category and the disk map live in the Storage tool">

@@ -89,16 +89,22 @@
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 45%;
   background: linear-gradient(90deg, transparent, var(--cyan2), transparent);
   animation: summary-beam calc(1.7s * var(--motion)) cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
+/* Nothing working: no beam to run. */
+.seg-working.empty::after {
+  content: none;
+}
+/* From off the left edge to off the right one, for a beam 45% as wide as its track. */
 @keyframes summary-beam {
   0% {
-    left: -45%;
+    transform: translateX(-100%);
   }
   100% {
-    left: 100%;
+    transform: translateX(222.23%);
   }
 }
 /* ui-next bucketColor: idle is --faint, so it reads against the --line track. */

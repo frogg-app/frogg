@@ -288,10 +288,13 @@ pub fn Chat(
         let rows = tl.rows.clone();
         let turns = Memo::new(move |_| {
             rows.with(|r| {
-                item::reply_turns(r.iter().map(|x| {
-                    x.entry
-                        .with(|e| (x.uid, e.kind().to_owned(), e.text().to_owned()))
-                }))
+                timeline::with_settled(r, |entries| {
+                    item::reply_turns(
+                        r.iter()
+                            .zip(entries)
+                            .map(|(x, e)| (x.uid, e.kind(), e.text())),
+                    )
+                })
             })
         });
         provide_context(item::ReplyActs {
@@ -377,11 +380,19 @@ pub fn Chat(
         })
     };
     let rows = tl.rows.clone();
-    let thinking = move || {
+    // A memo: streamed text leaves the line, and its animations, alone.
+    let doing = Memo::new(move |_| {
         (running.get() && online.get()).then(|| {
             let waiting = !perms.with(Vec::is_empty);
-            let last = rows.with(|r| r.last().map(|x| x.entry.get()));
-            let text = activity(last.as_ref(), waiting);
+            let text = rows.with(|r| match r.last() {
+                Some(x) => x.entry.with(|e| activity(Some(e), waiting)),
+                None => activity(None, waiting),
+            });
+            (waiting, text)
+        })
+    });
+    let thinking = move || {
+        doing.get().map(|(waiting, text)| {
             view! {
                 <div class="tl-thinking">
                     <StatusGlyph bucket=if waiting { Bucket::Needs } else { Bucket::Working } size=8.0 />
@@ -391,10 +402,7 @@ pub fn Chat(
         })
     };
     let loaded_for_state = tl.loaded.clone();
-    let all_rows = {
-        let rows = tl.rows.clone();
-        Signal::derive(move || rows.with(|r| r.iter().map(|x| x.entry.get()).collect::<Vec<_>>()))
-    };
+    let all_rows = Signal::from(tl.rows.clone());
     let phone = app.viewport.form_factor.get_untracked() == crate::theme::layout::FormFactor::Phone;
     let typing = RwSignal::new(false);
     Effect::new(move |_| {
@@ -504,14 +512,14 @@ pub fn Chat(
 fn ChatHead(
     session: Memo<Option<crate::state::Session>>,
     on_back: Option<Callback<()>>,
-    rows: Signal<Vec<Entry>>,
+    rows: Signal<Vec<timeline::Row>>,
 ) -> impl IntoView {
     // The whole first prompt line when the title is the daemon's cut-off prefix of it.
     let first_prompt = Memo::new(move |_| {
         rows.with(|r| {
             r.iter()
-                .find(|e| e.kind() == "user_message")
-                .map(|e| e.text().to_owned())
+                .find(|x| x.entry.with_untracked(|e| e.kind() == "user_message"))
+                .map(|x| x.entry.with(|e| e.text().to_owned()))
         })
     });
     let header = Memo::new(move |_| {
