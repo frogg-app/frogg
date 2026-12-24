@@ -677,6 +677,12 @@ export interface ClientPluginUiApi {
    * e.g. for OAuth consent. Resolves false when refused.
    */
   openExternal(url: string): Promise<boolean>;
+  /**
+   * Copies text (at most 20 000 characters) for the user, who sees a toast. Only in a view, and
+   * only right after a click or key press in it; resolves false otherwise. Absent in clients
+   * that don't support it, so check before use.
+   */
+  copyText?(text: string): Promise<boolean>;
 }
 
 export interface ClientPluginEventsApi {
@@ -723,8 +729,32 @@ export interface ClientPluginComposerApi {
 export interface ClientPluginViewInfo {
   /** The `contributes.views` id being rendered. */
   id: string;
-  /** Closes this view. */
+  /** Leaves this view: the app goes back to its plugin list. */
   close(): void;
+  /**
+   * Opens the plugin's own Settings tab. Absent when the plugin has none in this app (client
+   * plugins) and in clients that don't support it.
+   */
+  openSettings?(): void;
+}
+
+export interface ClientPluginThemeSnapshot {
+  scheme: "dark" | "light";
+  /**
+   * The app's colour, shape, type, spacing and motion tokens as CSS values, by name without the
+   * leading `--` (`panel`, `text`, `r-card`, `font-body`). Tokens the theme leaves unset are
+   * absent. The names are listed in apps/client/ui/styles/THEMING.md.
+   */
+  tokens: Readonly<Record<string, string>>;
+}
+
+/**
+ * The app's current look, in a view. The same tokens are set as CSS variables on the view's
+ * `:root`, with `color-scheme` and `data-scheme`, before the plugin's code runs and again on
+ * every theme switch, so CSS that uses `var(--panel)` needs none of this.
+ */
+export interface ClientPluginTheme extends ClientPluginThemeSnapshot {
+  onChange(listener: (theme: ClientPluginThemeSnapshot) => void): PluginDisposable;
 }
 
 export interface ClientPluginContext {
@@ -745,6 +775,8 @@ export interface ClientPluginContext {
   composer: ClientPluginComposerApi;
   /** Set when this sandbox renders a view; absent in the background half. */
   view?: ClientPluginViewInfo;
+  /** Only in a view, and only in clients that support it. */
+  theme?: ClientPluginTheme;
 }
 
 export type ClientPluginActivate = (ctx: ClientPluginContext) => void | Promise<void>;
@@ -752,6 +784,7 @@ export type ClientPluginActivate = (ctx: ClientPluginContext) => void | Promise<
 /**
  * Renders one `contributes.views` entry into `root`, a full-size element in the view's own
  * sandboxed iframe (typed `unknown` so the API needs no DOM lib; it is an `HTMLElement`). The
+ * view is a full page in the app: content taller than the frame scrolls inside it. The
  * iframe is discarded when the view closes, so there is nothing to clean up.
  */
 export type ClientPluginViewRender = (

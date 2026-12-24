@@ -18,7 +18,8 @@ use crate::shell::panel_head::PanelHead;
 use crate::state::checkout::online;
 use crate::state::{self};
 
-/// The plugin whose page is open: `(target, id, tab)`, target `host` or `client`.
+/// The plugin whose page is open: `(target, id, tab)`, target `host` or `client`. An empty `tab`
+/// opens the plugin's own first view, or Overview when it has none.
 #[derive(Clone, PartialEq)]
 pub struct Open {
     pub target: String,
@@ -338,7 +339,7 @@ fn mock_fill(l: Lists, contrib: Contrib, open: RwSignal<Option<Open>>) {
         open.set(Some(Open {
             target: "host".into(),
             id,
-            tab: param("tab").unwrap_or_else(|| "overview".into()),
+            tab: param("tab").unwrap_or_default(),
         }));
     }
 }
@@ -481,13 +482,13 @@ fn Card(
             class:off=move || !enabled.get()
             role="button"
             tabindex="0"
-            on:click=move |_| open_plugin(&t2, &i2, "overview")
+            on:click=move |_| open_plugin(&t2, &i2, "")
             on:keydown=move |ev| {
                 // Only the card itself: its buttons handle their own keys.
                 let own = ev.target() == ev.current_target();
                 if own && matches!(ev.key().as_str(), "Enter" | " ") {
                     ev.prevent_default();
-                    open_plugin(&t3, &i3, "overview");
+                    open_plugin(&t3, &i3, "");
                 }
             }
         >
@@ -602,7 +603,7 @@ fn client_card(cat: ClientCat, ask: RwSignal<Option<Ask>>, r: runtime::Record) -
                 on_press=Callback::new(move |_| update_client(cat, ask, &u))
             />
         })}
-        {(enabled && panels > 0).then(|| open_button("plg.open_panels", "client", id.clone(), "panels"))}
+        {(enabled && panels > 0).then(|| open_button("plg.open_panels", "client", id.clone(), ""))}
     }
     .into_any();
     let tid = id.clone();

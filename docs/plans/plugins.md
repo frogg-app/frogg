@@ -310,7 +310,11 @@ Client API v1 (`activate(ctx)`; members exist only with the capability):
   started capture.
 - `ctx.composer.insertText(text)` — inserts at the cursor of the focused pane's composer
   (`composer`); false when none is active
-- `ctx.view` — `{ id, close() }`, present only in a view sandbox; a view sandbox loads the same
+- `ctx.ui.copyText(text)` — a view only, right after a click or key press in it; the app writes
+  the clipboard and shows a toast (`ui.contribute`). Rust client only
+- `ctx.theme` — a view only: `{ scheme, tokens, onChange(fn) }`, also set as CSS variables on its
+  `:root` ([plugin-pages.md](plugin-pages.md)). Rust client only
+- `ctx.view` — `{ id, close(), openSettings?() }`, present only in a view sandbox; a view sandbox loads the same
   entry but calls `views[id](root, ctx)` instead of `activate`
 
 Decisions:

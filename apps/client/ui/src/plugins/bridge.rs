@@ -12,6 +12,7 @@ pub const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 const MAX_AUDIO_BASE64: usize = 32 * 1024 * 1024;
 const MAX_COMPOSER_TEXT: usize = 20_000;
+const MAX_COPY_TEXT: usize = 20_000;
 
 /// A validated ctx call.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +48,10 @@ pub enum Op {
     },
     StopPlayback,
     ComposerInsert(String),
+    /// From a view only, right after a click or key press in it; the runtime checks both.
+    CopyText(String),
     CloseView,
+    OpenSettings,
 }
 
 /// The capability an op needs; `None` for `log`. Unknown ops are `Err`.
@@ -58,12 +62,12 @@ pub fn op_capability(op: &str) -> Result<Option<&'static str>, Error> {
             Some("settings.store")
         }
         "rpc.call" | "events.emit" => Some("rpc"),
-        "ui.notify" => Some("ui.contribute"),
+        "ui.notify" | "ui.copy_text" => Some("ui.contribute"),
         "ui.open_external" => Some("ui.external"),
         "media.capture.start" | "media.capture.stop" => Some("media.microphone"),
         "media.play" | "media.stop" => Some("media.audio"),
         "composer.insert" => Some("composer"),
-        "view.close" => Some("ui.view"),
+        "view.close" | "view.open_settings" => Some("ui.view"),
         other => {
             return Err(Error::new(
                 "invalid_request",
@@ -176,6 +180,8 @@ pub fn check(plugin_id: &str, granted: &[String], op: &Value, args: &Value) -> R
         }
         "media.stop" => Op::StopPlayback,
         "composer.insert" => Op::ComposerInsert(string(args, "text", MAX_COMPOSER_TEXT)?),
+        "ui.copy_text" => Op::CopyText(string(args, "text", MAX_COPY_TEXT)?),
+        "view.open_settings" => Op::OpenSettings,
         _ => Op::CloseView,
     })
 }
@@ -332,6 +338,29 @@ mod tests {
             &json!({"event": "e", "data": "x".repeat(300_000)})
         )
         .is_err());
+    }
+
+    #[test]
+    fn view_calls() {
+        let run = |c: &[&str], op: &str, args: Value| check("p.x", &caps(c), &json!(op), &args);
+        let text = json!({"text": "hi"});
+        assert_eq!(
+            run(&["ui.contribute"], "ui.copy_text", text.clone()).unwrap(),
+            Op::CopyText("hi".into())
+        );
+        assert_eq!(
+            run(&["ui.view"], "ui.copy_text", text).unwrap_err().code,
+            "forbidden"
+        );
+        for (len, ok) in [(0, false), (20_000, true), (20_001, false)] {
+            let args = json!({"text": "x".repeat(len)});
+            assert_eq!(run(&["ui.contribute"], "ui.copy_text", args).is_ok(), ok);
+        }
+        assert_eq!(
+            run(&["ui.view"], "view.open_settings", json!({})).unwrap(),
+            Op::OpenSettings
+        );
+        assert!(run(&["ui.contribute"], "view.open_settings", json!({})).is_err());
     }
 
     #[test]

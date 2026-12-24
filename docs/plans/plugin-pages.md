@@ -1,0 +1,154 @@
+# Plugin pages: a plugin's own UI as a real page
+
+Status: A and C built; D and B to come. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
+
+## The problem
+
+A host plugin with something to manage has only declarative panels, and the app stacks them all in
+one narrow column. The Protofrogg plugin (status, setup steps, people and their roles, live
+activity) is the example that prompted this. Its owner's verdict on Plugins › Protofrogg ›
+Panels & commands: works, but looks awful.
+
+What is on screen there now:
+
+- Four panels in one column, max 880px, the rest of the window empty. Everything is one long scroll.
+- Each panel's title sits above content with the same title, next to a large "Refresh panel" button.
+- A form of selects puts each label, description and full-width select on separate lines, so ten
+  people fill several screens. Its Save is at the far end.
+- Commands are listed by title and raw id, but nothing there runs them.
+
+Plugin views (`contributes.views`) already let a plugin draw its own UI in a sandbox, but a host
+plugin can't use them for this. Read from the code at 4e4ae4c33:
+
+| #   | Gap                                                                                                                                                                                              | Where                                                                        |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| 1   | A host plugin's page never shows its views. `PanelsTab` renders only `PluginPanels`; `PluginView` is used only by `ClientPanels`, on the "This client" page.                                     | `views/panels/plugins_detail.rs`                                             |
+| 2   | The client half of a dev-linked hybrid plugin can't run. `HybridClient` stops at "Dev-linked plugin: its client half is not installed from a source", since there is no `repoUrl` to fetch from. | `views/panels/plugins_client.rs`                                             |
+| 3   | A view is a 320px-high box, opened by a button, above the panels. Its document is `overflow: hidden`.                                                                                            | `panels-more.css` `.pn-plugin-view-frame`, `plugins/sandbox.rs` `document()` |
+| 4   | A view isn't told the theme, so it can't match the app or follow a switch.                                                                                                                       | `plugins/bootstrap.js` `buildCtx`                                            |
+| 5   | A view has no way to copy text (opaque origin, no clipboard permission) or to open the plugin's Settings tab.                                                                                    | `plugins/bridge.rs`                                                          |
+
+All five were confirmed by running them. A sixth turned up while building: a client plugin's page
+was redrawn whenever the plugin saved a setting, which would have restarted its view.
+
+## What to build
+
+### A. Views are pages
+
+- A plugin with views gets one tab per view on its page, first in the tab bar, titled with the
+  view's title. The first view is the default tab when the plugin is opened.
+- The view's tab uses the full width and the height that is left under the tab bar. It scrolls
+  inside itself. The 880px limit stays for the other tabs.
+- Same on phone widths: full width, no nested boxes, no second title bar or close button.
+- When a view can't run on this device (client half not accepted, failed, older plugin), the tab
+  says so in one line with the button that fixes it, and the declarative panels remain reachable.
+- When a plugin has a running view, its panels move behind "Panels & commands" as now. Nothing is
+  shown twice.
+- `ClientPanels` uses the same page instead of the button and inline box.
+
+As built:
+
+- A view's tab id is `view:<id>`, so a view can't replace a built-in tab. Opening a plugin from its
+  card asks for no tab, which means its first view, else Overview. Links that name a tab still
+  open that tab.
+- On a view the 880px limit, the panel's padding and the remote-control banner go (the banner stays
+  on every other tab), and on phones the plugin's header too, since the crumb names it.
+- `ctx.view.close()` goes back to the plugin list.
+- A client half at another version than the host's doesn't run its views; the tab offers the update.
+
+### B. The client half of a dev-linked plugin
+
+- The host offers the linked plugin's client entry to the app: manifest, source and a hash, only for
+  plugins that are dev-linked, and only the file named by `entry.client` inside the link's folder
+  (no path from the caller, no symlink out of it, the existing size limit).
+- The app runs it only after the user accepts it on this device, with the capability list shown, as
+  for an install. The page says it is unsigned and comes from this host.
+- Acceptance is kept per host, plugin id and capability set. New code after a relink runs without
+  asking again only while the capabilities are the same or fewer; more capabilities ask again.
+- Same sandbox, same CSP, same `bridge::check` as signed plugins. Unlinking removes it.
+- Two hosts can link the same id with different code, and a signed copy may be installed as well.
+  Never run one host's code against another host. Decide and test this case.
+- Gate it behind a feature flag in the host's features, so an older host or client keeps today's
+  behaviour.
+
+This is the security-sensitive part: a host can then send code to the app. Get it reviewed
+separately, and write the threat model in the PR.
+
+### C. What a view is given
+
+Additive, each present only when supported, so a plugin can check for it:
+
+```ts
+ctx.theme?: {
+  scheme: "dark" | "light";
+  tokens: Record<string, string>;          // resolved values, keys without the leading --
+  onChange(fn: (theme) => void): { dispose(): void };
+};
+ctx.ui.copyText?(text: string): Promise<boolean>;   // ui.contribute; only from a view, max 20 000 characters
+ctx.view.openSettings?(): void;                     // the plugin's own Settings tab
+```
+
+- `tokens` holds the documented colour, shape, type and motion tokens in `styles/THEMING.md`,
+  resolved (no `var()` or `color-mix()` referring to something the sandbox lacks).
+- The same tokens are also set as CSS variables on the view's `:root`, with `color-scheme` and
+  `data-scheme`, before the plugin's code runs, and updated on a theme switch. A view that uses
+  `var(--panel)` then matches without any code.
+- Copying needs a recent click or key press inside the view; the app does the write. If that can't
+  be told reliably from outside the frame, show a toast each time something is copied.
+- Update `packages/protocol/src/plugins/api-v1.ts` or its v2 equivalent, the generated files and
+  `packages/plugin-api/README.md`. `bootstrap.js` says it is a verbatim copy shared with another
+  client: keep both in step or correct the comment.
+
+As built, names and shapes as above:
+
+- `tokens` also has the spacing scale (`sp-1` … `sp-6`, `row-h`). The list is `VIEW_TOKENS` in
+  `apps/client/ui/src/theme/tokens.rs`. Tokens a theme leaves unset (most `dur-*`) are absent, so
+  give those a fallback. Values are what the browser computes: no `var()`; a `color-mix()` can
+  remain, but only of literal colours. `corners` and `ornaments` are attributes, not values, and
+  aren't sent.
+- The view's `body` starts with the app's text colour, font and size on a transparent background, and
+  the document scrolls (`#root` still has the frame's height). The app's web fonts don't load in the
+  sandbox, so `--font-body` falls to the next family in its list; loading them would need a wider
+  CSP.
+- `copyText` resolves `false` without a recent click or key press in the view, and rejects empty
+  text or more than 20 000 characters. From outside the frame the app can only see that the frame
+  has focus and that the page was used in the last few seconds. A click in the app followed by the
+  view taking focus looks the same, so the app always shows a toast on a copy.
+- `openSettings` is absent for client-scope plugins, which have no Settings tab.
+- The app says what it offers in `init` (`info.supports`, `info.theme`). The Expo client sends
+  neither, so all three stay absent there. A test compares the two bootstrap copies.
+
+### D. Declarative panels look right too
+
+For the plugins that don't draw their own page. No manifest changes needed:
+
+- Lay panels out as cards in a responsive grid: two columns when there is room, one when not.
+  Forms and long markdown may span the full width.
+- "Refresh panel" becomes a small icon button with that label for screen readers.
+- Drop a markdown panel's first heading when it repeats the panel's title.
+- A form made only of short fields (select, boolean, number) puts label and description on the
+  left and the control on the right, on one row, stacking on narrow widths. Save stays in view and
+  is enabled only when something has changed.
+- Commands get a Run button.
+
+## Not in scope
+
+- Running plugin code outside the sandbox, or relaxing its CSP.
+- New declarative panel kinds. If C lands, plugins that need more draw it themselves.
+- The Expo UI in `apps/ui`, beyond keeping the shared bootstrap in step.
+
+## Order
+
+A and C first, as they help signed hybrid plugins at once. Then D. B in its own PR.
+
+## Done when
+
+- A fixture hybrid plugin with a view opens straight into its page, filling the panel at desktop
+  and phone widths, in every built-in theme, and follows a theme switch without reloading.
+- The same plugin dev-linked asks once on the device, runs, picks up changed code after a relink,
+  asks again when it wants more, and is gone after an unlink.
+- The host refuses to hand out client code for a plugin that isn't dev-linked, and any file other
+  than the entry.
+- An older host with the new client, and an older client with the new host, behave as today.
+- Browser tests cover the above, and the PR has before and after screenshots of a plugin with four
+  panels (markdown, markdown, form of ten selects, list) and of one with a view.

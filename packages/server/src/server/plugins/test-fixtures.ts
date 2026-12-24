@@ -20,6 +20,8 @@ export interface FixturePluginSpec {
   category?: string;
   /** Body of dist/daemon.js. Defaults to a greet RPC returning the version. */
   code?: string;
+  /** Body of dist/client.js. Defaults to an empty activate. */
+  clientCode?: string;
   contributes?: Record<string, unknown>;
   apiVersion?: number;
 }
@@ -63,7 +65,7 @@ export async function writeFixturePlugin(root: string, spec: FixturePluginSpec):
   await fs.writeFile(path.join(dir, "dist", "daemon.js"), spec.code ?? greetCode(spec.version));
   await fs.writeFile(
     path.join(dir, "dist", "client.js"),
-    "export default function activate() {}\n",
+    spec.clientCode ?? "export default function activate() {}\n",
   );
   return dir;
 }

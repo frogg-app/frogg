@@ -1,6 +1,8 @@
 import { MessageChannel } from "node:worker_threads";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import { transformSync } from "esbuild";
 import { indexedDB } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import { createClientPluginBridge } from "./bridge";
@@ -465,5 +467,88 @@ describe("sandbox CSP", () => {
   it("blocks network unless granted", () => {
     expect(sandboxCsp([])).toContain("connect-src 'none'");
     expect(sandboxCsp(["network"])).toContain("connect-src http: https:");
+  });
+});
+
+/** Resolves after messages already sent over a MessageChannel have arrived. */
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+describe("a view's page API", () => {
+  const theme = { scheme: "light", tokens: { panel: "#fff" } };
+
+  it("is absent in a client that does not offer it", async () => {
+    let seen: Partial<ClientPluginContext> = {};
+    const pair = sandboxPair(() => undefined, ["ui.contribute", "ui.view"], {
+      views: { main: (_root, ctx) => void (seen = ctx) },
+    });
+    await pair.channel.activate("", { ...pair.info, view: "main" });
+    expect(seen.theme).toBeUndefined();
+    expect(seen.ui?.copyText).toBeUndefined();
+    expect(seen.view?.openSettings).toBeUndefined();
+    pair.close();
+  });
+
+  it("gives the theme, follows it, and offers copy and settings", async () => {
+    const { port1, port2 } = new MessageChannel();
+    const sent: { t: string; id?: number; op?: string }[] = [];
+    port1.on("message", (m) => {
+      sent.push(m);
+      if (m.t === "call") port1.postMessage({ t: "result", id: m.id, ok: true, value: true });
+    });
+    let seen: Partial<ClientPluginContext> = {};
+    const heard: string[] = [];
+    const inner = {
+      postMessage: (m: unknown) => port2.postMessage(m),
+      set onmessage(fn: (e: { data: unknown }) => void) {
+        port2.on("message", (d) => fn({ data: d }));
+      },
+    };
+    const main = (_root: unknown, ctx: ClientPluginContext) => void (seen = ctx);
+    boot(
+      inner,
+      async () => ({ views: { main } }),
+      () => "ROOT",
+    );
+    const info = {
+      id: "a.b",
+      version: "1.0.0",
+      capabilities: ["ui.contribute", "ui.view"],
+      view: "main",
+      supports: ["ui.copy_text", "view.open_settings"],
+      theme,
+    };
+    port1.postMessage({ t: "init", code: "", info });
+    await settle();
+    expect(seen.theme?.scheme).toBe("light");
+    expect(seen.theme?.tokens).toEqual({ panel: "#fff" });
+    const sub = seen.theme!.onChange((t) => heard.push(`${t.scheme} ${t.tokens.panel}`));
+    port1.postMessage({ t: "theme", theme: { scheme: "dark", tokens: { panel: "#000" } } });
+    await settle();
+    expect(seen.theme?.scheme).toBe("dark");
+    sub.dispose();
+    port1.postMessage({ t: "theme", theme });
+    await settle();
+    expect(heard).toEqual(["dark #000"]);
+    await expect(seen.ui!.copyText!("x")).resolves.toBe(true);
+    seen.view!.openSettings!();
+    await settle();
+    expect(sent.filter((m) => m.t === "call").map((m) => m.op)).toEqual([
+      "ui.copy_text",
+      "view.open_settings",
+    ]);
+    port1.close();
+  });
+});
+
+describe("the bootstrap copy in the Rust client", () => {
+  it("is the same code", () => {
+    const rust = readFileSync(
+      new URL("../../../../client/ui/src/plugins/bootstrap.js", import.meta.url),
+      "utf8",
+    );
+    // Laid out by different hands: compare what each one parses to.
+    const normal = (code: string) =>
+      transformSync(code, { minifyWhitespace: true, minifySyntax: true }).code.trim();
+    expect(normal(rust)).toBe(normal(CLIENT_PLUGIN_BOOTSTRAP));
   });
 });

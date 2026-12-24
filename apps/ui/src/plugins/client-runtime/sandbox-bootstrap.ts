@@ -6,10 +6,13 @@
  *
  * Wire (over the port):
  *   app → sandbox  {t:"init", code, info}        load + activate; with info.view, render that
- *                                                view into #root instead of activating
+ *                                                view into #root instead of activating;
+ *                                                info.theme and info.supports say what the app
+ *                                                offers a view (apps/client only)
  *                  {t:"invoke", id, method, params}  a contribution the plugin handles
  *                  {t:"result", id, ok, value, error} answer to a sandbox "call"
  *                  {t:"event", event, data}     ctx.events delivery
+ *                  {t:"theme", theme}            the app's look changed (views)
  *                  {t:"audio", chunk}           ctx.media microphone chunk
  *   sandbox → app  {t:"call", id, op, args}      a ctx API call
  *                  {t:"handled", methods}        methods registered with ctx.rpc.handle
@@ -23,6 +26,8 @@ function __froggBoot(port, loadModule, getRoot) {
   var handlers = new Map();
   var eventListeners = new Map();
   var audioListeners = new Set();
+  var themeListeners = new Set();
+  var theme = null;
   var started = false;
   function errorText(e) { return e && e.message ? String(e.message) : String(e); }
   function call(op, args) {
@@ -32,12 +37,32 @@ function __froggBoot(port, loadModule, getRoot) {
       port.postMessage({ t: "call", id: id, op: op, args: args });
     });
   }
+  // The app's look, for a view: tokens become CSS variables on :root, so var(--panel) works.
+  function applyTheme(next) {
+    var old = theme ? theme.tokens : {};
+    theme = Object.freeze({
+      scheme: next.scheme === "light" ? "light" : "dark",
+      tokens: Object.freeze(Object.assign({}, next.tokens)),
+    });
+    var el = typeof document === "undefined" ? null : document.documentElement;
+    if (!el) return;
+    el.setAttribute("data-scheme", theme.scheme);
+    el.style.colorScheme = theme.scheme;
+    Object.keys(old).forEach(function (k) {
+      if (!(k in theme.tokens)) el.style.removeProperty("--" + k);
+    });
+    Object.keys(theme.tokens).forEach(function (k) {
+      el.style.setProperty("--" + k, theme.tokens[k]);
+    });
+  }
   function announce() { port.postMessage({ t: "handled", methods: Array.from(handlers.keys()) }); }
   function makeLog(level) {
     return function (message, data) { void call("log", { level: level, message: String(message), data: data }); };
   }
   function buildCtx(info) {
     var caps = new Set(info.capabilities || []);
+    // What this app can do beyond the capabilities; members it lacks are left off ctx.
+    var supports = new Set(info.supports || []);
     var ctx = {
       apiVersion: 1,
       log: { debug: makeLog("debug"), info: makeLog("info"), warn: makeLog("warn"), error: makeLog("error") },
@@ -65,6 +90,12 @@ function __froggBoot(port, loadModule, getRoot) {
     if (caps.has("ui.contribute") || caps.has("ui.external")) {
       ctx.ui = {};
       if (caps.has("ui.contribute")) ctx.ui.notify = function (message, level) { void call("ui.notify", { message: String(message), level: level }); };
+      if (caps.has("ui.contribute") && info.view && supports.has("ui.copy_text"))
+        ctx.ui.copyText = function (text) {
+          return call("ui.copy_text", { text: String(text) }).then(function (v) {
+            return v === true;
+          });
+        };
       if (caps.has("ui.external")) ctx.ui.openExternal = function (url) { return call("ui.open_external", { url: String(url) }).then(function (v) { return v === true; }); };
     }
     if (caps.has("rpc")) {
@@ -96,7 +127,36 @@ function __froggBoot(port, loadModule, getRoot) {
       ctx.composer = { insertText: function (text) { return call("composer.insert", { text: String(text) }).then(function (v) { return v === true; }); } };
     }
     if (info.view) {
-      ctx.view = Object.freeze({ id: String(info.view), close: function () { void call("view.close", {}); } });
+      var view = {
+        id: String(info.view),
+        close: function () {
+          void call("view.close", {});
+        },
+      };
+      if (supports.has("view.open_settings"))
+        view.openSettings = function () {
+          void call("view.open_settings", {});
+        };
+      ctx.view = Object.freeze(view);
+    }
+    if (theme) {
+      ctx.theme = Object.freeze({
+        get scheme() {
+          return theme.scheme;
+        },
+        get tokens() {
+          return theme.tokens;
+        },
+        onChange: function (fn) {
+          if (typeof fn !== "function") throw new Error("theme.onChange(fn)");
+          themeListeners.add(fn);
+          return {
+            dispose: function () {
+              themeListeners.delete(fn);
+            },
+          };
+        },
+      });
     }
     return Object.freeze(ctx);
   }
@@ -126,6 +186,17 @@ function __froggBoot(port, loadModule, getRoot) {
       if (listeners) listeners.forEach(function (fn) { try { fn(m.data); } catch (e) { void call("log", { level: "error", message: errorText(e) }); } });
       return;
     }
+    if (m.t === "theme" && theme && m.theme) {
+      applyTheme(m.theme);
+      themeListeners.forEach(function (fn) {
+        try {
+          fn(theme);
+        } catch (e) {
+          void call("log", { level: "error", message: errorText(e) });
+        }
+      });
+      return;
+    }
     if (m.t === "audio") {
       audioListeners.forEach(function (fn) { try { fn(m.chunk); } catch (e) { void call("log", { level: "error", message: errorText(e) }); } });
       return;
@@ -140,6 +211,7 @@ function __froggBoot(port, loadModule, getRoot) {
     }
     if (m.t === "init" && !started) {
       started = true;
+      if (m.info && m.info.theme) applyTheme(m.info.theme);
       var ctx = buildCtx(m.info || {});
       Promise.resolve()
         .then(function () { return loadModule(String(m.code)); })

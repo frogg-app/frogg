@@ -16,10 +16,11 @@ use wasm_bindgen::JsCast;
 
 use super::bridge::{self, Op};
 use super::index::{self, Index, IndexVersion};
-use super::sandbox::{CallHandler, OnHandled, Sandbox, Spec};
+use super::sandbox::{CallHandler, OnHandled, Sandbox, Spec, ViewSpec};
 use super::verify;
 use super::Error;
 use crate::shell::toast::{Toast, ToastKind};
+use crate::theme::tokens;
 
 const STORAGE_KEY: &str = "frogg.client-plugins.v1";
 
@@ -236,7 +237,7 @@ async fn start(record: Record) {
             code: &record.entry_source,
             view: None,
         },
-        call_handler(None),
+        call_handler(ViewHooks::default()),
         Some(on_handled),
     )
     .await;
@@ -283,17 +284,24 @@ pub fn load() {
 
 // ---- ctx calls ----------------------------------------------------------------------------
 
-/// Answers ctx calls from one sandbox. `close_view` closes the view it renders, if any.
-fn call_handler(close_view: Option<Callback<()>>) -> CallHandler {
+/// What the page around a view does for it.
+#[derive(Clone, Copy, Default)]
+pub struct ViewHooks {
+    pub close: Option<Callback<()>>,
+    /// Opens the plugin's Settings tab; `None` when it has none.
+    pub open_settings: Option<Callback<()>>,
+}
+
+/// Answers ctx calls from one sandbox; `hooks` for the view it renders, if any.
+fn call_handler(hooks: ViewHooks) -> CallHandler {
     Rc::new(move |sb: Rc<Sandbox>, op: Value, args: Value| {
-        let close_view = close_view;
-        async move { execute(&sb, close_view, &op, &args).await }.boxed_local()
+        async move { execute(&sb, hooks, &op, &args).await }.boxed_local()
     })
 }
 
 async fn execute(
     sb: &Rc<Sandbox>,
-    close_view: Option<Callback<()>>,
+    hooks: ViewHooks,
     op: &Value,
     args: &Value,
 ) -> Result<Value, Error> {
@@ -404,8 +412,28 @@ async fn execute(
             }
             None => Value::Bool(false),
         },
+        Op::CopyText(text) => {
+            if sb.view.is_none() || !sb.just_used() {
+                return Ok(Value::Bool(false));
+            }
+            let ok = crate::native::clipboard_write(&text).await.is_ok();
+            if ok {
+                // Always said: `just_used` can be fooled, and the clipboard is the user's.
+                app.toasts.push(
+                    Toast::new(ToastKind::Done, record.name())
+                        .detail(crate::i18n::t("plg.v.copied")),
+                );
+            }
+            Value::Bool(ok)
+        }
         Op::CloseView => {
-            if let Some(cb) = close_view {
+            if let Some(cb) = hooks.close {
+                cb.run(());
+            }
+            Value::Null
+        }
+        Op::OpenSettings => {
+            if let Some(cb) = hooks.open_settings {
                 cb.run(());
             }
             Value::Null
@@ -430,7 +458,7 @@ pub async fn open_view(
     plugin_id: &str,
     view_id: &str,
     container: web_sys::Element,
-    on_close: Callback<()>,
+    hooks: ViewHooks,
 ) -> Result<ViewHandle, Error> {
     let record = store()
         .with_untracked(|s| {
@@ -450,21 +478,33 @@ pub async fn open_view(
             format!("{plugin_id} was not granted \"ui.view\""),
         ));
     }
-    if !record.views().iter().any(|(v, _)| v == view_id) {
+    let views = record.views();
+    let Some((_, title)) = views.iter().find(|(v, _)| v == view_id) else {
         return Err(Error::new(
             "not_found",
             format!("{plugin_id} has no view {view_id}"),
         ));
+    };
+    let mut supports = vec!["ui.copy_text"];
+    if hooks.open_settings.is_some() {
+        supports.push("view.open_settings");
     }
+    tokens::watch(Box::new(retheme_views));
     let sb = Sandbox::start(
         Spec {
             plugin_id,
             version: &record.version,
             capabilities: &record.granted_capabilities,
             code: &record.entry_source,
-            view: Some((view_id, container)),
+            view: Some(ViewSpec {
+                id: view_id,
+                title,
+                container,
+                supports: &supports,
+                theme: tokens::snapshot(),
+            }),
         },
-        call_handler(Some(on_close)),
+        call_handler(hooks),
         None,
     )
     .await?;
@@ -474,7 +514,21 @@ pub async fn open_view(
             .or_default()
             .push(sb.clone())
     });
+    // The look may have changed while it started.
+    sb.set_theme(&tokens::snapshot());
     Ok(ViewHandle(sb))
+}
+
+/// Hands every open view the app's current look.
+fn retheme_views() {
+    let open: Vec<Rc<Sandbox>> = VIEWS.with(|v| v.borrow().values().flatten().cloned().collect());
+    if open.is_empty() {
+        return;
+    }
+    let theme = tokens::snapshot();
+    for sb in open {
+        sb.set_theme(&theme);
+    }
 }
 
 pub struct ViewHandle(Rc<Sandbox>);

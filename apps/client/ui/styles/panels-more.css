@@ -934,32 +934,10 @@
   color: var(--faint);
 }
 
-/* Plugins → This client (#184): device-installed client plugins and their sandboxed views. */
+/* Plugins → This client (#184): device-installed client plugins. */
 .pn-client-hint {
   display: block;
   padding: 0 0 4px;
-}
-.pn-plugin-view {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: var(--bw) solid var(--line2);
-}
-.pn-plugin-view-frame {
-  position: relative;
-  height: 320px;
-  border: var(--bw) solid var(--line2);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--bg2, transparent);
-}
-.pn-plugin-view-wait {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 .pn-target {
   display: flex;
@@ -1160,6 +1138,54 @@
   max-width: 880px;
   padding-top: 14px;
 }
+/* A page the plugin draws itself: everything under the tab bar, edge to edge. */
+.pl-detail.pl-on-view {
+  max-width: none;
+  padding: 14px 0 0;
+  overflow: hidden;
+}
+.pl-on-view > :not(.pl-view) {
+  margin-inline: 16px;
+}
+.pl-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-top: var(--bw, 1px) solid var(--line);
+}
+.pl-view-frame {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.pl-view-frame.ready {
+  opacity: 1;
+  transition: opacity calc(var(--dur-short, 160ms) * var(--motion)) var(--ease);
+}
+.pl-view-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+/* Why a plugin's client half isn't running, and the button that fixes it. */
+.pl-half {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--muted);
+  font-size: calc(13px * var(--text-scale));
+}
+.pl-half-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pl-view > .pl-half {
+  position: relative;
+  padding: 14px 16px;
+}
 .pl-crumb {
   font-size: calc(11px * var(--text-scale));
   color: var(--faint);
@@ -1334,6 +1360,14 @@
   }
   .pl-head {
     flex-wrap: wrap;
+  }
+  /* The crumb already names the plugin; its page gets the room. */
+  .pl-on-view > .pl-head {
+    display: none;
+  }
+  .pl-detail.pl-on-view {
+    gap: 8px;
+    padding-top: 6px;
   }
   .pl-kv > :first-child {
     width: 96px;

@@ -91,6 +91,15 @@ Motion off) still settles everything instantly under any theme.
 picked one in Settings → Appearance. It sets the spacing scale `--sp-1` … `--sp-6` and `--row-h`
 (`styles/theme.css`).
 
+## In a plugin's view
+
+A plugin's view runs in a sandboxed frame that inherits nothing from the app, so the app hands it
+the colour, shape, type, spacing and motion tokens above (`VIEW_TOKENS` in `src/theme/tokens.rs`)
+as computed values: CSS variables on the view's `:root`, and `ctx.theme.tokens` in code. They are
+sent again whenever the look changes. Renaming a token here breaks plugins; a test checks that
+every name a view gets is in this file. `corners` and `ornaments` are attributes, not values, and
+aren't sent, and the app's web fonts don't load in the sandbox.
+
 ## Component variants (`look.components`)
 
 Each becomes `data-<attribute>` on `<html>`. Target them as `:root[data-button="ghost"] .btn`.

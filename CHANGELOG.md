@@ -6,6 +6,10 @@
   **Source** and **Edit** tabs and open on View, from a link in a chat or from the tree; a link to
   a line still opens the source there. A page shows with the pictures and styles beside it, on
   every client and over the relay. Pages are kept apart from the app and their scripts do not run.
+- **Plugins can have a real page (Frogg Next).** A view that a plugin draws itself is now a tab on
+  its page, first in the row, instead of a small box: full width and height, in the app's theme and
+  following a theme switch. Host plugins with a client half show theirs too. Views can also copy
+  text after a click and open the plugin's settings.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

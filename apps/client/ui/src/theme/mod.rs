@@ -6,6 +6,7 @@ pub mod layout;
 pub mod layouts;
 pub mod look;
 pub mod themes;
+pub mod tokens;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;

@@ -8,13 +8,13 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
-use super::plugins::consent_perms;
+use super::plugins::{consent_perms, s, strings};
 use super::plugins_hub::PlIcon;
 use super::util::Ask;
-use crate::components::{Button, ButtonKind, Ico, Icon};
+use crate::components::{Button, ButtonKind};
 use crate::i18n::{t, t_with};
 use crate::plugins::index::compare_versions;
-use crate::plugins::runtime::{self, CatalogEntry, RunState};
+use crate::plugins::runtime::{self, CatalogEntry, RunState, ViewHooks};
 
 pub(crate) fn status_pill(st: Option<RunState>) -> Option<(String, bool)> {
     match st? {
@@ -217,94 +217,191 @@ pub(crate) fn ClientBrowse(
     }
 }
 
-/// The client half of a hybrid plugin installed on the host: running here, installable (fetched
-/// from the same repo at the host's version and verified on device), or not possible.
-#[component]
-pub fn HybridClient(p: Value) -> impl IntoView {
-    let id = p["id"].as_str().unwrap_or_default().to_owned();
-    let version = p["version"].as_str().unwrap_or_default().to_owned();
-    let repo_url = p["repoUrl"].as_str().map(str::to_owned);
-    let granted: Vec<String> = p["grantedCapabilities"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c.as_str().map(str::to_owned))
-        .collect();
-    let busy = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
-    let ids = StoredValue::new((id, version, repo_url, granted));
-    let install = move |_| {
-        let (id, version, repo_url, granted) = ids.get_value();
-        let Some(url) = repo_url else { return };
-        busy.set(true);
-        error.set(None);
-        spawn_local(async move {
-            let repos = runtime::trusted_repos().await;
-            let r = match repos.into_iter().find(|r| r.url == url) {
-                Some(repo) => runtime::install(&repo, &id, Some(&version), &granted)
-                    .await
-                    .map(|_| ()),
-                None => Err(crate::plugins::Error::new(
-                    "not_found",
-                    format!("{url} is not a source this app trusts"),
-                )),
-            };
-            if let Err(e) = r {
-                error.set(Some(e.message));
-            }
-            busy.set(false);
-        });
-    };
-    move || {
-        let (id, version, repo_url, _) = ids.get_value();
-        let (record, st) =
-            runtime::store().with(|s| (s.record(&id).cloned(), s.status.get(&id).cloned()));
-        let body = match (&record, st) {
-            (Some(r), Some(RunState::Error(e))) if r.version == version => {
-                view! { <span class="pn-error-inline t-mono">{format!("Client half failed: {e}")}</span> }.into_any()
-            }
-            (Some(r), _) if r.version == version => {
-                view! { <span class="mint pn-small" data-testid=format!("plugins-client-component-{id}")>"Client half installed on this client."</span> }.into_any()
-            }
-            (None, _) if repo_url.is_none() => {
-                view! { <span class="faint pn-small">"Dev-linked plugin: its client half is not installed from a source."</span> }.into_any()
-            }
-            _ => view! {
-                <span class="faint pn-small">"This plugin also has a part that runs in the app. Install it on this client to use its views and buttons."</span>
-                <div class="pn-sync">
-                    <Button
-                        label=Signal::derive(move || if busy.get() { "Installing…".to_owned() } else { "Install on this client".to_owned() })
-                        disabled=busy
-                        on_press=Callback::new(install)
-                    />
-                </div>
-            }
-            .into_any(),
-        };
-        view! {
-            <div class="pn-remote" data-testid=format!("plugins-needs-client-{id}")>
-                {body}
-                {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
-            </div>
+/// The host's copy of a hybrid plugin, as far as this device's half cares.
+#[derive(Clone, PartialEq)]
+pub(crate) struct HostHalf {
+    id: String,
+    version: String,
+    repo_url: Option<String>,
+    granted: Vec<String>,
+}
+
+impl HostHalf {
+    pub fn of(p: &Value) -> Self {
+        Self {
+            id: s(p, "id"),
+            version: s(p, "version"),
+            repo_url: p["repoUrl"].as_str().map(str::to_owned),
+            granted: strings(&p["grantedCapabilities"]),
         }
     }
 }
 
-/// A plugin view (`contributes.views`): its client entry's `views[id]` rendered in a visible
-/// sandbox. Needs this device's copy of the plugin running.
+/// Where this device's copy of a plugin stands. `None` for the host's version means a plugin
+/// that lives on this device only.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Half {
+    Running,
+    Starting,
+    Failed(String),
+    Off,
+    /// Not on this device; it can be fetched from the source the host got it from.
+    Absent,
+    /// This device has another version than the host.
+    Outdated(String),
+    /// Not on this device, and the host has no source to fetch it from (a dev link).
+    NoSource,
+}
+
+fn half(
+    record: Option<&runtime::Record>,
+    status: Option<&RunState>,
+    host: Option<&HostHalf>,
+) -> Half {
+    let sourced = host.is_none_or(|h| h.repo_url.is_some());
+    let r = match record {
+        Some(r) if host.is_none_or(|h| h.version == r.version) => r,
+        _ if !sourced => return Half::NoSource,
+        Some(r) => return Half::Outdated(r.version.clone()),
+        None => return Half::Absent,
+    };
+    match status {
+        _ if !r.enabled => Half::Off,
+        Some(RunState::Active) => Half::Running,
+        Some(RunState::Error(e)) => Half::Failed(e.clone()),
+        _ => Half::Starting,
+    }
+}
+
+fn half_memo(id: String, host: Option<HostHalf>) -> Memo<Half> {
+    Memo::new(move |_| {
+        runtime::store().with(|s| half(s.record(&id), s.status.get(&id), host.as_ref()))
+    })
+}
+
+/// Fetches the client half from the host's source, at the host's version, and starts it.
+async fn install_half(h: HostHalf) -> Result<(), String> {
+    let url = h.repo_url.unwrap_or_default();
+    let repos = runtime::trusted_repos().await;
+    let Some(repo) = repos.into_iter().find(|r| r.url == url) else {
+        return Err(t_with("plg.v.untrusted", &[("source", &url)]));
+    };
+    runtime::install(&repo, &h.id, Some(&h.version), &h.granted)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// One line on why the client half isn't running, with the button that fixes it. `view` words it
+/// for a page that can't show. Nothing while it runs.
 #[component]
-pub fn PluginView(
-    plugin_id: String,
-    view_id: String,
-    title: String,
-    on_close: Callback<()>,
+fn HalfLine(
+    id: String,
+    host: Option<HostHalf>,
+    half: Half,
+    #[prop(optional)] view: bool,
 ) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let (text, fix) = match &half {
+        Half::Running => return ().into_any(),
+        Half::Starting => (t("plg.v.starting").to_owned(), None),
+        Half::Failed(e) => (t_with("plg.v.failed", &[("error", e)]), Some("plg.reload")),
+        Half::Off => (t("plg.v.off").to_owned(), Some("plg.v.enable")),
+        Half::Outdated(v) => (
+            t_with("plg.v.outdated", &[("version", v)]),
+            Some("plg.update"),
+        ),
+        Half::Absent if view => (t("plg.v.absent").to_owned(), Some("plg.v.install")),
+        Half::Absent => (t("plg.v.absent_half").to_owned(), Some("plg.v.install")),
+        Half::NoSource => (t("plg.v.no_source").to_owned(), None),
+    };
+    let bad = matches!(half, Half::Failed(_));
+    let act = StoredValue::new((id, host, half));
+    let on_fix = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let (id, host, half) = act.get_value();
+            let r = match (half, host) {
+                (Half::Absent | Half::Outdated(_), Some(h)) => install_half(h).await,
+                (Half::Off, _) => runtime::set_enabled(&id, true).await.map_err(|e| e.message),
+                _ => {
+                    runtime::reload(&id).await;
+                    Ok(())
+                }
+            };
+            let _ = busy.try_set(false);
+            if let Err(e) = r {
+                let _ = error.try_set(Some(e));
+            }
+        });
+    });
+    view! {
+        <div class="pl-half" data-testid="plugin-half">
+            <span class="pl-half-text" class:coral=bad role="status">{text}</span>
+            {fix.map(|key| view! {
+                <Button kind=ButtonKind::Primary label=Signal::derive(move || t(key).to_owned()) busy=busy on_press=on_fix />
+            })}
+            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
+        </div>
+    }
+    .into_any()
+}
+
+/// The client half of a hybrid plugin installed on the host: running here, installable (fetched
+/// from the same repo at the host's version and verified on device), or not possible.
+#[component]
+pub(crate) fn HybridClient(p: Value) -> impl IntoView {
+    let host = StoredValue::new(HostHalf::of(&p));
+    let id = s(&p, "id");
+    let half = half_memo(id.clone(), Some(host.get_value()));
+    move || {
+        match half.get() {
+        Half::Running => view! {
+            <span class="mint pn-small" data-testid=format!("plugins-client-component-{id}")>{t("plg.v.running")}</span>
+        }
+        .into_any(),
+        h => view! { <HalfLine id=id.clone() host=Some(host.get_value()) half=h /> }.into_any(),
+    }
+    }
+}
+
+/// One of a plugin's `contributes.views` as the body of its tab: the sandboxed page itself, or
+/// one line on why it can't run here and what to do. `host` is the host's half, if it has one.
+#[component]
+pub(crate) fn ViewPage(
+    id: String,
+    view_id: String,
+    host: Option<HostHalf>,
+    hooks: ViewHooks,
+) -> impl IntoView {
+    let half = half_memo(id.clone(), host.clone());
+    let ids = StoredValue::new((id, view_id, host));
+    view! {
+        <div class="pl-view" data-testid="plugin-view">
+            {move || {
+                let (id, view_id, host) = ids.get_value();
+                match half.get() {
+                    Half::Running => view! { <ViewFrame id=id view_id=view_id hooks=hooks /> }.into_any(),
+                    h => view! { <HalfLine id=id host=host half=h view=true /> }.into_any(),
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn ViewFrame(id: String, view_id: String, hooks: ViewHooks) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let error = RwSignal::new(None::<String>);
     let ready = RwSignal::new(false);
     let handle = StoredValue::new_local(None::<runtime::ViewHandle>);
     let alive = StoredValue::new(true);
-    let ids = StoredValue::new((plugin_id, view_id));
+    let ids = StoredValue::new((id, view_id));
     Effect::new(move |started: Option<bool>| {
         if started == Some(true) {
             return true;
@@ -313,7 +410,7 @@ pub fn PluginView(
         let el: web_sys::Element = el.unchecked_into();
         let (p, v) = ids.get_value();
         spawn_local(async move {
-            match runtime::open_view(&p, &v, el, on_close).await {
+            match runtime::open_view(&p, &v, el, hooks).await {
                 Ok(h) => {
                     if alive.try_get_value() == Some(true) {
                         handle.set_value(Some(h));
@@ -336,18 +433,56 @@ pub fn PluginView(
         }
     });
     view! {
-        <div class="pn-plugin-view" data-testid="plugin-view">
-            <div class="pn-ucard-head">
-                <Icon ico=Ico::AppWindow size=13.0 class="faint" />
-                <span class="pn-ucard-name pn-grow">{title}</span>
-                <button class="icon-btn" aria-label="Close view" on:click=move |_| on_close.run(())>
-                    <Icon ico=Ico::X size=13.0 class="faint" />
-                </button>
-            </div>
-            <div class="pn-plugin-view-frame" node_ref=host>
-                {move || (!ready.get() && error.with(Option::is_none)).then(|| view! { <span class="faint pn-plugin-view-wait">"Starting view…"</span> })}
-            </div>
-            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{format!("View failed: {e}")}</span> })}
-        </div>
+        <div class="pl-view-frame" class:ready=ready node_ref=host></div>
+        {move || (!ready.get() && error.with(Option::is_none)).then(|| view! {
+            <span class="faint pl-view-wait">{t("plg.v.starting")}</span>
+        })}
+        {move || error.get().map(|e| view! {
+            <HalfLine id=ids.get_value().0 host=None half=Half::Failed(e) view=true />
+        })}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(version: &str) -> runtime::Record {
+        serde_json::from_value(json!({
+            "id": "acme.a", "version": version, "source": "official", "repoUrl": null,
+            "enabled": true, "grantedCapabilities": [], "manifest": {"id": "acme.a"},
+            "entrySource": "",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn half_states() {
+        let host =
+            |url: Value| HostHalf::of(&json!({"id": "acme.a", "version": "1.0.0", "repoUrl": url}));
+        let (sourced, dev) = (host(json!("https://x/index.json")), host(Value::Null));
+        let r = record("1.0.0");
+        let on = RunState::Active;
+        assert_eq!(half(None, None, Some(&sourced)), Half::Absent);
+        assert_eq!(half(None, None, Some(&dev)), Half::NoSource);
+        assert_eq!(half(Some(&r), Some(&on), Some(&sourced)), Half::Running);
+        assert_eq!(half(Some(&r), Some(&on), None), Half::Running);
+        assert_eq!(half(Some(&r), None, Some(&sourced)), Half::Starting);
+        let old = record("0.9.0");
+        assert_eq!(
+            half(Some(&old), Some(&on), Some(&sourced)),
+            Half::Outdated("0.9.0".into())
+        );
+        assert_eq!(half(Some(&old), Some(&on), None), Half::Running);
+        assert_eq!(
+            half(Some(&r), Some(&RunState::Error("x".into())), None),
+            Half::Failed("x".into())
+        );
+        let off = runtime::Record {
+            enabled: false,
+            ..r
+        };
+        assert_eq!(half(Some(&off), Some(&on), None), Half::Off);
     }
 }

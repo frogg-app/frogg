@@ -41,17 +41,21 @@ pub fn csp(capabilities: &[String]) -> String {
     .join("; ")
 }
 
-/// The sandbox document: boots, then waits for the app's port. A view fills its frame and gives
-/// the plugin a `#root` to render into.
-pub fn document(capabilities: &[String], view: bool) -> String {
+/// The sandbox document: boots, then waits for the app's port. With `view` (the app's scheme) it
+/// is a page: it scrolls, starts in the app's text colour, font and size, and gives the plugin a `#root`
+/// to render into. The scheme is in the markup because a frame whose scheme differs from the
+/// app's is painted opaque until it is set.
+pub fn document(capabilities: &[String], view: Option<&str>) -> String {
     let csp = csp(capabilities).replace('"', "&quot;");
-    let body = if view {
-        r#"<style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}</style><div id="root"></div>"#
-    } else {
-        ""
+    let (attrs, body) = match view {
+        Some(scheme) => (
+            format!(r#" data-scheme="{scheme}" style="color-scheme:{scheme}""#),
+            r#"<style>html{height:100%;overflow:auto}body,#root{margin:0;height:100%}body{color:var(--text);font-family:var(--font-body);font-size:calc(13.5px*var(--text-scale,1));line-height:1.5}</style><div id="root"></div>"#,
+        ),
+        None => (String::new(), ""),
     };
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"></head><body>{body}<script>
+        r#"<!doctype html><html{attrs}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"></head><body>{body}<script>
 {BOOTSTRAP}
 (function () {{
   function loadModule(code) {{
@@ -105,8 +109,19 @@ pub struct Spec<'a> {
     pub version: &'a str,
     pub capabilities: &'a [String],
     pub code: &'a str,
-    /// A view id and the element its frame goes into; `None` for the hidden background half.
-    pub view: Option<(&'a str, web_sys::Element)>,
+    /// `None` for the hidden background half.
+    pub view: Option<ViewSpec<'a>>,
+}
+
+pub struct ViewSpec<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    /// The element its frame goes into.
+    pub container: web_sys::Element,
+    /// The app calls this view may use beyond its capabilities ([`super::bridge`] op names).
+    pub supports: &'a [&'a str],
+    /// [`crate::theme::tokens::snapshot`].
+    pub theme: Value,
 }
 
 /// The app end of one sandbox.
@@ -122,6 +137,8 @@ pub struct Sandbox {
     closed: Cell<bool>,
     on_handled: RefCell<Option<OnHandled>>,
     listeners: RefCell<Vec<Listener>>,
+    /// The look a view was last told.
+    theme: RefCell<Value>,
 }
 
 fn js_err(e: JsValue) -> Error {
@@ -194,15 +211,22 @@ impl Sandbox {
             "position:absolute;width:0;height:0;border:0;visibility:hidden"
         };
         iframe.set_attribute("style", style).map_err(js_err)?;
-        if let Some((v, _)) = &view {
-            let _ = iframe.set_attribute("data-frogg-plugin-view", v);
-            iframe.set_title(v);
+        if let Some(v) = &view {
+            let _ = iframe.set_attribute("data-frogg-plugin-view", v.id);
+            iframe.set_title(v.title);
         }
-        iframe.set_src(&data_url(&document(capabilities, view.is_some())));
+        let scheme = view.as_ref().map(|v| {
+            if v.theme["scheme"] == "light" {
+                "light"
+            } else {
+                "dark"
+            }
+        });
+        iframe.set_src(&data_url(&document(capabilities, scheme)));
 
         let sb = Rc::new(Sandbox {
             plugin_id: plugin_id.to_owned(),
-            view: view.as_ref().map(|(v, _)| (*v).to_owned()),
+            view: view.as_ref().map(|v| v.id.to_owned()),
             iframe: iframe.clone(),
             port: RefCell::new(None),
             next_id: Cell::new(1),
@@ -212,6 +236,7 @@ impl Sandbox {
             closed: Cell::new(false),
             on_handled: RefCell::new(on_handled),
             listeners: RefCell::new(Vec::new()),
+            theme: RefCell::new(view.as_ref().map_or(Value::Null, |v| v.theme.clone())),
         });
 
         // Boot: wait for the frame's hello, then hand it the private port.
@@ -252,7 +277,7 @@ impl Sandbox {
             .add_event_listener_with_callback("message", on_boot.as_ref().unchecked_ref())
             .map_err(js_err)?;
         let parent: web_sys::Element = match &view {
-            Some((_, c)) => c.clone(),
+            Some(v) => v.container.clone(),
             None => doc
                 .body()
                 .ok_or_else(|| Error::new("incompatible", "no body"))?
@@ -296,8 +321,10 @@ impl Sandbox {
         let (act_tx, act_rx) = oneshot::channel();
         *sb.activation.borrow_mut() = Some(act_tx);
         let mut info = json!({"id": plugin_id, "version": version, "dev": false, "capabilities": capabilities});
-        if let Some(v) = &sb.view {
-            info["view"] = json!(v);
+        if let Some(v) = &view {
+            info["view"] = json!(v.id);
+            info["supports"] = json!(v.supports);
+            info["theme"] = v.theme.clone();
         }
         sb.send(&json!({"t": "init", "code": code, "info": info}));
         let r = with_timeout(
@@ -425,6 +452,34 @@ impl Sandbox {
         self.send(&json!({"t": "event", "event": event, "data": data}));
     }
 
+    /// Tells a view the app's look, when it differs from what it was last told.
+    pub fn set_theme(&self, theme: &Value) {
+        if self.view.is_none() || *self.theme.borrow() == *theme {
+            return;
+        }
+        *self.theme.borrow_mut() = theme.clone();
+        self.send(&json!({"t": "theme", "theme": theme}));
+    }
+
+    /// Whether the user has just clicked or pressed a key in this frame. The app can't see input
+    /// inside it, but input there focuses the frame and marks the whole page active for a few
+    /// seconds. A click in the app itself does the second, and a frame may take focus on its own,
+    /// so this can be fooled: whoever relies on it also tells the user.
+    pub fn just_used(&self) -> bool {
+        let Some(w) = web_sys::window() else {
+            return false;
+        };
+        let focused = w
+            .document()
+            .and_then(|d| d.active_element())
+            .is_some_and(|e| e == *self.iframe.unchecked_ref::<web_sys::Element>());
+        let get = |v: &JsValue, k: &str| js_sys::Reflect::get(v, &k.into()).ok();
+        let activation = get(&w.navigator(), "userActivation").filter(JsValue::is_object);
+        // Older WebKit has no `userActivation`; focus is all there is to go by.
+        let active = activation.is_none_or(|a| get(&a, "isActive") == Some(JsValue::TRUE));
+        focused && active
+    }
+
     /// Stops the sandbox: rejects anything pending and removes the frame.
     pub fn close(&self) {
         if self.closed.replace(true) {
@@ -467,10 +522,11 @@ mod tests {
 
     #[test]
     fn document_and_data_url() {
-        let d = document(&[], true);
+        let d = document(&[], Some("light"));
+        assert!(d.contains(r#"<html data-scheme="light" style="color-scheme:light">"#));
         assert!(d.contains("__froggBoot(port, loadModule, getRoot)"));
         assert!(d.contains(r#"<div id="root"></div>"#));
-        assert!(!document(&[], false).contains("id=\"root\""));
+        assert!(!document(&[], None).contains("id=\"root\""));
         let u = data_url("<a href=\"x\">#%&</a>");
         assert!(u.starts_with("data:text/html;charset=utf-8,"));
         assert!(!u.contains('<') && !u.contains('"') && !u.contains('#') && !u.contains('&'));
