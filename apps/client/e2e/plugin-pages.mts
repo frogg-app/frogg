@@ -322,6 +322,49 @@ await run(
       check((await data(f, "settingsTab")) === "false", "offers a Settings tab it lacks");
     });
 
+    await step("panels: a tidy grid, a form in rows, commands that run", async () => {
+      await page.locator(".pl-crumb-back").click();
+      await card(page, "Fixture fx.panels").click();
+      await seg(page, "Panels & commands").click();
+      const panel = (title: string) => page.locator(`.pl-panel[aria-label="${title}"]`);
+      await panel("Activity").getByText("Ada joined").waitFor();
+      const box = async (title: string) => (await panel(title).boundingBox())!;
+      const [status, setup, people, activity] = await Promise.all(
+        ["Status", "Setup", "People", "Activity"].map(box),
+      );
+      check(
+        Math.abs(status.y - setup.y) < 1 && setup.x > status.x,
+        "Status and Setup not side by side",
+      );
+      check(people.width > status.width * 1.9, "the form is not full width");
+      check(activity.width > status.width * 1.9, "Activity is alone in half a row");
+      check(
+        (await panel("Status").getByText("Status", { exact: true }).count()) === 1,
+        "title shown twice",
+      );
+      const field = panel("People").locator(".pn-plugin-field").first();
+      check((await field.boundingBox())!.height < 60, "a select field takes more than one row");
+
+      const save = panel("People").getByRole("button", { name: "Save roles" });
+      const inView = async () => {
+        const r = (await save.boundingBox())!;
+        return r.y > 0 && r.y + r.height <= 900;
+      };
+      check(await save.isDisabled(), "Save is on with nothing changed");
+      check(await inView(), "Save is out of view");
+      await field.locator(".select").click();
+      await page.locator(".select-menu .opt").filter({ hasText: "Editor" }).click();
+      check(await save.isEnabled(), "Save stays off after a change");
+      await save.click();
+      await panel("People").getByText("Saved.").waitFor();
+      check(await save.isDisabled(), "Save stays on after saving");
+
+      await page.locator(".pl-commands").getByRole("button", { name: "Run" }).click();
+      await page.getByText("Synced 1").first().waitFor();
+      await panel("Activity").getByRole("button", { name: "Refresh panel" }).click();
+      await panel("Activity").getByText("Commands run: 1").waitFor();
+    });
+
     const state = await ctx.storageState();
     await step("every built-in theme", async () => {
       const seen = new Set<string>();
@@ -350,6 +393,11 @@ await run(
         check(inside === outside, `${theme}: ${inside} inside, ${outside} outside`);
         seen.add(inside);
         await shot(page, `after-view-desktop-${theme}`);
+        await page.locator(".pl-crumb-back").click();
+        await card(page, "Fixture fx.panels").click();
+        await seg(page, "Panels & commands").click();
+        await page.locator(".pl-panel").getByText("Ada joined").waitFor();
+        await shot(page, `after-panels-desktop-${theme}`);
       }
       check(seen.size === THEMES.length, "themes look the same");
     });
@@ -367,6 +415,17 @@ await run(
         await fills(phone);
         check(!(await phone.locator(".pl-head").isVisible()), "a second title bar");
         await shot(phone, `after-view-phone-${theme}`);
+        await phone.locator(".pl-crumb-back").click();
+        await card(phone, "Fixture fx.panels").click();
+        await seg(phone, "Panels & commands").click();
+        await phone.locator(".pl-panel").getByText("Ada joined").waitFor();
+        const wide = await phone.evaluate(() => {
+          for (const e of document.querySelectorAll(".pl-panel, .pl-panel *"))
+            if (e.getBoundingClientRect().right > innerWidth + 1) return true;
+          return false;
+        });
+        check(!wide, "panels are wider than the phone");
+        await shot(phone, `after-panels-phone-${theme}`);
         await phoneCtx.close();
       }
     });

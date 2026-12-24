@@ -342,8 +342,16 @@ try {
 
     await step(page, "11 live logs", async () => {
       await seg(page, "Logs").click();
-      await page.locator(".pl-log-row").filter({ hasText: "relay ready" }).waitFor({ timeout: T });
-      await page.locator(".pl-log-row.warn").filter({ hasText: "panel rendered" }).waitFor();
+      await page
+        .locator(".pl-log-row")
+        .filter({ hasText: "relay ready" })
+        .first()
+        .waitFor({ timeout: T });
+      await page
+        .locator(".pl-log-row.warn")
+        .filter({ hasText: "panel rendered" })
+        .first()
+        .waitFor();
       const rows = page.locator(".pl-log-row");
       const before = await rows.count();
       await until("new log lines", async () => (await rows.count()) >= before + 2);
@@ -358,7 +366,11 @@ try {
       const toggle = page.locator('.pl-head [role="switch"]');
       await toggle.click();
       await page.locator('.pl-head [role="switch"][aria-checked="false"]').waitFor({ timeout: T });
-      await page.locator(".pl-log-row").filter({ hasText: "stopped" }).waitFor({ timeout: T });
+      await page
+        .locator(".pl-log-row")
+        .filter({ hasText: "stopped" })
+        .first()
+        .waitFor({ timeout: T });
       await toggle.click();
       await page.locator('.pl-head [role="switch"][aria-checked="true"]').waitFor({ timeout: T });
     });

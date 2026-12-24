@@ -10,6 +10,9 @@
   its page, first in the row, instead of a small box: full width and height, in the app's theme and
   following a theme switch. Host plugins with a client half show theirs too. Views can also copy
   text after a click and open the plugin's settings.
+- **Plugin panels are easier to read (Frogg Next).** Panels & commands lays panels out as cards, two to
+  a row where there is room. Forms of short fields use one row each with Save always in view, a
+  panel's title is no longer shown twice, and commands have a **Run** button.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

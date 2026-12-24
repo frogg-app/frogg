@@ -283,13 +283,84 @@ pub(crate) fn PluginPanels(plugin_id: String) -> impl IntoView {
                     <span class="faint">"This plugin contributes no declarative panels."</span>
                 }
                 .into_any(),
-                Some(Ok(list)) => list
-                    .into_iter()
-                    .map(|p| view! { <PluginPanel plugin_id=pid.get_value() id=s(&p, "id") title=s(&p, "title") /> })
-                    .collect_view()
-                    .into_any(),
+                Some(Ok(list)) => {
+                    let list = list.iter().map(|p| (s(p, "id"), s(p, "title"))).collect();
+                    view! { <PanelGrid plugin_id=pid.get_value() panels=list /> }.into_any()
+                }
             }}
         </div>
+    }
+}
+
+/// Panels as cards, two to a row where there is room. A form, a long text or a card with nothing
+/// beside it takes the whole row.
+#[component]
+pub(crate) fn PanelGrid(plugin_id: String, panels: Vec<(String, String)>) -> impl IntoView {
+    // What each card wants, once its content is known.
+    let wants = RwSignal::new(vec![false; panels.len()]);
+    let spans = Memo::new(move |_| wants.with(|w| row_spans(w)));
+    view! {
+        <div class="pl-panel-grid">
+            {panels.into_iter().enumerate().map(|(i, (id, title))| view! {
+                <PluginPanel
+                    plugin_id=plugin_id.clone()
+                    id=id
+                    title=title
+                    wide=Signal::derive(move || spans.with(|s| s[i]))
+                    wants_wide=Callback::new(move |w| {
+                        if wants.with_untracked(|v| v[i] != w) {
+                            wants.update(|v| v[i] = w);
+                        }
+                    })
+                />
+            }).collect_view()}
+        </div>
+    }
+}
+
+/// Which cards span both columns: those that ask to, and any left alone in their row.
+fn row_spans(wants: &[bool]) -> Vec<bool> {
+    let mut out = wants.to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        if out[i] {
+            i += 1;
+        } else if out.get(i + 1) == Some(&false) {
+            i += 2;
+        } else {
+            out[i] = true;
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether a panel's content needs the full width.
+fn wants_wide(v: &Value) -> bool {
+    match v["kind"].as_str() {
+        Some("form") => v["fields"].as_array().is_some_and(|f| f.len() > 3),
+        Some("markdown") => {
+            let md = v["markdown"].as_str().unwrap_or_default();
+            md.chars().count() > 600
+                || md
+                    .lines()
+                    .any(|l| l.starts_with("```") || l.trim_start().starts_with('|'))
+        }
+        _ => false,
+    }
+}
+
+/// `md` without a first heading that only repeats the panel's title.
+fn without_title(md: &str, title: &str) -> String {
+    let text = md.trim_start();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let level = first.bytes().take_while(|b| *b == b'#').count();
+    let heading = first[level..].trim().trim_end_matches('#').trim();
+    let same = |a: &str, b: &str| a.trim_end_matches(':').to_lowercase() == b.to_lowercase();
+    if (1..=6).contains(&level) && same(heading, title.trim()) {
+        rest.trim_start_matches(['\r', '\n']).to_owned()
+    } else {
+        md.to_owned()
     }
 }
 
@@ -322,16 +393,30 @@ pub(crate) async fn call_plugin(
 }
 
 #[component]
-pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl IntoView {
+fn PluginPanel(
+    plugin_id: String,
+    id: String,
+    title: String,
+    wide: Signal<bool>,
+    wants_wide: Callback<bool>,
+) -> impl IntoView {
+    let name = StoredValue::new(title.clone());
+    let busy = RwSignal::new(false);
     let content = RwSignal::new(None::<Value>);
     let error = RwSignal::new(None::<String>);
     let ids = StoredValue::new((plugin_id, id));
     let load = move || {
         error.set(None);
+        busy.set(true);
         let (p, i) = ids.get_value();
         spawn_local(async move {
-            match plugin_rpc(p, format!("panel.{i}.render"), None).await {
+            let r = plugin_rpc(p, format!("panel.{i}.render"), None).await;
+            if busy.try_set(false).is_some() {
+                return; // the tab closed meanwhile
+            }
+            match r {
                 Ok(v) if matches!(v["kind"].as_str(), Some("markdown" | "list" | "form")) => {
+                    wants_wide.run(self::wants_wide(&v));
                     let _ = content.try_set(Some(v));
                 }
                 Ok(_) => {
@@ -347,10 +432,19 @@ pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl 
     };
     load();
     view! {
-        <div class="pn-plugin-panel">
-            <div class="pn-ucard-head">
-                <span class="pn-ucard-name pn-grow">{title}</span>
-                <Button label="Refresh panel" on_press=Callback::new(move |_| load()) />
+        <section class="pl-panel" class:wide=wide aria-label=title.clone()>
+            <div class="pl-panel-head">
+                <span class="pl-panel-title pn-grow">{name.get_value()}</span>
+                <button
+                    class="icon-btn pl-refresh"
+                    class:busy=busy
+                    aria-label=move || t("plg.p.refresh")
+                    title=move || t("plg.p.refresh")
+                    disabled=busy
+                    on:click=move |_| load()
+                >
+                    <Icon ico=Ico::RefreshCw size=13.0 class="faint" />
+                </button>
             </div>
             {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
             {move || {
@@ -359,7 +453,7 @@ pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl 
                 };
                 Some(match v["kind"].as_str().unwrap_or_default() {
                     "markdown" => {
-                        let md = s(&v, "markdown");
+                        let md = without_title(&s(&v, "markdown"), &name.get_value());
                         view! { <frogg_render::Markdown text=md on_link=Callback::new(|u: String| crate::native::open_external(&u)) /> }.into_any()
                     }
                     "list" => {
@@ -396,7 +490,7 @@ pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl 
                     }
                 })
             }}
-        </div>
+        </section>
     }
 }
 
@@ -495,7 +589,13 @@ fn PluginForm(
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let saved = RwSignal::new(false);
+    let rows = one_row_fields(&fields);
     let fields = StoredValue::new(fields);
+    // A form the plugin fills in edits something that exists: there is nothing to save until it
+    // changes. One without values asks for input, and can be sent as it is.
+    let edits = initial.as_object().is_some_and(|o| !o.is_empty());
+    let baseline = RwSignal::new(values.get_untracked());
+    let clean = Memo::new(move |_| edits && baseline.with(|b| values.with(|v| v == b)));
     let save = move |_| {
         if busy.get_untracked() {
             return;
@@ -528,12 +628,14 @@ fn PluginForm(
         busy.set(true);
         error.set(None);
         saved.set(false);
+        let sent = values.get_untracked();
         let fut = submit.run(Value::Object(out));
         spawn_local(async move {
             let r = fut.await;
             let _ = busy.try_set(false);
             match r {
                 Ok(()) => {
+                    let _ = baseline.try_set(sent);
                     let _ = saved.try_set(true);
                 }
                 Err(e) => {
@@ -543,7 +645,7 @@ fn PluginForm(
         });
     };
     view! {
-        <div class="pn-plugin-form">
+        <div class="pn-plugin-form" class:rows=rows>
             {fields.get_value().into_iter().map(|f| {
                 let k = s(&f, "key");
                 let title = format!("{}{}", s(&f, "title"), if f["required"].as_bool().unwrap_or(false) { " *" } else { "" });
@@ -610,21 +712,35 @@ fn PluginForm(
                 };
                 view! {
                     <label class="pn-plugin-field">
-                        <span>{title}</span>
-                        {f["description"].as_str().map(|d| view! { <span class="t-mono pn-small faint">{d.to_owned()}</span> })}
-                        {control}
+                        <span class="pn-plugin-label">
+                            <span>{title}</span>
+                            {f["description"].as_str().map(|d| view! { <span class="pn-small faint">{d.to_owned()}</span> })}
+                        </span>
+                        <span class="pn-plugin-control">{control}</span>
                     </label>
                 }
             }).collect_view()}
-            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
-            {move || saved.get().then(|| view! { <span class="mint pn-small">"Saved."</span> })}
-            <Button
-                label=Signal::derive(move || if busy.get() { "Saving…".to_owned() } else { label.clone() })
-                disabled=busy
-                on_press=Callback::new(save)
-            />
+            <div class="pn-plugin-save">
+                {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono" role="alert">{e}</span> })}
+                {move || saved.get().then(|| view! { <span class="mint pn-small" role="status">{t("plg.p.saved")}</span> })}
+                <Button
+                    kind=ButtonKind::Primary
+                    label=label
+                    busy=busy
+                    disabled=clean
+                    on_press=Callback::new(save)
+                />
+            </div>
         </div>
     }
+}
+
+/// Whether every field is short enough for its label and control to share a row.
+fn one_row_fields(fields: &[Value]) -> bool {
+    !fields.is_empty()
+        && fields
+            .iter()
+            .all(|f| matches!(f["type"].as_str(), Some("select" | "boolean" | "number")))
 }
 
 /// Why a listed plugin has no version this host can load.
@@ -809,4 +925,57 @@ pub fn contributed_themes(v: &Value) -> Vec<(String, crate::theme::ThemeSpec)> {
                 })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn no_card_is_left_beside_a_hole() {
+        let spans = |w: &[bool]| row_spans(w);
+        assert_eq!(spans(&[]), Vec::<bool>::new());
+        assert_eq!(spans(&[false]), [true]);
+        assert_eq!(spans(&[false, false]), [false, false]);
+        // Two texts, a wide form, a list.
+        assert_eq!(
+            spans(&[false, false, true, false]),
+            [false, false, true, true]
+        );
+        assert_eq!(
+            spans(&[false, true, false, false]),
+            [true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn wide_content() {
+        let form = |n: usize| json!({"kind": "form", "fields": vec![json!({}); n]});
+        assert!(!wants_wide(&form(3)) && wants_wide(&form(4)));
+        let md = |t: &str| json!({"kind": "markdown", "markdown": t});
+        assert!(!wants_wide(&md("short")) && wants_wide(&md(&"x".repeat(601))));
+        assert!(wants_wide(&md("| a | b |")) && wants_wide(&md("```sh\nx\n```")));
+        assert!(!wants_wide(&json!({"kind": "list", "items": []})));
+    }
+
+    #[test]
+    fn repeated_heading_is_dropped() {
+        let f = |md: &str| without_title(md, "Setup steps");
+        assert_eq!(f("## Setup steps\n\nDo this"), "Do this");
+        assert_eq!(f("\n# setup steps: #\nDo"), "Do");
+        assert_eq!(f("# Setup steps"), "");
+        assert_eq!(f("# Setup\nDo"), "# Setup\nDo");
+        assert_eq!(f("Setup steps\nDo"), "Setup steps\nDo");
+        assert_eq!(f("Intro\n# Setup steps"), "Intro\n# Setup steps");
+        assert_eq!(f(""), "");
+    }
+
+    #[test]
+    fn rows_only_for_short_fields() {
+        let f = |t: &str| json!({"type": t});
+        assert!(one_row_fields(&[f("select"), f("boolean"), f("number")]));
+        assert!(!one_row_fields(&[f("select"), f("string")]));
+        assert!(!one_row_fields(&[]));
+    }
 }

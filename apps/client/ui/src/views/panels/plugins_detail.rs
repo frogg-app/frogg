@@ -4,10 +4,10 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::plugins::{
-    describe_capability, group_of, is_remote_control, s, strings, val, Lists, PluginPanel,
+    describe_capability, group_of, is_remote_control, s, strings, val, Lists, PanelGrid,
     PluginPanels,
 };
 use super::plugins_client::{
@@ -21,6 +21,7 @@ use super::util::Ask;
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg};
 use crate::i18n::{t, t_with};
 use crate::plugins::runtime::{self, RunState, ViewHooks};
+use crate::state::plugin_contrib::Contribution;
 use crate::state::{self};
 
 fn crumb(name: String) -> impl IntoView {
@@ -141,7 +142,7 @@ pub(super) fn Detail(
                                 <span class="pl-title t-display">{name.clone()}</span>
                                 <span class="t-mono pl-ver">{meta}</span>
                             </div>
-                            {move || views.with(Vec::is_empty).then(|| view! {
+                            {move || (views.with(Vec::is_empty) && shown.get() != "panels").then(|| view! {
                                 <Button
                                     label=Signal::derive(|| t("plg.open_panels").to_owned())
                                     disabled=!enabled
@@ -415,29 +416,71 @@ fn PermissionsTab(l: Lists, p: Value) -> impl IntoView {
 fn PanelsTab(contrib: Contrib, p: Value) -> impl IntoView {
     let id = s(&p, "id");
     let enabled = p["enabled"] == true;
-    let c = contrib.of(&id);
-    let list = |k: &str| c[k].as_array().cloned().unwrap_or_default();
-    let commands = list("commands");
-    let actions = list("sessionActions");
+    // Only the lists shown: a plugin's badges change often and must not redraw a form in use.
+    let lists = Memo::new({
+        let id = id.clone();
+        move |_| {
+            let c = contrib.of(&id);
+            (c["commands"].clone(), c["sessionActions"].clone())
+        }
+    });
+    let pid = StoredValue::new(id.clone());
     view! {
-        {(!commands.is_empty() || !actions.is_empty()).then(|| view! {
-            <div class="pl-grp t-label">{move || t("plg.d.commands")}</div>
-            <div class="pl-perms">
-                {commands.into_iter().chain(actions).map(|x| view! {
-                    <div class="pl-perm">
-                        <span>{s(&x, "title")}</span>
-                        <span class="t-mono pn-small faint">{s(&x, "id")}</span>
-                    </div>
-                }).collect_view()}
-            </div>
-        })}
-        <div class="pl-grp t-label">{move || t("plg.d.panels_h")}</div>
         {if enabled {
             view! { <PluginPanels plugin_id=id /> }.into_any()
         } else {
             view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }.into_any()
         }}
+        {move || {
+            let (commands, actions) = lists.get();
+            commands_card(&pid.get_value(), &commands, &actions)
+        }}
     }
+}
+
+/// The plugin's commands with a button to run each, and its session actions, which need a session.
+fn commands_card(plugin_id: &str, commands: &Value, actions: &Value) -> Option<impl IntoView> {
+    let list = |key: &str, v: &Value| {
+        crate::state::plugin_contrib::parse(
+            &json!({ "contributions": [{ "pluginId": plugin_id, key: v }] }),
+        )
+    };
+    let commands = list("commands", commands).commands;
+    let actions = list("sessionActions", actions).session_actions;
+    let row = |c: Contribution, run: bool| {
+        let hint = if run {
+            c.description.clone()
+        } else {
+            Some(t("plg.p.in_session").to_owned())
+        };
+        view! {
+            <div class="pl-perm">
+                <div class="pl-field-l">
+                    <span>{c.title.clone()}</span>
+                    {hint.map(|h| view! { <span class="faint pn-small">{h}</span> })}
+                </div>
+                {run.then(|| view! {
+                    <Button
+                        label=Signal::derive(|| t("plg.p.run").to_owned())
+                        on_press=Callback::new(move |_| crate::state::plugin_contrib::invoke(&c, json!({})))
+                    />
+                })}
+            </div>
+        }
+    };
+    (!commands.is_empty() || !actions.is_empty()).then(|| {
+        view! {
+            <section class="pl-panel pl-commands">
+                <div class="pl-panel-head">
+                    <span class="pl-panel-title">{move || t("plg.d.commands")}</span>
+                </div>
+                <div class="pl-perms">
+                    {commands.into_iter().map(|c| row(c, true)).collect_view()}
+                    {actions.into_iter().map(|c| row(c, false)).collect_view()}
+                </div>
+            </section>
+        }
+    })
 }
 
 /// One shown log line; `key` is ours, since the host's sequence restarts with it.
@@ -667,7 +710,7 @@ fn ClientDetail(
                             <span class="pl-title t-display">{name.clone()}</span>
                             <span class="t-mono pl-ver">{format!("v{} · {}", r.version, t("plg.target.client"))}</span>
                         </div>
-                        {move || views.with(Vec::is_empty).then(|| view! {
+                        {move || (views.with(Vec::is_empty) && shown.get() != "panels").then(|| view! {
                             <Button
                                 label=Signal::derive(|| t("plg.open_panels").to_owned())
                                 disabled=!enabled
@@ -771,14 +814,13 @@ fn ClientPanels(r: runtime::Record, running: bool) -> impl IntoView {
         return view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }
             .into_any();
     }
-    let id = StoredValue::new(r.id.clone());
     let panels = r.panels();
     if panels.is_empty() {
         return view! { <span class="faint">{move || t("plg.no_panels")}</span> }.into_any();
     }
     view! {
         <div class="pn-plugin-panels">
-            {panels.into_iter().map(|(pid, title)| view! { <PluginPanel plugin_id=id.get_value() id=pid title=title /> }).collect_view()}
+            <PanelGrid plugin_id=r.id panels=panels />
         </div>
     }
     .into_any()

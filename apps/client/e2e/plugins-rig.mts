@@ -123,9 +123,16 @@ export async function pairFirst(page: Page, url: string, host: Host) {
   await page.locator(".ob-title").waitFor({ state: "detached", timeout: T });
 }
 
-/** The rail on desktop; the tool menu behind More on a phone. */
+/** The rail or the sidebar on desktop; the tool menu behind More on a phone. */
 export async function openPlugins(page: Page) {
-  await page.locator('.tab, [aria-label="Plugins"]').first().waitFor({ timeout: T });
+  const sidebar = page.locator(".snav-row").filter({ hasText: "More" });
+  await page.locator('.tab, [aria-label="Plugins"]').first().or(sidebar).waitFor({ timeout: T });
+  if (await sidebar.count()) {
+    await sidebar.click();
+    await page.locator(".snav-row").filter({ hasText: "Plugins" }).click();
+    await page.locator(".pl").waitFor({ timeout: T });
+    return;
+  }
   const more = page.locator(".tab").filter({ hasText: "More" });
   if (await more.count()) {
     await more.click();

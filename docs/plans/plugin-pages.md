@@ -1,6 +1,6 @@
 # Plugin pages: a plugin's own UI as a real page
 
-Status: A and C built; D and B to come. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
+Status: A, C and D built; B to come. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
 
 ## The problem
 
@@ -130,6 +130,16 @@ For the plugins that don't draw their own page. No manifest changes needed:
   left and the control on the right, on one row, stacking on narrow widths. Save stays in view and
   is enabled only when something has changed.
 - Commands get a Run button.
+
+As built:
+
+- A form with more than three fields, and markdown with a table, a code block or over 600 characters,
+  spans both columns. So does a card that would be alone in its row.
+- Save waits for a change only when the plugin sent `values` with the form. A form without them asks
+  for input ("Create invite"), and its defaults may be right as they are.
+- Commands follow the panels. Session actions are listed there without Run, since they need a
+  session. Run shows the plugin's answer in a toast, as in the command palette.
+- A plugin that changes its badge no longer redraws the tab, which would drop unsaved edits.
 
 ## Not in scope
 

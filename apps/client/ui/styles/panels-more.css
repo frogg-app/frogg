@@ -311,13 +311,47 @@
   flex-direction: column;
   gap: 10px;
 }
-.pn-plugin-panel {
+/* A plugin's panels: cards, two to a row where there is room. */
+.pn-plugin-panels {
+  container-type: inline-size;
+}
+.pl-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pl-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: var(--bw) solid var(--line);
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px 14px;
+  background: var(--panel);
+  border: var(--bw, 1px) solid var(--line);
   animation: pn-enter calc(200ms * var(--motion)) var(--ease) both;
+}
+.pl-panel.wide {
+  grid-column: 1 / -1;
+}
+@container (max-width: 639px) {
+  .pl-panel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pl-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.pl-panel-title {
+  font-family: var(--font-display);
+  font-size: calc(14px * var(--text-scale));
+  color: var(--text);
+}
+.pl-panel .pl-perm:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 .pn-plugin-item {
   display: flex;
@@ -337,7 +371,8 @@
 .pn-plugin-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  container-type: inline-size;
 }
 .pn-plugin-field {
   display: flex;
@@ -345,8 +380,58 @@
   gap: 6px;
   font-size: calc(13px * var(--text-scale));
 }
-.pn-plugin-field .pn-toggle {
+.pn-plugin-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pn-plugin-control {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.pn-plugin-control .pn-toggle {
   align-self: flex-start;
+}
+/* Only short fields: label left, control right, one row each. */
+.pn-plugin-form.rows {
+  gap: 0;
+}
+.rows > .pn-plugin-field {
+  padding: 7px 0;
+  border-top: var(--bw, 1px) solid var(--line);
+}
+@container (min-width: 380px) {
+  .rows > .pn-plugin-field {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .rows > .pn-plugin-field > .pn-plugin-control {
+    flex: 0 0 min(220px, 45%);
+  }
+  .rows .pn-plugin-control .pn-toggle {
+    align-self: flex-end;
+  }
+}
+/* Save stays in view while a long form scrolls under it. */
+.pn-plugin-save {
+  position: sticky;
+  /* Over the scroller's own bottom padding (.pl-body), or rows would show below it. */
+  bottom: -24px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 0 2px;
+  background: var(--panel);
+}
+.rows > .pn-plugin-save {
+  border-top: var(--bw, 1px) solid var(--line);
 }
 
 /* Companion: the compact composer */
