@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
+  old conversation's context size, so the warning and the context meter still described what had
+  just been cut. A clean cut and `/clear` now reset both.
 - **See what is using a host, and what to do about it (Frogg Next).** The host's page lists CPU
   and memory per agent with its compilers and browsers, the daemon and the rest (Linux hosts), and
   advises on too many browsers or builds, short memory and low file-watch limits, which it can

@@ -357,7 +357,16 @@ async fn clean_cut_summarises_and_primes_next_prompt() {
         "agentId": id, "timeoutMs": 5000 }),
     )
     .await;
-    let before = hub.state.lock().unwrap().agents[&id].record["persistence"]["sessionId"].clone();
+    let before = {
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&id).unwrap().record;
+        record.insert(
+            "lastUsage".into(),
+            json!({ "contextWindowUsedTokens": 217586 }),
+        );
+        record.insert("lastUsageAt".into(), json!("2020-01-01T00:00:00.000Z"));
+        record["persistence"]["sessionId"].clone()
+    };
     let cut = call(
         &hub,
         &c,
@@ -368,6 +377,14 @@ async fn clean_cut_summarises_and_primes_next_prompt() {
     assert_eq!(cut["payload"]["accepted"], true, "{cut}");
     let state = hub.state.lock().unwrap();
     let agent = &state.agents[&id];
+    // The context is empty now: no stale "Cache expired" warning, no full context meter.
+    assert_eq!(
+        agent.record["lastUsage"],
+        json!({ "contextWindowUsedTokens": 0 })
+    );
+    assert_ne!(agent.record["lastUsageAt"], "2020-01-01T00:00:00.000Z");
+    let marker = &agent.timeline.rows.last().unwrap().item["cleanCut"];
+    assert_eq!(marker["previousContextTokens"], 217586);
     assert_ne!(agent.record["persistence"]["sessionId"], before);
     let last = agent.timeline.rows.last().unwrap();
     assert_eq!(last.item["type"], "compaction");
@@ -385,6 +402,34 @@ async fn clean_cut_summarises_and_primes_next_prompt() {
     )
     .await;
     assert_eq!(again["payload"]["accepted"], false);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn clear_empties_the_context_figure() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Keeper::default())]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+            "config": { "provider": "keeper", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let used = |set: Option<u64>| {
+        let mut state = hub.state.lock().unwrap();
+        let record = &mut state.agents.get_mut(&id).unwrap().record;
+        if let Some(n) = set {
+            record.insert("lastUsage".into(), json!({ "contextWindowUsedTokens": n }));
+        }
+        record["lastUsage"]["contextWindowUsedTokens"].clone()
+    };
+    used(Some(5000));
+    run(&hub, &id, json!({ "text": "hello" })).await;
+    assert_eq!(used(None), 5000);
+    run(&hub, &id, json!({ "text": "/clear" })).await;
+    assert_eq!(used(None), 0);
     std::fs::remove_dir_all(home).ok();
 }
 

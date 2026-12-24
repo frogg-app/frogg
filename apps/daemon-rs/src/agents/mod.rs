@@ -3803,6 +3803,10 @@ impl Hub {
         // The first real prompt still titles the session and takes a cut's summary along.
         if shell.is_none() {
             agent.record.insert("lastUserMessageAt".into(), json!(at));
+            // `/clear` empties the provider's context too (`resetUsageOnClear`).
+            if text.trim() == "/clear" {
+                reset_usage(&mut agent.record);
+            }
         }
         agent.record.insert("lastActivityAt".into(), json!(at));
         agent.record.insert("updatedAt".into(), json!(at));
@@ -4350,8 +4354,13 @@ impl Hub {
                 if kind == "turn_completed" {
                     let usage = event.get("usage").filter(|u| u.is_object());
                     self.book_usage(agent, usage);
-                    if let Some(usage) = usage {
-                        agent.record.insert("lastUsage".into(), usage.clone());
+                    if let Some(usage) = usage.and_then(Value::as_object) {
+                        // Merged: a turn that does not report the context keeps the last figure.
+                        let last = agent.record.entry("lastUsage").or_insert(Value::Null);
+                        match last.as_object_mut() {
+                            Some(last) => last.extend(usage.clone()),
+                            None => *last = Value::Object(usage.clone()),
+                        }
                         agent.record.insert("lastUsageAt".into(), json!(now()));
                     }
                 }
@@ -6380,6 +6389,7 @@ impl Hub {
         if let Some(chain) = chain.as_array_mut() {
             chain.push(link);
         }
+        reset_usage(&mut agent.record);
         let item = clean_cut_item(marker);
         let frame = self.append_row(agent, &id, item, None);
         self.emit(&id, EventKind::Stream, frame);
@@ -7611,6 +7621,14 @@ fn add_usage(total: &mut Map<String, Value>, usage: Option<&Value>) {
         };
         total.insert(key.into(), sum);
     }
+}
+
+/// The context is empty as of now (a clean cut, `/clear`), so neither the context meter nor
+/// the composer's "Cache expired" warning reports the conversation that is gone. What the
+/// session spent stays in `sessionUsage`.
+fn reset_usage(record: &mut Map<String, Value>) {
+    record.insert("lastUsage".into(), json!({ "contextWindowUsedTokens": 0 }));
+    record.insert("lastUsageAt".into(), json!(now()));
 }
 
 fn clean_cut_item(marker: Value) -> Value {
