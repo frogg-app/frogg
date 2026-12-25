@@ -64,6 +64,7 @@ use self::web_context::WebContextExt;
 
 const WEBVIEW_ID: &str = "webview_id";
 
+pub(crate) mod contain;
 mod drag_drop;
 mod synthetic_mouse_events;
 mod web_context;
@@ -306,6 +307,10 @@ impl InnerWebView {
 
     // Webview Settings
     Self::set_webview_settings(&webview, &attributes);
+    // Frogg patch
+    if crate::FRAME_PROTOCOL.get().is_some() {
+      contain::contain(&webview);
+    }
 
     // Webview handlers
     Self::attach_handlers(&webview, web_context, &mut attributes);

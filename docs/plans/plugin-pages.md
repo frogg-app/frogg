@@ -124,6 +124,8 @@ only code that a trusted source had signed.
 | The code calls the app's native bridge (desktop, Android)     | The bridge and the key its calls need exist in the main frame only. Android and Windows add native scripts to every frame, so the app builds with a patched wry (`apps/client/vendor/wry`) whose main-frame scripts do nothing in a subframe, also in a blank frame the plugin makes. |
 | Code without `network` sends data out by moving its own frame | On the web `frame-src 'self' data:` on the app's page: in a header from both daemons, and in `index.html` itself, for any other server. A `data:` page it moves to keeps the plugin's own CSP. In the Linux app `frame-src` allows only the frame's own document.                     |
 | A frame that moves gets the shell to open the browser there   | WebKitGTK and macOS ask the shell about frames as if the window moved. It refuses and opens nothing (`navigation` in `windows.rs`); before, it passed the address to `open_external_url`. The app's links don't go that way.                                                          |
+| Code without `network` names a host to connect to (Linux app) | WebKit looks up and connects to a `<link rel=preconnect>` whatever the CSP says. The app turns that feature off in its WebView. Where it can't (WebKitGTK before 2.42), client plugins don't run.                                                                                     |
+| The menu on a plugin's link opens or downloads it (Linux app) | The native menu ignores the sandbox. The app takes the items that open or download an address out of it, in every window; copying a link stays.                                                                                                                                       |
 | The frame's scheme counts as the app (desktop)                | It is registered in wry, not Tauri, so its pages are foreign to `is_local_url` and every command is refused, even to one with the bridge and the key.                                                                                                                                 |
 | Code without `network` moves to the document that has it      | It can, but the document is fixed and the plugin's code is gone from it. It takes code only from its parent, the app, which sends it once, so the plugin's other frames can't hand it any.                                                                                            |
 | A stopped plugin keeps running in another window              | Every window follows the stored acceptance.                                                                                                                                                                                                                                           |
@@ -139,6 +141,10 @@ What remains:
 - WebRTC isn't covered by any CSP the browsers enforce: in Chromium and WebKit, code without `network`
   can still reach a STUN server of its choice, and so send out a little data. This holds for signed
   plugins too. The Linux app's WebKitGTK has no WebRTC; WebView2 on Windows does.
+- On the web in WebKit (Safari, and every browser on iOS), `<link rel=preconnect>` gets past the CSP:
+  code without `network` can send a little data out in host names. A page can't turn it off. Chromium
+  applies the policy to it. The Linux app is covered above; whoever turns macOS on has to deal with it.
+- The browser's own menu on a link in a plugin's frame works as on any page, on the web.
 - Client plugins don't start in the Windows, macOS and Android apps. On Android the shell also
   refuses their frame's `data:` address. Whoever turns one on must keep the rows above true there.
 - On Android the plugin's frame does have wry's `window.ipc`, and on Linux WebKitGTK's raw message

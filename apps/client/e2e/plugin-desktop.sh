@@ -15,7 +15,7 @@ docker build -q -t "$image" - >/dev/null <<'DOCKER'
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       webkit2gtk-driver libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libssl3 \
-      xvfb xauth dbus ca-certificates git fonts-dejavu-core \
+      xvfb xauth dbus ca-certificates git fonts-dejavu-core xdotool \
     && rm -rf /var/lib/apt/lists/*
 DOCKER
 shots=()

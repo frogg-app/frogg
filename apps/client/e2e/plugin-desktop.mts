@@ -7,7 +7,7 @@
 // looks for daemons on this machine's 9969 and 9999.
 //
 // Env: PAGES_SHOTS (screenshot directory), PAGES_APP (the app's binary).
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -68,6 +68,8 @@ const probe = async (port) => ({
   socket: await tell(() => new Promise((yes, no) => { const s = new WebSocket("${out.replace("http", "ws")}?socket"); s.onopen = () => yes("open"); s.onerror = () => no(new Error("no socket")); })),
   frame: await tell(() => { const f = document.createElement("iframe"); f.src = "${out}?frame"; document.body.append(f); return "added"; }),
   link: await tell(() => { for (const rel of ["prefetch", "preload", "stylesheet", "dns-prefetch"]) { const l = document.createElement("link"); l.rel = rel; l.as = "image"; l.href = "${out}?link"; document.head.append(l); } return "added"; }),
+  // No policy covers this one. The host name alone could carry data, so a connection is enough.
+  preconnect: await tell(() => { const l = document.createElement("link"); l.rel = "preconnect"; l.href = "${new URL(out).origin}"; document.head.append(l); const f = document.createElement("iframe"); f.srcdoc = l.outerHTML; document.body.append(f); return "added"; }),
   form: await tell(() => { const f = document.createElement("form"); f.action = "${out}?form"; document.body.append(f); f.submit(); return "sent"; }),
   popup: await tell(() => window.open("https://popup.example/?secret") === null ? "null" : "opened"),
   top: await tell(() => { top.location.href = "https://top.example/?secret"; return "assigned"; }),
@@ -92,7 +94,7 @@ const MOVES: Record<string, string> = {
   // Allowed: the same fixed document, with network. It must not run anything of the plugin's.
   document: `location.href = "frogg-plugin://localhost/network/dark"`,
 };
-const VIEWS = ["main", ...Object.keys(MOVES)];
+const VIEWS = ["main", "menu", ...Object.keys(MOVES)];
 const client = (tag: string) => `${PROBES}
 const moves = { ${Object.entries(MOVES)
   .map(([k, js]) => `${k}: () => { ${js}; }`)
@@ -108,6 +110,9 @@ export const views = {
     const found = await probe(port);
     p.textContent = JSON.stringify(found, null, 1);
     root.dataset.done = "1";
+  },
+  menu(root) {
+    root.innerHTML = '<a href="${out}?menu" style="position:fixed;inset:0;display:block">a link</a>';
   },
   ...Object.fromEntries(Object.entries(moves).map(([k, go]) => [k, (root) => {
     root.textContent = "moving";
@@ -219,6 +224,8 @@ const sink = createServer((req, res) => {
   seen.push(req.url ?? "");
   res.end();
 });
+let connected = 0;
+sink.on("connection", () => (connected += 1));
 sink.on("upgrade", (req, socket) => {
   seen.push(req.url ?? "");
   socket.destroy();
@@ -331,6 +338,51 @@ async function movesNowhere(plugin: string) {
   }
 }
 
+/**
+ * Real clicks on a link that fills a view: with the middle button and Ctrl, then each of the first
+ * items of its native menu. WebDriver can't reach that menu, so this is the X server's input.
+ */
+async function linkLeadsNowhere(plugin: string) {
+  await openView(plugin, "menu");
+  await intoFrame(`iframe[data-frogg-plugin="${plugin}"][data-frogg-plugin-view="menu"]`);
+  await see("a", "a link");
+  await js(
+    `window.__got = []; for (const t of ["auxclick", "click", "contextmenu"]) addEventListener(t, () => __got.push(t));`,
+  );
+  await topFrame();
+  const [x, y] = await js<number[]>(
+    `const r = document.querySelector('iframe[data-frogg-plugin-view="menu"]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 3];`,
+  );
+  const xdo = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" });
+  const ids = xdo("search", "--onlyvisible", "--name", "^Frogg Next$").trim().split("\n");
+  const at = xdo("getwindowgeometry", "--shell", ids[0]);
+  const origin = (k: string) => Number(new RegExp(`^${k}=(-?\\d+)$`, "m").exec(at)?.[1]);
+  xdo("mousemove", String(Math.round(origin("X") + x)), String(Math.round(origin("Y") + y)));
+  const before = connected;
+  const nowhere = async (what: string) => {
+    await new Promise((r) => setTimeout(r, 700));
+    check(connected === before, `${what}: it got out: ${seen.at(-1)}`);
+    check(browser() === "", `${what}: the browser was opened: ${browser()}`);
+  };
+  xdo("click", "2");
+  await nowhere("middle click");
+  xdo("keydown", "ctrl", "click", "1", "keyup", "ctrl");
+  await nowhere("ctrl click");
+  for (const item of [1, 2, 3]) {
+    xdo("click", "3");
+    await new Promise((r) => setTimeout(r, 500));
+    if (item === 1) await shot(`desktop-menu`);
+    for (let i = 0; i < item; i++) xdo("key", "Down");
+    xdo("key", "Return");
+    await nowhere(`menu item ${item}`);
+  }
+  await intoFrame(`iframe[data-frogg-plugin="${plugin}"][data-frogg-plugin-view="menu"]`);
+  const got = await js<string[]>(`return window.__got;`);
+  await topFrame();
+  // Else the clicks missed and none of this says anything.
+  check(got.filter((t) => t === "contextmenu").length === 3, `the view got ${got}`);
+}
+
 let failed = false;
 try {
   await until("driver", async () => (await fetch(`http://127.0.0.1:${DRIVER}/status`)).ok, driver);
@@ -396,10 +448,15 @@ try {
     for (const k of ["fetchOut", "image", "socket"])
       check(found[k].startsWith("blocked"), `${k}: ${JSON.stringify(found, null, 1)}`);
     check(seen.length === 0, `without network it reached ${seen}`);
+    check(connected === 0, `without network it connected ${connected} times`);
     check(browser() === "", `the browser was opened: ${browser()}`);
   });
 
   await step("without network it can't move its frame out", () => movesNowhere("fx.linked"));
+
+  await step("a click on its link, or the link's menu, leads nowhere", () =>
+    linkLeadsNowhere("fx.linked"),
+  );
 
   await step("a signed plugin starts too, and only network lets it out", async () => {
     await repo.publish([signed]);

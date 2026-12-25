@@ -11,28 +11,35 @@
 //!   is refused even with the bridge and the key.
 //! - The app's page may put nothing in a frame but this document, so a plugin can't move its
 //!   frame anywhere else, and the shell opens nothing for a frame that tries (`windows.rs`).
+//! - What no policy covers, `<link rel=preconnect>` and the menu on a link, is off in the WebView
+//!   itself (`vendor/wry`). Where that can't be done, client plugins don't run.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use frogg_plugin_frame::{runs_on, shell_origin, Frame, SCHEME};
 use tauri::http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use tauri::utils::config::{Config, Csp};
 
-/// Whether this app serves the frame. Not under `tauri dev`, whose page comes from trunk without
-/// the CSP below.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this app serves the frame: once [`install`] has set it up.
 pub fn enabled() -> bool {
-    !tauri::is_dev() && runs_on(std::env::consts::OS)
+    ENABLED.load(Ordering::SeqCst)
 }
 
-/// Serves the frame, and lets the app's page load it. Before the first window.
+/// Serves the frame, and lets the app's page load it. Before the first window. Not under `tauri
+/// dev`, whose page comes from trunk without the CSP below, nor with a WebView that can't keep a
+/// frame in.
 pub fn install(config: &mut Config) {
-    if !enabled() {
+    if tauri::is_dev() || !runs_on(std::env::consts::OS) || !wry::set_frame_protocol(SCHEME, serve)
+    {
         return;
     }
+    ENABLED.store(true, Ordering::SeqCst);
     let security = &mut config.app.security;
     let csp = security.csp.take().map(|c| c.to_string());
     security.csp = Some(Csp::Policy(page_csp(&csp.unwrap_or_default())));
-    wry::set_frame_protocol(SCHEME, serve);
 }
 
 /// The app page's CSP with its `frame-src` narrowed to the plugin document; the rest as it was.

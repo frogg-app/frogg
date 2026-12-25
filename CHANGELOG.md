@@ -36,6 +36,10 @@
   apart from the app: no access to its page, storage or native functions, and no way out to the
   network without that permission. The Windows, macOS and Android apps don't run them yet and now
   say so at once.
+- **Plugins without network permission are kept in tighter in the Linux app (Frogg Next).** They could
+  still make the app connect to an address of their choice, and a link's right-click menu could open
+  or download one. Both are closed; the menu in the app keeps copying. Client plugins now need
+  WebKitGTK 2.42 or newer there.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

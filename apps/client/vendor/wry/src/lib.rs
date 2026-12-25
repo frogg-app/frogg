@@ -910,8 +910,15 @@ static FRAME_PROTOCOL: std::sync::OnceLock<(&'static str, FrameProtocol)> =
 /// Frogg patch (see FROGG.md): gives every WebView made after this the custom protocol `name`,
 /// without Tauri knowing it. Tauri takes a page of any protocol registered through it for the app's
 /// own and lets it call every command. The first call counts; later ones do nothing.
-pub fn set_frame_protocol(name: &'static str, handler: FrameProtocol) {
-  let _ = FRAME_PROTOCOL.set((name, handler));
+///
+/// On Linux those WebViews also lose the ways out of a frame that no policy covers. False, and no
+/// protocol, when this WebKitGTK can't do that: older than 2.42. Call it on the main thread.
+pub fn set_frame_protocol(name: &'static str, handler: FrameProtocol) -> bool {
+  #[cfg(gtk)]
+  if !webkitgtk::contain::can_contain() {
+    return false;
+  }
+  FRAME_PROTOCOL.set((name, handler)).is_ok()
 }
 
 /// Builder type of [`WebView`].
