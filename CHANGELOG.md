@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **HTML files show as pages in Files (Frogg Next).** HTML, Markdown and SVG files have **View**,
+  **Source** and **Edit** tabs and open on View, from a link in a chat or from the tree; a link to
+  a line still opens the source there. A page shows with the pictures and styles beside it, on
+  every client and over the relay. Pages are kept apart from the app and their scripts do not run.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

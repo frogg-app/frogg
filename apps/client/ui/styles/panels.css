@@ -607,6 +607,17 @@
   .pn-diff-head {
     padding: 10px 12px;
   }
+  /* The tabs and actions get a row of their own, so the name keeps its width. */
+  .pn-viewer-head {
+    flex-wrap: wrap;
+  }
+  .pn-viewer-titles {
+    flex: 1 0 100%;
+  }
+  .pn-viewer-status,
+  .pn-viewer-size {
+    white-space: nowrap;
+  }
 }
 
 /* ---- Tasks ---- */

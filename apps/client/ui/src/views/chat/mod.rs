@@ -12,7 +12,7 @@ mod cwd;
 mod devserver;
 mod dictation;
 mod discord;
-mod item;
+pub mod item;
 mod lightbox;
 pub mod mentions;
 mod notices;
@@ -30,7 +30,7 @@ mod sender;
 pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
-mod tool;
+pub mod tool;
 pub mod usage_slot;
 
 use frogg_client_core::DaemonClient;

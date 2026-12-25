@@ -194,6 +194,12 @@ path. Each upload shows its progress in the corner and can be cancelled.
   `~/projects`, `/etc`, `C:/Users/Desktop`, or a path relative to the current folder. A file
   path opens the file. The × beside the path, or opening another session, returns to the
   checkout. In the editor, Ctrl+S (Cmd+S on macOS) saves.
+- **HTML, Markdown and SVG files** have three tabs, **View**, **Source** and **Edit**, and open
+  on View; a link to a line opens Source there. View shows unsaved edits too. An HTML page shows
+  with the pictures, stylesheets, fonts and media it links from its own folder and the folders
+  inside it, over any kind of connection. Its scripts and online stylesheets do not run, links to
+  websites open in your browser and links to other files do nothing. Files it links that are
+  missing, hidden, outside its folder or over 10 MB are left out and counted below the page.
 - **Source control** shows uncommitted changes. When there are none and the branch has commits
   its base lacks, as when an agent committed its work, it compares against the base instead
   until you pick a comparison.

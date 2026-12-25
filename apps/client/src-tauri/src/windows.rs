@@ -190,7 +190,8 @@ pub fn create_window<R: Runtime>(
     let handle = app.clone();
     let builder = builder.on_navigation(move |url| {
         // The app's own origin stays in the window; anything else opens in the browser.
-        let internal = matches!(url.scheme(), "tauri" | "asset")
+        // macOS and Linux ask about frames too: an HTML file's View is an `about:srcdoc` one.
+        let internal = matches!(url.scheme(), "tauri" | "asset" | "about")
             || url.host_str() == Some("tauri.localhost")
             || (cfg!(debug_assertions) && url.host_str() == Some("localhost"));
         if !internal {

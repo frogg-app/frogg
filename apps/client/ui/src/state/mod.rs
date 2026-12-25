@@ -23,6 +23,7 @@ pub mod files;
 pub mod fleet;
 pub mod hosts;
 pub mod hostview;
+pub mod html_page;
 pub mod kbd;
 pub mod keymap;
 pub mod look;

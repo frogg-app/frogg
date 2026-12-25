@@ -5,6 +5,7 @@ pub mod archived_chats;
 pub mod branches;
 pub mod ci_timeline;
 pub mod companion;
+pub mod file_view;
 pub mod files;
 pub mod hosts;
 pub mod inbox;

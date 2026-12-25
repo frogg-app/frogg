@@ -48,6 +48,8 @@ pub struct Files {
     pub preview: RwSignal<Option<String>>,
     /// A file to show at a 1-based line, taken by its viewer once loaded.
     pub goto_line: RwSignal<Option<(String, u32)>>,
+    /// A file a link opened without a line, taken by its viewer to go back to View.
+    pub goto_view: RwSignal<Option<String>>,
 }
 
 thread_local! {
@@ -66,6 +68,7 @@ fn reset(f: Files) {
     f.tabs.set(Vec::new());
     f.preview.set(None);
     f.goto_line.set(None);
+    f.goto_view.set(None);
 }
 
 pub fn store() -> Files {
@@ -81,6 +84,7 @@ pub fn store() -> Files {
             tabs: RwSignal::new(Vec::new()),
             preview: RwSignal::new(None),
             goto_line: RwSignal::new(None),
+            goto_view: RwSignal::new(None),
         },
         reset,
     );
@@ -392,7 +396,9 @@ impl Files {
             .read_file(&root, &path, Some(1_000_000))
             .await
             .map_err(err_text)?;
-        let text = (res.kind == "text" && res.bytes.len() as u64 >= res.size)
+        // An SVG is a picture with a source.
+        let has_text = res.kind == "text" || res.mime == "image/svg+xml";
+        let text = (has_text && res.bytes.len() as u64 >= res.size)
             .then(|| String::from_utf8_lossy(&res.bytes).into_owned());
         Ok(Doc {
             text,

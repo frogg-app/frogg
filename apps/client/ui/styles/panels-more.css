@@ -83,6 +83,34 @@
   align-items: center;
 }
 
+/* Files: View tab */
+.pn-html {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: none;
+  /* A page without a background of its own is meant for paper, not the app's theme. */
+  background: #fff;
+}
+.pn-view-loading {
+  padding: 4px 24px;
+  font-size: calc(11px * var(--text-scale));
+}
+.pn-md {
+  width: 100%;
+  max-width: 860px;
+  padding: 20px 24px 40px;
+}
+.pn-view-limits {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pn-view-missing {
+  flex: none;
+  color: var(--amber);
+}
+
 /* Files: editor */
 .pn-editor {
   flex: 1;

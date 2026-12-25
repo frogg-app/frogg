@@ -1,10 +1,14 @@
 // File paths in replies (Rust client), end to end against a throwaway dev daemon (mock provider,
 // scratch FROGG_HOME): a reply's paths open in the Files tool at their line, by shortened name,
-// outside the checkout and as a folder; a missing one says so. Derived from mention-renders.mts;
+// outside the checkout and as a folder; a missing one says so. HTML, markdown and SVG open on
+// their View tab, HTML with its linked files and nothing it could run. Derived from mention-renders.mts;
 // never touches the user's daemons.
 //
 //   (cd apps/client/ui && trunk build)
 //   SMOKE_SHOTS=/tmp/path-links node --import tsx apps/client/e2e/path-links.mts
+//
+// SMOKE_DAEMON_BIN: an installed bundle's frogg-daemond to run (still on scratch state) instead of
+// this checkout's daemon. SMOKE_SITE: a folder with an index.html to screenshot as well.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import {
   createReadStream,
@@ -28,6 +32,8 @@ const dist = path.resolve(process.env.SMOKE_DIST ?? path.join(root, "apps/client
 const daemonRoot = path.resolve(process.env.SMOKE_DAEMON_ROOT ?? root);
 const daemonPort = Number(process.env.SMOKE_DAEMON_PORT ?? 6795);
 const webPort = Number(process.env.SMOKE_WEB_PORT ?? 6796);
+const daemonBin = process.env.SMOKE_DAEMON_BIN;
+const site = process.env.SMOKE_SITE;
 const shots = process.env.SMOKE_SHOTS ? path.resolve(process.env.SMOKE_SHOTS) : null;
 // The user's daemons: never dial them, whatever the environment says.
 const FORBIDDEN = new Set([9999, 9969]);
@@ -143,6 +149,15 @@ function brandPrefix(): string {
   }
 }
 
+function bundled(bin: string): [string, string[]] {
+  const dir = path.resolve(path.dirname(bin), "..");
+  const worker = "daemon/packages/server/dist/server/server/daemon-worker.js";
+  return [
+    bin,
+    ["--supervise", "--node", path.join(dir, "node/bin/node"), "--worker", path.join(dir, worker)],
+  ];
+}
+
 function startDaemon(home: string, userHome: string, out: string[]): ChildProcess {
   // FROGG_NODE_ENV=development exposes the mock providers; the rest keeps it off the network and
   // away from anything the environment (a Frogg agent shell) might carry over.
@@ -168,11 +183,18 @@ function startDaemon(home: string, userHome: string, out: string[]): ChildProces
       if (k.startsWith("FROGG_")) env[`${prefix}_${k.slice("FROGG_".length)}`] = v;
     }
   }
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "packages/server/scripts/supervisor-entrypoint.ts", "--dev"],
-    { cwd: daemonRoot, env, stdio: ["ignore", "pipe", "pipe"], detached: true },
-  );
+  const [cmd, args] = daemonBin
+    ? bundled(daemonBin)
+    : [
+        process.execPath,
+        ["--import", "tsx", "packages/server/scripts/supervisor-entrypoint.ts", "--dev"],
+      ];
+  const child = spawn(cmd, args, {
+    cwd: daemonBin ? home : daemonRoot,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
   const keep = (b: Buffer) => {
     for (const line of b.toString().split("\n")) if (line.trim()) out.push(line);
     if (out.length > 200) out.splice(0, out.length - 200);
@@ -194,13 +216,45 @@ function stopDaemon(child: ChildProcess | null) {
   }, 3_000).unref();
 }
 
+/** A page with links of every kind, and files it may not have. */
+function makeSite(repo: string) {
+  const svg = (fill: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18" fill="${fill}"/></svg>`;
+  const files: Record<string, string> = {
+    "secret.svg": svg("red"),
+    "site/.hidden.svg": svg("red"),
+    "site/logo.svg": svg("#94b4e8"),
+    "site/img/a.svg": svg("teal"),
+    "site/img/two words.svg": svg("orange"),
+    "site/css/page.css": `@import "more.css";\n#box { height: 60px; background: url(../img/a.svg); }`,
+    "site/css/more.css": "h1 { color: rgb(12, 34, 56); }",
+    "site/index.html": `<!doctype html>
+<link rel="stylesheet" href="css/page.css">
+<h1>Hello page</h1>
+<p><a href="#end">Down</a> <a href="https://example.com/" target="_top">Website</a> <a href="other.html" target="_top">Other page</a></p>
+<img id="a" src="img/a.svg"> <img id="b" src="./img/two%20words.svg">
+<img id="up" src="../secret.svg" alt="outside"> <img id="secret" src=".hidden.svg" alt="hidden"> <img id="gone" src="img/gone.png" alt="gone">
+<div id="box"></div><p id="script">off</p>
+<script>document.getElementById("script").textContent = "on"; parent.postMessage("x", "*");</script>
+<div style="height: 1500px"></div><p id="end">The end</p><div style="height: 900px"></div>
+`,
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    writeFileSync(path.join(repo, name), text);
+  }
+}
+
 function makeRepo(dir: string) {
   const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
   git("init", "-b", "main");
   git("config", "user.email", "smoke@frogg.test");
   git("config", "user.name", "Frogg Smoke");
   git("config", "commit.gpgsign", "false");
-  writeFileSync(path.join(dir, "README.md"), "# smoke\n");
+  writeFileSync(
+    path.join(dir, "README.md"),
+    "# smoke\n\n![logo](site/logo.svg)\n\nSee [the code](src/deep/example.rs).\n",
+  );
   git("add", ".");
   git("commit", "-m", "init");
 }
@@ -212,6 +266,8 @@ let stepName = "load";
 
 function watch(page: Page) {
   page.on("console", (m) => {
+    // The init script below, kept out of the scriptless View frame.
+    if (m.text().startsWith("Blocked script execution in 'about:srcdoc")) return;
     if (m.type() === "error") problems.push(`[${stepName}] console.error: ${m.text()}`);
     // Debug builds warn about untracked reads and disposed signals; SMOKE_WARN=1 shows them.
     if (m.type() === "warning" && process.env.SMOKE_WARN === "1") {
@@ -225,8 +281,13 @@ function watch(page: Page) {
 async function step(page: Page, name: string, body: () => Promise<void>) {
   stepName = name;
   log(name);
-  // Named shots only (see shot()).
-  await body();
+  // Named shots only (see shot()), and what a failed step saw.
+  try {
+    await body();
+  } catch (error) {
+    await shot(page, "failed").catch(() => undefined);
+    throw error;
+  }
   // A panic poisons the WASM instance; stop at the step that caused it.
   if (problems.length) throw new Error(`errors during "${name}"`);
 }
@@ -371,13 +432,14 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
       page,
       home,
       "Paths",
-      `Emit settled assistant image markdown: ![x](shot.png) Edited \`src/deep/example.rs:120\` and \`example.rs\`, notes in \`${outside}/\`, log \`${outside}/run.log\`, gone \`src/missing.rs\`, branch \`origin/main\`, run \`npm test\`, see [the readme](README.md)`,
+      `Emit settled assistant image markdown: ![x](shot.png) Edited \`src/deep/example.rs:120\` and \`example.rs\`, notes in \`${outside}/\`, log \`${outside}/run.log\`, gone \`src/missing.rs\`, branch \`origin/main\`, run \`npm test\`, page \`site/index.html\`, line \`site/index.html:3\`, logo \`site/logo.svg\`${site ? `, site \`${site}/index.html\`` : ""}, see [the readme](README.md)`,
       true,
     );
     await replyPath("outside").waitFor({ timeout: STEP_TIMEOUT });
     const found = await page.locator(".tl-reply-body .fr-md-path").allInnerTexts();
     log(`paths: ${JSON.stringify(found)}`);
-    if (found.length !== 6) throw new Error(`expected 6 paths, got ${found.length}`);
+    const want = site ? 10 : 9;
+    if (found.length !== want) throw new Error(`expected ${want} paths, got ${found.length}`);
     await shot(page, "1-reply");
   });
   await step(page, "file at a line", async () => {
@@ -404,9 +466,126 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
       await page.locator(".fr-md-path").filter({ hasText: label }).last().click();
       await title.filter({ hasText: want }).waitFor({ timeout: STEP_TIMEOUT });
       await page
-        .locator(".pn-viewer-body .fr-code-line")
+        .locator(".pn-viewer-body .fr-code-line, .pn-md h1")
         .first()
         .waitFor({ timeout: STEP_TIMEOUT });
+      await back();
+    });
+  }
+  const link = (text: RegExp) => page.locator(".fr-md-path").filter({ hasText: text }).last();
+  const frame = page.frameLocator("iframe.pn-html");
+  const tab = (name: string) => page.locator(".pn-viewer-head").getByRole("tab", { name });
+  const tabIs = async (name: string) => {
+    await page
+      .locator(".pn-viewer-head .seg-opt.on")
+      .filter({ hasText: name })
+      .waitFor({ timeout: STEP_TIMEOUT });
+  };
+  await step(page, "html opens on View", async () => {
+    await link(/site\/index\.html$/).click();
+    await frame.locator("h1").waitFor({ timeout: STEP_TIMEOUT });
+    const tabs = await page.locator(".pn-viewer-head .seg-opt").allInnerTexts();
+    if (tabs.join() !== "View,Source,Edit") throw new Error(`tabs: ${tabs.join()}`);
+    await tabIs("View");
+    const sandbox = await page.locator("iframe.pn-html").getAttribute("sandbox");
+    if (!sandbox || /allow-(scripts|same-origin|top)/.test(sandbox)) {
+      throw new Error(`sandbox: ${sandbox}`);
+    }
+    // Pictures by plain, encoded and stylesheet links; the font CSS and the script-made text.
+    const seen = await frame.locator("body").evaluate(async (body) => {
+      const imgs = [...body.querySelectorAll("img")];
+      await Promise.allSettled(imgs.map((i) => i.decode()));
+      return {
+        widths: imgs.map((i) => `${i.id}:${i.naturalWidth}`).join(),
+        color: getComputedStyle(body.querySelector("h1")!).color,
+        box: getComputedStyle(body.querySelector("#box")!).backgroundImage.slice(0, 26),
+        script: body.querySelector("#script")!.textContent,
+        origin: self.origin,
+      };
+    });
+    log(JSON.stringify(seen));
+    if (seen.widths !== "a:40,b:40,up:0,secret:0,gone:0") throw new Error("pictures");
+    if (seen.color !== "rgb(12, 34, 56)") throw new Error("linked stylesheet");
+    if (!seen.box.startsWith('url("data:image/svg+xml')) throw new Error("stylesheet picture");
+    if (seen.script !== "off" || seen.origin !== "null") throw new Error("not contained");
+    await page.getByText("Linked files not shown: 3").waitFor({ timeout: STEP_TIMEOUT });
+    await shot(page, "7-html-view");
+  });
+  await step(page, "links in a page", async () => {
+    const at = page.url();
+    await frame.getByText("Down").click();
+    await page.waitForTimeout(300);
+    const y = await frame.locator("#end").evaluate((e) => e.getBoundingClientRect().top);
+    if (y > 700) throw new Error(`anchor did not scroll: ${y}`);
+    const popup = page.waitForEvent("popup", { timeout: STEP_TIMEOUT });
+    await frame.getByText("Website").click();
+    const opened = await popup;
+    if (!opened.url().startsWith("https://example.com/")) throw new Error(`popup ${opened.url()}`);
+    if (await opened.evaluate(() => window.opener !== null)) throw new Error("popup has an opener");
+    await opened.close();
+    await frame.getByText("Other page").click();
+    if (page.url() !== at || (await frame.locator("h1").count()) !== 1) {
+      throw new Error("a link navigated");
+    }
+  });
+  await step(page, "source, edit, view the draft", async () => {
+    await tab("Source").click();
+    await page.locator(".pn-viewer-body .fr-code-line").first().waitFor({ timeout: STEP_TIMEOUT });
+    await shot(page, "8-html-source");
+    await tab("Edit").click();
+    const editor = page.locator(".pn-editor");
+    const text = await editor.inputValue();
+    await editor.fill(text.replace("Hello page", "Draft page"));
+    await shot(page, "9-html-edit");
+    await tab("View").click();
+    await frame.locator("h1", { hasText: "Draft page" }).waitFor({ timeout: STEP_TIMEOUT });
+    await tab("Edit").click();
+    await editor.fill(text);
+    await tab("Source").click();
+    await back();
+  });
+  await step(page, "html at a line, then again without", async () => {
+    await link(/site\/index\.html:3$/).click();
+    await page.locator(".fr-code-line.at").waitFor({ timeout: STEP_TIMEOUT });
+    await tabIs("Source");
+    await back();
+    await link(/site\/index\.html$/).click();
+    await tabIs("View");
+    await back();
+  });
+  await step(page, "svg and markdown", async () => {
+    await link(/logo\.svg$/).click();
+    await page.locator(".pn-image img").waitFor({ timeout: STEP_TIMEOUT });
+    await tabIs("View");
+    await shot(page, "10-svg-view");
+    await tab("Source").click();
+    await page.locator(".pn-viewer-body .fr-code-line").first().waitFor({ timeout: STEP_TIMEOUT });
+    await back();
+    await link(/the readme/).click();
+    await page.locator(".pn-md img").first().waitFor({ timeout: STEP_TIMEOUT });
+    await tabIs("View");
+    await shot(page, "11-markdown-view");
+    await page.locator(".pn-md .fr-md-path").click();
+    await title.filter({ hasText: "example.rs" }).waitFor({ timeout: STEP_TIMEOUT });
+    await tabIs("Source");
+    await back();
+  });
+  if (site) {
+    await step(page, "given site", async () => {
+      await link(new RegExp(`${path.basename(site)}/index\\.html$`)).click();
+      await frame.locator("body").waitFor({ timeout: STEP_TIMEOUT });
+      const bad = await frame.locator("body").evaluate(async (body) => {
+        const imgs = [...body.querySelectorAll("img")];
+        await Promise.allSettled(imgs.map((i) => i.decode()));
+        return `${imgs.filter((i) => !i.naturalWidth).length} of ${imgs.length} pictures missing`;
+      });
+      log(bad);
+      await shot(page, "12-site-view");
+      await tab("Source").click();
+      await shot(page, "13-site-source");
+      await tab("Edit").click();
+      await shot(page, "14-site-edit");
+      await tab("Source").click();
       await back();
     });
   }
@@ -443,6 +622,15 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await replyPath("example.rs:120").click();
     await page.locator(".fr-code-line.at").waitFor({ timeout: STEP_TIMEOUT });
     await shot(page, "6-phone-file");
+    await page.goto(here);
+    await link(/site\/index\.html$/)
+      .or(row.first())
+      .first()
+      .waitFor({ timeout: STEP_TIMEOUT });
+    if (await row.count()) await row.first().click();
+    await link(/site\/index\.html$/).click();
+    await frame.locator("h1").waitFor({ timeout: STEP_TIMEOUT });
+    await shot(page, "15-phone-html");
   });
 }
 
@@ -467,6 +655,7 @@ try {
   mkdirSync(path.join(repo, "src/deep"), { recursive: true });
   const source = Array.from({ length: 200 }, (_, n) => `fn line_${n + 1}() {}`);
   writeFileSync(path.join(repo, "src/deep/example.rs"), source.join("\n"));
+  makeSite(repo);
   makeRepo(repo);
   mkdirSync(path.join(scratch, "outside"));
   writeFileSync(path.join(scratch, "outside/run.log"), "ok\n");
@@ -502,9 +691,10 @@ try {
       permissions: ["clipboard-read", "clipboard-write"],
     });
     await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    await ctx.route("https://example.com/**", (r) => r.fulfill({ body: "example" }));
     // The Material theme, whatever the default becomes.
     await ctx.addInitScript(() => {
-      if (location.protocol === "about:") return; // no storage there
+      if (location.protocol === "about:" || self.origin === "null") return; // no storage there
       if (!localStorage.getItem("frogg.next.theme"))
         localStorage.setItem("frogg.next.theme", JSON.stringify({ id: "material", overrides: {} }));
     });

@@ -9,14 +9,17 @@ use frogg_render::Code;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use super::file_view::{self, ViewNotes};
 use super::util::{download_bytes, human_size, Ask, Confirm, Prompt, PromptSpec};
 use crate::components::{
     Brackets, Button, ButtonKind, Ico, Icon, Menu, MenuItem, Seg, SkeletonRows,
 };
+use crate::i18n::{t, t_with};
 use crate::shell::panel_head::PanelHead;
 use crate::shell::toast::{Toast, ToastKind};
 use crate::state::checkout::{base_name, online, session_cwd};
 use crate::state::files::{parent_of, store, Doc, Entry, Listing};
+use crate::state::html_page::{default_mode, view_kind};
 use crate::state::ui::Tool;
 use crate::state::{self};
 
@@ -56,6 +59,7 @@ pub fn open_path(p: FilePath) {
         match f.open_from(cwd, &p.path).await {
             Ok(Some(file)) => {
                 f.goto_line.set(p.line.map(|l| (file.clone(), l)));
+                f.goto_view.set(p.line.is_none().then(|| file.clone()));
                 app.ui.tool.set(Tool::Files);
                 f.preview_tab(&file);
                 app.ui.open_file(Some(file));
@@ -924,7 +928,7 @@ fn FileTab(
     }
 }
 
-/// The open file: tabs, a breadcrumb head, Source/Edit modes with save and revert, and the
+/// The open file: tabs, a breadcrumb head, View/Source/Edit modes with save and revert, and the
 /// content (ui-next `tools/FileViewer.tsx`).
 #[component]
 pub fn FileViewer(
@@ -937,7 +941,12 @@ pub fn FileViewer(
     if state::get().prefs.get_untracked::<bool>("autoPinTabs") {
         f.pin_tab(&path);
     }
-    let mode = RwSignal::new("source".to_owned());
+    let at_line = f
+        .goto_line
+        .with_untracked(|g| g.as_ref().is_some_and(|(p, _)| *p == path));
+    let mode = RwSignal::new(default_mode(&path, at_line).to_owned());
+    let viewable = view_kind(&path).is_some();
+    let notes = RwSignal::new(ViewNotes::default());
     let generation = RwSignal::new(0u32);
     // Bumped by a revert: the editor's textarea is uncontrolled, so it rebuilds from the file.
     let reverted = RwSignal::new(0u32);
@@ -1086,6 +1095,16 @@ pub fn FileViewer(
             }
         });
     });
+    // A link to the file already open goes back to View, but never out of an edit.
+    Effect::new(move |_| {
+        if path_s.with_value(|p| f.goto_view.with(|g| g.as_ref() != Some(p))) {
+            return;
+        }
+        f.goto_view.set(None);
+        if viewable && mode.get_untracked() != "edit" {
+            mode.set("view".to_owned());
+        }
+    });
     let more_items = move || {
         let p = path_s.get_value();
         let p2 = p.clone();
@@ -1139,7 +1158,11 @@ pub fn FileViewer(
                 <span class="spacer"></span>
                 {move || text.with(Option::is_some).then(|| view! {
                     <Seg
-                        options=vec![("source".into(), "Source".into()), ("edit".into(), "Edit".into())]
+                        options=[("view", "files.view"), ("source", "files.source"), ("edit", "files.edit")]
+                            .into_iter()
+                            .filter(|(v, _)| viewable || *v != "view")
+                            .map(|(v, k)| (v.to_owned(), t(k).to_owned()))
+                            .collect()
                         value=mode
                         on_change=Callback::new(move |v| mode.set(v))
                     />
@@ -1191,13 +1214,23 @@ pub fn FileViewer(
                         if let Some(t) = draft.get() {
                             d.text = Some(t);
                         }
-                        render_doc(&path_s.get_value(), d).into_any()
+                        let path = path_s.get_value();
+                        match d.text.take() {
+                            Some(text) if mode.get() == "view" => file_view::render(path, text, notes),
+                            text => render_doc(&path, Doc { text, ..d }).into_any(),
+                        }
                     }
                 }}
             </div>
             <div class="pn-viewer-status">
                 <span class="t-mono pn-mode-chip" class:edit=move || mode.get() == "edit">
-                    {move || if mode.get() == "edit" { "EDIT" } else { "VIEW" }}
+                    {move || match mode.get().as_str() {
+                        "edit" => t("files.edit"),
+                        // Pictures and binaries have no tabs; they are only viewed.
+                        "source" if text.with(Option::is_some) => t("files.source"),
+                        _ => t("files.view"),
+                    }
+                    .to_uppercase()}
                 </span>
                 <span class="t-mono faint">
                     {move || {
@@ -1209,6 +1242,17 @@ pub fn FileViewer(
                     }}
                 </span>
                 <span class="spacer"></span>
+                {move || {
+                    let n = notes.get();
+                    view! {
+                        {n.limited.then(|| view! { <span class="faint pn-view-limits" title=t("files.view_limits")>{t("files.view_limits")}</span> })}
+                        {(!n.missing.is_empty()).then(|| view! {
+                            <span class="pn-view-missing" title=n.missing.join("\n")>
+                                {t_with("files.links_missing", &[("n", &n.missing.len().to_string())])}
+                            </span>
+                        })}
+                    }
+                }}
                 {move || dirty.get().then(|| view! {
                     <span class="t-mono pn-unsaved">"◆ Unsaved · save or revert before closing"</span>
                 })}
@@ -1240,20 +1284,24 @@ fn show_line(body: &web_sys::Element, line: u32) {
     scroller.set_scroll_top(scroller.scroll_top() + by as i32);
 }
 
+/// A picture's bytes on screen.
+pub fn image_view(path: &str, bytes: &[u8], mime: &str) -> AnyView {
+    let url = blob_url(bytes, mime);
+    // The blob lives only as long as the image on screen.
+    let revoke = url.clone();
+    on_cleanup(move || {
+        let _ = web_sys::Url::revoke_object_url(&revoke);
+    });
+    view! { <div class="pn-image"><img src=url alt=base_name(path) /></div> }.into_any()
+}
+
 fn render_doc(path: &str, d: Doc) -> impl IntoView {
     if let Some(text) = d.text {
         let lang = path.to_owned();
         return view! { <Code code=text lang=lang line_numbers=true /> }.into_any();
     }
     if d.kind == "image" {
-        let url = blob_url(&d.bytes, &d.mime);
-        // The blob lives only as long as the image on screen.
-        let revoke = url.clone();
-        on_cleanup(move || {
-            let _ = web_sys::Url::revoke_object_url(&revoke);
-        });
-        return view! { <div class="pn-image"><img src=url alt=base_name(path) /></div> }
-            .into_any();
+        return image_view(path, &d.bytes, &d.mime);
     }
     let p = path.to_owned();
     let too_big = d.kind == "text";
