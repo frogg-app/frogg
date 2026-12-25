@@ -81,8 +81,6 @@ fn globs_and_versions() {
     assert!(glob_match("x", "x"));
     let p = Policy::from_value(&json!({ "deny": ["bad.*"], "allow": ["good.*", "bad.x"] }));
     assert!(p.allows("good.one") && !p.allows("bad.x") && !p.allows("other.y"));
-    assert!(is_stable_version("1.3.5") && is_stable_version("1.3.5-acme.2"));
-    assert!(!is_stable_version("1.8.0-next.8") && !is_stable_version("2.0.0-beta.1"));
 }
 
 #[tokio::test]
@@ -295,7 +293,11 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const m = f.params.message;
     const payload = { requestId: m.requestId, error: null };
     if (m.type === "plugins.list.request") payload.plugins = ran.map((id) => ({ id, status: "active", ranBy: "node", updateAvailable: null }));
-    else if (m.type === "plugins.rpc.call.request") payload.result = { node: m.pluginId };
+    else if (m.type === "plugins.rpc.call.request") {
+      payload.result = { node: m.pluginId };
+      // What its watcher does after an edit.
+      if (m.method === "reload") w({ method: "event", params: { type: "plugins.changed", payload: { pluginId: m.pluginId, reason: "reloaded" } } });
+    }
     else if (m.type.startsWith("plugins.dev.")) {
       const file = process.env.FROGG_HOME + "/plugins/state.json";
       if (m.path.endsWith("refused")) payload.error = { code: "invalid_request", message: "no" };
@@ -978,6 +980,75 @@ async fn a_dev_link_the_host_runs_is_known_at_once() {
     .await;
     assert_eq!(r["success"], true, "{r}");
     assert!(svc.state.load().dev_links.is_empty());
+    svc.stop().await;
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The Node host watches the links it runs, so this service hears of an edit from its event.
+#[tokio::test]
+async fn a_link_the_host_reloads_is_read_again() {
+    let home = temp();
+    let dir = home.join("ok");
+    let edit = |version: &str, capabilities: Value, code: &str| {
+        write(
+            &dir.join(MANIFEST_FILENAME),
+            &json!({ "id": "dev.node", "name": "Dev", "version": version, "apiVersion": 2,
+                "scope": "hybrid", "capabilities": capabilities,
+                "entry": { "daemon": "daemon.js", "client": "client.js" } })
+            .to_string(),
+        );
+        write(&dir.join("client.js"), code);
+    };
+    edit("1.0.0", json!(["rpc"]), "one");
+    write(
+        &dir.join("daemon.js"),
+        "export function activate(ctx) { ctx.rpc.handle('get', () => fetch('http://x')); }",
+    );
+    let host = PluginHost::new(fake_host(&home), &home);
+    let svc = PluginService::with(&home, Some(host), Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    let get = async || one(&svc, dev::GET_CLIENT, json!({ "id": "dev.node" })).await;
+    assert_eq!(get().await["client"]["source"], "one");
+
+    // Before any event: new code never comes with the old manifest.
+    edit("2.0.0", json!(["rpc", "network"]), "two");
+    let r = get().await;
+    assert_eq!(r["client"]["source"], "two", "{r}");
+    assert_eq!(r["client"]["manifest"]["version"], "2.0.0");
+    assert_eq!(
+        r["client"]["manifest"]["capabilities"],
+        json!(["rpc", "network"])
+    );
+    let loaded = async || {
+        let plugins = svc.plugins.lock().await;
+        let p = plugins.get("dev.node").unwrap();
+        (
+            s(&p.manifest, "version").to_string(),
+            p.record.granted_capabilities.len(),
+        )
+    };
+    assert_eq!(loaded().await, ("1.0.0".into(), 1));
+
+    // Clients hear of it once it has been read.
+    let mut events = svc.subscribe();
+    let reload = json!({ "pluginId": "dev.node", "method": "reload", "params": null });
+    one(&svc, "plugins.rpc.call.request", reload).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while events.recv().await.unwrap()["payload"]["reason"] != "reloaded" {}
+    })
+    .await
+    .expect("reloaded");
+    assert_eq!(loaded().await, ("2.0.0".into(), 2));
+
+    // A folder that holds another plugin now doesn't answer for this one.
+    let text = std::fs::read_to_string(dir.join(MANIFEST_FILENAME)).unwrap();
+    write(
+        &dir.join(MANIFEST_FILENAME),
+        &text.replace("dev.node", "dev.other"),
+    );
+    assert_eq!(get().await["error"]["code"], "not_active");
     svc.stop().await;
     let _ = std::fs::remove_dir_all(home);
 }

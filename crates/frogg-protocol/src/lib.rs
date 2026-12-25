@@ -6,6 +6,7 @@
 
 pub mod inbound;
 pub mod outbound;
+pub mod release_version;
 
 /// Serde for an optional nullable field: absent is `None`, `null` is `Some(None)`.
 pub mod double_option {

@@ -45,7 +45,12 @@ export interface Host {
 }
 
 /** Starts a daemon of its own on `port`, with its own home. */
-export async function startHost(scratch: string, port: number, webPort: number): Promise<Host> {
+export async function startHost(
+  scratch: string,
+  port: number,
+  webPort: number,
+  extra: NodeJS.ProcessEnv = {},
+): Promise<Host> {
   if ([9999, 9969].includes(port)) throw new Error("reserved port");
   const dir = path.join(scratch, `host-${port}`);
   const home = path.join(dir, "frogg");
@@ -66,6 +71,7 @@ export async function startHost(scratch: string, port: number, webPort: number):
     FROGG_RELAY_ENABLED: "0",
     FROGG_WEB_UI_ENABLED: "false",
     FROGG_VOICE: "false",
+    ...extra,
   });
   const output: string[] = [];
   const child = spawn(
@@ -158,7 +164,16 @@ export const button = (page: Page, name: string | RegExp) =>
   page.locator(".pl").getByRole("button", { name }).first();
 export const dialog = (page: Page) => page.locator(".pn-confirm");
 
+/** What the web server sends: a build, and optionally another page or a CSP with it. */
+export interface Served {
+  dist: string;
+  html?: string;
+  csp?: string;
+}
+
 export interface Rig {
+  /** Changes what the web server sends from the next request on. */
+  serve(what: Partial<Served>): void;
   url: string;
   host: Host;
   repo: FixtureRepo;
@@ -168,22 +183,28 @@ export interface Rig {
     phone?: boolean,
     state?: Awaited<ReturnType<BrowserContext["storageState"]>>,
   ): Promise<BrowserContext>;
-  addHost(port: number): Promise<Host>;
+  addHost(port: number, extra?: NodeJS.ProcessEnv): Promise<Host>;
 }
 
 /** Runs `walk` against a fresh rig, cleans up whatever happens, and exits the process. */
 export async function run(
-  opts: { daemonPort: number; webPort: number; dist?: string },
+  opts: { daemonPort: number; webPort: number; dist?: string; hostEnv?: NodeJS.ProcessEnv },
   walk: (rig: Rig) => Promise<void>,
 ) {
   if ([9999, 9969].includes(opts.webPort)) throw new Error("reserved port");
-  const dist = path.resolve(opts.dist ?? path.join(root, "apps/client/ui/dist"));
+  const own = { dist: path.resolve(opts.dist ?? path.join(root, "apps/client/ui/dist")) };
+  let served: Served = own;
   const web = createServer((req, res) => {
+    const { dist, html, csp } = served;
     let file = path.join(dist, decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname));
     if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory())
       file = path.join(dist, "index.html");
-    res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
-    res.end(readFileSync(file));
+    const isPage = path.basename(file) === "index.html";
+    res.writeHead(200, {
+      "content-type": MIME[path.extname(file)] ?? "application/octet-stream",
+      ...(isPage && csp ? { "content-security-policy": csp } : {}),
+    });
+    res.end(isPage && html ? html : readFileSync(file));
   });
   const scratch = await mkdtemp(path.join(os.tmpdir(), "frogg-plugins-"));
   const hosts: Host[] = [];
@@ -192,12 +213,12 @@ export async function run(
   let failed = false;
   try {
     await new Promise<void>((r) => web.listen(opts.webPort, "127.0.0.1", r));
-    const addHost = async (port: number) => {
-      const h = await startHost(scratch, port, opts.webPort);
+    const addHost = async (port: number, extra?: NodeJS.ProcessEnv) => {
+      const h = await startHost(scratch, port, opts.webPort, extra);
       hosts.push(h);
       return h;
     };
-    const host = await addHost(opts.daemonPort);
+    const host = await addHost(opts.daemonPort, opts.hostEnv);
     browser = await chromium.launch();
     const b = browser;
     await walk({
@@ -207,6 +228,7 @@ export async function run(
       scratch,
       browser: b,
       addHost,
+      serve: (what) => (served = { ...own, ...what }),
       context: async (phone, storageState) => {
         const ctx = await b.newContext({
           viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },

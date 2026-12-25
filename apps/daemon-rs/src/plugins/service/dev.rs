@@ -2,6 +2,7 @@
 //! `reloadDev` and the hot-reload watcher. Linked plugins run in the embedded engine; one that
 //! needs Node is handed to the Node host, which links and runs it itself.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -95,6 +96,63 @@ fn dev_loaded(dir: &Path, manifest: Value, node: bool) -> Loaded {
         node,
         badges: Arc::new(Mutex::new(json!({}))),
     }
+}
+
+/// Re-reads the manifests of the links the Node host runs: it watches those folders, not this
+/// service. One that can't be read keeps its last manifest; the host reports the error.
+pub(super) fn refresh_node_links(plugins: &mut BTreeMap<String, Loaded>) {
+    let links: Vec<(String, PathBuf)> = plugins
+        .iter()
+        .filter(|(_, p)| p.node)
+        .filter_map(|(id, p)| Some((id.clone(), p.dev.clone()?)))
+        .collect();
+    for (id, dir) in links {
+        let Ok(manifest) = read_manifest(&dir) else {
+            continue;
+        };
+        let now = s(&manifest, "id").to_string();
+        if now == id {
+            if let Some(p) = plugins.get_mut(&id) {
+                p.record = dev_record(&manifest);
+                p.manifest = manifest;
+            }
+        } else if !plugins.contains_key(&now) {
+            // The folder holds another plugin now.
+            plugins.remove(&id);
+            plugins.insert(now, dev_loaded(&dir, manifest, true));
+        }
+    }
+}
+
+/// The manifest of the plugin `id` in `dir` and its client entry, both as they are on disk now, so
+/// new code never travels with the manifest of an earlier version.
+fn read_client(id: &str, dir: &Path) -> Result<Value, Fail> {
+    let manifest = || read_manifest(dir).map_err(|(_, e)| err("invalid_request", e));
+    let mut now = manifest()?;
+    // An edit between the two reads: take both again. The reload it causes makes the app ask
+    // again anyway, so a folder that keeps changing isn't worth more tries.
+    for _ in 0..3 {
+        if s(&now, "id") != id {
+            return Err(err("not_active", format!("{id} is being reloaded")));
+        }
+        if s(&now, "scope") != "hybrid" {
+            return Err(err("invalid_request", format!("{id} has no client half")));
+        }
+        let entry = now
+            .pointer("/entry/client")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let source = read_client_entry(dir, entry)?;
+        let after = manifest()?;
+        if after == now {
+            let sha256 = crate::plugins::signing::sha256_hex(source.as_bytes());
+            return Ok(
+                json!({ "client": { "manifest": now, "source": source, "sha256": sha256 } }),
+            );
+        }
+        now = after;
+    }
+    Err(err("not_active", format!("{id} is being changed")))
 }
 
 impl PluginService {
@@ -260,16 +318,14 @@ impl PluginService {
     pub(super) async fn dev_client(self: &Arc<Self>, id: &str) -> Result<Value, Fail> {
         // Before the lookup, so a link that loads in between is found.
         let booted = self.booted.load(Ordering::Relaxed);
-        let (linked, loaded): (Option<(PathBuf, Value)>, Vec<PathBuf>) = {
+        let (linked, loaded): (Option<PathBuf>, Vec<PathBuf>) = {
             let plugins = self.plugins.lock().await;
             (
-                plugins
-                    .get(id)
-                    .and_then(|p| Some((p.dev.clone()?, p.manifest.clone()))),
+                plugins.get(id).and_then(|p| p.dev.clone()),
                 plugins.values().filter_map(|p| p.dev.clone()).collect(),
             )
         };
-        let Some((dir, manifest)) = linked else {
+        let Some(dir) = linked else {
             // A link whose manifest could not be read at startup may be this one.
             let unread = self.dev_mode_active()
                 && self
@@ -284,19 +340,10 @@ impl PluginService {
                 err("not_found", format!("{id} is not dev-linked"))
             });
         };
-        if s(&manifest, "scope") != "hybrid" {
-            return Err(err("invalid_request", format!("{id} has no client half")));
-        }
-        let entry = manifest
-            .pointer("/entry/client")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let source = tokio::task::spawn_blocking(move || read_client_entry(&dir, &entry))
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || read_client(&id, &dir))
             .await
-            .map_err(|e| err("internal", e.to_string()))??;
-        let sha256 = crate::plugins::signing::sha256_hex(source.as_bytes());
-        Ok(json!({ "client": { "manifest": manifest, "source": source, "sha256": sha256 } }))
+            .map_err(|e| err("internal", e.to_string()))?
     }
 
     /// `reloadDev`: re-reads the manifest and restarts the plugin.

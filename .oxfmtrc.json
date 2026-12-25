@@ -15,6 +15,7 @@
     ".claude/skills/feedback-loop/scripts/**",
     ".claude/skills/feedback-loop/page/**",
     "*.lock",
+    "apps/client/vendor/**",
     "website/**",
     "**/*.gen.ts",
     "**/*.gen.tsx",

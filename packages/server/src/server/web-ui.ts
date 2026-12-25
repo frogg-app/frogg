@@ -15,6 +15,13 @@ function isExcludedPath(requestPath: string): boolean {
   return EXCLUDED_PATHS.has(requestPath);
 }
 
+/**
+ * Sent with index.html. It keeps a plugin's sandboxed frame from moving itself to another address,
+ * with data in the URL, which the frame's own CSP can't stop. Same as `INDEX_CSP` in the Rust
+ * daemon (apps/daemon-rs/src/web_ui.rs).
+ */
+const INDEX_CSP = "frame-src 'self' data:";
+
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -134,6 +141,7 @@ function setResponseCacheHeaders(res: Response, isIndexHtml: boolean, resolvedFi
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
+    res.setHeader("Content-Security-Policy", INDEX_CSP);
   } else if (isHashedAsset(resolvedFile)) {
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   } else {

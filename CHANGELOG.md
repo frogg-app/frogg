@@ -17,6 +17,11 @@
   the client half of a hybrid plugin linked from a folder. The app asks before running it, shows
   what it may do and that it is unsigned, and picks up your edits. It asks again only when the
   plugin wants more permissions, and forgets it when you unlink the plugin.
+- **Client plugins are kept in tighter (Frogg Next).** The Android and Windows apps no longer give a
+  plugin's frame Frogg's native functions. In the web app a plugin without network permission can't
+  send data out by moving its frame to another address. Stopping or allowing a linked plugin applies
+  to every open window at once, and stable builds, or brands that forbid developer mode, never run
+  one. Edits to a linked plugin that needs Node now show new pages and permissions right away.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

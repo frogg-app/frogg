@@ -7,6 +7,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// Sent with index.html. A plugin's sandbox frame is a `data:` document the app creates; without
+/// this it could move itself to any address, with data in the URL, and so get past its own CSP,
+/// which only governs what it loads. The desktop and Android apps send the same `frame-src`
+/// (`apps/client/src-tauri/tauri.conf.json`). Only this directive: `data:` frames take on the
+/// app's whole policy, and a `script-src` here would stop every plugin.
+pub const INDEX_CSP: &str = "frame-src 'self' data:";
+
 pub struct Resolved {
     pub file: PathBuf,
     pub content_encoding: Option<&'static str>,

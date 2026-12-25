@@ -185,12 +185,15 @@ code, which no source has signed, so the app asks first: open the plugin's page 
 **Review…** to see what it may do, then **Run it here**. You are asked once per device and host.
 Changed code then runs without asking, unless it wants more permissions. It runs in the same sandbox
 as other client plugins, only while that host is selected, and its page says **Unsigned, from** the
-host. To stop it, use **Stop running it here** on the plugin's Overview, or unlink the plugin. If you
+host. To stop it, in every open window, use **Stop running it here** on the plugin's Overview, or
+unlink the plugin. If you
 also have the signed version on the device, the linked one takes its place while that host is
 selected. Hosts older than this feature don't send the code, so the client half stays off.
 
 Stable builds can't link local plugins. Brands can also forbid it with `plugins.developerMode`,
-in which case the option is hidden on hosts and in the desktop app alike.
+in which case the option is hidden on hosts and in the desktop app alike. The same goes for a Frogg
+Next app that is a stable build or carries such a brand: it doesn't run linked plugins, whatever the
+host allows.
 
 ## Claude Code plugins
 

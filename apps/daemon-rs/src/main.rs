@@ -1124,7 +1124,10 @@ async fn web_ui_handler(
         response = response.header("Vary", "Accept-Encoding");
     }
     if resolved.is_index_html {
-        response = response.header("Pragma", "no-cache").header("Expires", "0");
+        response = response
+            .header("Pragma", "no-cache")
+            .header("Expires", "0")
+            .header("Content-Security-Policy", web_ui::INDEX_CSP);
     }
     response
         .body(body.into())

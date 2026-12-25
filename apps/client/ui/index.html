@@ -3,6 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- Keeps a plugin's sandboxed frame from moving itself to another address, whoever serves
+         this page. The daemon sends it as a header too (apps/daemon-rs/src/web_ui.rs). -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self' data:" />
     <title>Frogg</title>
     <link data-trunk rel="css" href="styles/theme.css" />
     <link data-trunk rel="css" href="styles/app.css" />

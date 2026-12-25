@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use frogg_protocol::release_version::is_stable_version;
 use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, mpsc as tmpsc};
 
@@ -188,20 +189,6 @@ pub fn glob_match(id: &str, glob: &str) -> bool {
         }
     }
     true
-}
-
-/// `isStableVersion`: no prerelease, or only a downstream rebuild suffix (`1.3.5-acme.2`).
-pub fn is_stable_version(version: &str) -> bool {
-    const CHANNELS: [&str; 10] = [
-        "alpha", "beta", "rc", "pre", "preview", "next", "canary", "dev", "nightly", "snapshot",
-    ];
-    match version.split_once('-') {
-        None => true,
-        Some((_, pre)) => {
-            let first = pre.split('.').next().unwrap_or("").to_ascii_lowercase();
-            !CHANNELS.contains(&first.as_str())
-        }
-    }
 }
 
 /// A `PluginServiceError`: code, message, and the capabilities a consent error names.
@@ -613,7 +600,7 @@ impl PluginService {
     }
 
     /// The Node host's `plugins.changed` and friends go to clients; installs, updates and
-    /// uninstalls it made are reloaded here.
+    /// uninstalls it made, and links it reloaded, are re-read here first.
     fn relay_node_events(self: &Arc<Self>, mut events: broadcast::Receiver<Value>) {
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -626,7 +613,10 @@ impl PluginService {
                 let Some(me) = me.upgrade() else { return };
                 if event["type"] == "plugins.changed" {
                     let reason = event["payload"]["reason"].as_str().unwrap_or("");
-                    if matches!(reason, "installed" | "updated" | "uninstalled" | "policy") {
+                    if matches!(
+                        reason,
+                        "installed" | "updated" | "uninstalled" | "policy" | "reloaded"
+                    ) {
                         me.reconcile().await;
                     }
                 }
@@ -694,6 +684,7 @@ impl PluginService {
                 self.settings.lock().unwrap().remove(&id);
                 self.logs.drop_plugin(&id);
             }
+            dev::refresh_node_links(&mut plugins);
             for record in state.installed.values() {
                 if plugins.get(&record.id).is_some_and(|p| p.dev.is_some()) {
                     continue;

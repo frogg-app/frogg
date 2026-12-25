@@ -6,14 +6,20 @@
 //! While the host links an id, this device's signed copy of that hybrid plugin is set aside, so
 //! two copies never run at once. A signed plugin that lives on this device alone (`client` scope)
 //! is never replaced: the linked one doesn't run then.
+//!
+//! What was accepted is shared by every window of the app, and so is a change to it. A stable
+//! build, or one whose brand forbids developer mode, has none of this ([`allowed`]).
 
 use std::cell::Cell;
 
+use frogg_client_core::protocol::release_version::is_stable_version;
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 use super::index::check_manifest;
 use super::runtime::{self, store, Record};
@@ -25,6 +31,19 @@ const STORAGE_KEY: &str = "frogg.dev-plugin-halves.v1";
 const FEATURE: &str = "pluginDevClient";
 /// The host's limit (`plugins/service/dev.rs`), checked here too.
 const MAX_SOURCE: usize = 4 * 1024 * 1024;
+
+/// Whether this app may run linked plugins: the host's own rule (`dev_mode_active` in
+/// `plugins/service.rs`), applied to this build, since a host the user pairs may not keep to it.
+pub fn allowed() -> bool {
+    allows(
+        env!("CARGO_PKG_VERSION"),
+        env!("FROGG_UI_PLUGIN_DEVELOPER_MODE"),
+    )
+}
+
+fn allows(version: &str, developer_mode: &str) -> bool {
+    !is_stable_version(version) && developer_mode == "allowed"
+}
 
 /// A saved host and the daemon that answered there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +206,14 @@ fn put(id: &str, half: Half) {
     if old.as_ref() == Some(&half) {
         return;
     }
+    if old.as_ref().is_some_and(|old| only_settings(old, &half)) {
+        // Saved in another window. A restart would have the two restart each other for good when
+        // the plugin saves something as it starts.
+        store().update(|s| {
+            s.dev.insert(id.to_owned(), half);
+        });
+        return;
+    }
     let was = old.is_some_and(|h| h.shadows());
     let now = half.shadows();
     let run = half
@@ -203,6 +230,18 @@ fn put(id: &str, half: Half) {
     if let Some(r) = run {
         spawn_local(runtime::start(r));
     }
+}
+
+/// Whether `a` and `b` are the same code in the same state, with other settings.
+fn only_settings(a: &Half, b: &Half) -> bool {
+    let (Some(ra), Some(rb)) = (&a.record, &b.record) else {
+        return false;
+    };
+    let ra = Record {
+        settings: rb.settings.clone(),
+        ..ra.clone()
+    };
+    a.host == b.host && a.state == b.state && ra == *rb
 }
 
 fn signed(id: &str) -> Option<Record> {
@@ -231,28 +270,37 @@ fn drop_halves(gone: impl Fn(&str, &Half) -> bool) {
     }
 }
 
-fn settle(host: &HostKey, id: &str, mut record: Record) {
-    let was = accepted(host, id);
-    let signed = signed(id);
+/// `record` as this device's stored acceptance and signed copy have it now.
+fn settled(
+    host: &HostKey,
+    mut record: Record,
+    was: Option<Accepted>,
+    signed: Option<&Record>,
+) -> Half {
     let state = decide(
         &record.granted_capabilities,
         was.as_ref().map(|a| a.capabilities.as_slice()),
-        signed.as_ref(),
+        signed,
     );
     record.settings = was.map(|a| a.settings).unwrap_or_default();
-    put(
-        id,
-        Half {
-            host: host.clone(),
-            state,
-            record: Some(record),
-        },
-    );
+    Half {
+        host: host.clone(),
+        state,
+        record: Some(record),
+    }
+}
+
+fn settle(host: &HostKey, id: &str, record: Record) {
+    let half = settled(host, record, accepted(host, id), signed(id).as_ref());
+    put(id, half);
 }
 
 /// Matches what runs here with what the active host links now. A host that is offline keeps its
 /// halves until it is back, another host is active, or it says otherwise.
 pub fn sync() {
+    if !allowed() {
+        return;
+    }
     let turn = SYNC.with(|s| {
         s.set(s.get() + 1);
         s.get()
@@ -325,6 +373,12 @@ pub fn sync() {
 /// Runs what `host` sends for `id` from now on, as long as it wants no more than `capabilities`,
 /// the list the user was shown.
 pub fn accept(host: &HostKey, id: &str, capabilities: &[String]) -> Result<(), Error> {
+    if !allowed() {
+        return Err(Error::new(
+            "forbidden",
+            "This build can't run linked plugins",
+        ));
+    }
     let mut list = all_accepted();
     let settings = list
         .iter()
@@ -360,6 +414,34 @@ fn resettle(host: &HostKey, id: &str) {
     }
 }
 
+/// Applies what another window accepted, took back or saved.
+fn follow_storage() {
+    let halves: Vec<(String, HostKey)> = store().with_untracked(|s| {
+        s.dev
+            .iter()
+            .map(|(id, h)| (id.clone(), h.host.clone()))
+            .collect()
+    });
+    for (id, host) in halves {
+        resettle(&host, &id);
+    }
+}
+
+/// `storage` events only reach the windows that didn't make the change.
+fn watch_storage() {
+    let on_change =
+        Closure::<dyn FnMut(web_sys::StorageEvent)>::new(move |e: web_sys::StorageEvent| {
+            // No key: all of it was cleared.
+            if e.key().is_none_or(|k| k == STORAGE_KEY) {
+                follow_storage();
+            }
+        });
+    if let Some(w) = web_sys::window() {
+        let _ = w.add_event_listener_with_callback("storage", on_change.as_ref().unchecked_ref());
+    }
+    on_change.forget();
+}
+
 pub fn save_settings(host: &HostKey, id: &str, settings: Map<String, Value>) -> Result<(), Error> {
     let mut list = all_accepted();
     let Some(a) = list.iter_mut().find(|a| a.is(host, id)) else {
@@ -377,6 +459,10 @@ pub fn save_settings(host: &HostKey, id: &str, settings: Map<String, Value>) -> 
 
 /// Follows the active host for as long as the app runs. Call once, after `runtime::load`.
 pub fn init() {
+    if !allowed() {
+        return;
+    }
+    watch_storage();
     let app = crate::state::get();
     Effect::new(move |prev: Option<Option<(DaemonClient, u64)>>| {
         // Tracks the active host and its connection.
@@ -455,6 +541,42 @@ mod tests {
         assert_eq!(decide(&wants, Some(&wide), None), State::Ready, "fewer");
         assert_eq!(decide(&wide, Some(&wants), None), ask(true));
         assert_eq!(decide(&[], None, None), ask(false), "none still asks");
+    }
+
+    #[test]
+    fn stable_builds_and_brands_that_forbid_it_have_no_linked_plugins() {
+        assert!(allows("1.8.0-next.33", "allowed"));
+        assert!(!allows("1.8.0", "allowed"));
+        assert!(!allows("1.8.0-acme.2", "allowed"), "a rebuild of a stable");
+        assert!(!allows("1.8.0-next.33", "forbidden"));
+    }
+
+    /// What a window does when another one accepts, takes back or saves.
+    #[test]
+    fn follows_the_stored_acceptance() {
+        let record = offered("acme.a", &key("a"), &client("x")).unwrap();
+        let stored = |caps_: &[&str], n: i32| Accepted {
+            host: key("a"),
+            plugin: "acme.a".into(),
+            capabilities: caps(caps_),
+            settings: json!({ "n": n }).as_object().unwrap().clone(),
+        };
+        let with = |was: Option<Accepted>| settled(&key("a"), record.clone(), was, None);
+        let all = ["rpc", "ui.view"];
+        let runs = with(Some(stored(&all, 1)));
+        assert_eq!(runs.state, State::Ready);
+
+        let revoked = with(None);
+        assert_eq!(revoked.state, State::Ask { more: false });
+        assert!(!only_settings(&runs, &revoked), "it must stop");
+        assert!(!only_settings(&revoked, &runs), "it must start");
+
+        let saved = with(Some(stored(&all, 2)));
+        assert!(only_settings(&runs, &saved), "it must not restart");
+        assert_eq!(saved.record.unwrap().settings["n"], 2);
+        let mut changed = runs.clone();
+        changed.record.as_mut().unwrap().entry_source = "y".into();
+        assert!(!only_settings(&runs, &changed));
     }
 
     #[test]

@@ -309,7 +309,9 @@ fn half(
 fn half_memo(id: String, host: Option<HostHalf>) -> Memo<Half> {
     Memo::new(move |_| {
         let linked = host.as_ref().is_some_and(|h| h.linked);
-        let expected = linked && crate::state::config::feature("pluginDevClient") == Some(true);
+        let expected = linked
+            && dev::allowed()
+            && crate::state::config::feature("pluginDevClient") == Some(true);
         runtime::store().with(|s| {
             let status = s.status.get(&id);
             linked

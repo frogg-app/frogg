@@ -269,6 +269,8 @@ describe("daemon web UI route module", () => {
     expect(res.headers["cache-control"]).toBe(
       "no-store, no-cache, must-revalidate, proxy-revalidate",
     );
+    // Keeps a plugin's frame from moving itself to another address.
+    expect(res.headers["content-security-policy"]).toBe("frame-src 'self' data:");
   });
 
   test("sets immutable caching for hashed assets", async () => {

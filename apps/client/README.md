@@ -66,6 +66,10 @@ desktop bundles and the Android APK, and attaches them to `-next.N` releases.
 `apps/client/e2e/smoke.mts` walks every screen against a throwaway mock daemon (see its header);
 `SMOKE_WARN=1` on a debug build also prints reactive-graph warnings.
 
+`vendor/wry` is wry with one change, which keeps the native bridge out of plugin frames; its
+`FROGG.md` says why and how to update it. `apps/client/e2e/android-frames.mjs` checks that on an
+Android emulator, and `apps/client/e2e/plugin-dev-client.mts` walks linked plugins in a browser.
+
 The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
 without a GPU they cost a large part of a core for as long as the browser is open. To capture
 motion, open it with `?motion=on`, store `frogg.motion` = `on` in `localStorage`, or pass
@@ -90,6 +94,9 @@ against a real Claude provider:
 ## Known gaps
 
 - Android: the APK builds in CI but has not been run on a real device.
+- Client plugins don't run in the desktop and Android apps, only on the web: a plugin's `data:` frame
+  takes on the app's CSP, whose `script-src` stops its script, and `on_navigation`
+  (`src-tauri/src/windows.rs`) refuses `data:` frames where the WebView asks about frames.
 - Desktop updater: no signing key yet, so updates are not verified.
 - iOS: not started.
 - WASM size sits just above the 2 MB gzip gate; slimming the protocol decode is the next lever.

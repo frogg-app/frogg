@@ -1,6 +1,6 @@
 # Plugin pages: a plugin's own UI as a real page
 
-Status: built. B waits for its own security review. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
+Status: built. B's security review is done and its findings are fixed (see its threat model). Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
 
 ## The problem
 
@@ -96,6 +96,13 @@ As built:
   plugin is stopped, also when the linked one isn't accepted. It starts again on another host or
   after an unlink. The two don't share settings. A signed `client`-scope plugin with the same id is
   never replaced: the linked half doesn't run, and its page says why.
+- The manifest and the source are read from the folder together, so new code never comes with the
+  manifest of an earlier version. A link the Node host runs is read again when that host reloads it.
+- Accepting and stopping reach every open window at once, through the `storage` event. A setting
+  saved in one window reaches the others without restarting the plugin there.
+- The host's rule on linking holds for the app's own build too (`dev::allowed`): a stable version, or
+  a brand with `plugins.developerMode` set to `forbidden`, never asks a host for linked code. The
+  brand is read at build time from `FROGG_BRAND_DIR` (`apps/client/ui/build.rs`).
 - "Unsigned, from <host>" stays next to the plugin's name while its code runs here, also on phones.
   Overview has a button to stop running it on this device.
 
@@ -104,17 +111,21 @@ As built:
 What is new: a host the user has paired can send code that runs in the app. Until now the app ran
 only code that a trusted source had signed.
 
-| Threat                                                       | What stops or limits it                                                                                                                                                                      |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A host sends code nobody asked for                           | Nothing runs before the user accepts that plugin from that host on that device, with its capabilities shown. An offer alone shows no dialog.                                                 |
-| Accepted code changes to something hostile                   | It can. It runs without asking while it wants no more than was accepted, and the dialog says so. It stays within the sandbox, its CSP and the accepted capabilities. More asks again.        |
-| The code reaches the app, its storage or the other hosts     | Same sandbox as signed plugins: opaque origin, own CSP, every call through `bridge::check`. `rpc.call` goes to the sending host only, and to the same plugin id.                             |
-| One host's code runs against another host                    | Halves are keyed by saved host and daemon id, stopped on a switch, and each call checks that its host is the active one. A saved host refuses a daemon with another id.                      |
-| A host replaces a plugin the user installed from a source    | A signed `client`-scope plugin always wins. A signed hybrid copy is only set aside while that host is active, and its settings aren't shared.                                                |
-| A sandbox under one copy uses the grants of the other        | A sandbox remembers which copy it was started for, and its calls are refused once another copy takes the id.                                                                                 |
-| A client reads other files from the host                     | The caller sends only an id. The path is the loaded manifest's; the resolved file must be a regular one inside the linked folder. Links out, `..`, absolute paths and big files are refused. |
-| A viewer or a Hub reads the code of a plugin being worked on | Needs a developer device; never granted to a Hub.                                                                                                                                            |
-| The page passes itself off as Frogg's                        | As for signed views, it fills its tab only. The app's own header above it names the plugin and says it is unsigned.                                                                          |
+| Threat                                                        | What stops or limits it                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A host sends code nobody asked for                            | Nothing runs before the user accepts that plugin from that host on that device, with its capabilities shown. An offer alone shows no dialog.                                                                                                                                          |
+| Accepted code changes to something hostile                    | It can. It runs without asking while it wants no more than was accepted, and the dialog says so. It stays within the sandbox, its CSP and the accepted capabilities. More asks again.                                                                                                 |
+| The code reaches the app, its storage or the other hosts      | Same sandbox as signed plugins: opaque origin, own CSP, every call through `bridge::check`. `rpc.call` goes to the sending host only, and to the same plugin id.                                                                                                                      |
+| One host's code runs against another host                     | Halves are keyed by saved host and daemon id, stopped on a switch, and each call checks that its host is the active one. A saved host refuses a daemon with another id.                                                                                                               |
+| A host replaces a plugin the user installed from a source     | A signed `client`-scope plugin always wins. A signed hybrid copy is only set aside while that host is active, and its settings aren't shared.                                                                                                                                         |
+| A sandbox under one copy uses the grants of the other         | A sandbox remembers which copy it was started for, and its calls are refused once another copy takes the id.                                                                                                                                                                          |
+| A client reads other files from the host                      | The caller sends only an id. The path is the loaded manifest's; the resolved file must be a regular one inside the linked folder. Links out, `..`, absolute paths and big files are refused.                                                                                          |
+| A viewer or a Hub reads the code of a plugin being worked on  | Needs a developer device; never granted to a Hub.                                                                                                                                                                                                                                     |
+| The code calls the app's native bridge (desktop, Android)     | The bridge and the key its calls need exist in the main frame only. Android and Windows add native scripts to every frame, so the app builds with a patched wry (`apps/client/vendor/wry`) whose main-frame scripts do nothing in a subframe, also in a blank frame the plugin makes. |
+| Code without `network` sends data out by moving its own frame | `frame-src 'self' data:` on the app's page: in the shells' CSP, in a header from both daemons, and in `index.html` itself, for any other server. A `data:` page it moves to keeps the plugin's own CSP.                                                                               |
+| A stopped plugin keeps running in another window              | Every window follows the stored acceptance.                                                                                                                                                                                                                                           |
+| A host sends linked code to an app that shouldn't run it      | Stable builds, and brands that forbid developer mode, never ask for it and refuse to accept it.                                                                                                                                                                                       |
+| The page passes itself off as Frogg's                         | As for signed views, it fills its tab only. The app's own header above it names the plugin and says it is unsigned.                                                                                                                                                                   |
 
 What remains:
 
@@ -122,6 +133,18 @@ What remains:
 - Accepting trusts the host, not one version of the code: whoever can write to the linked folder, or
   controls the host, decides what runs next within the accepted capabilities. The sandbox and the
   capability list are the only limits.
+- WebRTC isn't covered by any CSP the browsers enforce: in Chromium and WebKit, code without `network`
+  can still reach a STUN server of its choice, and so send out a little data. This holds for signed
+  plugins too.
+- Client plugins, signed or linked, don't start in the desktop and Android apps today: the frame takes
+  on the app's CSP, whose `script-src` stops the bootstrap, and on Android the shell refuses its
+  `data:` address. Whoever makes them run there must keep the rows above true: check the bridge on
+  Android and Windows, and that a frame moving itself doesn't reach `open_external_url` in
+  `windows.rs`.
+- On Android the plugin's frame does have wry's `window.ipc`, which Android gives to every frame.
+  Tauri drops messages without the key. The check is `apps/client/e2e/android-frames.mjs`.
+- A frame may move to the app's own address (`'self'`), so data in that URL reaches the server the
+  page came from.
 - The hash only catches damage in transit. The host computes it, so it proves nothing about origin.
 - The file is resolved and then opened. Someone who can change the linked folder in between could
   swap it for a link, but they can already put any file they can read into the folder.

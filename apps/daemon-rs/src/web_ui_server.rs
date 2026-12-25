@@ -330,7 +330,10 @@ async fn serve(
             .header("Vary", "Accept-Encoding");
     }
     if resolved.is_index_html {
-        builder = builder.header("Pragma", "no-cache").header("Expires", "0");
+        builder = builder
+            .header("Pragma", "no-cache")
+            .header("Expires", "0")
+            .header("Content-Security-Policy", crate::web_ui::INDEX_CSP);
     }
     builder
         .body(body.into())
@@ -803,6 +806,11 @@ mod tests {
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert!(page.contains(r#""listen":"localhost:4321""#), "{page}");
         assert!(page.contains("label\":\"host-a"));
+        assert!(
+            page.to_ascii_lowercase()
+                .contains("content-security-policy: frame-src 'self' data:\r\n"),
+            "a plugin's frame could leave its sandbox: {page}"
+        );
 
         assert!(s.is_web_client_origin(
             Some(&format!("http://localhost:{port}")),

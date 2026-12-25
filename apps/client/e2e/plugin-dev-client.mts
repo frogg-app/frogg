@@ -1,13 +1,17 @@
 // Walks the client half of a plugin two hosts link from a folder (docs/plans/plugin-pages.md, B):
 // asked for once, reloaded, asked for again when it wants more, never run against another host,
-// set beside a signed copy, and gone after an unlink. Real daemons, see plugins-rig.mts.
+// set beside a signed copy, stopped in every window at once, unable to leave its frame, and gone
+// after an unlink. Real daemons, see plugins-rig.mts.
 //
 //   (cd apps/daemon-rs && cargo build) && npm run build:server && (cd apps/client/ui && trunk build)
 //   node --import tsx apps/client/e2e/plugin-dev-client.mts
 //
-// Env: PAGES_DAEMON_PORT (6891, and the one after it), PAGES_WEB_PORT (6893), PAGES_DIST,
-// PAGES_SHOTS (screenshot directory).
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// Env: PAGES_DAEMON_PORT (6891, and the one after it), PAGES_WEB_PORT (6893, and the two after it),
+// PAGES_DIST, PAGES_SHOTS (screenshot directory). PAGES_FORBIDDEN_DIST: a second build, made with
+// FROGG_BRAND_DIR naming a brand that sets plugins.developerMode to "forbidden" (or stamped with a
+// stable version), to check that such an app has nothing to do with linked plugins.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import type { Frame, Page } from "playwright";
 import { WebSocket } from "ws";
@@ -22,6 +26,7 @@ import {
   dialog,
   openPlugins,
   pairFirst,
+  root,
   run,
   seg,
   T,
@@ -32,6 +37,11 @@ import {
 const shots = process.env.PAGES_SHOTS ? path.resolve(process.env.PAGES_SHOTS) : null;
 if (shots) mkdirSync(shots, { recursive: true });
 const daemonPort = Number(process.env.PAGES_DAEMON_PORT ?? 6891);
+const webPort = Number(process.env.PAGES_WEB_PORT ?? 6893);
+const dist = path.resolve(process.env.PAGES_DIST ?? path.join(root, "apps/client/ui/dist"));
+const forbiddenDist = process.env.PAGES_FORBIDDEN_DIST;
+if (forbiddenDist && !existsSync(path.join(forbiddenDist, "index.html")))
+  throw new Error(`no build in ${forbiddenDist}`);
 
 const CAPS = ["rpc", "ui.contribute", "ui.view", "settings.store"];
 /** `host` is what the daemon half answers, `code` marks the client half. */
@@ -129,7 +139,9 @@ async function switchTo(page: Page, index: number) {
   await page.locator(".host-main").nth(index).click();
 }
 /** Makes the page's hosts look older: no `pluginDevClient`. Returns the requests for it. */
-async function withoutFeature(page: Page) {
+const withoutFeature = (page: Page) => countRequests(page, true);
+/** The page's requests for client code; `strip` hides the hosts' feature from it as well. */
+async function countRequests(page: Page, strip = false) {
   const asked: string[] = [];
   await page.routeWebSocket(/\/ws/, (ws) => {
     const server = ws.connectToServer();
@@ -138,7 +150,7 @@ async function withoutFeature(page: Page) {
       server.send(m);
     });
     server.onMessage((m) =>
-      ws.send(typeof m === "string" ? m.replace('"pluginDevClient":true', '"x":true') : m),
+      ws.send(strip && typeof m === "string" ? m.replace('"pluginDevClient":true', '"x":true') : m),
     );
   });
   return asked;
@@ -152,10 +164,16 @@ const stored = (page: Page) =>
 await run(
   {
     daemonPort,
-    webPort: Number(process.env.PAGES_WEB_PORT ?? 6893),
-    dist: process.env.PAGES_DIST,
+    webPort,
+    dist,
+    // Host A also serves the app itself, for the headers it sends with it.
+    hostEnv: {
+      FROGG_WEB_UI_ENABLED: "true",
+      FROGG_WEB_UI_DIST_DIR: dist,
+      FROGG_WEB_UI_PORT: String(webPort + 1),
+    },
   },
-  async ({ url, host: a, repo, scratch, context, addHost }) => {
+  async ({ url, host: a, repo, scratch, context, addHost, serve }) => {
     const b = await addHost(daemonPort + 1);
     const [onA, onB] = await Promise.all([session(a), session(b)]);
     const write = (host: "A" | "B", code: string, caps?: string[]) =>
@@ -198,6 +216,29 @@ await run(
       await write("A", "a2");
       await shows(page, "code a2, host A");
       check((await dialog(page).count()) === 0, "it asked");
+    });
+
+    await step("stopping and allowing it reach every window", async () => {
+      const other = await ctx.newPage();
+      watch(other);
+      await other.goto(url);
+      await openView(other);
+      await shows(other, "code a2, host A");
+      // Each window saves a setting as its view starts. That must not restart the others.
+      const runs = async () => /"runs":(\d+)/.exec((await stored(page)).halves)?.[1];
+      const before = await runs();
+      await page.waitForTimeout(1500);
+      check((await runs()) === before, "the windows restart each other");
+
+      await seg(page, "Overview").click();
+      await button(page, "Stop running it here").click();
+      await asks(page, FIRST);
+      await asks(other, FIRST);
+      await allow(other);
+      await shows(other, "code a2, host A");
+      await openView(page);
+      await shows(page, "code a2, host A");
+      await other.close();
     });
 
     await step("more permissions ask again, fewer don't", async () => {
@@ -304,6 +345,74 @@ await run(
       await shot(phone, "dev-view-phone");
       await phoneCtx.close();
     });
+
+    await step("a view can't take its data to another address", async () => {
+      const seen: string[] = [];
+      const sink = createServer((req, res) => {
+        if (req.url?.startsWith("/took")) seen.push(req.url);
+        res.end();
+      });
+      await new Promise<void>((r) => sink.listen(webPort + 2, "127.0.0.1", r));
+      const served = await fetch(`http://127.0.0.1:${webPort + 1}/`);
+      const header = served.headers.get("content-security-policy") ?? "";
+      const html = readFileSync(path.join(dist, "index.html"), "utf8");
+      const bare = html.replace(/<meta[^>]*Content-Security-Policy[^>]*>/i, "");
+      check(bare !== html, "index.html has no policy of its own");
+      writeFileSync(
+        path.join(dirA, "dist/client.js"),
+        `export const views = { main(root) {
+          root.textContent = "leaving";
+          setTimeout(() => { location.href = "http://127.0.0.1:${webPort + 2}/took?secret"; }, 300);
+        } };
+        export default function activate() {}`,
+      );
+      // From the server: Chromium keeps a page made up by `route.fulfill` away from loopback.
+      const walk = async (body: string, csp?: string) => {
+        serve({ html: body, csp });
+        seen.length = 0;
+        const c = await context(false, await ctx.storageState());
+        const p = await c.newPage();
+        await p.goto(url);
+        await openView(p);
+        const ask = button(p, "Review…");
+        if (await ask.isVisible()) await allow(p);
+        await p.locator('iframe[data-frogg-plugin-view="main"]').waitFor({ timeout: T });
+        await p.waitForTimeout(2000);
+        await c.close();
+        return seen.length;
+      };
+      try {
+        check((await walk(bare)) > 0, "the attack itself doesn't work, so this proves nothing");
+        check((await walk(bare, header)) === 0, `it got out past the daemon's "${header}"`);
+        check((await walk(html)) === 0, "it got out past the page's own policy");
+      } finally {
+        serve({});
+        sink.close();
+      }
+      await write("A", "a5");
+    });
+
+    if (forbiddenDist) {
+      await step("a build that forbids linked plugins never asks for one", async () => {
+        // Accepted here before, and without the signed copy, which such a build may run.
+        const state = await ctx.storageState();
+        check(JSON.stringify(state).includes("frogg.dev-plugin-halves.v1"), "nothing accepted");
+        for (const o of state.origins)
+          o.localStorage = o.localStorage.filter((e) => e.name !== "frogg.client-plugins.v1");
+        const c = await context(false, state);
+        const p = await c.newPage();
+        watch(p);
+        const asked = await countRequests(p);
+        serve({ dist: path.resolve(forbiddenDist) });
+        await p.goto(url);
+        await openView(p);
+        await p.getByText("linked from a folder, so its client part").waitFor({ timeout: T });
+        check((await frames(p).count()) === 0, "it runs");
+        check(asked.length === 0, "it asked for the code");
+        serve({});
+        await c.close();
+      });
+    }
 
     await step("a host without it behaves as before", async () => {
       const old = await context(false, await ctx.storageState());

@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dependencies]
 frogg-client-core.workspace = true
 leptos.workspace = true
@@ -151,5 +154,6 @@ web-sys = { version = "0.3", features = [
   "MessagePort",
   "HtmlAudioElement",
   "HtmlMediaElement",
+  "StorageEvent",
   "console",
 ] }

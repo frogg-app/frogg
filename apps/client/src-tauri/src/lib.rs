@@ -674,3 +674,16 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Frogg Next");
 }
+
+/// Fails to build with the published wry, which gives plugin frames the native bridge on Android
+/// and Windows. Only the copy in `vendor/wry` has this function (see its FROGG.md).
+const _: fn(&str) -> String = wry::main_frame_script;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn main_frame_scripts_do_nothing_in_a_subframe() {
+        let script = wry::main_frame_script("a(); // why");
+        assert_eq!(script, "if (window === window.top) {\na(); // why\n}");
+    }
+}
