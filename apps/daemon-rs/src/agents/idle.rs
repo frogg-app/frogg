@@ -40,7 +40,54 @@ pub(super) fn parse_iso_ms(t: &str) -> Option<i64> {
     Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000 + ms)
 }
 
+/// What the forgotten-work check (`workspaces/forgotten.rs`) reads of an open agent.
+#[derive(Clone, Debug, Default)]
+pub struct Activity {
+    pub id: String,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    /// In a turn. A task left running in the background does not count: it can be forgotten too.
+    pub working: bool,
+    /// When it began waiting for an answer, if it is.
+    pub waiting_since: Option<i64>,
+    /// Its latest message, output or status change.
+    pub last_ms: i64,
+}
+
 impl Hub {
+    /// Every agent that is neither archived nor internal.
+    pub fn activity(&self) -> Vec<Activity> {
+        let parse = crate::push::time::parse_iso_ms;
+        let state = self.state.lock().unwrap();
+        let open = state.agents.iter().filter(|(_, a)| {
+            !a.record.get("archivedAt").is_some_and(Value::is_string)
+                && a.record.get("internal").and_then(Value::as_bool) != Some(true)
+        });
+        open.map(|(id, a)| {
+            let recorded = a
+                .str("lastActivityAt")
+                .or_else(|| a.str("updatedAt"))
+                .and_then(parse);
+            let row = a.timeline.rows.last().and_then(|r| parse(&r.timestamp));
+            let last_ms = recorded.max(row).unwrap_or(0);
+            Activity {
+                id: id.clone(),
+                title: a.str("title").map(str::to_owned),
+                cwd: a.str("cwd").unwrap_or_default().to_owned(),
+                workspace_id: a.str("workspaceId").map(str::to_owned),
+                working: a.in_turn(),
+                waiting_since: (!a.permissions.is_empty()).then(|| {
+                    a.str("attentionTimestamp")
+                        .and_then(parse)
+                        .unwrap_or(last_ms)
+                }),
+                last_ms,
+            }
+        })
+        .collect()
+    }
+
     /// `selectIdleAgentsToArchive`.
     pub fn idle_agents(&self, days: f64, now_ms: i64) -> Vec<String> {
         if !days.is_finite() || days <= 0.0 {

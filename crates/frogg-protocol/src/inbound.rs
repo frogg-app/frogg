@@ -293,6 +293,12 @@ pub enum SessionMessage {
     ProjectBranchesDeleteRequest(ProjectBranchesDeleteRequest),
     #[serde(rename = "project.branches.update_settings.request")]
     ProjectBranchesUpdateSettingsRequest(ProjectBranchesUpdateSettingsRequest),
+    #[serde(rename = "workspace.forgotten.get_list.request")]
+    WorkspaceForgottenGetListRequest(WorkspaceForgottenGetListRequest),
+    #[serde(rename = "workspace.forgotten.snooze.request")]
+    WorkspaceForgottenSnoozeRequest(WorkspaceForgottenSnoozeRequest),
+    #[serde(rename = "workspace.forgotten.update_settings.request")]
+    WorkspaceForgottenUpdateSettingsRequest(WorkspaceForgottenUpdateSettingsRequest),
     #[serde(rename = "daemon.skills.list.request")]
     DaemonSkillsListRequest(DaemonSkillsListRequest),
     #[serde(rename = "daemon.skills.set_enabled.request")]
@@ -2118,6 +2124,35 @@ pub struct ProjectBranchesUpdateSettingsRequestSettings {
     pub threshold: Option<f64>,
     #[serde(rename = "intervalMinutes", skip_serializing_if = "Option::is_none")]
     pub interval_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub id: String,
+    pub hours: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub settings: WorkspaceForgottenUpdateSettingsRequestSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsRequestSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(rename = "idleHours", skip_serializing_if = "Option::is_none")]
+    pub idle_hours: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

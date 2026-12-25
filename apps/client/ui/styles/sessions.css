@@ -889,6 +889,31 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.forgotten-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+}
+.forgotten-title,
+.forgotten-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.forgotten-line {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.forgotten-reason {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.forgotten-actions {
+  display: flex;
+  gap: 14px;
+  margin-top: 3px;
+}
 .inbox-foot {
   flex: none;
   padding: 12px;

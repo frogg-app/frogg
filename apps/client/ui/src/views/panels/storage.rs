@@ -1150,7 +1150,7 @@ fn SessionsTable() -> impl IntoView {
     })
 }
 
-fn state_pills(w: &Worktree) -> impl IntoView {
+fn state_pills(w: &Worktree, idle: Option<f64>) -> impl IntoView {
     let dirty = match w.uncommitted_count {
         0 => view! { <span class="sto-pill t-mono">"clean"</span> }.into_any(),
         n if n < 0 => view! { <span class="sto-pill t-mono" style="--tone:var(--amber)">"unknown"</span> }.into_any(),
@@ -1165,7 +1165,13 @@ fn state_pills(w: &Worktree) -> impl IntoView {
     view! {
         {dirty}
         {merged}
-        {w.in_use.then(|| view! { <span class="sto-pill t-mono" style="--tone:var(--cyan)">"in use"</span> })}
+        {w.in_use.then(|| {
+            let (tone, text) = match idle {
+                Some(ms) => ("--tone:var(--amber)", format!("idle {}d", (ms / 86_400_000.0).floor())),
+                None => ("--tone:var(--cyan)", "in use".to_string()),
+            };
+            view! { <span class="sto-pill t-mono" style=tone>{text}</span> }
+        })}
         {w.locked.then(|| view! { <span class="sto-pill t-mono">"locked"</span> })}
         {w.missing.then(|| view! { <span class="sto-pill t-mono" style="--tone:var(--coral)">"missing"</span> })}
     }
@@ -1222,7 +1228,13 @@ fn WorktreeTable() -> impl IntoView {
                                 let t = Target { kind: "worktree".into(), path: w.path.clone() };
                                 let t2 = t.clone();
                                 let picked = Memo::new(move |_| s.picked.with(|p| p.contains(&t)));
-                                let reason = w.clean_blocked_reason.clone().map(|r| disk::reason_text(&r).to_string());
+                                let idle = s.report.with_untracked(|r| {
+                                    r.as_ref().and_then(|r| disk::idle_ms(&w, &r.sessions, js_sys::Date::now()))
+                                });
+                                let reason = w.clean_blocked_reason.clone().map(|r| match (r.as_str(), idle) {
+                                    ("in_use", Some(_)) => "workspace still open".to_string(),
+                                    _ => disk::reason_text(&r).to_string(),
+                                });
                                 let creator = w.created_by.as_ref().map(|c| c.title.clone().unwrap_or_else(|| c.id.clone())).unwrap_or_else(|| "—".into());
                                 let creator_kind = w.created_by.as_ref().map(|c| match c.kind.as_str() { "frogg_agent" => "Frogg agent", "claude_agent" => "Claude agent", _ => "workspace" }).unwrap_or(if w.owner == "frogg" { "Frogg" } else { "external" });
                                 view! {
@@ -1236,7 +1248,7 @@ fn WorktreeTable() -> impl IntoView {
                                             <div class="sto-cell-title t-mono">{disk::tail(&w.path).to_string()}</div>
                                             <div class="t-mono faint sto-small sto-trunc">{w.branch.clone().unwrap_or_else(|| "detached".into())}</div>
                                         </td>
-                                        <td><div class="sto-pills">{state_pills(&w)}</div>{reason.map(|r| view! { <div class="faint sto-small">{format!("kept: {r}")}</div> })}</td>
+                                        <td><div class="sto-pills">{state_pills(&w, idle)}</div>{reason.map(|r| view! { <div class="faint sto-small">{format!("kept: {r}")}</div> })}</td>
                                         <td class="t-mono muted">{age(w.last_activity_at)}</td>
                                         <td class="hide-narrow"><div class="sto-trunc">{creator}</div><div class="faint sto-small">{creator_kind}</div></td>
                                         <td class="n hide-narrow">{short(w.build_cache_bytes)}</td>

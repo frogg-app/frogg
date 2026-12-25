@@ -22,6 +22,7 @@ pub mod create;
 pub mod diff;
 pub mod directory;
 pub mod forge;
+pub mod forgotten;
 pub mod git;
 pub mod git_guard;
 pub mod git_limits;
@@ -236,6 +237,7 @@ pub fn claims(message: &Value) -> bool {
         || diff::claims(message)
         || branches::claims(message)
         || branch_hygiene::claims(message)
+        || forgotten::claims(message)
         || commits::claims(message)
         || streams::claims(message)
         || worktrees::claims(message)
@@ -342,6 +344,9 @@ pub async fn handle(
     }
     if branch_hygiene::claims(message) {
         return branch_hygiene::handle(message, push).await;
+    }
+    if forgotten::claims(message) {
+        return Some(forgotten::handle(message));
     }
     if worktrees::claims(message) {
         return worktrees::handle(message, &git::Ctx::load()).await;

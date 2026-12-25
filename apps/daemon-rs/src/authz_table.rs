@@ -1330,6 +1330,21 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Developer,
     ),
     (
+        "workspace.forgotten.get_list.request",
+        Permission::WorkspaceRead,
+        Role::Viewer,
+    ),
+    (
+        "workspace.forgotten.snooze.request",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
+    (
+        "workspace.forgotten.update_settings.request",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
+    (
         "workspace.github.search_repositories.request",
         Permission::WorkspaceRead,
         Role::Viewer,
@@ -2237,6 +2252,22 @@ pub const OUTBOUND: &[(&str, Option<Permission>)] = &[
     (
         "workspace.create.response",
         Some(Permission::WorkspaceManage),
+    ),
+    (
+        "workspace.forgotten.get_list.response",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.forgotten.snooze.response",
+        Some(Permission::WorkspaceWrite),
+    ),
+    (
+        "workspace.forgotten.update",
+        Some(Permission::WorkspaceRead),
+    ),
+    (
+        "workspace.forgotten.update_settings.response",
+        Some(Permission::WorkspaceWrite),
     ),
     (
         "workspace.github.search_repositories.response",

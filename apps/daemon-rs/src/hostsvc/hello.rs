@@ -352,6 +352,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // `project.branches.*` and the report_progress ticker (workspaces/branch_hygiene.rs).
     on("branchHygiene", n.workspaces);
     on("branchReportProgress", n.workspaces);
+    // `workspace.forgotten.*` (workspaces/forgotten.rs): reads both workspaces and agents.
+    on("forgottenWork", n.workspaces && n.agents);
     on("commitBaseClassification", n.workspaces);
     on("selectiveAgentTimeline", n.agents);
     on("canonicalSubmittedPrompts", n.agents);

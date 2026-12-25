@@ -592,6 +592,7 @@ async fn run() -> anyhow::Result<()> {
         workspaces::owned_storage::start_alert_monitor(state.push.clone());
         hostsvc::usage::start(state.agents.clone());
         workspaces::branch_hygiene::start_sweep();
+        workspaces::forgotten::start(state.push.clone());
         workspaces::owned_storage::start_stale_sweep();
         workspaces::owned_storage::start_debris_sweep();
         skills::retired::spawn_removal();

@@ -30,7 +30,7 @@ mod coalesce;
 pub mod codex;
 mod diagnostics;
 mod features;
-mod idle;
+pub mod idle;
 mod item_limit;
 mod legacy;
 pub mod lifecycle;

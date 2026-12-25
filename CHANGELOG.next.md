@@ -2,6 +2,11 @@
 
 Short notes for each Frogg Next release, newest first.
 
+## Unreleased
+
+- The Inbox points out forgotten sessions: stuck ones, and idle worktrees to merge or clean up.
+- Storage shows how long an open worktree has been idle instead of "in use".
+
 ## 1.8.0-next.30 — 2026-12-24
 
 - The host's page shows CPU and memory per agent (Linux hosts), with advice on what to do.

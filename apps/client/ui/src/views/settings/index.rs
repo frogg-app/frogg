@@ -153,6 +153,7 @@ pub const ENTRIES: &[Entry] = &[
     e("connector", "Connector URL", "Paste into Claude: Settings → Connectors → Add custom connector", "mcp oauth"),
     // Host · Automation
     e("automation", "Archive sessions when their PR merges", "The worktree is kept; the session leaves the list", "auto archive merged"),
+    e("automation", "Point out forgotten sessions", "Lists idle workspaces and stuck sessions in the Inbox", "idle stale reminder digest worktree"),
     e("automation", "Resume after a usage limit resets", "Sends the interrupted turn again", "auto resume"),
     e("automation", "Model", "Writes titles, branch names and commit messages", "generated names metadata"),
     // Host · Resources & storage

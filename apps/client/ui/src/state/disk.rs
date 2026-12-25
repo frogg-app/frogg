@@ -867,6 +867,21 @@ pub fn short(b: f64) -> String {
     }
 }
 
+/// How long a kept-because-open worktree has gone unused, in ms, once that is over a day: the
+/// later of its git activity and its sessions'.
+pub fn idle_ms(w: &Worktree, sessions: &[SessionUse], now: f64) -> Option<f64> {
+    let inside = |cwd: &str| {
+        cwd.strip_prefix(w.path.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    };
+    let last = sessions
+        .iter()
+        .filter(|s| inside(&s.cwd))
+        .filter_map(|s| s.last_activity_at)
+        .fold(w.last_activity_at, f64::max);
+    (w.in_use && last > 0.0 && now - last > 86_400_000.0).then_some(now - last)
+}
+
 /// Reason codes as words.
 pub fn reason_text(r: &str) -> &'static str {
     match r {
@@ -1392,6 +1407,36 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_worktree_is_idle_after_a_day_without_use() {
+        const HOUR: f64 = 3_600_000.0;
+        let now = 1000.0 * HOUR;
+        let mut w = Worktree {
+            path: "/w/a".into(),
+            in_use: true,
+            last_activity_at: now - 50.0 * HOUR,
+            ..Default::default()
+        };
+        let session = |cwd: &str, ago: f64| SessionUse {
+            cwd: cwd.into(),
+            last_activity_at: Some(now - ago * HOUR),
+            ..Default::default()
+        };
+        assert_eq!(idle_ms(&w, &[], now), Some(50.0 * HOUR));
+        // A neighbour with the same prefix is not inside it.
+        assert_eq!(
+            idle_ms(&w, &[session("/w/ab", 1.0)], now),
+            Some(50.0 * HOUR)
+        );
+        assert_eq!(
+            idle_ms(&w, &[session("/w/a/src", 30.0)], now),
+            Some(30.0 * HOUR)
+        );
+        assert_eq!(idle_ms(&w, &[session("/w/a", 1.0)], now), None);
+        w.in_use = false;
+        assert_eq!(idle_ms(&w, &[], now), None);
+    }
 
     fn node(id: &str, parent: Option<&str>, kind: &str, bytes: f64) -> Node {
         Node {

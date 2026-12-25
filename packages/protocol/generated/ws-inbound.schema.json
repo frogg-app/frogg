@@ -4221,6 +4221,78 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "workspace.forgotten.get_list.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.forgotten.snooze.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "hours": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 8760
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "id",
+                "hours"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.forgotten.update_settings.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "settings": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "idleHours": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "settings"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.skills.list.request"
                 },
                 "requestId": {

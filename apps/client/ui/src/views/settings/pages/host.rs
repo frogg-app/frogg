@@ -714,6 +714,7 @@ fn DeviceRow(
 #[component]
 pub fn Automation() -> impl IntoView {
     let cfg = config::get();
+    let forgotten = crate::state::forgotten::store();
     move || {
         if cfg.config.with(Option::is_none) {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
@@ -744,6 +745,15 @@ pub fn Automation() -> impl IntoView {
                         />
                     </Row>
                 })}
+                {move || forgotten.settings().map(|s| view! {
+                    <Row label="Point out forgotten sessions" hint="Lists idle workspaces and stuck sessions in the Inbox, with a reminder at most once a day. Nothing is archived or merged for you.">
+                        <Select
+                            options=forgotten_options()
+                            value=Signal::derive(move || if s.enabled { s.idle_hours.to_string() } else { "0".into() })
+                            on_change=Callback::new(move |v: String| forgotten.update_settings(forgotten_patch(&v)))
+                        />
+                    </Row>
+                })}
                 <Row label="Resume after a usage limit resets" hint="Sends the interrupted turn again once the provider allows it.">
                     <Toggle
                         value=Signal::derive(move || cfg.flag("/autoResumeOnUsageLimit").unwrap_or(false))
@@ -759,6 +769,25 @@ pub fn Automation() -> impl IntoView {
             </Section>
         }
         .into_any()
+    }
+}
+
+/// Choices for how long a workspace is idle before it is pointed out, in hours; "0" is off.
+fn forgotten_options() -> Vec<SelectOption> {
+    [
+        ("0", "Off"),
+        ("24", "After 1 day idle"),
+        ("72", "After 3 days idle"),
+        ("168", "After 7 days idle"),
+    ]
+    .map(|(v, l)| SelectOption::new(v, l))
+    .to_vec()
+}
+
+fn forgotten_patch(value: &str) -> Value {
+    match value.parse::<u32>() {
+        Ok(h) if h > 0 => json!({ "enabled": true, "idleHours": h }),
+        _ => json!({ "enabled": false }),
     }
 }
 

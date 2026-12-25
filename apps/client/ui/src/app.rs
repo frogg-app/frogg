@@ -50,6 +50,7 @@ pub fn App() -> impl IntoView {
     crate::shell::toast::update_toasts(app);
     state::merge_offer::install(app);
     state::branches::install(app);
+    state::forgotten::install(app);
     state::processes::install(app);
     crate::views::panels::hosts::usage::install(app);
     native::desktop::calm_software_rendering(app.prefs);

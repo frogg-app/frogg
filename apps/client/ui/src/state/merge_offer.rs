@@ -146,10 +146,14 @@ fn remove(app: AppState, host: String, workspace_id: String) {
             let r = c
                 .apply_archive(std::slice::from_ref(&workspace_id), "shelve", &[])
                 .await;
-            if let Err(e) = r {
+            // The host answers per workspace: a refused one is not an error of the request.
+            let refused = match r {
+                Ok(v) => refusal(&v),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = refused {
                 app.toasts.push(
-                    Toast::new(ToastKind::Error, "Archived, but the checkout stayed")
-                        .detail(e.to_string()),
+                    Toast::new(ToastKind::Error, "Archived, but the checkout stayed").detail(why),
                 );
                 return;
             }
@@ -159,6 +163,15 @@ fn remove(app: AppState, host: String, workspace_id: String) {
                 .detail("Unarchive brings it back from git."),
         );
     });
+}
+
+/// Why the host did not act on the one workspace an archive action named, if it did not.
+fn refusal(answer: &serde_json::Value) -> Option<String> {
+    let row = &answer["results"][0];
+    (row["ok"].as_bool() != Some(true)).then(|| {
+        let why = row["error"].as_str().or(answer["error"].as_str());
+        why.unwrap_or("The host gave no reason.").to_owned()
+    })
 }
 
 pub fn kept_copy(reason: &str) -> &'static str {
@@ -223,6 +236,15 @@ mod tests {
             "gitRuntime": { "isFroggOwnedWorktree": true, "isDirty": dirty, "aheadOfOrigin": ahead, "currentBranch": "fix-login" },
             "githubRuntime": { "pullRequest": { "isMerged": merged, "url": "u", "number": 7 } },
         })
+    }
+
+    #[test]
+    fn a_refused_removal_is_not_reported_as_done() {
+        use serde_json::json;
+        assert_eq!(refusal(&json!({ "results": [{ "ok": true }] })), None);
+        let no = json!({ "results": [{ "ok": false, "error": "Only Frogg worktrees" }] });
+        assert_eq!(refusal(&no).as_deref(), Some("Only Frogg worktrees"));
+        assert!(refusal(&json!({ "results": [] })).is_some());
     }
 
     #[test]

@@ -296,6 +296,31 @@ else.
   filter is not shown because the view is already tied to one host, and search still
   works within the scope.
 
+## Forgotten sessions (Frogg Next)
+
+The host checks its open workspaces every hour and lists the ones you may have forgotten in the
+**Inbox**, grouped by what is left to do:
+
+- **Stuck**: a session has waited over 4 hours for your answer, or has worked for over an hour
+  with nothing new.
+- **Loose files**: the branch is merged, but the worktree has uncommitted files. The first few are
+  named.
+- **Ready to merge?**: the branch has commits its base lacks. Frogg says how many, and whether
+  merging would conflict.
+- **Ready to clean up**: everything is merged and the worktree is clean.
+
+The last three need a worktree with no activity for a day. Pinned workspaces and main checkouts
+are left out. **Snooze** hides an entry for 3 days, or until something happens in it. **Archive**
+closes the workspace; a checkout with work that isn't pushed stays on disk. Frogg never archives or
+merges anything from this list by itself.
+
+When something new turns up you get one reminder a day at most, between 9:00 and 20:00 host time:
+in the app, or on your phone when no app is in use. An unchanged list is repeated weekly. Change the
+idle time or turn the check off in **Settings → Host → Sessions → Point out forgotten sessions**.
+
+In **Storage → Worktrees**, an open worktree unused for over a day shows **idle 5d** instead of
+**in use**.
+
 ## Session IDs and quick actions
 
 - Every session has a short session ID such as `s_1YD3RBMB`. It is derived from the session

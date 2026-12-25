@@ -40405,6 +40405,607 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "workspace.forgotten.get_list.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "type": "object",
+                      "properties": {
+                        "settings": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "idleHours": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "idleHours"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "checkedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "workspaceId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agentId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "branch": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "since": {
+                                "type": "string"
+                              },
+                              "base": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "ahead": {
+                                "type": "number"
+                              },
+                              "conflicts": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "uncommitted": {
+                                "type": "number"
+                              },
+                              "files": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "terminals": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "workspaceId",
+                              "agentId",
+                              "title",
+                              "path",
+                              "branch",
+                              "since",
+                              "base",
+                              "ahead",
+                              "conflicts",
+                              "uncommitted",
+                              "files",
+                              "terminals"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "settings",
+                        "checkedAt",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "error",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.forgotten.snooze.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "type": "object",
+                      "properties": {
+                        "settings": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "idleHours": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "idleHours"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "checkedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "workspaceId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agentId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "branch": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "since": {
+                                "type": "string"
+                              },
+                              "base": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "ahead": {
+                                "type": "number"
+                              },
+                              "conflicts": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "uncommitted": {
+                                "type": "number"
+                              },
+                              "files": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "terminals": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "workspaceId",
+                              "agentId",
+                              "title",
+                              "path",
+                              "branch",
+                              "since",
+                              "base",
+                              "ahead",
+                              "conflicts",
+                              "uncommitted",
+                              "files",
+                              "terminals"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "settings",
+                        "checkedAt",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "error",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.forgotten.update_settings.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "type": "object",
+                      "properties": {
+                        "settings": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "idleHours": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "idleHours"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "checkedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "workspaceId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agentId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "branch": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "since": {
+                                "type": "string"
+                              },
+                              "base": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "ahead": {
+                                "type": "number"
+                              },
+                              "conflicts": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "uncommitted": {
+                                "type": "number"
+                              },
+                              "files": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "terminals": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "workspaceId",
+                              "agentId",
+                              "title",
+                              "path",
+                              "branch",
+                              "since",
+                              "base",
+                              "ahead",
+                              "conflicts",
+                              "uncommitted",
+                              "files",
+                              "terminals"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "settings",
+                        "checkedAt",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "error",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.forgotten.update"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "digest": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "object",
+                      "properties": {
+                        "settings": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "idleHours": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "idleHours"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "checkedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "workspaceId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agentId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "branch": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "since": {
+                                "type": "string"
+                              },
+                              "base": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "ahead": {
+                                "type": "number"
+                              },
+                              "conflicts": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "uncommitted": {
+                                "type": "number"
+                              },
+                              "files": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "terminals": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "workspaceId",
+                              "agentId",
+                              "title",
+                              "path",
+                              "branch",
+                              "since",
+                              "base",
+                              "ahead",
+                              "conflicts",
+                              "uncommitted",
+                              "files",
+                              "terminals"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "settings",
+                        "checkedAt",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "digest",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.skills.list.response"
                 },
                 "payload": {

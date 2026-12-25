@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::menus::toast_err;
 use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::shell::panel_head::{GroupHead, PanelHead};
+use crate::state::forgotten;
 use crate::state::projects;
 use crate::state::sessions::{ago, parse_ms, provider_label, SessionExt};
 use crate::state::{turn_bucket, Bucket, Session, Tool};
@@ -77,7 +78,7 @@ pub fn InboxPanel() -> impl IntoView {
             </PanelHead>
             {move || err.get().map(|e| view! { <span class="t-mono sheet-err pad">{e}</span> })}
             <div class="panel-scroll">
-                <Show when=move || total() == 0>
+                <Show when=move || total() == 0 && forgotten::store().items().is_empty()>
                     <span class="t-label inbox-empty">"nothing needs you"</span>
                 </Show>
                 {GROUPS
@@ -121,9 +122,10 @@ pub fn InboxPanel() -> impl IntoView {
                         }
                     })
                     .collect_view()}
+                <ForgottenList />
                 <ToastLog />
             </div>
-            <span class="t-mono inbox-foot">"Session approvals, failures, finished work and past toasts"</span>
+            <span class="t-mono inbox-foot">"Session approvals, failures, finished and forgotten work, past toasts"</span>
         </div>
     }
 }
@@ -280,6 +282,66 @@ pub fn InboxDetail(
             }}
         </div>
     }
+}
+
+/// Inbox section: idle workspaces and stuck sessions, by what is left to do. Each opens, hides
+/// for three days or, when idle, archives.
+#[component]
+fn ForgottenList() -> impl IntoView {
+    const SNOOZE_HOURS: u32 = 72;
+    let app = crate::state::get();
+    let store = forgotten::store();
+    let items = Memo::new(move |_| store.items());
+    forgotten::GROUPS
+        .iter()
+        .map(|(kinds, label)| {
+            let list = Memo::new(move |_| {
+                items.with(|l| {
+                    l.iter()
+                        .filter(|i| kinds.contains(&i.kind.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            });
+            view! {
+                <Show when=move || list.with(|l| !l.is_empty())>
+                    <GroupHead label=*label count=Signal::derive(move || list.with(Vec::len)) />
+                    <For
+                        each=move || list.get()
+                        key=|i| (i.id.clone(), i.reason())
+                        children=move |i| {
+                            let reason = i.reason();
+                            let files = i.file_list();
+                            let place = i.branch.clone().unwrap_or_else(|| i.path.clone());
+                            let id = i.id.clone();
+                            let open = i.agent_id.clone();
+                            let archive = i.workspace_id.clone().filter(|_| i.idle());
+                            view! {
+                                <div class="forgotten-row">
+                                    <span class="forgotten-title strong">{i.title.clone()}</span>
+                                    <span class="t-mono forgotten-line" title=i.path.clone()>{place}</span>
+                                    <span class="forgotten-reason">{reason}</span>
+                                    {files.map(|f| view! { <span class="t-mono forgotten-line" title=f.clone()>{f.clone()}</span> })}
+                                    <div class="forgotten-actions">
+                                        {open.map(|a| view! {
+                                            <button class="toast-log-link" on:click=move |_| {
+                                                app.ui.set_tool(Tool::Sessions);
+                                                app.ui.select(Some(a.clone()));
+                                            }>"Open"</button>
+                                        })}
+                                        <button class="toast-log-link" title="Hide for 3 days, or until something happens in it" on:click=move |_| store.snooze(&id, SNOOZE_HOURS)>"Snooze"</button>
+                                        {archive.map(|w| view! {
+                                            <button class="toast-log-link" title="Close the workspace. Work that isn't pushed stays on disk." on:click=move |_| store.archive(w.clone())>"Archive"</button>
+                                        })}
+                                    </div>
+                                </div>
+                            }
+                        }
+                    />
+                </Show>
+            }
+        })
+        .collect_view()
 }
 
 /// Inbox section: every toast raised on this device, newest first, kept per the retention

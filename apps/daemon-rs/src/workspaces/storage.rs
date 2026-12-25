@@ -179,6 +179,10 @@ pub fn install_hub(hub: Arc<crate::agents::Hub>) {
     let _ = HUB.set(hub);
 }
 
+pub(super) fn hub() -> Option<&'static Arc<crate::agents::Hub>> {
+    HUB.get()
+}
+
 /// Folders of agents whose record cannot be used, or why that cannot be told.
 fn unreadable_agents(dir: &Path, skipped: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let list = |d: &Path| std::fs::read_dir(d).and_then(Iterator::collect::<Result<Vec<_>, _>>);
@@ -788,7 +792,7 @@ pub(super) fn read_git_dir(worktree: &Path) -> Option<PathBuf> {
     })
 }
 
-fn main_repo_root_of(worktree: &Path) -> Option<PathBuf> {
+pub(super) fn main_repo_root_of(worktree: &Path) -> Option<PathBuf> {
     let git_dir = read_git_dir(worktree)?;
     let parent = git_dir.parent()?;
     if parent.file_name()? != "worktrees" {
@@ -886,7 +890,7 @@ pub(super) async fn default_branch_refs(repo: &str) -> Vec<String> {
 }
 
 /// The default branch plus every base a workspace of this repository was created from.
-async fn base_refs(repo_root: &Path, workspaces: &[Workspace]) -> Vec<String> {
+pub(super) async fn base_refs(repo_root: &Path, workspaces: &[Workspace]) -> Vec<String> {
     let repo = s(repo_root);
     let mut names: Vec<String> = Vec::new();
     for w in workspaces {

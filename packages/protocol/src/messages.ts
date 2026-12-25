@@ -2181,6 +2181,40 @@ export type ProjectBranchesUpdateSettingsRequest = z.infer<
   typeof ProjectBranchesUpdateSettingsRequestSchema
 >;
 
+// Forgotten work: open workspaces nobody has touched for a while, and stuck sessions.
+export const ForgottenSettingsSchema = z.object({
+  enabled: z.boolean(),
+  /** A workspace is raised after this many hours without activity. */
+  idleHours: z.number(),
+});
+export type ForgottenSettings = z.infer<typeof ForgottenSettingsSchema>;
+
+export const WorkspaceForgottenGetListRequestSchema = z.object({
+  type: z.literal("workspace.forgotten.get_list.request"),
+  requestId: z.string(),
+});
+export type WorkspaceForgottenGetListRequest = z.infer<
+  typeof WorkspaceForgottenGetListRequestSchema
+>;
+
+/** Hides one item for `hours`, or until there is new activity in it. */
+export const WorkspaceForgottenSnoozeRequestSchema = z.object({
+  type: z.literal("workspace.forgotten.snooze.request"),
+  requestId: z.string(),
+  id: z.string().min(1).max(500),
+  hours: z.number().min(1).max(8760),
+});
+export type WorkspaceForgottenSnoozeRequest = z.infer<typeof WorkspaceForgottenSnoozeRequestSchema>;
+
+export const WorkspaceForgottenUpdateSettingsRequestSchema = z.object({
+  type: z.literal("workspace.forgotten.update_settings.request"),
+  requestId: z.string(),
+  settings: ForgottenSettingsSchema.partial(),
+});
+export type WorkspaceForgottenUpdateSettingsRequest = z.infer<
+  typeof WorkspaceForgottenUpdateSettingsRequestSchema
+>;
+
 /** What run_cleanup would remove. Deletes nothing; omitted targets = every safe candidate. */
 export const DaemonStoragePreviewCleanupRequestSchema = z.object({
   type: z.literal("daemon.storage.preview_cleanup.request"),
@@ -4422,6 +4456,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectBranchesGetReportRequestSchema,
   ProjectBranchesDeleteRequestSchema,
   ProjectBranchesUpdateSettingsRequestSchema,
+  WorkspaceForgottenGetListRequestSchema,
+  WorkspaceForgottenSnoozeRequestSchema,
+  WorkspaceForgottenUpdateSettingsRequestSchema,
   DaemonSkillsListRequestSchema,
   DaemonSkillsSetEnabledRequestSchema,
   DaemonSkillsGetContentRequestSchema,
@@ -5292,6 +5329,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(branchReportProgress): added in v1.7.4, remove gate after 2027-12-17.
         // project.branches.report_progress streams during get_report.
         branchReportProgress: z.boolean().optional(),
+        // COMPAT(forgottenWork): added in v1.8.0, remove gate after 2027-12-25.
+        // workspace.forgotten.* RPCs and the workspace.forgotten.update push.
+        forgottenWork: z.boolean().optional(),
         // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
         // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
         // .run_cleanup are available.
@@ -6955,6 +6995,78 @@ export const ProjectBranchesUpdateSettingsResponseSchema = z.object({
 export type ProjectBranchesUpdateSettingsResponse = z.infer<
   typeof ProjectBranchesUpdateSettingsResponseSchema
 >;
+
+export const ForgottenItemSchema = z.object({
+  /** `<kind>:<workspace or agent id>`. */
+  id: z.string(),
+  /** merged | unmerged | uncommitted (idle workspaces); waiting | silent (stuck sessions). */
+  kind: z.string(),
+  workspaceId: z.string().nullable(),
+  /** The session to open: the stuck one, else the workspace's latest. */
+  agentId: z.string().nullable(),
+  title: z.string(),
+  path: z.string(),
+  branch: z.string().nullable(),
+  /** Last activity, or when the session began waiting (ISO). */
+  since: z.string(),
+  /** The branch it is merged into, or is compared with. */
+  base: z.string().nullable(),
+  /** Commits not in `base`. */
+  ahead: z.number(),
+  /** Whether merging into `base` would conflict; null when not known. */
+  conflicts: z.boolean().nullable(),
+  uncommitted: z.number(),
+  /** The first few uncommitted paths. */
+  files: z.array(z.string()),
+  /** Terminals open in it. */
+  terminals: z.number(),
+});
+export type ForgottenItem = z.infer<typeof ForgottenItemSchema>;
+
+export const ForgottenStateSchema = z.object({
+  settings: ForgottenSettingsSchema,
+  /** When the workspaces were last checked; null before the first check. */
+  checkedAt: z.string().nullable(),
+  items: z.array(ForgottenItemSchema),
+});
+export type ForgottenState = z.infer<typeof ForgottenStateSchema>;
+
+const ForgottenReplyPayloadSchema = z.object({
+  requestId: z.string(),
+  error: z.string().nullable(),
+  state: ForgottenStateSchema,
+});
+
+export const WorkspaceForgottenGetListResponseSchema = z.object({
+  type: z.literal("workspace.forgotten.get_list.response"),
+  payload: ForgottenReplyPayloadSchema,
+});
+export type WorkspaceForgottenGetListResponse = z.infer<
+  typeof WorkspaceForgottenGetListResponseSchema
+>;
+
+export const WorkspaceForgottenSnoozeResponseSchema = z.object({
+  type: z.literal("workspace.forgotten.snooze.response"),
+  payload: ForgottenReplyPayloadSchema,
+});
+export type WorkspaceForgottenSnoozeResponse = z.infer<
+  typeof WorkspaceForgottenSnoozeResponseSchema
+>;
+
+export const WorkspaceForgottenUpdateSettingsResponseSchema = z.object({
+  type: z.literal("workspace.forgotten.update_settings.response"),
+  payload: ForgottenReplyPayloadSchema,
+});
+export type WorkspaceForgottenUpdateSettingsResponse = z.infer<
+  typeof WorkspaceForgottenUpdateSettingsResponseSchema
+>;
+
+/** Server push: the list changed. `digest` marks the at most daily reminder. */
+export const WorkspaceForgottenUpdateSchema = z.object({
+  type: z.literal("workspace.forgotten.update"),
+  payload: z.object({ digest: z.boolean(), state: ForgottenStateSchema }),
+});
+export type WorkspaceForgottenUpdate = z.infer<typeof WorkspaceForgottenUpdateSchema>;
 
 /** Server push: a project's cleanable branch/worktree count crossed its threshold. */
 export const ProjectBranchesPromptSchema = z.object({
@@ -9751,6 +9863,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectBranchesUpdateSettingsResponseSchema,
   ProjectBranchesPromptSchema,
   ProjectBranchesReportProgressSchema,
+  WorkspaceForgottenGetListResponseSchema,
+  WorkspaceForgottenSnoozeResponseSchema,
+  WorkspaceForgottenUpdateSettingsResponseSchema,
+  WorkspaceForgottenUpdateSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
   DaemonSkillsGetContentResponseSchema,

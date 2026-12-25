@@ -308,6 +308,14 @@ pub enum SessionMessage {
     ProjectBranchesPrompt(ProjectBranchesPrompt),
     #[serde(rename = "project.branches.report_progress")]
     ProjectBranchesReportProgress(ProjectBranchesReportProgress),
+    #[serde(rename = "workspace.forgotten.get_list.response")]
+    WorkspaceForgottenGetListResponse(WorkspaceForgottenGetListResponse),
+    #[serde(rename = "workspace.forgotten.snooze.response")]
+    WorkspaceForgottenSnoozeResponse(WorkspaceForgottenSnoozeResponse),
+    #[serde(rename = "workspace.forgotten.update_settings.response")]
+    WorkspaceForgottenUpdateSettingsResponse(WorkspaceForgottenUpdateSettingsResponse),
+    #[serde(rename = "workspace.forgotten.update")]
+    WorkspaceForgottenUpdate(WorkspaceForgottenUpdate),
     #[serde(rename = "daemon.skills.list.response")]
     DaemonSkillsListResponse(DaemonSkillsListResponse),
     #[serde(rename = "daemon.skills.set_enabled.response")]
@@ -8897,6 +8905,196 @@ pub struct ProjectBranchesReportProgressPayload {
     pub item: Option<String>,
     pub completed: f64,
     pub total: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListResponse {
+    pub payload: WorkspaceForgottenGetListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: Option<String>,
+    pub state: WorkspaceForgottenGetListResponsePayloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListResponsePayloadState {
+    pub settings: WorkspaceForgottenGetListResponsePayloadStateSettings,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: Option<String>,
+    pub items: Vec<WorkspaceForgottenGetListResponsePayloadStateItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListResponsePayloadStateSettings {
+    pub enabled: bool,
+    #[serde(rename = "idleHours")]
+    pub idle_hours: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenGetListResponsePayloadStateItemsItem {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: Option<String>,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    pub title: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub since: String,
+    pub base: Option<String>,
+    pub ahead: f64,
+    pub conflicts: Option<bool>,
+    pub uncommitted: f64,
+    pub files: Vec<String>,
+    pub terminals: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeResponse {
+    pub payload: WorkspaceForgottenSnoozeResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: Option<String>,
+    pub state: WorkspaceForgottenSnoozeResponsePayloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeResponsePayloadState {
+    pub settings: WorkspaceForgottenSnoozeResponsePayloadStateSettings,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: Option<String>,
+    pub items: Vec<WorkspaceForgottenSnoozeResponsePayloadStateItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeResponsePayloadStateSettings {
+    pub enabled: bool,
+    #[serde(rename = "idleHours")]
+    pub idle_hours: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenSnoozeResponsePayloadStateItemsItem {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: Option<String>,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    pub title: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub since: String,
+    pub base: Option<String>,
+    pub ahead: f64,
+    pub conflicts: Option<bool>,
+    pub uncommitted: f64,
+    pub files: Vec<String>,
+    pub terminals: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsResponse {
+    pub payload: WorkspaceForgottenUpdateSettingsResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: Option<String>,
+    pub state: WorkspaceForgottenUpdateSettingsResponsePayloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsResponsePayloadState {
+    pub settings: WorkspaceForgottenUpdateSettingsResponsePayloadStateSettings,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: Option<String>,
+    pub items: Vec<WorkspaceForgottenUpdateSettingsResponsePayloadStateItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsResponsePayloadStateSettings {
+    pub enabled: bool,
+    #[serde(rename = "idleHours")]
+    pub idle_hours: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdateSettingsResponsePayloadStateItemsItem {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: Option<String>,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    pub title: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub since: String,
+    pub base: Option<String>,
+    pub ahead: f64,
+    pub conflicts: Option<bool>,
+    pub uncommitted: f64,
+    pub files: Vec<String>,
+    pub terminals: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdate {
+    pub payload: WorkspaceForgottenUpdatePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdatePayload {
+    pub digest: bool,
+    pub state: WorkspaceForgottenUpdatePayloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdatePayloadState {
+    pub settings: WorkspaceForgottenUpdatePayloadStateSettings,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: Option<String>,
+    pub items: Vec<WorkspaceForgottenUpdatePayloadStateItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdatePayloadStateSettings {
+    pub enabled: bool,
+    #[serde(rename = "idleHours")]
+    pub idle_hours: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceForgottenUpdatePayloadStateItemsItem {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: Option<String>,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    pub title: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub since: String,
+    pub base: Option<String>,
+    pub ahead: f64,
+    pub conflicts: Option<bool>,
+    pub uncommitted: f64,
+    pub files: Vec<String>,
+    pub terminals: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

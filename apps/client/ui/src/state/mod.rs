@@ -21,6 +21,7 @@ pub mod disk_job;
 pub mod disk_mock;
 pub mod files;
 pub mod fleet;
+pub mod forgotten;
 pub mod hosts;
 pub mod hostview;
 pub mod html_page;
