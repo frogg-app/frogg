@@ -11,6 +11,7 @@ use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::i18n::{t as tr, t_with};
 use crate::state::checkout::online;
 use crate::state::files::{self, Listing};
+use crate::state::plugin_sessions;
 use crate::state::projects::{self, Project};
 use crate::state::sessions::paths;
 use crate::state::{scm, terminals, Tool};
@@ -74,11 +75,15 @@ pub fn ProjectHome(id: String) -> impl IntoView {
         }
     });
     let id3 = id.clone();
+    // The project's sessions, and how many more a plugin started and the list hides.
     let sessions = Memo::new(move |_| {
-        app.sessions()
+        let host = app.active_host().unwrap_or_default();
+        let (hidden, own): (Vec<_>, Vec<_>) = app
+            .sessions()
             .into_iter()
             .filter(|s| !is_chat(s, &d) && project_id_of(s, &d).as_deref() == Some(id3.as_str()))
-            .collect::<Vec<_>>()
+            .partition(|s| plugin_sessions::is_hidden(&host, &s.agent.id));
+        (own, hidden.len())
     });
     let host = move || {
         app.hosts
@@ -218,11 +223,11 @@ pub fn ProjectHome(id: String) -> impl IntoView {
                     <div class="phome-card cut flip" style="--c:12px">
                         <span class="phome-card-h"><Icon ico=Ico::MessageSquare size=15.0 class="cyan2" /><span class="t-label">{move || tr("tool.sessions")}</span></span>
                         {move || {
-                            let list = sessions.get();
+                            let (list, hidden) = sessions.get();
                             if list.is_empty() {
                                 view! {
                                     <span class="phome-none">
-                                        <span class="phome-faint">{tr("proj.none_yet")}</span>
+                                        <span class="phome-faint">{if hidden > 0 { super::hidden_text(hidden) } else { tr("proj.none_yet").to_owned() }}</span>
                                         <Button label=Signal::derive(|| tr("proj.start_one").to_owned()) icon=Ico::Plus on_press=act(Act::NewSession) />
                                     </span>
                                 }.into_any()

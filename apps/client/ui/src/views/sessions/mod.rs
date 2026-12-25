@@ -9,6 +9,7 @@ pub mod history;
 pub mod inbox;
 pub mod menus;
 pub mod merged;
+mod plugin_list;
 pub mod project_home;
 pub mod project_sheets;
 pub mod projects_view;
@@ -18,12 +19,15 @@ pub mod summary;
 use crate::state::hosts::{HostAppearance, HostBadge};
 use std::collections::{HashMap, HashSet};
 
+pub use plugin_list::PluginSessions;
+
 use leptos::html;
 use leptos::prelude::*;
 
 use crate::components::{
     Brackets, Button, ButtonKind, Ico, Icon, ProviderMark, SkeletonRows, StatusGlyph, StatusIcon,
 };
+use crate::state::plugin_sessions::{self, Tally};
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
 use crate::state::{bucket_of, turn_bucket, Bucket, Conn, Session};
@@ -66,6 +70,8 @@ struct Group {
     host: Option<String>,
     /// The active host's project id, for the header's own actions (+ menu, open its home).
     project_id: Option<String>,
+    /// A project without rows: its sessions that plugins started and the list hides.
+    hidden: usize,
 }
 
 /// "Separate by host": one collapsible section per host around the chosen grouping.
@@ -270,6 +276,16 @@ struct Model {
     attention: Vec<Item>,
     /// Keys of the rows that draw their workspace's diff stat.
     diff_rows: HashSet<String>,
+    /// What "Plugin sessions: Hide" leaves out of this list, by host and plugin.
+    hidden: Vec<HiddenBy>,
+}
+
+/// One plugin's sessions on one host, left out of the list.
+#[derive(Debug, Clone, PartialEq)]
+struct HiddenBy {
+    host: String,
+    plugin: String,
+    tally: Tally,
 }
 
 impl Model {
@@ -553,10 +569,30 @@ fn order_project_groups(groups: &mut [Group], rank: &HashMap<String, usize>, sor
     });
 }
 
-/// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
 type Rows = Vec<(usize, Item)>;
 
-fn plugin_label(id: &str) -> String {
+/// "3 plugin sessions hidden".
+fn hidden_text(n: usize) -> String {
+    use crate::i18n::{t, t_with};
+    if n == 1 {
+        t("sess.plugin_hidden_one").to_owned()
+    } else {
+        t_with("sess.plugin_hidden_n", &[("n", &n.to_string())])
+    }
+}
+
+/// How plugin sessions show: the pref, except that searching finds hidden ones too, in a section
+/// per plugin.
+fn plugin_mode<'a>(pref: &'a str, needle: &str) -> &'a str {
+    if pref == "hide" && !needle.is_empty() {
+        "group"
+    } else {
+        pref
+    }
+}
+
+/// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
+pub fn plugin_label(id: &str) -> String {
     let short = id
         .rsplit('.')
         .next()
@@ -565,15 +601,25 @@ fn plugin_label(id: &str) -> String {
     format!("Plugin · {short}")
 }
 
-fn model(needle: &str) -> Model {
+/// The rows to show. `plugin`: only the sessions that plugin started on the active host, whatever
+/// the main list hides or filters; grouped, sorted and nested as the main list is.
+fn model(needle: &str, plugin: Option<&str>) -> Model {
     let app = crate::state::get();
     let d = projects::get();
     let l = list::get();
-    let scope = l.scope.get();
-    let prefs = l.prefs.get();
+    let mut scope = l.scope.get();
+    let mut prefs = l.prefs.get();
+    if plugin.is_some() {
+        scope = "all".into();
+        prefs.plugins = "inline".into();
+        prefs.show_hidden = true;
+        prefs.label = None;
+        prefs.by_host = false;
+        prefs.show.host = false;
+    }
     // All hosts lists every host's sessions; "Separate by host" still decides whether they split
     // into host sections or merge under the chosen grouping and sort.
-    let all_hosts = crate::state::fleet::on();
+    let all_hosts = plugin.is_none() && crate::state::fleet::on();
     let hidden = l.hidden.get();
     let active = app.active_host();
     let chats = scope == "chats";
@@ -589,7 +635,7 @@ fn model(needle: &str) -> Model {
             hid: active.clone().unwrap_or_default(),
         })
         .collect();
-    if scope == "all" {
+    if scope == "all" && plugin.is_none() {
         let ids: Vec<String> = app.agents.by_host.with(|m| m.keys().cloned().collect());
         for h in ids {
             if Some(&h) == active.as_ref() || app.conn.link(&h).conn != Conn::Online {
@@ -647,15 +693,20 @@ fn model(needle: &str) -> Model {
     let order = order_keys(&pool, open.as_deref());
     let in_scope_root = |r: usize| {
         let s = &pool[r].s;
+        if plugin.is_some() {
+            return s.plugin_owner().as_deref() == plugin;
+        }
         if pool[r].host.is_some() {
             return !chats && scope == "all";
         }
         menus::is_chat(s, &d) == chats
             && (chats || scope == "all" || menus::project_id_of(s, &d).as_deref() == Some(&scope))
     };
+    let hide = prefs.plugins == "hide";
+    let mode = plugin_mode(&prefs.plugins, needle);
     let passes = |r: usize| {
         let s = &pool[r].s;
-        (prefs.plugins != "hide" || s.plugin_owner().is_none())
+        (mode != "hide" || s.plugin_owner().is_none())
             && (prefs.show_hidden || !hidden.contains(&s.agent.id))
             && prefs
                 .label
@@ -677,26 +728,52 @@ fn model(needle: &str) -> Model {
     let mut worst: HashMap<usize, usize> = HashMap::new();
     let mut shown: HashSet<usize> = HashSet::new();
     let mut total = 0;
+    let mut hidden_by: Vec<HiddenBy> = Vec::new();
     for i in 0..pool.len() {
         let r = roots[i];
         if !in_scope_root(r) {
             continue;
         }
-        total += 1;
         let b = bucket_of(&pool[i].s.agent);
-        *counts.entry(b).or_insert(0) += 1;
+        if let Some(plugin) = pool[r].s.plugin_owner().filter(|_| hide) {
+            let host = &pool[r].hid;
+            let at = hidden_by
+                .iter()
+                .position(|x| x.plugin == plugin && x.host == *host)
+                .unwrap_or_else(|| {
+                    hidden_by.push(HiddenBy {
+                        host: host.clone(),
+                        plugin,
+                        tally: Tally::default(),
+                    });
+                    hidden_by.len() - 1
+                });
+            hidden_by[at].tally.add(r == i, b);
+        } else {
+            total += 1;
+            *counts.entry(b).or_insert(0) += 1;
+        }
         let w = worst.entry(r).or_insert(4);
         *w = (*w).min(order[&pool[i].key()].bucket.rank());
         if passes(r) && matches(&pool[i].s) {
             shown.insert(r);
         }
     }
-    let mode = prefs.subagents.as_str();
+    // The ones that need the owner first, then by name.
+    hidden_by.sort_by(|a, b| {
+        (b.tally.attention.min(1).cmp(&a.tally.attention.min(1)))
+            .then_with(|| (&a.plugin, &a.host).cmp(&(&b.plugin, &b.host)))
+    });
+    let subagents = prefs.subagents.as_str();
     let mut kids: HashMap<usize, Vec<Item>> = HashMap::new();
     for i in 0..pool.len() {
         let r = roots[i];
-        let live = matches!(bucket_of(&pool[i].s.agent), Bucket::Working | Bucket::Needs);
-        let keep = mode == "all" || (mode == "active" && live);
+        let b = bucket_of(&pool[i].s.agent);
+        let live = matches!(b, Bucket::Working | Bucket::Needs);
+        // What a plugin's tab counts as needing you has a row there.
+        let keep = subagents == "all"
+            || (subagents == "active" && live)
+            || (plugin.is_some() && plugin_sessions::wants_owner(b));
         if r != i && shown.contains(&r) && keep {
             let mut x = pool[i].clone();
             x.nested = true;
@@ -735,7 +812,7 @@ fn model(needle: &str) -> Model {
     };
     // Plugin-owned sessions (daemon-set `frogg.createdBy`) leave the main grouping for a
     // section per plugin at the end, unless the list shows them inline (#189).
-    let group_plugins = !chats && prefs.plugins == "group";
+    let group_plugins = !chats && mode == "group";
     let (visible, owned): (Rows, Rows) = visible.into_iter().partition(|(r, x)| {
         // Grouped by attention, a plugin session that needs you stays in "Needs you".
         let urgent = prefs.group == "attention"
@@ -766,6 +843,7 @@ fn model(needle: &str) -> Model {
                 project,
                 host,
                 project_id,
+                hidden: 0,
             });
         }
     };
@@ -839,6 +917,7 @@ fn model(needle: &str) -> Model {
                 project: None,
                 host: None,
                 project_id: None,
+                hidden: 0,
             }),
         }
     }
@@ -846,14 +925,18 @@ fn model(needle: &str) -> Model {
     // Projects are first-class: one with no sessions (yet) still lists, under its own header,
     // when the list spans all projects or is scoped to it. A filter hides them.
     let mut empty_projects = Vec::new();
-    if !chats && needle.is_empty() {
+    if !chats && needle.is_empty() && plugin.is_none() {
         let daemon = d.projects.get();
         let listed = projects::local::visible(active.as_deref(), &daemon);
+        let of_project = |i: usize, id: &str| {
+            let x = &pool[i];
+            x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(id)
+        };
+        let by_plugin = |i: usize| hide && pool[roots[i]].s.plugin_owner().is_some();
+        // A project whose sessions are all hidden plugin sessions still lists, and says so.
         let has = |id: &str| {
             groups.iter().any(|g| g.project_id.as_deref() == Some(id))
-                || pool.iter().any(|x| {
-                    x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(id)
-                })
+                || (0..pool.len()).any(|i| !by_plugin(i) && of_project(i, id))
         };
         for p in projects::sessionless(&listed, &scope, has) {
             empty_projects.push(Group {
@@ -864,6 +947,9 @@ fn model(needle: &str) -> Model {
                 project: Some(p.name()),
                 host: None,
                 project_id: Some(p.project_id.clone()),
+                hidden: (0..pool.len())
+                    .filter(|&i| roots[i] == i && by_plugin(i) && of_project(i, &p.project_id))
+                    .count(),
             });
         }
     }
@@ -885,12 +971,12 @@ fn model(needle: &str) -> Model {
         for x in list {
             let r = by_key.get(&x.key()).copied();
             let subs = |x: &Item| -> Vec<Item> {
-                if mode == "none" || x.host.is_some() || chats {
+                if subagents == "none" || x.host.is_some() || chats {
                     return Vec::new();
                 }
                 list::subwork::subagents_of(&x.s.agent.id)
                     .into_iter()
-                    .filter(|it| mode == "all" || it.status == SubStatus::Running)
+                    .filter(|it| subagents == "all" || it.status == SubStatus::Running)
                     .map(|it| Item {
                         host: None,
                         s: x.s.clone(),
@@ -910,6 +996,12 @@ fn model(needle: &str) -> Model {
                     g.list.extend(own);
                 }
             }
+        }
+    }
+    // Folding a project in a plugin's tab leaves the main list alone.
+    if let Some(p) = plugin {
+        for g in &mut groups {
+            g.key = format!("~plugin:{p}|{}", g.key);
         }
     }
     let diff_rows = first_of_workspace(&groups);
@@ -942,6 +1034,7 @@ fn model(needle: &str) -> Model {
         row_host: prefs.show.host && !chats,
         attention,
         diff_rows,
+        hidden: hidden_by,
     }
 }
 
@@ -960,7 +1053,7 @@ pub fn SessionList() -> impl IntoView {
     let m = Memo::new_owning(move |prev: Option<Model>| match prev {
         Some(prev) if covered.get() => (prev, false),
         prev => {
-            let next = model(&needle.get());
+            let next = model(&needle.get(), None);
             let changed = prev.as_ref() != Some(&next);
             (next, changed)
         }
@@ -1012,7 +1105,7 @@ pub fn SessionList() -> impl IntoView {
         body_kind(
             &scope(),
             loading(),
-            m.with(|m| m.total == 0 && m.projects == 0),
+            m.with(|m| m.total == 0 && m.projects == 0 && m.hidden.is_empty()),
         )
     });
     let on_menu = Callback::new(move |(id, at): (String, At)| {
@@ -1141,12 +1234,22 @@ pub fn SessionList() -> impl IntoView {
                             .into_any()
                         }}
                         <Show when=move || m.with(|m| m.groups.is_empty())>
-                            <span class="slist-none">"Nothing matches."</span>
+                            <span class="slist-none">
+                                {move || if needle.with(String::is_empty) && m.with(|m| !m.hidden.is_empty()) {
+                                    crate::i18n::t("sess.only_plugins")
+                                } else {
+                                    "Nothing matches."
+                                }}
+                            </span>
                         </Show>
                         <Show when=move || !chats()>
                             <merged::MergedTerminals needle=q />
                         </Show>
                     </div>
+                    // Searching shows the hidden ones too, so nothing is left to say then.
+                    <Show when=move || needle.with(String::is_empty)>
+                        <plugin_list::HiddenNote m=m />
+                    </Show>
                 }
                 .into_any()
             }}
@@ -1261,6 +1364,12 @@ fn GroupView(
     };
     let in_project = g.project.is_some();
     let pid = g.project_id.clone();
+    let hidden = Memo::new(move |_| {
+        m.with(|m| {
+            sec.with_value(|s| live_group(m, s.as_deref(), &gkey.get_value()))
+                .map_or(0, |g| g.hidden)
+        })
+    });
     let empty = move || {
         (n.get() == 0).then(|| {
         let (pid, tag) = (pid.clone(), tag.clone());
@@ -1269,7 +1378,10 @@ fn GroupView(
             <button class="srow-empty" data-k=format!("e:{tag}") on:click=move |_| if let Some(id) = pid.clone() {
                 crate::state::get().ui.new_session_in(id);
             }>
-                <span class="srow-empty-t">{move || crate::i18n::t("proj.no_sessions")}</span>
+                <span class="srow-empty-t">{move || match hidden.get() {
+                    0 => crate::i18n::t("proj.no_sessions").to_owned(),
+                    n => hidden_text(n),
+                }}</span>
                 <span class="srow-empty-h">{move || crate::i18n::t("proj.no_sessions_hint")}</span>
             </button>
         }
@@ -1998,6 +2110,7 @@ mod tests {
             project: None,
             host: None,
             project_id: None,
+            hidden: 0,
         }
     }
 
@@ -2234,6 +2347,13 @@ mod tests {
         assert_eq!(body_kind("all", true, true), Body::Loading);
         assert_eq!(body_kind("all", false, true), Body::Empty);
         assert_eq!(body_kind("all", false, false), Body::List);
+    }
+
+    #[test]
+    fn searching_finds_hidden_plugin_sessions() {
+        assert_eq!(plugin_mode("hide", ""), "hide");
+        assert_eq!(plugin_mode("hide", "x"), "group");
+        assert_eq!(plugin_mode("inline", "x"), "inline");
     }
 
     #[test]

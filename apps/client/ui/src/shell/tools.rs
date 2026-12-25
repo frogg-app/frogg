@@ -227,24 +227,36 @@ pub fn move_in_order(order: &[String], tool: Tool, delta: i32) -> Vec<String> {
 
 /// Rail / tab badges per the `railBadge` pref: "attention" counts sessions needing you (and
 /// needs + failed on the inbox), "unread" counts every unread session, "none" shows nothing.
+/// Sessions a plugin started and the list hides count on Plugins instead of Sessions, failed ones
+/// included; the inbox has them all.
 pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
+    use crate::state::plugin_sessions;
+    if !matches!(tool, Tool::Sessions | Tool::Inbox | Tool::Plugins) {
+        return None;
+    }
     let mode = app.prefs.text("railBadge");
+    let host = app.active_host();
+    let host = host.as_deref();
     let n = match mode.as_str() {
         "none" => 0,
-        "unread" => match tool {
-            Tool::Sessions | Tool::Inbox => app
-                .sessions()
-                .iter()
-                .filter(|s| s.agent.requires_attention == Some(true))
-                .count(),
-            _ => 0,
-        },
-        _ => {
-            let b = app.agents.buckets(app.active_host().as_deref());
+        "unread" => {
+            let unread = |v: Vec<crate::state::Session>| {
+                v.iter()
+                    .filter(|s| s.agent.requires_attention == Some(true))
+                    .count()
+            };
             match tool {
-                Tool::Sessions => b.needs,
-                Tool::Inbox => b.needs + b.failed,
-                _ => 0,
+                Tool::Sessions => unread(plugin_sessions::listed(host)),
+                Tool::Inbox => unread(app.sessions()),
+                _ => unread(app.sessions()) - unread(plugin_sessions::listed(host)),
+            }
+        }
+        _ => {
+            let waiting = |b: &crate::state::agents::Buckets| b.needs + b.failed;
+            match tool {
+                Tool::Sessions => app.agents.listed_buckets(host).needs,
+                Tool::Inbox => waiting(&app.agents.buckets(host)),
+                _ => waiting(&app.agents.buckets(host)) - waiting(&app.agents.listed_buckets(host)),
             }
         }
     };

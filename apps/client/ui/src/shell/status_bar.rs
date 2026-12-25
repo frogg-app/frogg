@@ -48,6 +48,7 @@ pub fn StatusBar() -> impl IntoView {
             .unwrap_or_else(|| l.conn.id().to_owned())
     };
     let buckets = Memo::new(move |_| app.agents.buckets(app.active_host().as_deref()));
+    let listed = Memo::new(move |_| app.agents.listed_buckets(app.active_host().as_deref()));
     let agent = Memo::new(move |_| app.selected_session().map(|s| s.agent));
     view! {
         <div class="statusbar">
@@ -74,7 +75,7 @@ pub fn StatusBar() -> impl IntoView {
             }}
             // Needs/running/⌘K live in the desktop title strip; `.sb-dup` hides them there.
             <div class="sb-seg sb-dup">
-                <span class="sb-t">{move || running_text(&buckets.get())}</span>
+                <span class="sb-t">{move || running_text(&listed.get())}</span>
             </div>
             {move || {
                 agent

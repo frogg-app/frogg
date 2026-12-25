@@ -60,7 +60,8 @@ pub fn PhoneTabs() -> impl IntoView {
                         <button class="tab" class:on=on data-glide=key on:click=move |_| pick(id)>
                             <Icon ico=*ico size=18.0 />
                             <span class="tab-l">{move || crate::i18n::t(label)}</span>
-                            {move || id.and_then(|t| badge(&app, t)).map(|n| view! { <span class="badge tab-badge">{n}</span> })}
+                            // More carries the badge of the one tool in it that has one.
+                            {move || badge(&app, id.unwrap_or(Tool::Plugins)).map(|n| view! { <span class="badge tab-badge">{n}</span> })}
                         </button>
                     }
                 })

@@ -115,7 +115,7 @@ pub fn Floating(
         let pt = point.get();
         if as_sheet() {
             request_animation_frame(move || {
-                if let Some(el) = node.get_untracked() {
+                if let Some(el) = node.try_get_untracked().flatten() {
                     let _ = web_sys::HtmlElement::style(&el).remove_property("visibility");
                 }
             });
@@ -190,7 +190,11 @@ fn place(
     side_up: RwSignal<bool>,
 ) {
     use super::fit;
-    let (Some(el), Some(m)) = (node.get_untracked(), marker.get_untracked()) else {
+    // A menu row that leaves the view takes the popover with it before this frame runs.
+    let (Some(el), Some(m)) = (
+        node.try_get_untracked().flatten(),
+        marker.try_get_untracked().flatten(),
+    ) else {
         return;
     };
     // A pointer-opened menu anchors to a zero-size rect at the pointer, left-aligned.

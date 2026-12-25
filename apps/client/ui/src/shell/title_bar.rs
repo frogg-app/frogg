@@ -236,6 +236,12 @@ fn SearchPill() -> impl IntoView {
 fn Live() -> impl IntoView {
     let app = crate::state::get();
     let buckets = Memo::new(move |_| app.agents.buckets(app.active_host().as_deref()));
+    // Opens the list, so it counts what the list shows.
+    let working = Memo::new(move |_| {
+        app.agents
+            .listed_buckets(app.active_host().as_deref())
+            .working
+    });
     view! {
         {move || {
             let n = buckets.get().needs;
@@ -249,11 +255,11 @@ fn Live() -> impl IntoView {
         }}
         <button
             class="tb-live"
-            class:busy=move || { buckets.get().working > 0 }
+            class:busy=move || { working.get() > 0 }
             on:click=move |_| app.ui.set_tool(Tool::Sessions)
         >
             <StatusGlyph bucket=Bucket::Working size=7.0 />
-            <span class="t-mono">{move || buckets.get().working}</span>
+            <span class="t-mono">{working}</span>
             <span class="tb-live-t">" working"</span>
         </button>
     }

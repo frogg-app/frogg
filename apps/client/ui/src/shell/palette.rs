@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use super::tools::{shown, TOOLS};
 use crate::components::{use_presence, Ico, Icon, StatusGlyph};
 use crate::state::kbd::kbd;
-use crate::state::{bucket_of, Bucket, Tool};
+use crate::state::{bucket_of, plugin_sessions, Bucket, Tool};
 use crate::theme::OVERLAY_OUT_MS;
 
 #[derive(Clone)]
@@ -33,13 +33,27 @@ fn items(q: &str) -> Vec<Item> {
     let ui = app.ui;
     let mut list = Vec::new();
     // Newest first by `updatedAt`, as ui-next: `sessions()` already sorts that way.
+    // A plugin's sessions that the list hides come up once something is typed, under its name.
+    let host = app.active_host().unwrap_or_default();
     for s in app.sessions() {
         let id = s.agent.id.clone();
+        let project = s.project.as_ref().map(|p| p.project_name.clone());
+        let hint = if plugin_sessions::is_hidden(&host, &id) {
+            if q.trim().is_empty() {
+                continue;
+            }
+            let plugin = plugin_sessions::owner(&host, &id)
+                .map(|p| crate::views::sessions::plugin_label(&p));
+            let parts: Vec<String> = project.into_iter().chain(plugin).collect();
+            Some(parts.join(" · "))
+        } else {
+            project
+        };
         list.push(Item {
             id: s.agent.id.clone(),
             group: "Sessions",
             label: s.agent.title_or_untitled(),
-            hint: s.project.as_ref().map(|p| p.project_name.clone()),
+            hint,
             kbd: None,
             glyph: Some(bucket_of(&s.agent)),
             run: Callback::new(move |_| {

@@ -50,6 +50,9 @@ Opens from a card, keyed by `(target, id, tab)`. It has these tabs:
 
 - **Overview**: version, source, status, install date, features and last error, plus an About
   section and the plugin's client half when it is hybrid.
+- **Sessions**: the sessions labelled `frogg.createdBy = plugin:<id>` on that host, drawn by the
+  session list's own rows. Shows when the plugin has `agent.manage` or already owns sessions, with a
+  count of those that need approval or failed. The label is for display only, never a permission.
 - **Settings**: the plugin's own settings.
 - **Permissions**: groups for "Always granted", "Reads" and "Acts on your behalf". Remote control
   has its own switch, explained, and is greyed out when the build or the owner forbids it. Note:
@@ -90,7 +93,7 @@ Built in `c5d2860a1`, then checked against a live Rust daemon.
   Update / Open panels / Review actions. Opening the hub reads the sources, since the host only
   knows about updates after that. Browse keeps its own target, seeded from Settings.
 - **Plugin page**: every tab above, with Danger zone left out for plugins the build preinstalls.
-  Client plugins have Overview, Permissions, Panels & commands and Danger zone.
+  Client plugins have Overview, Sessions, Permissions, Panels & commands and Danger zone.
 - **Consent**: permissions grouped by risk with remote control marked, for installs and for
   updates that ask for more, on the host and on this client.
 - **Settings › Plugins**: policy, sources and links to each plugin's page.
@@ -98,7 +101,8 @@ Built in `c5d2860a1`, then checked against a live Rust daemon.
   host keeps the last 500 lines per plugin in memory; a read with `waitMs` waits for the next one.
   It carries `ctx.log` calls and the host's lines about the plugin, not raw `console` output.
 - **Live check**: `apps/client/e2e/plugins-live.mts` runs the whole flow on desktop and phone sizes
-  against a scratch daemon and a signed fixture repository.
+  against a scratch daemon and a signed fixture repository. `apps/client/e2e/plugin-sessions.mts`
+  covers the Sessions tab and hidden plugin sessions.
 
 ### Still open
 

@@ -34,6 +34,7 @@ pub mod notify;
 pub mod onboarding;
 pub mod pairing;
 pub mod plugin_contrib;
+pub mod plugin_sessions;
 pub mod prefs;
 pub mod processes;
 pub mod profile;

@@ -16,6 +16,7 @@ use crate::i18n::{t, t_with};
 use crate::plugins::runtime;
 use crate::shell::panel_head::PanelHead;
 use crate::state::checkout::online;
+use crate::state::plugin_sessions::{self, Tally};
 use crate::state::{self};
 
 /// The plugin whose page is open: `(target, id, tab)`, target `host` or `client`. An empty `tab`
@@ -106,6 +107,27 @@ fn panels_label(n: usize) -> String {
         t("plg.chip.panel").to_owned()
     } else {
         t_with("plg.chip.panels", &[("n", &n.to_string())])
+    }
+}
+
+/// "1 session" / "{n} sessions".
+pub(crate) fn sessions_text(n: usize) -> String {
+    t_with(
+        if n == 1 {
+            "proj.sessions_one"
+        } else {
+            "proj.sessions_n"
+        },
+        &[("n", &n.to_string())],
+    )
+}
+
+/// "1 needs attention" / "{n} need attention".
+pub(crate) fn attention_text(n: usize) -> String {
+    if n == 1 {
+        t("sess.attention_one").to_owned()
+    } else {
+        t_with("sess.attention_n", &[("n", &n.to_string())])
     }
 }
 
@@ -476,6 +498,14 @@ fn Card(
     let (t2, i2) = (target.clone(), id.clone());
     let (t3, i3) = (target, id.clone());
     let label = name.clone();
+    let owned = Memo::new({
+        let id = id.clone();
+        move |_| plugin_sessions::tally(&id)
+    });
+    let to_sessions = {
+        let (target, id) = (t3.clone(), id.clone());
+        Callback::new(move |_: ()| open_plugin(&target, &id, "sessions"))
+    };
     view! {
         <div
             class="pl-card cut flip"
@@ -501,7 +531,19 @@ fn Card(
                 {can_toggle.then(|| view! { <PlToggle on=enabled disabled=busy label=label on_toggle=on_toggle /> })}
             </div>
             {(!desc.is_empty()).then(|| view! { <span class="pl-desc">{desc}</span> })}
-            {chips_view(chips)}
+            <div class="pl-chips">
+                {chips.into_iter().map(|(c, k)| view! { <span class=format!("pl-chip t-mono {k}")>{c}</span> }).collect_view()}
+                {move || {
+                    let Tally { sessions, attention } = owned.get();
+                    let chip = move |class: &'static str, text: String| view! {
+                        <button class=class on:click=move |ev| { ev.stop_propagation(); to_sessions.run(()) }>{text}</button>
+                    };
+                    view! {
+                        {(sessions > 0).then(|| chip("pl-chip pl-chip-go t-mono", sessions_text(sessions)))}
+                        {(attention > 0).then(|| chip("pl-chip pl-chip-go t-mono warn", attention_text(attention)))}
+                    }
+                }}
+            </div>
             <div class="pl-acts" on:click=|ev| ev.stop_propagation()>{actions}</div>
         </div>
     }

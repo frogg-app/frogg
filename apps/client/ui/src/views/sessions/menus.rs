@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use crate::components::{
     Check, Floating, Ico, MenuHead, MenuList, MenuRow, MenuSep, Seg, Select, SelectOption,
 };
+use crate::state::plugin_sessions;
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, SessionExt, Sheet};
 use crate::state::Session;
@@ -206,7 +207,8 @@ pub fn ScopeMenu(at: RwSignal<Option<At>>) -> impl IntoView {
             .map(|h| h.name)
             .or_else(|| app.conn.active_link().server_name)
             .unwrap_or_else(|| "this host".into());
-        let sessions = app.sessions();
+        // Counted as the list shows them: without the plugin sessions it hides.
+        let sessions = plugin_sessions::listed(app.active_host().as_deref());
         let scope = l.scope.get();
         let mut counts = std::collections::HashMap::<String, usize>::new();
         let mut all = 0;

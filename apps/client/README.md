@@ -72,6 +72,7 @@ those frames on the desktop; its `FROGG.md` says why and how to update it.
 `apps/client/e2e/android-frames.mjs` checks the first on an Android emulator,
 `apps/client/e2e/plugin-dev-client.mts` walks linked plugins in a browser, and
 `apps/client/e2e/plugin-desktop.sh` runs hostile plugins in the real Linux app, in a container.
+`apps/client/e2e/plugin-sessions.mts` walks the sessions plugins start: hidden, found and counted.
 
 The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
 without a GPU they cost a large part of a core for as long as the browser is open. To capture
