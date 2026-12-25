@@ -13,6 +13,7 @@ use super::plugins_hub::PlIcon;
 use super::util::Ask;
 use crate::components::{Button, ButtonKind};
 use crate::i18n::{t, t_with};
+use crate::plugins::dev;
 use crate::plugins::index::compare_versions;
 use crate::plugins::runtime::{self, CatalogEntry, RunState, ViewHooks};
 
@@ -224,6 +225,8 @@ pub(crate) struct HostHalf {
     version: String,
     repo_url: Option<String>,
     granted: Vec<String>,
+    /// Linked from a folder on the host.
+    linked: bool,
 }
 
 impl HostHalf {
@@ -233,6 +236,7 @@ impl HostHalf {
             version: s(p, "version"),
             repo_url: p["repoUrl"].as_str().map(str::to_owned),
             granted: strings(&p["grantedCapabilities"]),
+            linked: super::plugins_hub::is_dev(p),
         }
     }
 }
@@ -249,8 +253,37 @@ pub(super) enum Half {
     Absent,
     /// This device has another version than the host.
     Outdated(String),
-    /// Not on this device, and the host has no source to fetch it from (a dev link).
+    /// Not on this device, and the host has no source to fetch it from (a dev link on a host that
+    /// doesn't send the code).
     NoSource,
+    /// The host sends the code, and the user hasn't accepted it here; `more` when they accepted
+    /// it with fewer permissions.
+    Ask {
+        more: bool,
+    },
+    /// The host linked it but can't send the code.
+    Refused(String),
+    /// This device has a signed plugin of its own with the same id.
+    Taken,
+}
+
+/// Where the client half of a dev link stands; `None` when there is none and none is expected.
+fn linked_half(
+    half: Option<&dev::Half>,
+    status: Option<&RunState>,
+    expected: bool,
+) -> Option<Half> {
+    let Some(h) = half else {
+        return expected.then_some(Half::Starting);
+    };
+    Some(match (&h.state, status) {
+        (dev::State::Ask { more }, _) => Half::Ask { more: *more },
+        (dev::State::Taken, _) => Half::Taken,
+        (dev::State::Refused(e), _) => Half::Refused(e.clone()),
+        (dev::State::Ready, Some(RunState::Active)) => Half::Running,
+        (dev::State::Ready, Some(RunState::Error(e))) => Half::Failed(e.clone()),
+        (dev::State::Ready, _) => Half::Starting,
+    })
 }
 
 fn half(
@@ -275,7 +308,15 @@ fn half(
 
 fn half_memo(id: String, host: Option<HostHalf>) -> Memo<Half> {
     Memo::new(move |_| {
-        runtime::store().with(|s| half(s.record(&id), s.status.get(&id), host.as_ref()))
+        let linked = host.as_ref().is_some_and(|h| h.linked);
+        let expected = linked && crate::state::config::feature("pluginDevClient") == Some(true);
+        runtime::store().with(|s| {
+            let status = s.status.get(&id);
+            linked
+                .then(|| linked_half(s.dev.get(&id), status, expected))
+                .flatten()
+                .unwrap_or_else(|| half(s.record(&id), status, host.as_ref()))
+        })
     })
 }
 
@@ -292,6 +333,44 @@ async fn install_half(h: HostHalf) -> Result<(), String> {
         .map_err(|e| e.message)
 }
 
+/// The host whose linked code runs here as `id`'s client half (reactive).
+pub(super) fn linked_from(id: &str) -> Option<String> {
+    runtime::store().with(|s| {
+        let h = s.dev.get(id).filter(|h| h.state == dev::State::Ready)?;
+        Some(dev::host_name(&h.host))
+    })
+}
+
+/// Asks whether the code the host sent may run on this device.
+fn ask_linked(ask: RwSignal<Option<Ask>>, id: &str) {
+    let Some(half) = runtime::store().with_untracked(|s| s.dev.get(id).cloned()) else {
+        return;
+    };
+    let Some(record) = half.record else { return };
+    let host = dev::host_name(&half.host);
+    let caps = record.granted_capabilities.clone();
+    let shown = caps.clone();
+    ask.set(Some(
+        Ask::new(
+            t_with("plg.v.dev_title", &[("name", &record.name())]),
+            t_with("plg.v.dev_body", &[("host", &host)]).replace("\\n", "\n"),
+            t("plg.v.dev_allow"),
+            move || {
+                if let Err(e) = dev::accept(&half.host, &record.id, &caps) {
+                    crate::state::get().toasts.push(
+                        crate::shell::toast::Toast::new(
+                            crate::shell::toast::ToastKind::Error,
+                            record.name(),
+                        )
+                        .detail(e.message),
+                    );
+                }
+            },
+        )
+        .detail(move || consent_perms(&shown, 1.0, true)),
+    ));
+}
+
 /// One line on why the client half isn't running, with the button that fixes it. `view` words it
 /// for a page that can't show. Nothing while it runs.
 #[component]
@@ -299,6 +378,7 @@ fn HalfLine(
     id: String,
     host: Option<HostHalf>,
     half: Half,
+    ask: RwSignal<Option<Ask>>,
     #[prop(optional)] view: bool,
 ) -> impl IntoView {
     let busy = RwSignal::new(false);
@@ -315,17 +395,36 @@ fn HalfLine(
         Half::Absent if view => (t("plg.v.absent").to_owned(), Some("plg.v.install")),
         Half::Absent => (t("plg.v.absent_half").to_owned(), Some("plg.v.install")),
         Half::NoSource => (t("plg.v.no_source").to_owned(), None),
+        Half::Ask { more } => (
+            t(match (more, view) {
+                (true, _) => "plg.v.dev_more",
+                (_, true) => "plg.v.dev_ask",
+                _ => "plg.v.dev_ask_half",
+            })
+            .to_owned(),
+            Some("plg.v.dev_review"),
+        ),
+        Half::Refused(e) => (
+            t_with("plg.v.dev_refused", &[("error", e)]),
+            Some("plg.v.retry"),
+        ),
+        Half::Taken => (t("plg.v.dev_taken").to_owned(), None),
     };
-    let bad = matches!(half, Half::Failed(_));
+    let bad = matches!(half, Half::Failed(_) | Half::Refused(_));
     let act = StoredValue::new((id, host, half));
     let on_fix = Callback::new(move |_| {
         if busy.get_untracked() {
             return;
         }
+        let (id, host, half) = act.get_value();
+        match half {
+            Half::Ask { .. } => return ask_linked(ask, &id),
+            Half::Refused(_) => return dev::sync(),
+            _ => {}
+        }
         busy.set(true);
         error.set(None);
         spawn_local(async move {
-            let (id, host, half) = act.get_value();
             let r = match (half, host) {
                 (Half::Absent | Half::Outdated(_), Some(h)) => install_half(h).await,
                 (Half::Off, _) => runtime::set_enabled(&id, true).await.map_err(|e| e.message),
@@ -355,18 +454,37 @@ fn HalfLine(
 /// The client half of a hybrid plugin installed on the host: running here, installable (fetched
 /// from the same repo at the host's version and verified on device), or not possible.
 #[component]
-pub(crate) fn HybridClient(p: Value) -> impl IntoView {
+pub(crate) fn HybridClient(p: Value, ask: RwSignal<Option<Ask>>) -> impl IntoView {
     let host = StoredValue::new(HostHalf::of(&p));
     let id = s(&p, "id");
     let half = half_memo(id.clone(), Some(host.get_value()));
-    move || {
-        match half.get() {
-        Half::Running => view! {
-            <span class="mint pn-small" data-testid=format!("plugins-client-component-{id}")>{t("plg.v.running")}</span>
+    move || match half.get() {
+        Half::Running => {
+            let from = linked_from(&id);
+            let stop = from.is_some().then(|| {
+                let id = id.clone();
+                let on_stop = Callback::new(move |_| {
+                    let host = runtime::store().with_untracked(|s| s.dev.get(&id).map(|h| h.host.clone()));
+                    if let Some(host) = host {
+                        dev::revoke(&host, &id);
+                    }
+                });
+                view! { <Button label=Signal::derive(|| t("plg.v.dev_stop").to_owned()) on_press=on_stop /> }
+            });
+            let text = match &from {
+                Some(h) => t_with("plg.v.dev_running", &[("host", h)]),
+                None => t("plg.v.running").to_owned(),
+            };
+            view! {
+                <div class="pl-half">
+                    <span class="mint pn-small pl-half-text" data-testid=format!("plugins-client-component-{id}")>{text}</span>
+                    {stop}
+                </div>
+            }
+            .into_any()
         }
-        .into_any(),
-        h => view! { <HalfLine id=id.clone() host=Some(host.get_value()) half=h /> }.into_any(),
-    }
+        h => view! { <HalfLine id=id.clone() host=Some(host.get_value()) half=h ask=ask /> }
+            .into_any(),
     }
 }
 
@@ -378,6 +496,7 @@ pub(crate) fn ViewPage(
     view_id: String,
     host: Option<HostHalf>,
     hooks: ViewHooks,
+    ask: RwSignal<Option<Ask>>,
 ) -> impl IntoView {
     let half = half_memo(id.clone(), host.clone());
     let ids = StoredValue::new((id, view_id, host));
@@ -386,8 +505,8 @@ pub(crate) fn ViewPage(
             {move || {
                 let (id, view_id, host) = ids.get_value();
                 match half.get() {
-                    Half::Running => view! { <ViewFrame id=id view_id=view_id hooks=hooks /> }.into_any(),
-                    h => view! { <HalfLine id=id host=host half=h view=true /> }.into_any(),
+                    Half::Running => view! { <ViewFrame id=id view_id=view_id hooks=hooks ask=ask /> }.into_any(),
+                    h => view! { <HalfLine id=id host=host half=h ask=ask view=true /> }.into_any(),
                 }
             }}
         </div>
@@ -395,7 +514,12 @@ pub(crate) fn ViewPage(
 }
 
 #[component]
-fn ViewFrame(id: String, view_id: String, hooks: ViewHooks) -> impl IntoView {
+fn ViewFrame(
+    id: String,
+    view_id: String,
+    hooks: ViewHooks,
+    ask: RwSignal<Option<Ask>>,
+) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let error = RwSignal::new(None::<String>);
     let ready = RwSignal::new(false);
@@ -438,7 +562,7 @@ fn ViewFrame(id: String, view_id: String, hooks: ViewHooks) -> impl IntoView {
             <span class="faint pl-view-wait">{t("plg.v.starting")}</span>
         })}
         {move || error.get().map(|e| view! {
-            <HalfLine id=ids.get_value().0 host=None half=Half::Failed(e) view=true />
+            <HalfLine id=ids.get_value().0 host=None half=Half::Failed(e) ask=ask view=true />
         })}
     }
 }
@@ -484,5 +608,32 @@ mod tests {
             ..r
         };
         assert_eq!(half(Some(&off), Some(&on), None), Half::Off);
+    }
+
+    #[test]
+    fn linked_half_states() {
+        let of = |state: dev::State, status: Option<&RunState>| {
+            let h = dev::Half {
+                host: dev::HostKey {
+                    host: "h".into(),
+                    server: "s".into(),
+                },
+                state,
+                record: None,
+            };
+            linked_half(Some(&h), status, true)
+        };
+        assert_eq!(linked_half(None, None, false), None, "an older host");
+        assert_eq!(linked_half(None, None, true), Some(Half::Starting));
+        let ask = dev::State::Ask { more: true };
+        assert_eq!(of(ask, None), Some(Half::Ask { more: true }));
+        let on = RunState::Active;
+        assert_eq!(of(dev::State::Taken, Some(&on)), Some(Half::Taken));
+        assert_eq!(of(dev::State::Ready, Some(&on)), Some(Half::Running));
+        assert_eq!(of(dev::State::Ready, None), Some(Half::Starting));
+        assert_eq!(
+            of(dev::State::Ready, Some(&RunState::Error("x".into()))),
+            Some(Half::Failed("x".into()))
+        );
     }
 }

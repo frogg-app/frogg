@@ -2,7 +2,9 @@
 //! `reloadDev` and the hot-reload watcher. Linked plugins run in the embedded engine; one that
 //! needs Node is handed to the Node host, which links and runs it itself.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +16,43 @@ use crate::plugins::state::{DevLink, InstalledRecord};
 
 /// `devReloadDebounceMs` default.
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Hands the app the client half of a dev-linked plugin. Only this daemon answers it.
+pub(super) const GET_CLIENT: &str = "plugins.dev.get_client.request";
+
+/// The most a client entry may be. It travels in one frame, and an installed plugin's download is
+/// capped as a whole instead (`tar::MAX_TARBALL_BYTES`).
+const MAX_CLIENT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The text of the file `entry` names in the linked folder `dir`. `entry` is the manifest's,
+/// never the caller's; the file must be a regular one inside the folder once links are followed.
+fn read_client_entry(dir: &Path, entry: &str) -> Result<String, Fail> {
+    let refuse = |why: &str| err("invalid_request", format!("entry.client {entry} {why}"));
+    if entry.is_empty() || !crate::plugins::manifest::safe_path(entry) {
+        return Err(refuse("must be a path inside the plugin's folder"));
+    }
+    let root = dir
+        .canonicalize()
+        .map_err(|_| err("not_found", "The linked folder is gone"))?;
+    let file = root
+        .join(entry)
+        .canonicalize()
+        .map_err(|_| err("not_found", format!("entry.client {entry} is missing")))?;
+    if !file.starts_with(&root) {
+        return Err(refuse("leads out of the plugin's folder"));
+    }
+    if !file.is_file() {
+        return Err(refuse("is not a file"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file)
+        .and_then(|f| f.take(MAX_CLIENT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| err("internal", format!("entry.client {entry}: {e}")))?;
+    if bytes.len() as u64 > MAX_CLIENT_BYTES {
+        return Err(refuse("is over 4 MiB"));
+    }
+    String::from_utf8(bytes).map_err(|_| refuse("is not UTF-8"))
+}
 
 /// `path.resolve` for an absolute path: `.` and `..` folded lexically.
 fn normalize(p: &Path) -> PathBuf {
@@ -213,6 +252,51 @@ impl PluginService {
         self.changed(Some(id), "uninstalled");
         self.report_features().await;
         Ok(json!({ "success": true }))
+    }
+
+    /// `plugins.dev.get_client`: the manifest and client entry of a dev-linked hybrid plugin, for
+    /// the app to run in its sandbox once the user accepts it there. `not_found` means it is not
+    /// linked, on which the app forgets that it was accepted.
+    pub(super) async fn dev_client(self: &Arc<Self>, id: &str) -> Result<Value, Fail> {
+        // Before the lookup, so a link that loads in between is found.
+        let booted = self.booted.load(Ordering::Relaxed);
+        let (linked, loaded): (Option<(PathBuf, Value)>, Vec<PathBuf>) = {
+            let plugins = self.plugins.lock().await;
+            (
+                plugins
+                    .get(id)
+                    .and_then(|p| Some((p.dev.clone()?, p.manifest.clone()))),
+                plugins.values().filter_map(|p| p.dev.clone()).collect(),
+            )
+        };
+        let Some((dir, manifest)) = linked else {
+            // A link whose manifest could not be read at startup may be this one.
+            let unread = self.dev_mode_active()
+                && self
+                    .state
+                    .get()
+                    .dev_links
+                    .iter()
+                    .any(|l| !loaded.iter().any(|d| d == Path::new(&l.path)));
+            return Err(if !booted || unread {
+                err("not_active", format!("{id} is not loaded"))
+            } else {
+                err("not_found", format!("{id} is not dev-linked"))
+            });
+        };
+        if s(&manifest, "scope") != "hybrid" {
+            return Err(err("invalid_request", format!("{id} has no client half")));
+        }
+        let entry = manifest
+            .pointer("/entry/client")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let source = tokio::task::spawn_blocking(move || read_client_entry(&dir, &entry))
+            .await
+            .map_err(|e| err("internal", e.to_string()))??;
+        let sha256 = crate::plugins::signing::sha256_hex(source.as_bytes());
+        Ok(json!({ "client": { "manifest": manifest, "source": source, "sha256": sha256 } }))
     }
 
     /// `reloadDev`: re-reads the manifest and restarts the plugin.

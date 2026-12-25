@@ -5,9 +5,11 @@
 //! - [`index`], [`tar`], [`verify`]: signed index → version → sha256 → manifest match (pure).
 //! - [`bridge`]: the capability gate for every `ctx` call (pure).
 //! - [`sandbox`]: the iframe + `MessagePort` channel (`bootstrap.js` is shared with ui-next).
+//! - [`dev`]: client halves of plugins the active host links from a folder.
 //! - [`runtime`]: installed records, device storage, start/stop, views, invoke routing.
 
 pub mod bridge;
+pub mod dev;
 pub mod index;
 pub mod runtime;
 pub mod sandbox;

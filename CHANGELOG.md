@@ -13,6 +13,10 @@
 - **Plugin panels are easier to read (Frogg Next).** Panels & commands lays panels out as cards, two to
   a row where there is room. Forms of short fields use one row each with Save always in view, a
   panel's title is no longer shown twice, and commands have a **Run** button.
+- **Try a linked plugin's client half without publishing it (Frogg Next).** A host can send the app
+  the client half of a hybrid plugin linked from a folder. The app asks before running it, shows
+  what it may do and that it is unsigned, and picks up your edits. It asks again only when the
+  plugin wants more permissions, and forgets it when you unlink the plugin.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

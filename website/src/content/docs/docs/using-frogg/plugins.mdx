@@ -180,6 +180,15 @@ nothing to turn on. Open **Plugins**, pick the host, then **Local plugins** on t
 tab. Enter the absolute path of the plugin folder **on the host** and choose **Link folder**. Linked plugins skip signature and checksum checks, reload when their files
 change and carry a **DEV** badge. **Unlink** removes the link without touching the folder.
 
+In Frogg Next, a linked `hybrid` plugin's client half can run in the app too. The host sends its
+code, which no source has signed, so the app asks first: open the plugin's page and choose
+**Review…** to see what it may do, then **Run it here**. You are asked once per device and host.
+Changed code then runs without asking, unless it wants more permissions. It runs in the same sandbox
+as other client plugins, only while that host is selected, and its page says **Unsigned, from** the
+host. To stop it, use **Stop running it here** on the plugin's Overview, or unlink the plugin. If you
+also have the signed version on the device, the linked one takes its place while that host is
+selected. Hosts older than this feature don't send the code, so the client half stays off.
+
 Stable builds can't link local plugins. Brands can also forbid it with `plugins.developerMode`,
 in which case the option is hidden on hosts and in the desktop app alike.
 

@@ -403,6 +403,7 @@ pub fn error_reply(message: &Value, code: &str, error: &str) -> Value {
             json!({ "policy": policy })
         }
         "plugins.get_contributions.request" => json!({ "contributions": [] }),
+        "plugins.dev.get_client.request" => json!({ "client": null }),
         "plugins.get_logs.request" => json!({ "entries": [], "next": 0 }),
         "plugins.settings.get.request" => json!({ "fields": [], "values": {} }),
         "plugins.rpc.call.request" => json!({}),

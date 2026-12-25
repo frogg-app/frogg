@@ -254,7 +254,7 @@ fn theme_values(v: &Value) -> bool {
 }
 
 /// `isSafeRelativePath`: inside the plugin.
-fn safe_path(path: &str) -> bool {
+pub fn safe_path(path: &str) -> bool {
     let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && path.as_bytes().get(1) == Some(&b':');
     !path.starts_with(['/', '\\']) && !drive && path.split(['/', '\\']).all(|part| part != "..")

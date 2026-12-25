@@ -109,6 +109,8 @@ pub struct Spec<'a> {
     pub version: &'a str,
     pub capabilities: &'a [String],
     pub code: &'a str,
+    /// The host that sent the code, for a half linked there from a folder ([`super::dev`]).
+    pub dev: Option<&'a super::dev::HostKey>,
     /// `None` for the hidden background half.
     pub view: Option<ViewSpec<'a>>,
 }
@@ -127,6 +129,7 @@ pub struct ViewSpec<'a> {
 /// The app end of one sandbox.
 pub struct Sandbox {
     pub plugin_id: String,
+    pub dev: Option<super::dev::HostKey>,
     pub view: Option<String>,
     iframe: web_sys::HtmlIFrameElement,
     port: RefCell<Option<web_sys::MessagePort>>,
@@ -187,6 +190,7 @@ impl Sandbox {
             version,
             capabilities,
             code,
+            dev,
             view,
         } = spec;
         let window = web_sys::window().ok_or_else(|| Error::new("incompatible", "no window"))?;
@@ -226,6 +230,7 @@ impl Sandbox {
 
         let sb = Rc::new(Sandbox {
             plugin_id: plugin_id.to_owned(),
+            dev: dev.cloned(),
             view: view.as_ref().map(|v| v.id.to_owned()),
             iframe: iframe.clone(),
             port: RefCell::new(None),
@@ -320,7 +325,7 @@ impl Sandbox {
 
         let (act_tx, act_rx) = oneshot::channel();
         *sb.activation.borrow_mut() = Some(act_tx);
-        let mut info = json!({"id": plugin_id, "version": version, "dev": false, "capabilities": capabilities});
+        let mut info = json!({"id": plugin_id, "version": version, "dev": dev.is_some(), "capabilities": capabilities});
         if let Some(v) = &view {
             info["view"] = json!(v.id);
             info["supports"] = json!(v.supports);

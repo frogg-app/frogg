@@ -190,6 +190,8 @@ Session RPCs (gated on `server_info.features.plugins`):
 - `plugins.install { id, version, repo, grantedCapabilities }`
 - `plugins.uninstall`, `plugins.setEnabled`, `plugins.update`
 - `plugins.dev.link { path }` / `plugins.dev.unlink` (dev mode only)
+- `plugins.dev.get_client { id }` → the client half of a linked hybrid plugin, for the app to run
+  once accepted there (Rust daemon, gated on `features.pluginDevClient`; `plugin-pages.md`, B)
 - `plugins.rpc { pluginId, method, params }` → plugin RPC
 - `plugins.contributions` → merged declarative contributions
 - Push event `plugins.changed`

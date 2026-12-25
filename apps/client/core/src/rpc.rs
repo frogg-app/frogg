@@ -2876,6 +2876,16 @@ impl DaemonClient {
         self.plugin("plugins.dev.unlink.request", json!({ "id": id }), None)
             .await
     }
+    /// The client half of a plugin the host links from a folder:
+    /// `{ client: { manifest, source, sha256 } }`. Behind the `pluginDevClient` feature.
+    pub async fn plugins_dev_get_client(&self, id: &str) -> Result<Value> {
+        self.plugin(
+            "plugins.dev.get_client.request",
+            json!({ "id": id }),
+            Some(30_000),
+        )
+        .await
+    }
     pub async fn plugins_rpc_call(
         &self,
         plugin_id: &str,

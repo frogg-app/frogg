@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use wasm_bindgen::JsCast;
 
 use super::bridge::{self, Op};
+use super::dev::{self, HostKey};
 use super::index::{self, Index, IndexVersion};
 use super::sandbox::{CallHandler, OnHandled, Sandbox, Spec, ViewSpec};
 use super::verify;
@@ -44,6 +45,9 @@ pub struct Record {
     pub settings: Map<String, Value>,
     #[serde(default)]
     pub installed_at: String,
+    /// The host whose dev link this is; `None` for a verified copy, the only kind stored.
+    #[serde(skip)]
+    pub dev: Option<HostKey>,
 }
 
 impl Record {
@@ -98,10 +102,21 @@ pub struct Store {
     pub status: HashMap<String, RunState>,
     /// Methods each running plugin answers with `ctx.rpc.handle`.
     pub handled: HashMap<String, Vec<String>>,
+    /// What the active host sent for the plugins it links from a folder.
+    pub dev: HashMap<String, dev::Half>,
 }
 
 impl Store {
+    /// The copy of `id` that may run now: the active host's linked one once accepted, which
+    /// stands in for a signed copy, or the signed one.
     pub fn record(&self, id: &str) -> Option<&Record> {
+        match self.dev.get(id).filter(|h| h.shadows()) {
+            Some(h) => h.record.as_ref().filter(|_| h.state == dev::State::Ready),
+            None => self.signed(id),
+        }
+    }
+    /// The verified copy installed on this device.
+    pub fn signed(&self, id: &str) -> Option<&Record> {
         self.records.iter().find(|r| r.id == id)
     }
     pub fn active(&self, id: &str) -> bool {
@@ -212,8 +227,22 @@ fn current(id: &str, gen: u64) -> bool {
     GENERATION.with(|g| g.borrow().get(id) == Some(&gen))
 }
 
-async fn start(record: Record) {
+/// Stops `id`, and any start of it still under way.
+pub(super) fn halt(id: &str) {
+    stop(id);
+    bump(id);
+    store().update(|s| {
+        s.status.remove(id);
+    });
+}
+
+pub(super) async fn start(record: Record) {
     let id = record.id.clone();
+    // A copy that isn't the one to run now: the host links this id, or stopped doing so.
+    let stale = store().with_untracked(|s| s.record(&id).is_none_or(|r| r.dev != record.dev));
+    if stale {
+        return;
+    }
     stop(&id);
     let gen = bump(&id);
     if !record.enabled {
@@ -235,6 +264,7 @@ async fn start(record: Record) {
             version: &record.version,
             capabilities: &record.granted_capabilities,
             code: &record.entry_source,
+            dev: record.dev.as_ref(),
             view: None,
         },
         call_handler(ViewHooks::default()),
@@ -307,7 +337,8 @@ async fn execute(
 ) -> Result<Value, Error> {
     let id = sb.plugin_id.clone();
     let record = store()
-        .with_untracked(|s| s.record(&id).cloned())
+        // Only the copy this sandbox was started for: another one has other grants and settings.
+        .with_untracked(|s| s.record(&id).filter(|r| r.dev == sb.dev).cloned())
         .ok_or_else(|| Error::new("not_active", format!("{id} is not installed")))?;
     let op = bridge::check(&id, &record.granted_capabilities, op, args)?;
     let app = crate::state::get();
@@ -326,10 +357,13 @@ async fn execute(
         op @ (Op::SettingsSet(..) | Op::SettingsDelete(_)) => {
             // Re-read: another sandbox of this plugin may have written since `record` was taken.
             let latest = store()
-                .with_untracked(|s| s.record(&id).cloned())
+                .with_untracked(|s| s.record(&id).filter(|r| r.dev == sb.dev).cloned())
                 .ok_or_else(|| Error::new("not_active", "Plugin stopped"))?;
             let settings = bridge::apply_settings(&latest.settings, &op)?;
-            persist(Record { settings, ..latest })?;
+            match &latest.dev {
+                Some(host) => dev::save_settings(host, &id, settings)?,
+                None => persist(Record { settings, ..latest })?,
+            }
             Value::Null
         }
         Op::RpcCall { method, params } => {
@@ -339,10 +373,11 @@ async fn execute(
                     format!("{id} has no daemon half to call"),
                 ));
             }
-            let c = app
-                .conn
-                .client()
-                .ok_or_else(|| Error::new("not_active", "No host is connected"))?;
+            let c = match &record.dev {
+                Some(host) => dev::client_for(host),
+                None => app.conn.client(),
+            };
+            let c = c.ok_or_else(|| Error::new("not_active", "No host is connected"))?;
             let v = crate::views::panels::plugins::val(
                 c.plugins_rpc_call(&id, &method, Some(params)).await,
             )
@@ -496,6 +531,7 @@ pub async fn open_view(
             version: &record.version,
             capabilities: &record.granted_capabilities,
             code: &record.entry_source,
+            dev: record.dev.as_ref(),
             view: Some(ViewSpec {
                 id: view_id,
                 title,
@@ -547,20 +583,25 @@ impl ViewHandle {
 
 // ---- contributions ------------------------------------------------------------------------
 
+/// The background half of `plugin_id`. A linked one answers for its own host only.
+fn running(plugin_id: &str) -> Option<Rc<Sandbox>> {
+    RUNNING
+        .with(|r| r.borrow().get(plugin_id).cloned())
+        .filter(|s| s.dev.as_ref().is_none_or(|h| dev::client_for(h).is_some()))
+}
+
 /// True when this device's copy of `plugin_id` answers `method` itself.
 pub fn handles(plugin_id: &str, method: &str) -> bool {
-    RUNNING.with(|r| r.borrow().get(plugin_id).is_some_and(|s| s.handles(method)))
+    running(plugin_id).is_some_and(|s| s.handles(method))
 }
 
 pub async fn invoke(plugin_id: &str, method: &str, params: Value) -> Result<Value, Error> {
-    let sb = RUNNING
-        .with(|r| r.borrow().get(plugin_id).cloned())
-        .ok_or_else(|| {
-            Error::new(
-                "not_active",
-                format!("{plugin_id} is not running on this device"),
-            )
-        })?;
+    let sb = running(plugin_id).ok_or_else(|| {
+        Error::new(
+            "not_active",
+            format!("{plugin_id} is not running on this device"),
+        )
+    })?;
     sb.invoke(method, params).await
 }
 
@@ -755,7 +796,7 @@ pub async fn install(
             format!("Not granted: {}", missing.join(", ")),
         ));
     }
-    let previous = store().with_untracked(|s| s.record(id).cloned());
+    let previous = store().with_untracked(|s| s.signed(id).cloned());
     let record = Record {
         id: id.to_owned(),
         version: v.version.clone(),
@@ -767,15 +808,18 @@ pub async fn install(
         entry_source: bundle.entry_source,
         settings: previous.map(|p| p.settings).unwrap_or_default(),
         installed_at: now_iso(),
+        dev: None,
     };
     persist(record.clone())?;
     start(record.clone()).await;
+    // It may take an id the host links.
+    dev::sync();
     Ok(record)
 }
 
 pub async fn set_enabled(id: &str, enabled: bool) -> Result<(), Error> {
     let record = store()
-        .with_untracked(|s| s.record(id).cloned())
+        .with_untracked(|s| s.signed(id).cloned())
         .ok_or_else(|| Error::new("not_found", format!("{id} is not installed on this device")))?;
     let next = Record { enabled, ..record };
     persist(next.clone())?;
@@ -799,6 +843,7 @@ pub fn uninstall(id: &str) -> Result<(), Error> {
         s.records = records;
         s.status.remove(id);
     });
+    dev::sync();
     Ok(())
 }
 
@@ -819,6 +864,7 @@ mod tests {
             entry_source: String::new(),
             settings: Map::new(),
             installed_at: String::new(),
+            dev: None,
         }
     }
 

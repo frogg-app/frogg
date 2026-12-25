@@ -277,6 +277,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("plugins", n.plugins);
     on("pluginPolicy", n.plugins);
     on("pluginLogs", n.plugins);
+    // plugins.dev.get_client (plugins/service/dev.rs): the client half of a dev-linked plugin.
+    on("pluginDevClient", n.plugins);
     on("workspaceCreatedAt", n.workspaces);
     on("providersSnapshot", n.agents);
     // A null provider entry in `set_daemon_config` (daemon_config_store.rs).

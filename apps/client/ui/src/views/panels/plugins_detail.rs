@@ -11,7 +11,8 @@ use super::plugins::{
     PluginPanels,
 };
 use super::plugins_client::{
-    client_updates, status_pill, update_client, ClientCat, HostHalf, HybridClient, ViewPage,
+    client_updates, linked_from, status_pill, update_client, ClientCat, HostHalf, HybridClient,
+    ViewPage,
 };
 use super::plugins_hub::{
     api_of, is_dev, open_sig, rc_allowed, remote_capable, update_plugin, Contrib, Open, PlIcon,
@@ -24,12 +25,16 @@ use crate::plugins::runtime::{self, RunState, ViewHooks};
 use crate::state::plugin_contrib::Contribution;
 use crate::state::{self};
 
-fn crumb(name: String) -> impl IntoView {
+/// `linked` names the host whose unsigned code runs here for this plugin.
+fn crumb(name: String, linked: Option<Memo<Option<String>>>) -> impl IntoView {
     view! {
-        <div class="pl-crumb t-mono">
+        <div class="pl-crumb t-mono" data-testid="plugin-crumb">
             <button class="pl-crumb-back" on:click=move |_| open_sig().set(None)>{move || t("tool.plugins")}</button>
             <span class="faint">" › "</span>
             <span class="pl-crumb-name">{name}</span>
+            {move || linked.and_then(|l| l.get()).map(|host| view! {
+                <span class="pl-chip warn pl-crumb-from">{t_with("plg.v.dev_chip", &[("host", &host)])}</span>
+            })}
         </div>
     }
 }
@@ -112,12 +117,16 @@ pub(super) fn Detail(
     });
     let shown = Memo::new(move |_| tabs.with(|tabs| pick_tab(&tab.get(), tabs)));
     let on_view = Memo::new(move |_| shown.with(|t| t.starts_with(VIEW_TAB)));
+    let linked = Memo::new({
+        let id = id.clone();
+        move |_| linked_from(&id)
+    });
     view! {
         <div class="panel-scroll pl-body pl-detail" class:pl-on-view=on_view>
             {move || l.error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
             {move || match plugin.get() {
                 None => view! {
-                    {crumb(id.clone())}
+                    {crumb(id.clone(), None)}
                     <span class="faint">{move || if l.installed.with(Option::is_none) { t("plg.loading") } else { t("plg.gone") }}</span>
                 }.into_any(),
                 Some(p) => {
@@ -135,7 +144,7 @@ pub(super) fn Detail(
                     let tid = pid.clone();
                     let meta = format!("v{} · api v{api} · {}", s(&p, "version"), t("plg.installed_on_host"));
                     view! {
-                        {crumb(name.clone())}
+                        {crumb(name.clone(), Some(linked))}
                         <div class="pl-head">
                             <PlIcon id=pid.clone() name=name.clone() big=true />
                             <div class="pl-card-titles">
@@ -179,7 +188,7 @@ pub(super) fn Detail(
                             if let Some(view) = shown.strip_prefix(VIEW_TAB) {
                                 let settings = Callback::new(move |_| tab.set("settings".into()));
                                 return view! {
-                                    <ViewPage id=s(&p, "id") view_id=view.to_owned() host=Some(HostHalf::of(&p)) hooks=hooks(Some(settings)) />
+                                    <ViewPage id=s(&p, "id") view_id=view.to_owned() host=Some(HostHalf::of(&p)) hooks=hooks(Some(settings)) ask=ask />
                                 }.into_any();
                             }
                             match shown.as_str() {
@@ -263,7 +272,7 @@ fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView 
         {p["error"].as_str().map(|e| view! { <span class="pn-error-inline t-mono">{e.to_owned()}</span> })}
         {(p["scope"] == "hybrid").then(|| view! {
             <div class="pl-grp t-label">{move || t("plg.d.client_half")}</div>
-            <HybridClient p=p.clone() />
+            <HybridClient p=p.clone() ask=ask />
         })}
     }
 }
@@ -685,7 +694,7 @@ fn ClientDetail(
             {move || {
                 let Some((r, st)) = rec.get() else {
                     return view! {
-                        {crumb(pid.get_value())}
+                        {crumb(pid.get_value(), None)}
                         <span class="faint">{move || t("plg.gone")}</span>
                     }.into_any();
                 };
@@ -703,7 +712,7 @@ fn ClientDetail(
                     });
                 });
                 view! {
-                    {crumb(name.clone())}
+                    {crumb(name.clone(), None)}
                     <div class="pl-head">
                         <PlIcon id=r.id.clone() name=name.clone() big=true />
                         <div class="pl-card-titles">
@@ -726,7 +735,7 @@ fn ClientDetail(
                         let r = r.clone();
                         let shown = shown.get();
                         if let Some(view) = shown.strip_prefix(VIEW_TAB) {
-                            return view! { <ViewPage id=r.id view_id=view.to_owned() host=None hooks=hooks(None) /> }.into_any();
+                            return view! { <ViewPage id=r.id view_id=view.to_owned() host=None hooks=hooks(None) ask=ask /> }.into_any();
                         }
                         match shown.as_str() {
                             "permissions" => client_permissions(&r).into_any(),

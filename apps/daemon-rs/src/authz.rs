@@ -67,11 +67,11 @@ impl Permission {
     }
 }
 
-/// Requests only this daemon defines (`identity/`), so the generated table has no row for
+/// Requests only this daemon defines (`identity/`, `plugins/service/dev.rs`), so the generated table has no row for
 /// them. The role is the least any use of the request needs; the handlers narrow it further
 /// (own devices, own user). Sorted by type.
 pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
-    use Permission::{AccessManage, DaemonManage, DaemonRead};
+    use Permission::{AccessManage, DaemonManage, DaemonRead, WorkspaceWrite};
     &[
         ("account.access.list.request", AccessManage, Role::Owner),
         ("account.access.set.request", AccessManage, Role::Owner),
@@ -101,6 +101,12 @@ pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
         ("mention.list.request", DaemonRead, Role::Viewer),
         ("notify.prefs.get.request", DaemonRead, Role::Viewer),
         ("notify.prefs.set.request", DaemonRead, Role::Viewer),
+        // As `plugins.rpc.call`: the code it returns is of no use without that.
+        (
+            "plugins.dev.get_client.request",
+            WorkspaceWrite,
+            Role::Developer,
+        ),
         ("profile.get.request", DaemonRead, Role::Viewer),
         ("profile.update.request", DaemonRead, Role::Developer),
         ("usage.by_user.request", DaemonRead, Role::Viewer),
@@ -318,7 +324,7 @@ mod tests {
         assert!(outbound.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
-    /// Every request the identity handlers claim has a row, so none is served unchecked.
+    /// Every request the native handlers claim has a row, so none is served unchecked.
     #[test]
     fn every_identity_request_has_a_row() {
         let sources = [
@@ -329,6 +335,7 @@ mod tests {
             include_str!("identity/join.rs"),
             include_str!("identity/mentions.rs"),
             include_str!("identity/usage.rs"),
+            include_str!("plugins/service/dev.rs"),
         ];
         let named: BTreeSet<&str> = sources
             .iter()

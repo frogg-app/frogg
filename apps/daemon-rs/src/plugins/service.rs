@@ -249,6 +249,8 @@ pub struct PluginService {
     node_companion: AtomicBool,
     reported_companion: Mutex<Option<bool>>,
     stopping: AtomicBool,
+    /// Every plugin this daemon had at startup has been loaded.
+    booted: AtomicBool,
     audit: tokio::sync::Mutex<()>,
     /// Repo indexes, for "update available" on the plugins this service runs.
     indexes: super::updates::IndexCache,
@@ -416,6 +418,7 @@ impl PluginService {
             node_companion: Default::default(),
             reported_companion: Default::default(),
             stopping: Default::default(),
+            booted: Default::default(),
             audit: Default::default(),
             indexes: Default::default(),
             refreshing: Default::default(),
@@ -551,6 +554,11 @@ impl PluginService {
                     need_node |= node;
                 }
             }
+        }
+        self.booted.store(true, Ordering::Relaxed);
+        if !state.dev_links.is_empty() {
+            // A client that connected meanwhile has seen a list without them.
+            self.changed(None, "reloaded");
         }
         if need_node {
             self.start_node();
@@ -1584,7 +1592,9 @@ impl PluginService {
             | "plugins.repos.remove.request"
             | "plugins.get_catalog.request"
             | "plugins.install.request"
-            | "plugins.dev.link.request" => true,
+            | "plugins.dev.link.request"
+            // The folder is known here even when the Node host runs the plugin.
+            | dev::GET_CLIENT => true,
             "plugins.update.request"
             | "plugins.uninstall.request"
             | "plugins.dev.unlink.request" => {
@@ -1655,6 +1665,7 @@ impl PluginService {
             "plugins.uninstall.request" => self.uninstall(id).await,
             "plugins.dev.link.request" => self.dev_link(client_id, m).await,
             "plugins.dev.unlink.request" => self.dev_unlink(id).await,
+            dev::GET_CLIENT => self.dev_client(id).await,
             "plugins.policy.set.request" => self.set_owner_policy(client_id, m).await,
             "plugins.set_enabled.request" => self.set_enabled(id, enabled).await,
             "plugins.set_remote_control.request" => self.set_remote_control(id, enabled).await,

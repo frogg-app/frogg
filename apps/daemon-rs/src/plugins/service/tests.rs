@@ -810,6 +810,125 @@ async fn dev_links_run_natively_and_hot_reload() {
     svc.stop().await;
 }
 
+/// The app gets the entry file of a dev-linked hybrid plugin and nothing else.
+#[tokio::test]
+async fn hands_out_the_client_half_of_a_dev_link_only() {
+    use crate::plugins::signing::sha256_hex;
+    let home = temp();
+    let work = temp();
+    let dir = work.join("half");
+    let link = |id: &str, scope: &str, entry: &str| {
+        write(
+            &dir.join(MANIFEST_FILENAME),
+            &json!({ "id": id, "name": "Half", "version": "0.1.0", "apiVersion": 2,
+                "scope": scope, "capabilities": ["rpc", "ui.view"],
+                "entry": { "daemon": "daemon.js", "client": entry } })
+            .to_string(),
+        );
+    };
+    let code = "export default function activate() {}";
+    link("dev.half", "hybrid", "dist/client.js");
+    write(&dir.join("daemon.js"), "export function activate() {}");
+    write(&dir.join("dist/client.js"), code);
+    write(&work.join("secret.js"), "secret");
+    install(&home, "acme.signed", "official", code, json!({}));
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    let get = async |id: &str| {
+        // A path in the request is ignored: only the manifest names the file.
+        let ask = json!({ "id": id, "path": "../secret.js", "entry": "../secret.js" });
+        one(&svc, dev::GET_CLIENT, ask).await
+    };
+    // Before startup is done nobody can tell whether it is linked.
+    assert_eq!(get("dev.half").await["error"]["code"], "not_active");
+    svc.boot().await;
+    assert_eq!(get("dev.half").await["error"]["code"], "not_found");
+    let r = one(&svc, "plugins.dev.link.request", json!({ "path": dir })).await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+
+    let r = get("dev.half").await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert_eq!(r["client"]["source"], code);
+    assert_eq!(r["client"]["sha256"], sha256_hex(code.as_bytes()));
+    assert_eq!(r["client"]["manifest"]["id"], "dev.half");
+    let r = get("acme.signed").await;
+    assert_eq!(r["error"]["code"], "not_found", "installed: {r}");
+
+    // What the loaded manifest may say after an edit, or from a link read at startup.
+    let entry = async |scope: &str, path: &str| {
+        link("dev.half", scope, path);
+        let mut plugins = svc.plugins.lock().await;
+        plugins.get_mut("dev.half").unwrap().manifest = read_manifest(&dir).unwrap();
+        drop(plugins);
+        get("dev.half").await
+    };
+    let outside = work.join("secret.js").to_string_lossy().to_string();
+    for path in ["../secret.js", "dist/../../secret.js", &outside, ""] {
+        let r = entry("hybrid", path).await;
+        assert_eq!(r["error"]["code"], "invalid_request", "{path}: {r}");
+        assert_eq!(r["client"], Value::Null);
+    }
+    assert_eq!(
+        entry("hybrid", "gone.js").await["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        entry("hybrid", "dist").await["error"]["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        entry("daemon", "dist/client.js").await["error"]["code"],
+        "invalid_request"
+    );
+    std::fs::write(dir.join("bin.js"), [0xff, 0xfe]).unwrap();
+    assert_eq!(
+        entry("hybrid", "bin.js").await["error"]["code"],
+        "invalid_request"
+    );
+    std::fs::write(dir.join("big.js"), vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+    assert_eq!(
+        entry("hybrid", "big.js").await["error"]["code"],
+        "invalid_request"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(work.join("secret.js"), dir.join("file-link.js")).unwrap();
+        symlink(&work, dir.join("dir-link")).unwrap();
+        for path in ["file-link.js", "dir-link/secret.js"] {
+            let r = entry("hybrid", path).await;
+            assert_eq!(r["error"]["code"], "invalid_request", "{path}: {r}");
+            assert!(!r.to_string().contains("\"secret\""));
+        }
+        symlink(dir.join("dist/client.js"), dir.join("inside.js")).unwrap();
+        assert_eq!(entry("hybrid", "inside.js").await["client"]["source"], code);
+    }
+
+    // A link whose manifest is broken at startup is not mistaken for an unlinked one.
+    svc.stop().await;
+    std::fs::write(dir.join(MANIFEST_FILENAME), "{").unwrap();
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let r = one(&svc, dev::GET_CLIENT, json!({ "id": "dev.half" })).await;
+    assert_eq!(r["error"]["code"], "not_active", "{r}");
+    svc.stop().await;
+
+    link("dev.half", "hybrid", "dist/client.js");
+    let svc = PluginService::with(&home, None, Policy::default(), "1.0.0-next.1");
+    svc.boot().await;
+    let r = one(&svc, dev::GET_CLIENT, json!({ "id": "dev.half" })).await;
+    assert_eq!(r["client"]["source"], code, "{r}");
+    let r = one(
+        &svc,
+        "plugins.dev.unlink.request",
+        json!({ "id": "dev.half" }),
+    )
+    .await;
+    assert_eq!(r["success"], true, "{r}");
+    let r = one(&svc, dev::GET_CLIENT, json!({ "id": "dev.half" })).await;
+    assert_eq!(r["error"]["code"], "not_found", "{r}");
+    svc.stop().await;
+}
+
 /// A linked folder that needs Node is the host's to answer for at once, and can be unlinked.
 #[tokio::test]
 async fn a_dev_link_the_host_runs_is_known_at_once() {

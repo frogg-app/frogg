@@ -1275,6 +1275,9 @@
   font-size: calc(11px * var(--text-scale));
   color: var(--faint);
 }
+.pl-crumb-from {
+  margin-left: 8px;
+}
 .pl-crumb-back {
   color: var(--cyan2);
 }

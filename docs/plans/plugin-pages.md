@@ -1,6 +1,6 @@
 # Plugin pages: a plugin's own UI as a real page
 
-Status: A, C and D built; B to come. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
+Status: built. B waits for its own security review. Client: `apps/client` (Rust/Leptos). Host: `apps/daemon-rs`.
 
 ## The problem
 
@@ -60,7 +60,7 @@ As built:
 
 - The host offers the linked plugin's client entry to the app: manifest, source and a hash, only for
   plugins that are dev-linked, and only the file named by `entry.client` inside the link's folder
-  (no path from the caller, no symlink out of it, the existing size limit).
+  (no path from the caller, no symlink out of it, a size limit).
 - The app runs it only after the user accepts it on this device, with the capability list shown, as
   for an install. The page says it is unsigned and comes from this host.
 - Acceptance is kept per host, plugin id and capability set. New code after a relink runs without
@@ -73,6 +73,58 @@ As built:
 
 This is the security-sensitive part: a host can then send code to the app. Get it reviewed
 separately, and write the threat model in the PR.
+
+As built:
+
+- The request is `plugins.dev.get_client.request { id }`, answered with
+  `{ client: { manifest, source, sha256 } }`, and the feature is `pluginDevClient`. Only the Rust
+  daemon has them (`NATIVE_INBOUND`, not the shared protocol). It needs the same as
+  `plugins.rpc.call`: `workspace.write` and at least a developer device. A Hub can't ask for it.
+- There was no size limit for a single file, only for a whole download, so the client entry gets its
+  own: 4 MiB, checked on the host and in the app.
+- `not_found` means not linked, on which the app forgets the acceptance. A host that is still
+  starting, or that has a link whose manifest it can't read, answers `not_active` instead, so a
+  restart doesn't make the app ask again.
+- The app (`plugins/dev.rs`) keeps the code in memory only. It stores, per saved host, daemon id and
+  plugin id, the accepted capabilities and the settings the plugin saved there. An unlink or
+  forgetting the host removes both, so linking again asks again. Editing the linked folder reloads
+  it without asking, while it wants no more than was accepted.
+- **Two hosts, one id:** only the active host's code runs, and each host is accepted separately.
+  Switching hosts stops one before the other is asked for. A linked half's `ctx.rpc.call`, and calls
+  to it, are refused unless its own host is the active one.
+- **A signed copy as well:** while the active host links the id, the signed copy of that hybrid
+  plugin is stopped, also when the linked one isn't accepted. It starts again on another host or
+  after an unlink. The two don't share settings. A signed `client`-scope plugin with the same id is
+  never replaced: the linked half doesn't run, and its page says why.
+- "Unsigned, from <host>" stays next to the plugin's name while its code runs here, also on phones.
+  Overview has a button to stop running it on this device.
+
+#### Threat model
+
+What is new: a host the user has paired can send code that runs in the app. Until now the app ran
+only code that a trusted source had signed.
+
+| Threat                                                       | What stops or limits it                                                                                                                                                                      |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A host sends code nobody asked for                           | Nothing runs before the user accepts that plugin from that host on that device, with its capabilities shown. An offer alone shows no dialog.                                                 |
+| Accepted code changes to something hostile                   | It can. It runs without asking while it wants no more than was accepted, and the dialog says so. It stays within the sandbox, its CSP and the accepted capabilities. More asks again.        |
+| The code reaches the app, its storage or the other hosts     | Same sandbox as signed plugins: opaque origin, own CSP, every call through `bridge::check`. `rpc.call` goes to the sending host only, and to the same plugin id.                             |
+| One host's code runs against another host                    | Halves are keyed by saved host and daemon id, stopped on a switch, and each call checks that its host is the active one. A saved host refuses a daemon with another id.                      |
+| A host replaces a plugin the user installed from a source    | A signed `client`-scope plugin always wins. A signed hybrid copy is only set aside while that host is active, and its settings aren't shared.                                                |
+| A sandbox under one copy uses the grants of the other        | A sandbox remembers which copy it was started for, and its calls are refused once another copy takes the id.                                                                                 |
+| A client reads other files from the host                     | The caller sends only an id. The path is the loaded manifest's; the resolved file must be a regular one inside the linked folder. Links out, `..`, absolute paths and big files are refused. |
+| A viewer or a Hub reads the code of a plugin being worked on | Needs a developer device; never granted to a Hub.                                                                                                                                            |
+| The page passes itself off as Frogg's                        | As for signed views, it fills its tab only. The app's own header above it names the plugin and says it is unsigned.                                                                          |
+
+What remains:
+
+- A plugin accepted with `network` can reach any address this device can, as a signed one can.
+- Accepting trusts the host, not one version of the code: whoever can write to the linked folder, or
+  controls the host, decides what runs next within the accepted capabilities. The sandbox and the
+  capability list are the only limits.
+- The hash only catches damage in transit. The host computes it, so it proves nothing about origin.
+- The file is resolved and then opened. Someone who can change the linked folder in between could
+  swap it for a link, but they can already put any file they can read into the folder.
 
 ### C. What a view is given
 
