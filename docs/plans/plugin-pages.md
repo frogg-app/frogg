@@ -122,7 +122,10 @@ only code that a trusted source had signed.
 | A client reads other files from the host                      | The caller sends only an id. The path is the loaded manifest's; the resolved file must be a regular one inside the linked folder. Links out, `..`, absolute paths and big files are refused.                                                                                          |
 | A viewer or a Hub reads the code of a plugin being worked on  | Needs a developer device; never granted to a Hub.                                                                                                                                                                                                                                     |
 | The code calls the app's native bridge (desktop, Android)     | The bridge and the key its calls need exist in the main frame only. Android and Windows add native scripts to every frame, so the app builds with a patched wry (`apps/client/vendor/wry`) whose main-frame scripts do nothing in a subframe, also in a blank frame the plugin makes. |
-| Code without `network` sends data out by moving its own frame | `frame-src 'self' data:` on the app's page: in the shells' CSP, in a header from both daemons, and in `index.html` itself, for any other server. A `data:` page it moves to keeps the plugin's own CSP.                                                                               |
+| Code without `network` sends data out by moving its own frame | On the web `frame-src 'self' data:` on the app's page: in a header from both daemons, and in `index.html` itself, for any other server. A `data:` page it moves to keeps the plugin's own CSP. In the Linux app `frame-src` allows only the frame's own document.                     |
+| A frame that moves gets the shell to open the browser there   | WebKitGTK and macOS ask the shell about frames as if the window moved. It refuses and opens nothing (`navigation` in `windows.rs`); before, it passed the address to `open_external_url`. The app's links don't go that way.                                                          |
+| The frame's scheme counts as the app (desktop)                | It is registered in wry, not Tauri, so its pages are foreign to `is_local_url` and every command is refused, even to one with the bridge and the key.                                                                                                                                 |
+| Code without `network` moves to the document that has it      | It can, but the document is fixed and the plugin's code is gone from it. It takes code only from its parent, the app, which sends it once, so the plugin's other frames can't hand it any.                                                                                            |
 | A stopped plugin keeps running in another window              | Every window follows the stored acceptance.                                                                                                                                                                                                                                           |
 | A host sends linked code to an app that shouldn't run it      | Stable builds, and brands that forbid developer mode, never ask for it and refuse to accept it.                                                                                                                                                                                       |
 | The page passes itself off as Frogg's                         | As for signed views, it fills its tab only. The app's own header above it names the plugin and says it is unsigned.                                                                                                                                                                   |
@@ -135,19 +138,42 @@ What remains:
   capability list are the only limits.
 - WebRTC isn't covered by any CSP the browsers enforce: in Chromium and WebKit, code without `network`
   can still reach a STUN server of its choice, and so send out a little data. This holds for signed
-  plugins too.
-- Client plugins, signed or linked, don't start in the desktop and Android apps today: the frame takes
-  on the app's CSP, whose `script-src` stops the bootstrap, and on Android the shell refuses its
-  `data:` address. Whoever makes them run there must keep the rows above true: check the bridge on
-  Android and Windows, and that a frame moving itself doesn't reach `open_external_url` in
-  `windows.rs`.
-- On Android the plugin's frame does have wry's `window.ipc`, which Android gives to every frame.
-  Tauri drops messages without the key. The check is `apps/client/e2e/android-frames.mjs`.
-- A frame may move to the app's own address (`'self'`), so data in that URL reaches the server the
+  plugins too. The Linux app's WebKitGTK has no WebRTC; WebView2 on Windows does.
+- Client plugins don't start in the Windows, macOS and Android apps. On Android the shell also
+  refuses their frame's `data:` address. Whoever turns one on must keep the rows above true there.
+- On Android the plugin's frame does have wry's `window.ipc`, and on Linux WebKitGTK's raw message
+  handler behind it: both give it to every frame, and Tauri takes a message on it for the window's
+  own page. Tauri drops messages without the key, so on that path the key is the only guard; no
+  frame is given it. The checks are `apps/client/e2e/android-frames.mjs` and `plugin-desktop.mts`.
+- On the web a frame may move to the app's own address (`'self'`), so data in that URL reaches the server the
   page came from.
 - The hash only catches damage in transit. The host computes it, so it proves nothing about origin.
 - The file is resolved and then opened. Someone who can change the linked folder in between could
   swap it for a link, but they can already put any file they can read into the folder.
+
+#### In the desktop apps
+
+The web's `data:` frame takes on the CSP of the page it is in, and the desktop app's `script-src`
+stops its bootstrap. As built (`plugin-frame/`, `src-tauri/src/plugin_frame.rs`):
+
+- The shell serves the frame's document from a scheme of its own, `frogg-plugin:`, with its own CSP
+  as a header plus `sandbox allow-scripts`. The document is fixed. Its path says only whether the
+  plugin has `network` and which look it starts in; anything else is an empty 404. The plugin's code
+  still comes over the `MessagePort`, so `sandbox.rs`, `bootstrap.js` and `bridge::check` are the
+  same as on the web, where the frame is still the `data:` one.
+- The app page's CSP changes in one place: `frame-src` goes from `'self' data:` to
+  `frogg-plugin://localhost` alone.
+- **Why not a hash** of the bootstrap in the app's `script-src`: the frame would run its bootstrap
+  and then fail on the plugin's code, which it imports from a `blob:`. Allowing that means allowing
+  it for the app's own page.
+- **Why not Tauri's own way to register a scheme:** `is_local_url` counts every such scheme as the
+  app, so a page of it may call every command. The scheme is registered in the vendored wry instead
+  (`set_frame_protocol`). Tried both ways: a `frogg-plugin:` page that has the bridge and the key is
+  refused this way, and allowed the other.
+- **One switch:** `runs_on` in `plugin-frame/src/lib.rs`. Off, there is no scheme, the page's CSP is
+  as before, and a plugin says at once that it doesn't run here. It is on for Linux only. Windows and
+  macOS need `e2e/plugin-desktop.mts` to pass in the real app first; the Windows address
+  (`http://frogg-plugin.localhost`) is there but has never run.
 
 ### C. What a view is given
 

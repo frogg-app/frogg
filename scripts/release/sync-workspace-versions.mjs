@@ -42,7 +42,14 @@ export const CARGO_VERSIONED = [
   {
     directory: "apps/client",
     table: "workspace",
-    crates: ["frogg-app", "frogg-client-core", "frogg-render", "frogg-render-demo", "frogg-ui"],
+    crates: [
+      "frogg-app",
+      "frogg-client-core",
+      "frogg-plugin-frame",
+      "frogg-render",
+      "frogg-render-demo",
+      "frogg-ui",
+    ],
   },
 ];
 

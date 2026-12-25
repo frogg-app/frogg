@@ -22,6 +22,11 @@
   send data out by moving its frame to another address. Stopping or allowing a linked plugin applies
   to every open window at once, and stable builds, or brands that forbid developer mode, never run
   one. Edits to a linked plugin that needs Node now show new pages and permissions right away.
+- **Plugin pages work in the Linux app (Frogg Next).** Plugins that draw their own page now run in the
+  Linux desktop app as they do on the web, installed ones and ones linked from a folder. They stay
+  apart from the app: no access to its page, storage or native functions, and no way out to the
+  network without that permission. The Windows, macOS and Android apps don't run them yet and now
+  say so at once.
 - **The "Cache expired" warning goes away after a clean cut (Frogg Next).** The Rust daemon kept the
   old conversation's context size, so the warning and the context meter still described what had
   just been cut. A clean cut and `/clear` now reset both.

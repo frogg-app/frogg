@@ -1,7 +1,9 @@
 //! One client plugin sandbox (ui-next `iframe-sandbox.ts` + `channel.ts`): a
-//! `sandbox="allow-scripts"` iframe loaded from a `data:` URL, so it has an opaque origin (no
-//! access to the app's DOM, storage or cookies) and its own CSP instead of the app's. It gets one
-//! private `MessagePort`; every ctx call arrives on it and goes through [`super::bridge`].
+//! `sandbox="allow-scripts"` iframe with a fixed document of its own (`frogg-plugin-frame`), so it
+//! has an opaque origin (no access to the app's DOM, storage or cookies) and its own CSP. It gets
+//! one private `MessagePort`; every ctx call arrives on it and goes through [`super::bridge`].
+//!
+//! On the web the document is a `data:` URL; the desktop shell serves it from a scheme of its own.
 //!
 //! Wire: see `bootstrap.js` (shared with ui-next).
 
@@ -15,79 +17,21 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use super::Error;
+use crate::native::{self, Platform};
+use frogg_plugin_frame::{Frame, Look};
 
 pub const BOOT_TIMEOUT_MS: i32 = 10_000;
 pub const ACTIVATE_TIMEOUT_MS: i32 = 10_000;
 pub const INVOKE_TIMEOUT_MS: i32 = 15_000;
 
-const BOOTSTRAP: &str = include_str!("bootstrap.js");
-
-/// Content-Security-Policy for the sandbox document. Network only with the `network` capability.
-pub fn csp(capabilities: &[String]) -> String {
-    let connect = if capabilities.iter().any(|c| c == "network") {
-        "http: https: ws: wss:"
-    } else {
-        "'none'"
-    };
-    [
-        "default-src 'none'".to_owned(),
-        "script-src 'unsafe-inline' blob:".to_owned(),
-        format!("connect-src {connect}"),
-        "img-src data: blob:".to_owned(),
-        "style-src 'unsafe-inline'".to_owned(),
-        "form-action 'none'".to_owned(),
-        "base-uri 'none'".to_owned(),
-    ]
-    .join("; ")
+/// Whether client plugins run in this build of the app: on the web, and where the shell serves
+/// their frame (`frogg_plugin_frame::runs_on`), which it says in the page's query.
+pub fn available() -> bool {
+    !native::is_tauri() || native::plugin_frames()
 }
 
-/// The sandbox document: boots, then waits for the app's port. With `view` (the app's scheme) it
-/// is a page: it scrolls, starts in the app's text colour, font and size, and gives the plugin a `#root`
-/// to render into. The scheme is in the markup because a frame whose scheme differs from the
-/// app's is painted opaque until it is set.
-pub fn document(capabilities: &[String], view: Option<&str>) -> String {
-    let csp = csp(capabilities).replace('"', "&quot;");
-    let (attrs, body) = match view {
-        Some(scheme) => (
-            format!(r#" data-scheme="{scheme}" style="color-scheme:{scheme}""#),
-            r#"<style>html{height:100%;overflow:auto}body,#root{margin:0;height:100%}body{color:var(--text);font-family:var(--font-body);font-size:calc(13.5px*var(--text-scale,1));line-height:1.5}</style><div id="root"></div>"#,
-        ),
-        None => (String::new(), ""),
-    };
-    format!(
-        r#"<!doctype html><html{attrs}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"></head><body>{body}<script>
-{BOOTSTRAP}
-(function () {{
-  function loadModule(code) {{
-    var url = URL.createObjectURL(new Blob([code], {{ type: "text/javascript" }}));
-    return import(url).finally(function () {{ URL.revokeObjectURL(url); }});
-  }}
-  var taken = false;
-  window.addEventListener("message", function (event) {{
-    if (taken || event.source !== window.parent) return;
-    var d = event.data;
-    if (!d || d.t !== "frogg-plugin-port" || !event.ports || !event.ports[0]) return;
-    taken = true;
-    __froggBoot(event.ports[0], loadModule, function () {{ return document.getElementById("root") || document.body; }});
-  }});
-  window.parent.postMessage({{ t: "frogg-plugin-boot" }}, "*");
-}})();
-</script></body></html>"#
-    )
-}
-
-/// `data:` URL for [`document`], percent-encoded.
-pub fn data_url(doc: &str) -> String {
-    let mut out = String::from("data:text/html;charset=utf-8,");
-    for b in doc.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~ !*'()/:;=,@$".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+const UNAVAILABLE: &str =
+    "Client plugins don't run in this app yet. Open Frogg in a browser to use it.";
 
 /// What a sandbox sends the app: a ctx call to answer.
 pub type CallHandler = Rc<
@@ -193,6 +137,9 @@ impl Sandbox {
             dev,
             view,
         } = spec;
+        if !available() {
+            return Err(Error::new("incompatible", UNAVAILABLE));
+        }
         let window = web_sys::window().ok_or_else(|| Error::new("incompatible", "no window"))?;
         let doc = window
             .document()
@@ -219,14 +166,19 @@ impl Sandbox {
             let _ = iframe.set_attribute("data-frogg-plugin-view", v.id);
             iframe.set_title(v.title);
         }
-        let scheme = view.as_ref().map(|v| {
-            if v.theme["scheme"] == "light" {
-                "light"
-            } else {
-                "dark"
-            }
+        let frame = Frame {
+            network: capabilities.iter().any(|c| c == "network"),
+            look: match &view {
+                None => Look::Background,
+                Some(v) if v.theme["scheme"] == "light" => Look::Light,
+                Some(_) => Look::Dark,
+            },
+        };
+        iframe.set_src(&if native::is_tauri() {
+            frame.shell_url(native::platform() == Platform::Windows)
+        } else {
+            frame.data_url()
         });
-        iframe.set_src(&data_url(&document(capabilities, scheme)));
 
         let sb = Rc::new(Sandbox {
             plugin_id: plugin_id.to_owned(),
@@ -512,29 +464,4 @@ fn serde_wasm_value(v: &JsValue) -> Value {
         .and_then(|s| s.as_string())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn csp_follows_network_capability() {
-        assert!(csp(&[]).contains("connect-src 'none'"));
-        assert!(csp(&["network".into()]).contains("connect-src http: https: ws: wss:"));
-        assert!(csp(&[]).starts_with("default-src 'none'"));
-    }
-
-    #[test]
-    fn document_and_data_url() {
-        let d = document(&[], Some("light"));
-        assert!(d.contains(r#"<html data-scheme="light" style="color-scheme:light">"#));
-        assert!(d.contains("__froggBoot(port, loadModule, getRoot)"));
-        assert!(d.contains(r#"<div id="root"></div>"#));
-        assert!(!document(&[], None).contains("id=\"root\""));
-        let u = data_url("<a href=\"x\">#%&</a>");
-        assert!(u.starts_with("data:text/html;charset=utf-8,"));
-        assert!(!u.contains('<') && !u.contains('"') && !u.contains('#') && !u.contains('&'));
-        assert!(u.contains("%23%25%26"));
-    }
 }

@@ -6,15 +6,16 @@ workstreams and contracts: `docs/plans/rust-client-work.md`.
 
 ## Layout
 
-| Path                          | Crate               | What                                                                                      |
-| ----------------------------- | ------------------- | ----------------------------------------------------------------------------------------- |
-| `core/`                       | `frogg-client-core` | `DaemonClient`: WebSocket and relay (E2EE) transports, RPCs, binary frames, reconnect     |
-| `render/`                     | `frogg-render`      | Markdown, syntax highlight, diff and terminal components; `styles/render.css`             |
-| `ui/`                         | `frogg-ui`          | Leptos CSR app (Trunk). `src/shell` app chrome, `src/views` screens, `src/state` stores   |
-| `ui/styles/`                  |                     | Plain CSS on the theme's custom properties (`theme.css` mirrors `ui-next/src/theme`)      |
-| `src-tauri/`                  | `frogg-app`         | Tauri v2 shell, native bridge (`ui/src/native` is the UI side), Android project in `gen/` |
-| `scripts/shot.mjs`            |                     | Headless Chromium screenshot helper (dev only)                                            |
-| `../../crates/frogg-protocol` | `frogg-protocol`    | Generated wire types                                                                      |
+| Path                          | Crate                | What                                                                                      |
+| ----------------------------- | -------------------- | ----------------------------------------------------------------------------------------- |
+| `core/`                       | `frogg-client-core`  | `DaemonClient`: WebSocket and relay (E2EE) transports, RPCs, binary frames, reconnect     |
+| `render/`                     | `frogg-render`       | Markdown, syntax highlight, diff and terminal components; `styles/render.css`             |
+| `plugin-frame/`               | `frogg-plugin-frame` | The document a client plugin's frame loads, and which desktop apps run one                |
+| `ui/`                         | `frogg-ui`           | Leptos CSR app (Trunk). `src/shell` app chrome, `src/views` screens, `src/state` stores   |
+| `ui/styles/`                  |                      | Plain CSS on the theme's custom properties (`theme.css` mirrors `ui-next/src/theme`)      |
+| `src-tauri/`                  | `frogg-app`          | Tauri v2 shell, native bridge (`ui/src/native` is the UI side), Android project in `gen/` |
+| `scripts/shot.mjs`            |                      | Headless Chromium screenshot helper (dev only)                                            |
+| `../../crates/frogg-protocol` | `frogg-protocol`     | Generated wire types                                                                      |
 
 Overlays: every modal `Sheet` portals itself to `<body>`; `Floating` popovers stay anchored in
 their parent. One stacking scale lives at the top of `ui/styles/components.css`.
@@ -66,9 +67,11 @@ desktop bundles and the Android APK, and attaches them to `-next.N` releases.
 `apps/client/e2e/smoke.mts` walks every screen against a throwaway mock daemon (see its header);
 `SMOKE_WARN=1` on a debug build also prints reactive-graph warnings.
 
-`vendor/wry` is wry with one change, which keeps the native bridge out of plugin frames; its
-`FROGG.md` says why and how to update it. `apps/client/e2e/android-frames.mjs` checks that on an
-Android emulator, and `apps/client/e2e/plugin-dev-client.mts` walks linked plugins in a browser.
+`vendor/wry` is wry with two changes, which keep the native bridge out of plugin frames and serve
+those frames on the desktop; its `FROGG.md` says why and how to update it.
+`apps/client/e2e/android-frames.mjs` checks the first on an Android emulator,
+`apps/client/e2e/plugin-dev-client.mts` walks linked plugins in a browser, and
+`apps/client/e2e/plugin-desktop.sh` runs hostile plugins in the real Linux app, in a container.
 
 The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
 without a GPU they cost a large part of a core for as long as the browser is open. To capture
@@ -94,9 +97,10 @@ against a real Claude provider:
 ## Known gaps
 
 - Android: the APK builds in CI but has not been run on a real device.
-- Client plugins don't run in the desktop and Android apps, only on the web: a plugin's `data:` frame
-  takes on the app's CSP, whose `script-src` stops its script, and `on_navigation`
-  (`src-tauri/src/windows.rs`) refuses `data:` frames where the WebView asks about frames.
+- Client plugins run on the web and in the Linux app. They are off in the Windows and macOS apps
+  until `e2e/plugin-desktop.mts` has been run there; it drives WebKitWebDriver, so it needs a way to
+  drive those apps first. The switch is `runs_on` in `plugin-frame/src/lib.rs`. Off on Android too.
+- `cargo tauri dev` runs no client plugins: its page comes from trunk, without the app's CSP.
 - Desktop updater: no signing key yet, so updates are not verified.
 - iOS: not started.
 - WASM size sits just above the 2 MB gzip gate; slimming the protocol decode is the next lever.

@@ -901,6 +901,19 @@ pub fn main_frame_script(script: &str) -> String {
   format!("if (window === window.top) {{\n{script}\n}}")
 }
 
+/// Answers a request for the frame protocol: see [`set_frame_protocol`].
+pub type FrameProtocol = fn(Request<Vec<u8>>) -> Response<Cow<'static, [u8]>>;
+
+static FRAME_PROTOCOL: std::sync::OnceLock<(&'static str, FrameProtocol)> =
+  std::sync::OnceLock::new();
+
+/// Frogg patch (see FROGG.md): gives every WebView made after this the custom protocol `name`,
+/// without Tauri knowing it. Tauri takes a page of any protocol registered through it for the app's
+/// own and lets it call every command. The first call counts; later ones do nothing.
+pub fn set_frame_protocol(name: &'static str, handler: FrameProtocol) {
+  let _ = FRAME_PROTOCOL.set((name, handler));
+}
+
 /// Builder type of [`WebView`].
 ///
 /// [`WebViewBuilder`] / [`WebView`] are the basic building blocks to construct WebView contents and
@@ -922,6 +935,7 @@ impl<'a> WebViewBuilder<'a> {
       platform_specific: PlatformSpecificWebViewAttributes::default(),
       error: Ok(()),
     }
+    .with_frame_protocol()
   }
 
   /// Create a new [`WebViewBuilder`] with a web context that can be shared with multiple [`WebView`]s.
@@ -937,6 +951,21 @@ impl<'a> WebViewBuilder<'a> {
       platform_specific: PlatformSpecificWebViewAttributes::default(),
       error: Ok(()),
     }
+    .with_frame_protocol()
+  }
+
+  /// Frogg patch: adds the protocol of [`set_frame_protocol`]. On Linux it belongs to the web
+  /// context, which windows share, so only the first one registers it.
+  fn with_frame_protocol(self) -> Self {
+    let Some((name, handler)) = FRAME_PROTOCOL.get() else {
+      return self;
+    };
+    if let Some(context) = &self.attrs.context {
+      if context.is_custom_protocol_registered(name) {
+        return self;
+      }
+    }
+    self.with_custom_protocol((*name).to_owned(), move |_id, request| handler(request))
   }
 
   /// Set an id that will be passed when this webview makes requests in certain callbacks.

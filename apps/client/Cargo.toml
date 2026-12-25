@@ -1,11 +1,12 @@
 # The Rust Frogg client (docs/plans/rust-client.md).
 #   core       daemon connection, RPCs and relay E2EE (wasm32 and native)
 #   render     markdown, highlighting, diff and terminal components
+#   plugin-frame  the sandbox document of a client plugin (ui and src-tauri)
 #   ui         Leptos CSR app, built to WASM by Trunk
 #   src-tauri  desktop and Android shell around the ui build
 [workspace]
 resolver = "2"
-members = ["core", "render", "render/demo", "ui", "src-tauri"]
+members = ["core", "render", "render/demo", "plugin-frame", "ui", "src-tauri"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -18,6 +19,7 @@ rust-version = "1.85"
 frogg-protocol = { path = "../../crates/frogg-protocol" }
 frogg-client-core = { path = "core" }
 frogg-render = { path = "render" }
+frogg-plugin-frame = { path = "plugin-frame" }
 leptos = { version = "0.8", features = ["csr"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "preserve_order"] }

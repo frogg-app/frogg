@@ -192,6 +192,11 @@ pub fn device_label() -> String {
         .unwrap_or_else(|| device_label_for(platform(), &user_agent()))
 }
 
+/// Whether the shell serves the frame client plugins run in; it says so in the page's query.
+pub fn plugin_frames() -> bool {
+    is_tauri() && query("plugin-frames").as_deref() == Some("1")
+}
+
 /// The phone's model from its user agent ("… Android 15; Pixel 8 Pro Build/AP4A; wv) …").
 /// Reduced user agents say "K" for every device.
 fn android_model(ua: &str) -> Option<String> {

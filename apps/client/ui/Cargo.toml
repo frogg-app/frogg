@@ -13,6 +13,7 @@ serde_json.workspace = true
 frogg-client-core.workspace = true
 leptos.workspace = true
 frogg-render.workspace = true
+frogg-plugin-frame.workspace = true
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
   "Storage",

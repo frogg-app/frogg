@@ -47,6 +47,7 @@ mod apk;
 mod desktop;
 mod keepalive;
 mod lan_scan;
+mod plugin_frame;
 #[cfg(desktop)]
 mod ssh;
 #[cfg(desktop)]
@@ -559,6 +560,9 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     }
 
+    let mut context = tauri::generate_context!();
+    plugin_frame::install(context.config_mut());
+
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -671,7 +675,7 @@ pub fn run() {
             android_updates::start(&handle);
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Frogg Next");
 }
 

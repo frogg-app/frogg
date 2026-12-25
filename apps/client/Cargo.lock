@@ -1552,6 +1552,7 @@ name = "frogg-app"
 version = "1.8.0-next.34"
 dependencies = [
  "base64 0.22.1",
+ "frogg-plugin-frame",
  "log",
  "objc2-app-kit",
  "objc2-foundation",
@@ -1609,6 +1610,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "frogg-plugin-frame"
+version = "1.8.0-next.34"
+
+[[package]]
 name = "frogg-protocol"
 version = "0.0.0"
 dependencies = [
@@ -1648,6 +1653,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "frogg-client-core",
+ "frogg-plugin-frame",
  "frogg-render",
  "futures",
  "js-sys",

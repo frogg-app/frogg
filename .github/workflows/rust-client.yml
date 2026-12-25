@@ -127,7 +127,7 @@ jobs:
         run: cargo check -p frogg-ui --target wasm32-unknown-unknown
       - name: Core, render and UI tests
         working-directory: apps/client
-        run: cargo test -p frogg-client-core -p frogg-render -p frogg-ui
+        run: cargo test -p frogg-client-core -p frogg-plugin-frame -p frogg-render -p frogg-ui
 
   ui:
     name: WASM bundle

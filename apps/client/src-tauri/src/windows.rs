@@ -179,6 +179,36 @@ fn device_name(hostname: &str) -> Option<String> {
     (!name.is_empty() && !name.starts_with("localhost")).then(|| name.to_owned())
 }
 
+/// Whether the WebView asks about navigations in frames as if the window made them, with nothing to
+/// tell the two apart.
+const ASKS_ABOUT_FRAMES: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Navigation {
+    Stay,
+    Browser,
+    Refuse,
+}
+
+/// The app's own origin stays in the window; anything else opens in the browser. Not where frames
+/// ask too: a plugin could send what it knows to any address by moving its frame there. The page's
+/// `frame-src` should stop that first, but opening the browser is no fallback for it. The app
+/// needs neither: its links use `open_external` or a new window.
+fn navigation(url: &tauri::Url, plugin_frames: bool, asks_about_frames: bool) -> Navigation {
+    // An HTML file's View is an `about:srcdoc` frame.
+    let internal = matches!(url.scheme(), "tauri" | "asset" | "about")
+        || (plugin_frames && url.scheme() == frogg_plugin_frame::SCHEME)
+        || url.host_str() == Some("tauri.localhost")
+        || (cfg!(debug_assertions)
+            && url.scheme() == "http"
+            && url.host_str() == Some("localhost"));
+    match (internal, asks_about_frames) {
+        (true, _) => Navigation::Stay,
+        (false, true) => Navigation::Refuse,
+        (false, false) => Navigation::Browser,
+    }
+}
+
 /// Opens a window on the app, routed by query (`chrome`, `daemon`, `device`, plus `route`).
 pub fn create_window<R: Runtime>(
     app: &AppHandle<R>,
@@ -193,6 +223,9 @@ pub fn create_window<R: Runtime>(
     if let Some(device) = &device {
         query.push(("device", device));
     }
+    if crate::plugin_frame::enabled() {
+        query.push(("plugin-frames", "1"));
+    }
     query.extend_from_slice(route);
     let url = WebviewUrl::App(format!("index.html?{}", encode_query(&query)).into());
     let builder = WebviewWindowBuilder::new(app, label, url)
@@ -203,16 +236,19 @@ pub fn create_window<R: Runtime>(
         .disable_drag_drop_handler();
     let handle = app.clone();
     let builder = builder.on_navigation(move |url| {
-        // The app's own origin stays in the window; anything else opens in the browser.
-        // macOS and Linux ask about frames too: an HTML file's View is an `about:srcdoc` one.
-        let internal = matches!(url.scheme(), "tauri" | "asset" | "about")
-            || url.host_str() == Some("tauri.localhost")
-            || (cfg!(debug_assertions) && url.host_str() == Some("localhost"));
-        if !internal {
+        let go = navigation(url, crate::plugin_frame::enabled(), ASKS_ABOUT_FRAMES);
+        if go == Navigation::Browser {
             crate::open_external_url(&handle, url.as_str());
         }
-        internal
+        go == Navigation::Stay
     });
+    let builder = if crate::plugin_frame::enabled() {
+        builder.on_web_resource_request(|_, response| {
+            crate::plugin_frame::drop_page_meta(response);
+        })
+    } else {
+        builder
+    };
     #[cfg(desktop)]
     let builder = {
         let (w, h, min_w, min_h) = if popout {
@@ -311,6 +347,33 @@ mod tests {
         assert!(!valid_id(""));
         assert!(!valid_id("a/b"));
         assert!(!valid_id("a b"));
+    }
+
+    #[test]
+    fn frames_never_reach_the_browser() {
+        let go = |url: &str, plugins, frames| {
+            navigation(&tauri::Url::parse(url).unwrap(), plugins, frames)
+        };
+        let out = "https://example.com/?secret";
+        assert_eq!(go(out, true, true), Navigation::Refuse);
+        assert_eq!(
+            go("mailto:a@example.com?body=secret", true, true),
+            Navigation::Refuse
+        );
+        // Windows and Android ask about the window only, or run no plugins.
+        assert_eq!(go(out, false, false), Navigation::Browser);
+        for frames in [true, false] {
+            assert_eq!(
+                go("tauri://localhost/index.html", true, frames),
+                Navigation::Stay
+            );
+            assert_eq!(go("about:srcdoc", true, frames), Navigation::Stay);
+        }
+        let doc = "frogg-plugin://localhost/offline/dark";
+        assert_eq!(go(doc, true, true), Navigation::Stay);
+        assert_eq!(go(doc, false, true), Navigation::Refuse);
+        assert_ne!(go(doc, false, false), Navigation::Stay);
+        assert_ne!(go("data:text/html,x", true, true), Navigation::Stay);
     }
 
     #[test]
