@@ -2003,3 +2003,49 @@ button.phome-card:hover {
   gap: 6px;
   padding: 6px 10px 0;
 }
+
+/* ---- Plugin sessions: the note under the list, and a plugin's own Sessions tab ---- */
+.slist-plugins {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 16px;
+  border-top: var(--bw) solid var(--line);
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  text-align: left;
+}
+.slist-plugins:hover {
+  color: var(--text);
+}
+.slist-plugins-t {
+  flex: 1;
+  min-width: 0;
+}
+.slist.pl-sessions {
+  background: none;
+}
+.pl-sessions-none {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px 0;
+  color: var(--muted);
+}
+.pl-chip-go:hover {
+  color: var(--text);
+}
+.seg-badge {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: var(--r-chip);
+  background: var(--amber);
+  color: var(--on-warn);
+  font-size: calc(10px * var(--text-scale));
+  line-height: 16px;
+}

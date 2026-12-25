@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Sessions that plugins start stay out of your list (Frogg Next).** **Plugin sessions** in the
+  session list's display options now starts on **Hide**. A line under the list says how many are
+  hidden and how many need attention, and opens them; searching and the command center still find
+  them. Lists saved with **Group**, the old default, move to **Hide** once, since a chosen Group
+  can't be told apart from the default: choose Group again to keep it. **Inline** stays as it is.
+- **Plugins have a Sessions tab (Frogg Next).** The page of a plugin that can start agents, or
+  already has sessions, lists them as the session list does. The tab, the plugin's card and the
+  Plugins tool show how many need approval or have failed.
+- **Choosing from a menu that closes its own view no longer crashes the app (Frogg Next).**
 - **HTML files show as pages in Files (Frogg Next).** HTML, Markdown and SVG files have **View**,
   **Source** and **Edit** tabs and open on View, from a link in a chat or from the tree; a link to
   a line still opens the source there. A page shows with the pictures and styles beside it, on

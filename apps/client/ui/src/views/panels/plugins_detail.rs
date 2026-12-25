@@ -23,7 +23,9 @@ use crate::components::{Button, ButtonKind, Ico, Icon, Seg};
 use crate::i18n::{t, t_with};
 use crate::plugins::runtime::{self, RunState, ViewHooks};
 use crate::state::plugin_contrib::Contribution;
+use crate::state::plugin_sessions::{self, Tally};
 use crate::state::{self};
+use crate::views::sessions::PluginSessions;
 
 /// `linked` names the host whose unsigned code runs here for this plugin.
 fn crumb(name: String, linked: Option<Memo<Option<String>>>) -> impl IntoView {
@@ -59,6 +61,43 @@ fn pick_tab(asked: &str, tabs: &Tabs) -> String {
     tabs.first()
         .filter(|(id, _)| id.starts_with(VIEW_TAB))
         .map_or_else(|| "overview".to_owned(), |(id, _)| id.clone())
+}
+
+const SESSIONS_TAB: &str = "sessions";
+
+/// Whether a plugin's page has the Sessions tab: it may start agents, it owns sessions, or the
+/// tab is the one asked for (so it doesn't go as the last session does).
+fn has_sessions_tab(caps: &[String], owned: Tally, asked: &str) -> bool {
+    caps.iter().any(|c| c == plugin_sessions::START_AGENTS)
+        || owned.sessions > 0
+        || asked == SESSIONS_TAB
+}
+
+fn sessions_tab(owned: Tally) -> (String, String) {
+    let label = match owned.sessions {
+        0 => t("plg.d.sessions").to_owned(),
+        n => format!("{} · {n}", t("plg.d.sessions")),
+    };
+    (SESSIONS_TAB.to_owned(), label)
+}
+
+/// The tab bar; the Sessions tab carries how many of the plugin's sessions need the owner.
+#[component]
+fn TabBar(
+    tabs: Memo<Tabs>,
+    shown: Memo<String>,
+    tab: RwSignal<String>,
+    owned: Memo<Tally>,
+) -> impl IntoView {
+    view! {
+        <div class="pl-tabs">
+            {move || {
+                let n = owned.with(|o| o.attention);
+                let badge = (n > 0).then(|| (SESSIONS_TAB.to_owned(), n, super::plugins_hub::attention_text(n)));
+                view! { <Seg options=tabs.get() value=shown badge=badge on_change=Callback::new(move |v| tab.set(v)) /> }
+            }}
+        </div>
+    }
 }
 
 fn hooks(open_settings: Option<Callback<()>>) -> ViewHooks {
@@ -101,10 +140,24 @@ pub(super) fn Detail(
             view_tabs(list.iter().map(|v| (s(v, "id"), s(v, "title"))))
         }
     });
+    let owned = Memo::new({
+        let id = id.clone();
+        move |_| plugin_sessions::tally(&id)
+    });
+    let caps = Memo::new(move |_| {
+        plugin.with(|p| {
+            p.as_ref()
+                .map(|p| strings(&p["grantedCapabilities"]))
+                .unwrap_or_default()
+        })
+    });
     let tabs = Memo::new(move |_| {
         let mut tabs = views.get();
+        tabs.push(("overview".to_owned(), t("plg.d.overview").to_owned()));
+        if caps.with(|c| has_sessions_tab(c, owned.get(), &tab.get())) {
+            tabs.push(sessions_tab(owned.get()));
+        }
         tabs.extend([
-            ("overview".to_owned(), t("plg.d.overview").to_owned()),
             ("settings".to_owned(), t("plg.d.settings").to_owned()),
             ("permissions".to_owned(), t("plg.d.permissions").to_owned()),
             ("panels".to_owned(), t("plg.d.panels").to_owned()),
@@ -128,6 +181,12 @@ pub(super) fn Detail(
                 None => view! {
                     {crumb(id.clone(), None)}
                     <span class="faint">{move || if l.installed.with(Option::is_none) { t("plg.loading") } else { t("plg.gone") }}</span>
+                    // Its sessions outlive it, and the list may be hiding them.
+                    {
+                        let id = id.clone();
+                        let left = Memo::new(move |_| l.installed.with(Option::is_some) && owned.with(|o| o.sessions > 0));
+                        move || left.get().then(|| view! { <PluginSessions plugin=id.clone() /> })
+                    }
                 }.into_any(),
                 Some(p) => {
                     let pid = s(&p, "id");
@@ -171,9 +230,7 @@ pub(super) fn Detail(
                                 />
                             })}
                         </div>
-                        <div class="pl-tabs">
-                            {move || view! { <Seg options=tabs.get() value=shown on_change=Callback::new(move |v| tab.set(v)) /> }}
-                        </div>
+                        <TabBar tabs=tabs shown=shown tab=tab owned=owned />
                         {move || (remote_on && !on_view.get() && shown.get() != "permissions").then(|| view! {
                             <div class="pl-banner">
                                 <Icon ico=Ico::Radio size=14.0 class="amber" />
@@ -192,6 +249,7 @@ pub(super) fn Detail(
                                 }.into_any();
                             }
                             match shown.as_str() {
+                                SESSIONS_TAB => view! { <PluginSessions plugin=s(&p, "id") /> }.into_any(),
                                 "settings" => view! {
                                     <div class="pl-settings">
                                         <crate::views::settings::pages::plugins::PluginSettingsBody id=s(&p, "id") />
@@ -672,19 +730,27 @@ fn ClientDetail(
         })
     });
     let views = Memo::new(move |_| rec.with(|r| view_tabs(r.iter().flat_map(|(r, _)| r.views()))));
+    let owned = Memo::new(move |_| plugin_sessions::tally(&pid.get_value()));
     let tabs = Memo::new(move |_| {
-        let own = ["overview", "permissions", "panels", "danger"]
-            .into_iter()
-            .map(|k| {
-                let key = match k {
-                    "overview" => "plg.d.overview",
-                    "permissions" => "plg.d.permissions",
-                    "panels" => "plg.d.panels",
-                    _ => "plg.danger",
-                };
-                (k.to_owned(), t(key).to_owned())
-            });
-        views.get().into_iter().chain(own).collect::<Tabs>()
+        let caps = rec.with(|r| {
+            r.as_ref()
+                .map(|(r, _)| r.granted_capabilities.clone())
+                .unwrap_or_default()
+        });
+        let mut tabs = views.get();
+        tabs.push(("overview".to_owned(), t("plg.d.overview").to_owned()));
+        if has_sessions_tab(&caps, owned.get(), &tab.get()) {
+            tabs.push(sessions_tab(owned.get()));
+        }
+        tabs.extend(
+            [
+                ("permissions", "plg.d.permissions"),
+                ("panels", "plg.d.panels"),
+                ("danger", "plg.danger"),
+            ]
+            .map(|(k, key)| (k.to_owned(), t(key).to_owned())),
+        );
+        tabs
     });
     let shown = Memo::new(move |_| tabs.with(|tabs| pick_tab(&tab.get(), tabs)));
     let on_view = Memo::new(move |_| shown.with(|t| t.starts_with(VIEW_TAB)));
@@ -728,9 +794,7 @@ fn ClientDetail(
                         })}
                         <PlToggle on=enabled disabled=busy label=name on_toggle=toggle />
                     </div>
-                    <div class="pl-tabs">
-                        {move || view! { <Seg options=tabs.get() value=shown on_change=Callback::new(move |v| tab.set(v)) /> }}
-                    </div>
+                    <TabBar tabs=tabs shown=shown tab=tab owned=owned />
                     {move || {
                         let r = r.clone();
                         let shown = shown.get();
@@ -738,6 +802,7 @@ fn ClientDetail(
                             return view! { <ViewPage id=r.id view_id=view.to_owned() host=None hooks=hooks(None) ask=ask /> }.into_any();
                         }
                         match shown.as_str() {
+                            SESSIONS_TAB => view! { <PluginSessions plugin=r.id /> }.into_any(),
                             "permissions" => client_permissions(&r).into_any(),
                             "panels" => view! { <ClientPanels r=r running=running /> }.into_any(),
                             "danger" => client_danger(ask, error, r).into_any(),
@@ -887,5 +952,25 @@ mod tests {
         assert_eq!(pick_tab("view:gone", &tabs), "view:main");
         assert_eq!(pick_tab("", &own()), "overview");
         assert_eq!(pick_tab("view:main", &own()), "overview");
+    }
+
+    #[test]
+    fn sessions_tab_is_for_plugins_that_start_agents_or_own_sessions() {
+        let caps = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let none = Tally::default();
+        let some = Tally {
+            sessions: 1,
+            attention: 0,
+        };
+        assert!(has_sessions_tab(&caps(&["rpc", "agent.manage"]), none, ""));
+        let others = caps(&[
+            "agent.read",
+            "agent.write",
+            "agent.permissions",
+            "process.spawn",
+        ]);
+        assert!(!has_sessions_tab(&others, none, ""));
+        assert!(has_sessions_tab(&others, some, ""));
+        assert!(has_sessions_tab(&others, none, SESSIONS_TAB));
     }
 }

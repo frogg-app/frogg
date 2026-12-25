@@ -69,6 +69,7 @@ desktop bundles and the Android APK, and attaches them to `-next.N` releases.
 `vendor/wry` is wry with one change, which keeps the native bridge out of plugin frames; its
 `FROGG.md` says why and how to update it. `apps/client/e2e/android-frames.mjs` checks that on an
 Android emulator, and `apps/client/e2e/plugin-dev-client.mts` walks linked plugins in a browser.
+`apps/client/e2e/plugin-sessions.mts` walks the sessions plugins start: hidden, found and counted.
 
 The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
 without a GPU they cost a large part of a core for as long as the browser is open. To capture

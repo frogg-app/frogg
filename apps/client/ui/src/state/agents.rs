@@ -297,6 +297,18 @@ impl Agents {
     }
 
     pub fn buckets(&self, host_id: Option<&str>) -> Buckets {
+        self.buckets_of(host_id, |_| true)
+    }
+
+    /// [`Self::buckets`] of the sessions the main list shows (reactive).
+    pub fn listed_buckets(&self, host_id: Option<&str>) -> Buckets {
+        let host = host_id.unwrap_or_default();
+        self.buckets_of(host_id, |id| {
+            !crate::state::plugin_sessions::is_hidden(host, id)
+        })
+    }
+
+    fn buckets_of(&self, host_id: Option<&str>, keep: impl Fn(&str) -> bool) -> Buckets {
         let mut b = Buckets::default();
         let Some(host_id) = host_id else {
             return b;
@@ -306,7 +318,7 @@ impl Agents {
                 .get(host_id)
                 .into_iter()
                 .flat_map(|s| s.values())
-                .filter(|s| s.agent.archived_at.is_none())
+                .filter(|s| s.agent.archived_at.is_none() && keep(&s.agent.id))
             {
                 let subs = crate::state::sessions::subwork::running_subagents(&s.agent.id);
                 b.subagents += subs;

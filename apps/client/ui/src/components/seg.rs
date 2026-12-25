@@ -12,6 +12,9 @@ pub fn Seg(
     #[prop(into)] value: Signal<String>,
     on_change: Callback<String>,
     #[prop(optional, into)] class: String,
+    /// A count that wants attention on one option, with its spoken text: (value, count, text).
+    #[prop(optional_no_strip)]
+    badge: Option<(String, usize, String)>,
 ) -> impl IntoView {
     let root = NodeRef::<html::Div>::new();
     let (rect, animate) = use_glide(root, value, Signal::derive(|| 0));
@@ -23,6 +26,7 @@ pub fn Seg(
                 .map(|(v, label)| {
                     let v2 = v.clone();
                     let v3 = v.clone();
+                    let badge = badge.clone().filter(|(on, ..)| *on == v);
                     view! {
                         <button
                             class="seg-opt"
@@ -32,6 +36,9 @@ pub fn Seg(
                             on:click=move |_| on_change.run(v3.clone())
                         >
                             {label}
+                            {badge.map(|(_, n, text)| view! {
+                                <span class="seg-badge t-mono" title=text.clone() aria-label=text>{n}</span>
+                            })}
                         </button>
                     }
                 })

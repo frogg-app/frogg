@@ -13,6 +13,7 @@ use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::i18n::{t as tr, t_with};
 use crate::shell::panel_head::PanelHead;
 use crate::state::fleet;
+use crate::state::plugin_sessions;
 use crate::state::projects::{self, local, Project};
 use crate::state::scm::Status;
 use crate::state::sessions::{self as list, ago, paths, SessionExt, Sheet};
@@ -106,7 +107,7 @@ pub fn ProjectsPanel() -> impl IntoView {
         }
     });
     let cards = Memo::new(move |_| {
-        let sessions = app.sessions();
+        let sessions = plugin_sessions::listed(app.active_host().as_deref());
         let ws = d.workspaces.get();
         let gs = git.get();
         visible
@@ -410,7 +411,7 @@ fn other_cards() -> Vec<Card> {
         .get()
         .into_iter()
         .flat_map(|(host, ps)| {
-            let sessions = app.agents.list(Some(&host));
+            let sessions = plugin_sessions::listed(Some(&host));
             let listed = local::visible(Some(&host), &ps);
             listed
                 .into_iter()

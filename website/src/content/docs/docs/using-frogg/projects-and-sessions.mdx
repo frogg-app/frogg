@@ -257,6 +257,18 @@ set one. A device is called by its hostname on a computer, its model on Android 
 the web until you rename it. Senders are kept in `session-sent/` in the daemon's home folder, so
 they survive a daemon restart; deleting a session removes them.
 
+## Sessions started by plugins
+
+In Frogg Next, sessions that a [plugin](/docs/using-frogg/plugins/) starts are left out of the
+session list, its counts and the keys that move between sessions. A line under the list says how
+many are hidden and how many need attention; choose it to open them in the plugin's **Sessions**
+tab. Searching the list and the command center still find them, and the Inbox and notifications
+include them as usual.
+
+To show them in the list, open its display options and set **Plugin sessions** to **Group** (a
+section for each plugin) or **Inline** (among your own). The choice is saved on the device. Lists
+saved before **Hide** became the default move from **Group** to **Hide** once.
+
 ## Hide projects and sessions
 
 Several people can share one daemon, so each device can hide the projects and sessions it is

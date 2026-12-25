@@ -67,7 +67,7 @@ pub struct ListPrefs {
     /// Project group keys whose sessions are collapsed.
     #[serde(rename = "collapsedProjects", default)]
     pub collapsed_projects: Vec<String>,
-    /// Plugin-created sessions: "group" (own section, the default) | "hide" | "inline".
+    /// Plugin-created sessions: "hide" (the default) | "group" (own section) | "inline".
     pub plugins: String,
 }
 
@@ -84,7 +84,7 @@ impl Default for ListPrefs {
             by_host: true,
             collapsed_hosts: Vec::new(),
             collapsed_projects: Vec::new(),
-            plugins: "group".into(),
+            plugins: "hide".into(),
         }
     }
 }
@@ -112,6 +112,20 @@ struct Saved {
     hidden: Vec<String>,
     #[serde(default)]
     scope: Option<String>,
+    /// Plugin sessions default to hidden since 1.8. Every list saved before holds the old default
+    /// "group", chosen or not, so it moves over once; a "group" saved with this set was chosen.
+    #[serde(default, rename = "pluginsHide")]
+    plugins_hide: bool,
+}
+
+impl Saved {
+    fn moved(mut self) -> Self {
+        if !self.plugins_hide && self.prefs.plugins == "group" {
+            self.prefs.plugins = "hide".into();
+        }
+        self.plugins_hide = true;
+        self
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +156,7 @@ pub fn get() -> SessionList {
 
 impl SessionList {
     fn build() -> Self {
-        let saved: Saved = storage::get_json(KEY).unwrap_or_default();
+        let saved = storage::get_json::<Saved>(KEY).unwrap_or_default().moved();
         let l = Self {
             scope: RwSignal::new(saved.scope.unwrap_or_else(|| "all".into())),
             prefs: RwSignal::new(saved.prefs),
@@ -154,6 +168,7 @@ impl SessionList {
                 prefs: l.prefs.get(),
                 hidden: l.hidden.get(),
                 scope: Some(l.scope.get()),
+                plugins_hide: true,
             };
             storage::set_json(KEY, &saved);
         });
@@ -366,6 +381,31 @@ mod tests {
         p.show.diff = false;
         let back: ListPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert!(!back.show.diff);
+    }
+
+    #[test]
+    fn plugin_sessions_hide_by_default_and_old_lists_move_once() {
+        let load = |json: &str| serde_json::from_str::<Saved>(json).unwrap().moved();
+        assert_eq!(ListPrefs::default().plugins, "hide");
+        assert_eq!(Saved::default().moved().prefs.plugins, "hide");
+        // Saved before the setting existed, and with the old default written out.
+        assert_eq!(load(r#"{"prefs":{"sort":"title"}}"#).prefs.plugins, "hide");
+        let old = load(r#"{"prefs":{"plugins":"group","sort":"title"},"scope":"chats"}"#);
+        assert_eq!(old.prefs.plugins, "hide");
+        assert_eq!(
+            (old.prefs.sort.as_str(), old.scope.as_deref()),
+            ("title", Some("chats"))
+        );
+        // Never a default, so chosen.
+        assert_eq!(
+            load(r#"{"prefs":{"plugins":"inline"}}"#).prefs.plugins,
+            "inline"
+        );
+        // Choosing Group after the move sticks.
+        let mut chosen = old;
+        chosen.prefs.plugins = "group".into();
+        let back = load(&serde_json::to_string(&chosen).unwrap());
+        assert_eq!(back.prefs.plugins, "group");
     }
 }
 

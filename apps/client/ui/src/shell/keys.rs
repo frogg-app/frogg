@@ -7,7 +7,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::state::{bucket_of, Tool};
+use crate::state::{bucket_of, plugin_sessions, Tool};
 
 fn is_typing(ev: &web_sys::KeyboardEvent) -> bool {
     let Some(el) = ev
@@ -19,12 +19,21 @@ fn is_typing(ev: &web_sys::KeyboardEvent) -> bool {
     matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA") || el.is_content_editable()
 }
 
-/// Session ids in the order j / k walks: by status bucket, then most recently updated.
+/// Session ids in the order j / k walks: by status bucket, then most recently updated. Sessions
+/// of a plugin that the list hides are skipped, unless one is open: then the walk stays in its
+/// plugin.
 fn ordered_session_ids() -> Vec<String> {
     let app = crate::state::get();
-    let mut list = app
-        .agents
-        .list(app.hosts.active_id.get_untracked().as_deref());
+    let host = app.hosts.active_id.get_untracked();
+    let mut list = app.agents.list(host.as_deref());
+    if let (Some(h), true) = (&host, plugin_sessions::hiding()) {
+        let open = app
+            .ui
+            .selected
+            .get_untracked()
+            .and_then(|id| plugin_sessions::owner(h, &id));
+        list.retain(|s| plugin_sessions::owner(h, &s.agent.id) == open);
+    }
     list.sort_by(|a, b| {
         bucket_of(&a.agent)
             .rank()
@@ -36,7 +45,7 @@ fn ordered_session_ids() -> Vec<String> {
 
 fn move_selection(down: bool) {
     let app = crate::state::get();
-    let order = ordered_session_ids();
+    let order = untrack(ordered_session_ids);
     let at = app
         .ui
         .selected
