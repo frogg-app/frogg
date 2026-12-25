@@ -80,7 +80,8 @@ impl Identity {
         } else {
             let (id, label) = self.principal.as_ref()?;
             out.insert("principalId".into(), json!(id));
-            if !label.trim().is_empty() {
+            // An automatic label is no one's name; the device's name says more.
+            if !crate::device_name::is_generic(label) {
                 out.insert("displayName".into(), json!(label.trim()));
             }
         }
@@ -142,7 +143,8 @@ impl Identity {
         };
         if let Some((id, name)) = user {
             out.insert("userId".into(), json!(id));
-            if !name.trim().is_empty() {
+            // A profile started without a name took its device's.
+            if !crate::device_name::is_generic(&name) {
                 out.insert("userName".into(), json!(name));
             }
             out.insert("verified".into(), json!(true));

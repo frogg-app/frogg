@@ -53,6 +53,7 @@ pub mod providers;
 mod reply_preview;
 pub mod rpc;
 pub mod sender;
+mod sent_log;
 mod session_usage;
 mod shell_escape;
 pub mod sidecar;
@@ -621,6 +622,8 @@ pub struct Hub {
     lifecycle: Mutex<lifecycle::LifecycleState>,
     /// What was said in each session, for search.
     text: Arc<text_index::TextIndex>,
+    /// Who sent each prompt, for a timeline read back from provider history.
+    sent: sent_log::SentLog,
     snapshots: snapshots::Snapshots,
 }
 
@@ -799,6 +802,7 @@ impl Hub {
             local_mcp: std::sync::OnceLock::new(),
             lifecycle: Mutex::default(),
             text: Arc::new(text_index::TextIndex::new(home)),
+            sent: sent_log::SentLog::new(home),
             snapshots: Default::default(),
         });
         // Synchronous tests load a hub without a runtime; they run no turns.
@@ -1723,7 +1727,9 @@ impl Hub {
             .unwrap_or("")
             .to_string();
         // Synchronous histories carry no subagents.
-        Self::fill_history(agent, provider.history(&session));
+        let mut items = provider.history(&session);
+        self.sent.restore(agent.str("id").unwrap_or(""), &mut items);
+        Self::fill_history(agent, items);
     }
 
     /// Fills the timeline from provider history. Rows written while the history could not be
@@ -1799,7 +1805,7 @@ impl Hub {
     /// [`Hub::fill_history`] for a stored agent, restoring the history's
     /// sub-agents into the subagent store (`ProviderSubagentStore`) without
     /// broadcasting them: clients list them on demand.
-    fn fill_loaded(&self, state: &mut State, id: &str, items: Vec<Value>) {
+    fn fill_loaded(&self, state: &mut State, id: &str, mut items: Vec<Value>) {
         let Some(agent) = state.agents.get_mut(id) else {
             return;
         };
@@ -1812,6 +1818,7 @@ impl Hub {
             agent.timeline.epoch.clone(),
             !agent.timeline.rows.is_empty(),
         );
+        self.sent.restore(id, &mut items);
         let subagents = Self::fill_history(agent, items);
         if late && agent.timeline.epoch != epoch {
             self.emit_replacement(agent, id, None);
@@ -1971,6 +1978,7 @@ impl Hub {
                 total += n;
             }
         }
+        self.sent.restamp(principal, user_id, user_name);
         total
     }
 
@@ -3867,6 +3875,7 @@ impl Hub {
             item["files"] = Value::Array(files);
         }
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
+        let shown = item.clone();
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
         if beside {
@@ -3888,6 +3897,7 @@ impl Hub {
                 &text,
                 message.get("attachments"),
             ));
+        self.sent.record(&id, &prompt, &shown);
         if prompt != text {
             agent
                 .attached_prompts
@@ -6901,6 +6911,7 @@ impl Hub {
         self.release(&agent);
         self.remove_files(&agent);
         self.text.remove(&id);
+        self.sent.remove(&id);
         state.sync_seq += 1;
         self.emit(
             &id,

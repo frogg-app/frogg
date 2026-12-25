@@ -26,6 +26,8 @@ const LONG_PRESS_MS: i32 = 500;
 pub struct Sender {
     pub principal_id: String,
     pub display_name: Option<String>,
+    /// The profile name of the Frogg user the daemon attributed this to.
+    pub user_name: Option<String>,
     pub client_key: String,
     pub client_type: Option<String>,
     pub device_name: Option<String>,
@@ -51,6 +53,7 @@ impl Sender {
         Some(Self {
             principal_id: text("principalId")?,
             display_name: text("displayName"),
+            user_name: text("userName"),
             client_key: text("clientKey")?,
             client_type: text("clientType"),
             device_name: text("deviceName"),
@@ -132,17 +135,23 @@ impl Sender {
         }
     }
 
-    /// The person, for someone else's message.
+    /// The person: their name, else their device's. A relayed author keeps the name they go by
+    /// at the source.
     pub fn person(&self) -> String {
-        if let Some(name) = &self.display_name {
+        let (first, second) = if self.source.is_some() {
+            (&self.display_name, &self.user_name)
+        } else {
+            (&self.user_name, &self.display_name)
+        };
+        let named = first.as_ref().or(second.as_ref());
+        if let Some(name) = named.or(self.device_name.as_ref()) {
             return name.clone();
         }
         if self.principal_id == OWNER {
-            return "Owner".to_owned();
+            "Owner".to_owned()
+        } else {
+            "Someone".to_owned()
         }
-        self.device_name
-            .clone()
-            .unwrap_or_else(|| "Someone".to_owned())
     }
 }
 
@@ -550,6 +559,28 @@ mod tests {
         .unwrap();
         assert_eq!(s.kind(), DeviceKind::Terminal);
         assert_eq!(s.person(), "Someone");
+    }
+
+    #[test]
+    fn an_owner_goes_by_their_name_then_their_device() {
+        let person = |more: Value| {
+            let mut s = json!({"principalId": "owner", "clientKey": "k"});
+            s.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            Sender::of(&json!({ "sender": s })).unwrap().person()
+        };
+        assert_eq!(person(json!({"deviceName": "Pixel 8 Pro"})), "Pixel 8 Pro");
+        assert_eq!(
+            person(json!({"deviceName": "Pixel 8 Pro", "userName": "Ada"})),
+            "Ada"
+        );
+        assert_eq!(person(json!({})), "Owner");
+        // A relayed author reads as they do at the source.
+        assert_eq!(
+            person(json!({"displayName": "ada7", "userName": "Ada", "source": "discord"})),
+            "ada7"
+        );
     }
 
     #[test]

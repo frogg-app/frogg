@@ -34,10 +34,6 @@ pub fn parse(input: &str, endpoint: Option<&str>, tls: bool) -> Option<PairTarge
     parse_pair_input(input, endpoint, tls)
 }
 
-fn device_label() -> String {
-    format!("Frogg Next on {:?}", crate::native::platform())
-}
-
 // ---- fetch ------------------------------------------------------------------------------------
 
 struct HttpReply {
@@ -116,7 +112,12 @@ async fn claim(
     as_owner: bool,
 ) -> Result<Claimed, String> {
     let base = daemon_http_base(endpoint, tls)?;
-    let mut body = claim_request_body(token, pairing_code, as_owner, &device_label());
+    let mut body = claim_request_body(
+        token,
+        pairing_code,
+        as_owner,
+        &crate::native::device_label(),
+    );
     // The device signing key rides along; daemons without user profiles ignore it.
     if let Some(key) = super::connection::signing_key() {
         body["signPublicKey"] = key.public_key_b64().into();

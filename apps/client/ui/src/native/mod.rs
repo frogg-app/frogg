@@ -182,10 +182,24 @@ impl Platform {
     }
 }
 
-/// A name for this device when the daemon has none from a pairing ("Chrome on Windows",
-/// "Linux"); goes in the hello's `deviceName`.
+/// What this device is called until someone names it: the computer's hostname, the phone's model,
+/// or "Chrome on Windows" in a browser, which cannot read either. Sent when pairing and as the
+/// hello's `deviceName`.
 pub fn device_label() -> String {
-    device_label_for(platform(), &user_agent())
+    // The shell puts the hostname in the page's query.
+    query("device")
+        .filter(|_| is_tauri())
+        .unwrap_or_else(|| device_label_for(platform(), &user_agent()))
+}
+
+/// The phone's model from its user agent ("… Android 15; Pixel 8 Pro Build/AP4A; wv) …").
+/// Reduced user agents say "K" for every device.
+fn android_model(ua: &str) -> Option<String> {
+    let (_, rest) = ua.split_once("Android ")?;
+    let (inside, _) = rest.split_once(')')?;
+    let model = inside.split(';').nth(1)?;
+    let model = model.split(" Build/").next()?.trim();
+    (!matches!(model, "" | "K" | "wv")).then(|| model.to_owned())
 }
 
 /// [`device_label`] over an explicit platform and user agent.
@@ -223,6 +237,7 @@ pub fn device_label_for(platform: Platform, ua: &str) -> String {
             };
             format!("{browser} on {os}")
         }
+        Platform::Android => android_model(ua).unwrap_or_else(|| os.to_owned()),
         _ => os.to_owned(),
     }
 }
@@ -873,7 +888,20 @@ mod device_label_tests {
 
     #[test]
     fn apps_name_the_os_and_platform_wire_values() {
-        assert_eq!(device_label_for(Platform::Android, ANDROID), "Android");
+        assert_eq!(device_label_for(Platform::Android, ANDROID), "Pixel 8");
+        let label = |ua| device_label_for(Platform::Android, ua);
+        assert_eq!(
+            label("Mozilla/5.0 (Linux; Android 15; Pixel 8 Pro Build/AP4A.1; wv) AppleWebKit"),
+            "Pixel 8 Pro"
+        );
+        assert_eq!(
+            label("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit"),
+            "Android"
+        );
+        assert_eq!(
+            label("Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit"),
+            "Android"
+        );
         assert_eq!(
             device_label_for(Platform::Linux, "X11; Linux x86_64"),
             "Linux"

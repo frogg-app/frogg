@@ -2760,6 +2760,51 @@ async fn relayed_prompts_carry_their_sender() {
     std::fs::remove_dir_all(home).ok();
 }
 
+/// After a restart the timeline comes from the provider, which does not know who sent what.
+#[tokio::test]
+async fn prompts_keep_their_sender_across_a_restart() {
+    let home = temp_home();
+    let c = conn();
+    {
+        let mut conn = c.lock().unwrap();
+        conn.identity.owner = true;
+        conn.identity.device_name = Some("Pixel 8 Pro".into());
+        conn.observe_hello(r#"{"type":"hello","clientId":"phone","clientType":"browser"}"#);
+    }
+    let hub = Hub::load_with(&home, vec![Arc::new(SubagentHistory)]);
+    let created = call(
+        &hub,
+        &c,
+        json!({ "type": "create_agent_request", "requestId": "c", "initialPrompt": "go",
+                "clientMessageId": "m1",
+                "config": { "provider": "subhist", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = created["payload"]["agentId"].as_str().unwrap().to_string();
+    {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.record.insert(
+            "persistence".into(),
+            json!({ "provider": "subhist", "sessionId": "x" }),
+        );
+        hub.persist(agent);
+    }
+    drop(hub);
+    let hub = Hub::load_with(&home, vec![Arc::new(SubagentHistory)]);
+    let tl = call(
+        &hub,
+        &conn(),
+        json!({ "type": "fetch_agent_timeline_request", "requestId": "t", "agentId": id }),
+    )
+    .await;
+    let first = &tl["payload"]["entries"][0]["item"];
+    assert_eq!(first["text"], "go", "{tl}");
+    assert_eq!(first["sender"]["principalId"], "owner", "{tl}");
+    assert_eq!(first["sender"]["deviceName"], "Pixel 8 Pro", "{tl}");
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// #251: a background initial prompt reports `running` in the create reply, and a turn
 /// that cannot start fails the create instead of resolving.
 #[tokio::test]

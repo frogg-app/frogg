@@ -252,6 +252,11 @@ matching lines under each session. Every word has to appear in the same message.
 this text in `session-text/` in its home folder and removes a session's text when you delete the
 session. Conversations whose provider history is gone from disk cannot be searched.
 
+In Frogg Next, a message shows its sender's profile name, or their device's name when they have not
+set one. A device is called by its hostname on a computer, its model on Android and its browser on
+the web until you rename it. Senders are kept in `session-sent/` in the daemon's home folder, so
+they survive a daemon restart; deleting a session removes them.
+
 ## Hide projects and sessions
 
 Several people can share one daemon, so each device can hide the projects and sessions it is

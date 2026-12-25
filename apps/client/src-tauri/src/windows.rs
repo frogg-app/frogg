@@ -171,7 +171,15 @@ fn encode_query(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// Opens a window on the app, routed by query (`chrome`, `daemon`, plus `route`).
+/// This computer's name, as hosts list it; None when the hostname names nothing.
+#[cfg(any(desktop, test))]
+fn device_name(hostname: &str) -> Option<String> {
+    let name = hostname.trim();
+    let name = name.strip_suffix(".local").unwrap_or(name);
+    (!name.is_empty() && !name.starts_with("localhost")).then(|| name.to_owned())
+}
+
+/// Opens a window on the app, routed by query (`chrome`, `daemon`, `device`, plus `route`).
 pub fn create_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -179,6 +187,12 @@ pub fn create_window<R: Runtime>(
     popout: bool,
 ) -> tauri::Result<WebviewWindow<R>> {
     let mut query = vec![("daemon", local_daemon()), ("chrome", chrome_mode())];
+    #[cfg(desktop)]
+    let device = device_name(&tauri_plugin_os::hostname());
+    #[cfg(desktop)]
+    if let Some(device) = &device {
+        query.push(("device", device));
+    }
     query.extend_from_slice(route);
     let url = WebviewUrl::App(format!("index.html?{}", encode_query(&query)).into());
     let builder = WebviewWindowBuilder::new(app, label, url)
@@ -297,6 +311,17 @@ mod tests {
         assert!(!valid_id(""));
         assert!(!valid_id("a/b"));
         assert!(!valid_id("a b"));
+    }
+
+    #[test]
+    fn hostnames_name_the_device() {
+        assert_eq!(
+            device_name("Steves-Mac.local").as_deref(),
+            Some("Steves-Mac")
+        );
+        assert_eq!(device_name("DESKTOP-1").as_deref(), Some("DESKTOP-1"));
+        assert_eq!(device_name("localhost.localdomain"), None);
+        assert_eq!(device_name(" "), None);
     }
 
     #[test]

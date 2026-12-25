@@ -41,6 +41,7 @@ mod daemon_controls;
 mod daemon_update;
 mod dev_daemon;
 mod device_access;
+mod device_name;
 mod device_rpc;
 mod device_store;
 mod downloads;
@@ -3444,7 +3445,7 @@ fn bind_device(
             if let (Some(d), Some(home)) = (&device, state.home.as_deref()) {
                 note_device_key(home, &d.id, &hello);
             }
-            return device;
+            return device.map(|d| take_better_name(state, devices, d, &hello));
         }
         auth::Via::Password => "password",
         auth::Via::LocalToken => "local",
@@ -3459,6 +3460,38 @@ fn bind_device(
     let device = devices.register_client_device(client_id, name, via);
     if let (Some(d), Some(home)) = (&device, state.home.as_deref()) {
         note_device_key(home, &d.id, &hello);
+    }
+    device.map(|d| take_better_name(state, devices, d, &hello))
+}
+
+/// A device still under an automatic name ("Frogg Next on Android") takes the one its hello
+/// gives when that says more. A name somebody chose stays.
+fn take_better_name(
+    state: &AppState,
+    devices: &device_store::Devices,
+    mut device: device_store::DeviceRecord,
+    hello: &serde_json::Value,
+) -> device_store::DeviceRecord {
+    let offered: String = hello
+        .get("deviceName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    if device_name::improves(&device.name, &offered)
+        && devices.rename(&device.id, &offered).is_some()
+    {
+        if let Some(store) = state
+            .home
+            .as_deref()
+            .and_then(identity::IdentityStore::shared)
+        {
+            store.set_device_name(&device.id, &offered);
+        }
+        device.name = offered;
     }
     device
 }
