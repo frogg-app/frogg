@@ -6,7 +6,7 @@
 //! It reloads whenever the active host comes online and clears on a host switch.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use frogg_client_core::protocol::inbound;
@@ -120,6 +120,9 @@ pub struct Directory {
     pub chats_project_id: RwSignal<Option<String>>,
     pub workspaces: RwSignal<HashMap<String, Workspace>>,
     pub labels: RwSignal<Vec<LabelDef>>,
+    /// Pinned workspaces by host id, for every host seen online: the session list spans hosts,
+    /// and a pin must not drop out while another host becomes the active one.
+    pub pins: RwSignal<HashMap<String, HashSet<String>>>,
 }
 
 thread_local! {
@@ -147,6 +150,7 @@ impl Directory {
             chats_project_id: RwSignal::new(None),
             workspaces: RwSignal::new(HashMap::new()),
             labels: RwSignal::new(Vec::new()),
+            pins: RwSignal::new(HashMap::new()),
         };
         let app = super::get();
         // Host switch clears; the active host coming online loads.
@@ -161,6 +165,34 @@ impl Directory {
                 d.reload();
             }
             (host, online)
+        });
+        // The other hosts' pins load once each time one comes online.
+        Effect::new(move |prev: Option<HashSet<String>>| {
+            let active = app.hosts.active_id.get();
+            let online: HashSet<String> = app
+                .hosts
+                .hosts
+                .get()
+                .into_iter()
+                .map(|h| h.id)
+                .filter(|id| app.conn.link(id).conn == Conn::Online)
+                .collect();
+            for host in &online {
+                if Some(host) == active.as_ref() || prev.as_ref().is_some_and(|p| p.contains(host))
+                {
+                    continue;
+                }
+                let Some(c) = app.conn.client_of(host) else {
+                    continue;
+                };
+                let host = host.clone();
+                spawn_local(async move {
+                    if let Ok(map) = fetch_workspaces(&c).await {
+                        d.keep_pins(host, &map);
+                    }
+                });
+            }
+            online
         });
         // A session in a workspace not seen yet means a new workspace: refetch, coalesced.
         let pending = StoredValue::new(false);
@@ -243,17 +275,20 @@ impl Directory {
     }
 
     async fn load_workspaces(&self, c: &DaemonClient) -> Result<(), String> {
-        let req: inbound::FetchWorkspacesRequest =
-            build(json!({ "requestId": "", "page": { "limit": 200 } }))?;
-        let res = c.fetch_workspaces(&req).await.map_err(err)?;
-        let mut map = HashMap::new();
-        for e in &res.entries {
-            if let Ok(w) = serde_json::from_value::<Workspace>(e.clone()) {
-                map.insert(w.id.clone(), w);
-            }
+        let host = super::get().hosts.active_id.get_untracked();
+        let map = fetch_workspaces(c).await?;
+        if let Some(host) = host {
+            self.keep_pins(host, &map);
         }
         self.workspaces.set(map);
         Ok(())
+    }
+
+    fn keep_pins(&self, host: String, workspaces: &HashMap<String, Workspace>) {
+        let pins = pinned_ids(workspaces);
+        self.pins.update(|p| {
+            p.insert(host, pins);
+        });
     }
 
     pub fn workspace(&self, id: Option<&str>) -> Option<Workspace> {
@@ -297,10 +332,21 @@ impl Directory {
     }
 
     pub async fn set_pinned(&self, workspace_id: &str, pinned: bool) -> Result<(), String> {
+        let host = super::get().hosts.active_id.get_untracked();
         let at = need()?
             .set_workspace_pinned(workspace_id, pinned)
             .await
             .map_err(err)?;
+        if let Some(host) = host {
+            self.pins.update(|p| {
+                let p = p.entry(host).or_default();
+                if at.is_some() {
+                    p.insert(workspace_id.to_owned());
+                } else {
+                    p.remove(workspace_id);
+                }
+            });
+        }
         self.workspaces.update(|w| {
             if let Some(x) = w.get_mut(workspace_id) {
                 x.pinned_at = at;
@@ -311,6 +357,26 @@ impl Directory {
 }
 
 // ---- helpers ----
+
+async fn fetch_workspaces(c: &DaemonClient) -> Result<HashMap<String, Workspace>, String> {
+    let req: inbound::FetchWorkspacesRequest =
+        build(json!({ "requestId": "", "page": { "limit": 200 } }))?;
+    let res = c.fetch_workspaces(&req).await.map_err(err)?;
+    Ok(res
+        .entries
+        .iter()
+        .filter_map(|e| serde_json::from_value::<Workspace>(e.clone()).ok())
+        .map(|w| (w.id.clone(), w))
+        .collect())
+}
+
+fn pinned_ids(workspaces: &HashMap<String, Workspace>) -> HashSet<String> {
+    workspaces
+        .values()
+        .filter(|w| w.pinned_at.is_some())
+        .map(|w| w.id.clone())
+        .collect()
+}
 
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()

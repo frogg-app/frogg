@@ -242,6 +242,9 @@ fn split_by_host(
     out
 }
 
+/// The group pinned sessions list in, whatever the grouping: first, above any host section.
+const PINNED: &str = "~pinned";
+
 const ORDER: [(Bucket, &str, &str); 5] = [
     (
         Bucket::Needs,
@@ -274,6 +277,8 @@ struct Model {
     /// Separate by host with Group = Attention: rows needing you, listed above the host sections
     /// (which then leave them out).
     attention: Vec<Item>,
+    /// Pinned rows name their host: they list above the sections of several hosts.
+    pinned_host: bool,
     /// Keys of the rows that draw their workspace's diff stat.
     diff_rows: HashSet<String>,
     /// What "Plugin sessions: Hide" leaves out of this list, by host and plugin.
@@ -473,12 +478,7 @@ fn recent_rank(b: Bucket) -> u8 {
     }
 }
 
-fn sort_items(
-    list: &mut [Item],
-    prefs: &ListPrefs,
-    pinned: &dyn Fn(&Session) -> bool,
-    order: &HashMap<String, OrderKey>,
-) {
+fn sort_items(list: &mut [Item], prefs: &ListPrefs, order: &HashMap<String, OrderKey>) {
     use std::cmp::Ordering;
     // Rank on the live state (what the row's icon shows), so a stale anchor never misplaces it;
     // only a reviewed row that is still open keeps its Ready to review spot.
@@ -515,9 +515,7 @@ fn sort_items(
             },
         );
         let tiered = matches!(prefs.sort.as_str(), "smart" | "state" | "recent");
-        pinned(&b.s)
-            .cmp(&pinned(&a.s))
-            .then(by_state)
+        by_state
             .then_with(|| match prefs.sort.as_str() {
                 "title" => {
                     let t = |x: &Item| x.s.agent.title.clone().unwrap_or_default().to_lowercase();
@@ -534,8 +532,7 @@ fn sort_items(
 }
 
 /// Orders project groups by the list's sort: a project sits where its first session would. `rank`
-/// is each row's place under that sort with pins left out, so a pinned session leads its project
-/// without holding the project at the top. Rows in progress rank by when they started, not by
+/// is each row's place under that sort. Rows in progress rank by when they started, not by
 /// their latest activity, so projects with running sessions keep still. Sorted by title, projects
 /// go by name; those without sessions always do, after the rest.
 fn order_project_groups(groups: &mut [Group], rank: &HashMap<String, usize>, sort: &str) {
@@ -641,15 +638,11 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
             .map(|w| w.labels)
             .unwrap_or_default()
     };
-    // Read once: the sort asks for every comparison.
-    let pinned_ws: HashSet<String> = d.workspaces.with(|w| {
-        w.iter()
-            .filter(|(_, w)| w.pinned_at.is_some())
-            .map(|(id, _)| id.clone())
-            .collect()
-    });
-    let pinned = |s: &Session| {
-        !pinned_ws.is_empty() && s.workspace_id().is_some_and(|id| pinned_ws.contains(&id))
+    let pins = d.pins.get();
+    let pinned = |x: &Item| {
+        pins.get(&x.hid)
+            .zip(x.s.workspace_id())
+            .is_some_and(|(p, id)| p.contains(&id))
     };
     // Family: a child (frogg.parent-agent-id) follows its root's scope and section.
     let index: HashMap<String, usize> =
@@ -773,21 +766,18 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
                 .then_with(|| x.id.cmp(&y.id))
         });
     }
-    let mut visible: Vec<(usize, Item)> = shown.iter().map(|&r| (r, pool[r].clone())).collect();
-    let mut project_rank: HashMap<String, usize> = HashMap::new();
-    {
-        let mut items: Vec<Item> = visible.iter().map(|(_, x)| x.clone()).collect();
-        if prefs.group == "project" {
-            sort_items(&mut items, &prefs, &|_| false, &order);
-            project_rank = items
-                .iter()
-                .enumerate()
-                .map(|(i, x)| (x.key(), i))
-                .collect();
-        }
-        sort_items(&mut items, &prefs, &pinned, &order);
-        visible = items.into_iter().map(|x| (index[&x.key()], x)).collect();
-    }
+    let mut items: Vec<Item> = shown.iter().map(|&r| pool[r].clone()).collect();
+    sort_items(&mut items, &prefs, &order);
+    let project_rank: HashMap<String, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (x.key(), i))
+        .collect();
+    let multi_host = items.iter().any(|x| x.host.is_some());
+    let (pinned_rows, visible): (Rows, Rows) = items
+        .into_iter()
+        .map(|x| (index[&x.key()], x))
+        .partition(|(_, x)| pinned(x));
     let host_name = |id: &str| {
         app.hosts
             .find(id)
@@ -805,7 +795,6 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
         !group_plugins || urgent || x.s.plugin_owner().is_none()
     });
     let mut groups: Vec<Group> = Vec::new();
-    let multi_host = visible.iter().any(|(_, x)| x.host.is_some());
     let active_name = app.hosts.active().map(|h| h.name);
     let mut push = |key: String,
                     label: String,
@@ -945,8 +934,24 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
         groups.extend(plugin_groups);
         groups.extend(empty_projects);
     }
+    if !pinned_rows.is_empty() {
+        groups.insert(
+            0,
+            Group {
+                key: PINNED.into(),
+                label: "Pinned".into(),
+                hint: None,
+                list: pinned_rows.iter().map(|(_, x)| x.clone()).collect(),
+                project: None,
+                host: None,
+                project_id: None,
+                hidden: 0,
+            },
+        );
+    }
     let by_key: HashMap<String, usize> = visible
         .iter()
+        .chain(pinned_rows.iter())
         .chain(owned.iter())
         .map(|(r, x)| (x.key(), *r))
         .collect();
@@ -990,19 +995,20 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
     }
     let diff_rows = first_of_workspace(&groups);
     let active_id = active.clone().unwrap_or_default();
+    let unpinned: Vec<Group> = groups.iter().filter(|g| g.key != PINNED).cloned().collect();
     let mut sections = (prefs.by_host && !chats)
-        .then(|| split_by_host(&groups, &active_id, &host_name, !all_hosts))
+        .then(|| split_by_host(&unpinned, &active_id, &host_name, !all_hosts))
         .filter(|s| !s.is_empty());
     let mut attention = Vec::new();
     if sections.as_ref().is_some_and(|s| s.len() > 1) && prefs.group == "attention" {
         let urgent = |g: &Group| g.key == Bucket::Needs.id() || g.key == Bucket::Failed.id();
-        attention = groups
+        attention = unpinned
             .iter()
             .filter(|g| urgent(g))
             .flat_map(|g| g.list.iter().cloned())
             .collect();
         if !attention.is_empty() {
-            let rest: Vec<Group> = groups.iter().filter(|g| !urgent(g)).cloned().collect();
+            let rest: Vec<Group> = unpinned.into_iter().filter(|g| !urgent(g)).collect();
             sections = Some(split_by_host(&rest, &active_id, &host_name, !all_hosts));
         }
     }
@@ -1017,6 +1023,7 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
         sections,
         row_host: prefs.show.host && !chats,
         attention,
+        pinned_host: prefs.by_host && multi_host && !chats,
         diff_rows,
         hidden: hidden_by,
     }
@@ -1196,6 +1203,11 @@ pub fn SessionList() -> impl IntoView {
                     <div class="panel-scroll" node_ref=scroll>
                         {move || if sectioned.get() {
                             view! {
+                                <For
+                                    each=move || m.with(|m| m.groups.iter().find(|g| g.key == PINNED).cloned())
+                                    key=group_key
+                                    children=move |g| view! { <GroupView g=g sec=None m=m chat=chats() on_menu=on_menu /> }
+                                />
                                 <AttentionView m=m on_menu=on_menu />
                                 // `data-n`: the Tech look hides the header of a lone host section.
                                 <div class="host-secs" data-n=move || m.with(|m| m.sections.as_ref().map_or(0, Vec::len))>
@@ -1387,7 +1399,9 @@ fn GroupView(
                     });
                     let host = x.host.clone();
                     // Memos: a derived signal would redraw every row on every push to any of them.
-                    let row_host = Signal::from(Memo::new(move |_| m.with(|m| m.row_host)));
+                    let row_host = Signal::from(Memo::new(move |_| {
+                        m.with(|m| m.row_host || (m.pinned_host && gkey.with_value(|k| k == PINNED)))
+                    }));
                     let show_diff =
                         Signal::from(Memo::new(move |_| m.with(|m| m.diff_rows.contains(&k2))));
                     if let Some(sub) = x.sub.clone() {
@@ -2191,7 +2205,7 @@ mod tests {
             group: "project".into(),
             ..Default::default()
         };
-        sort_items(&mut items, &prefs, &|_| false, &order);
+        sort_items(&mut items, &prefs, &order);
         let rank = items
             .iter()
             .enumerate()
