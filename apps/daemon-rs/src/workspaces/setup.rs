@@ -359,7 +359,7 @@ async fn run_command(
         result.exit_code = Some(1);
         return result;
     }
-    let mut cmd = crate::command::project_shell(command);
+    let mut cmd = crate::command::agent_shell(command);
     cmd.current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

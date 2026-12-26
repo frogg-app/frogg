@@ -106,7 +106,9 @@ fn every_command_is_made_here() {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if !name.ends_with(".rs") || name.ends_with("tests.rs") || name == "command.rs" {
+            // `launch.rs` is for Linux only.
+            let exempt = ["command.rs", "launch.rs"].contains(&name.as_str());
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") || exempt {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();

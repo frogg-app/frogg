@@ -84,7 +84,7 @@ async fn read(mut from: impl AsyncRead + Unpin, into: &std::sync::Mutex<Vec<u8>>
 }
 
 async fn run(command: &str, cwd: &str, timeout: Duration) -> Output {
-    let mut shell = crate::command::project_shell(command);
+    let mut shell = crate::command::agent_shell(command);
     shell
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())

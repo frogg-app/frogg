@@ -360,7 +360,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     let _ = std::fs::create_dir_all(&launch.home);
     let mut args = launch.args.clone();
     args.extend(["serve".into(), "--port".into(), port.to_string()]);
-    let mut command = crate::command::tool_for(&launch.command, &launch.env);
+    let mut command = crate::command::agent_for(&launch.command, &launch.env);
     crate::command::args(&mut command, &args);
     command
         .current_dir(&launch.home)

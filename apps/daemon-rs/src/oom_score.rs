@@ -34,6 +34,12 @@ fn target() -> Option<&'static [u8]> {
     target.as_deref()
 }
 
+/// [`target`] as text, for `launch`.
+#[cfg(target_os = "linux")]
+pub fn wanted() -> Option<&'static str> {
+    std::str::from_utf8(target()?).ok()
+}
+
 /// Sets the score in the child between fork and exec, so nothing it starts can miss it.
 pub fn raise(command: &mut std::process::Command) {
     #[cfg(target_os = "linux")]

@@ -235,7 +235,7 @@ impl PiProcess {
         } else {
             PathBuf::from(cwd)
         };
-        let mut command = crate::command::tool_for(bin, env);
+        let mut command = crate::command::agent_for(bin, env);
         crate::command::args(&mut command, args);
         command
             .current_dir(dir)

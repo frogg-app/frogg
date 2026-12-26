@@ -60,3 +60,13 @@ was chosen, what else was possible, and what a change would take. Newest last.
 - **Limits:** while a turn waits for the other place to finish, a change of mode or model waits with
   it. Fast mode is said to be off explicitly, so Claude's own settings cannot turn it on.
 - **To change:** small, one default.
+
+## 8. #331: agents start through a copy of the daemon's own program (Linux)
+
+- **Why:** a load test showed that ten agents starting at once held the daemon up for 1.8 seconds
+  when it held 4 GB, and 0.6 seconds at 1 GB. Now it is 28 and 56 ms.
+- **Chosen:** the daemon starts itself in a small mode that sets the process up and then becomes the
+  agent. Used for agents, their setup commands and `!` commands.
+- **Instead:** a separate helper program. It would have to be built, signed and shipped too.
+- **Left:** terminals, `gh`, `npm` and other rarer programs still start the old way.
+- **To change:** small.

@@ -96,7 +96,7 @@ async fn a_grandchild_is_capped_and_nice() {
     let work = dir();
     let script = format!("sh -c 'echo ${CARGO_JOBS} ${CMAKE_JOBS}; cat /proc/self/stat'; :");
     let run = |env: Vec<(&'static str, String)>| {
-        let mut command = crate::command::project_shell(&script);
+        let mut command = crate::command::agent_shell(&script);
         command
             .current_dir(&work)
             .stdout(std::process::Stdio::piped())

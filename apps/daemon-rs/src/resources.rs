@@ -212,6 +212,11 @@ fn lower(command: &mut Command) -> bool {
     if settings()["lowerAgentPriority"] == false {
         return false;
     }
+    #[cfg(target_os = "linux")]
+    if crate::launch::is_launch(command.as_std()) {
+        // Lowered from here once it runs: a `pre_exec` would cost what a launch saves.
+        return true;
+    }
     #[cfg(unix)]
     // SAFETY: getpriority and setpriority are plain system calls, and nothing allocates.
     unsafe {
@@ -243,6 +248,12 @@ pub fn spawn_low(
     let child = spawn(command)?;
     #[cfg(target_os = "linux")]
     if let Some(pid) = child.id().filter(|_| lowered) {
+        // SAFETY: as in `lower`; the child is not reaped yet, so the id is its own.
+        unsafe {
+            if libc::getpriority(libc::PRIO_PROCESS, pid) < NICE {
+                libc::setpriority(libc::PRIO_PROCESS, pid, NICE);
+            }
+        }
         crate::autogroup::watch(pid);
     }
     #[cfg(not(target_os = "linux"))]

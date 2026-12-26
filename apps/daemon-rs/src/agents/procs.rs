@@ -53,6 +53,7 @@ pub fn spawn(mut command: tokio::process::Command) -> std::io::Result<tokio::pro
     harden(&mut command);
     #[cfg(target_os = "linux")]
     {
+        crate::launch::check(command.as_std())?;
         spawner::spawn(command)
     }
     #[cfg(not(target_os = "linux"))]
@@ -110,8 +111,9 @@ fn harden(command: &mut tokio::process::Command) {
     #[cfg(unix)]
     {
         command.process_group(0);
+        // A launch sees to the rest itself, without the copy a `pre_exec` costs.
         #[cfg(target_os = "linux")]
-        {
+        if !crate::launch::is_launch(command.as_std()) {
             let parent = std::process::id() as libc::pid_t;
             // SAFETY: prctl, getppid and _exit are async-signal-safe.
             unsafe {

@@ -110,7 +110,7 @@ impl RpcProcess {
         launch: &Launch,
         spawn: impl FnOnce(tokio::process::Command) -> std::io::Result<Child>,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
-        let mut command = crate::command::tool_for(&launch.command, &launch.env);
+        let mut command = crate::command::agent_for(&launch.command, &launch.env);
         crate::command::args(&mut command, &launch.args);
         command
             .current_dir(&launch.cwd)

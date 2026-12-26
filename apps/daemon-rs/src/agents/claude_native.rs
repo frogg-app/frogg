@@ -1108,7 +1108,7 @@ fn spawn_session(
     mode: Option<&str>,
     model: Option<&str>,
 ) -> std::io::Result<Arc<Session>> {
-    let mut command = crate::command::tool_for(&plan.command, &plan.env);
+    let mut command = crate::command::agent_for(&plan.command, &plan.env);
     crate::command::args(&mut command, &plan.args);
     command.args(session_args(resume, fresh, mode, model));
     let cwd = if std::path::Path::new(&plan.cwd).is_dir() {

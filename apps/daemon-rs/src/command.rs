@@ -118,6 +118,23 @@ pub fn tool_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
     hidden(program(name.as_ref(), env))
 }
 
+/// [`tool_for`] for what `procs::spawn` starts, an agent above all: on Linux it takes no copy of
+/// the daemon's memory map (`launch`). Not to be started another way: it ends with the thread
+/// that started it.
+pub fn agent_for(name: impl AsRef<OsStr>, env: &[(String, String)]) -> Command {
+    launched(name.as_ref()).unwrap_or_else(|| tool_for(name, env))
+}
+
+fn launched(program: &OsStr) -> Option<Command> {
+    #[cfg(target_os = "linux")]
+    return crate::launch::command(program).map(Command::from);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = program;
+        None
+    }
+}
+
 /// `windowsHide`: a daemon started in the background has no console to share, so Windows
 /// would open a window for every console program it runs.
 #[cfg(windows)]
@@ -205,8 +222,18 @@ fn is_daemon_env(key: &str, prefix: &str) -> bool {
 /// A project's own command line (`buildStringCommandShellInvocation`): bash, or PowerShell on
 /// Windows, without the startup files that could rewrite its environment.
 pub fn project_shell(script: &str) -> Command {
+    shell(script, |program| hidden(program))
+}
+
+/// [`project_shell`], as [`agent_for`]: only for `procs::spawn`, since it ends with the thread
+/// that started it.
+pub fn agent_shell(script: &str) -> Command {
+    shell(script, |program| agent_for(program, &[]))
+}
+
+fn shell(script: &str, make: impl FnOnce(&str) -> Command) -> Command {
     let (shell, args) = project_shell_args(cfg!(windows));
-    let mut command = hidden(shell);
+    let mut command = make(shell);
     command.args(args).arg(script).env_remove("BASH_ENV");
     command
 }

@@ -233,4 +233,70 @@ mod tests {
         assert!(text.contains("1x held up S"), "{text}");
         assert!(text.contains("unstarted children ["), "{text}");
     }
+
+    /// How long the runtime is held up while agents start and git runs, by the memory the daemon
+    /// holds: `STALL_GB=2 cargo test --release agents_and_git -- --ignored --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn many_agents_and_git_calls_do_not_stall_the_runtime() {
+        let gb = std::env::var("STALL_GB").map_or(1.0, |v| v.parse::<f64>().unwrap());
+        let mut held = vec![0u8; (gb * (1u64 << 30) as f64) as usize];
+        held.iter_mut().step_by(4096).for_each(|b| *b = 1);
+
+        let stop = Arc::new(AtomicU64::new(0));
+        let stopping = stop.clone();
+        let beats = tokio::spawn(async move {
+            let mut gaps = Vec::new();
+            while stopping.load(Ordering::Relaxed) == 0 {
+                let before = Instant::now();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                gaps.push(before.elapsed());
+            }
+            gaps.sort();
+            gaps
+        });
+        let agents: Vec<_> = (0..10)
+            .map(|_| {
+                tokio::spawn(async {
+                    let mut starts = Vec::new();
+                    for _ in 0..10 {
+                        let mut command = crate::command::agent_for("sleep", &[]);
+                        command.arg("0.2");
+                        let before = Instant::now();
+                        let mut child = crate::resources::spawn(command).unwrap();
+                        starts.push(before.elapsed());
+                        child.wait().await.unwrap();
+                    }
+                    starts
+                })
+            })
+            .collect();
+        let git: Vec<_> = (0..8)
+            .map(|_| {
+                tokio::task::spawn_blocking(|| {
+                    for _ in 0..50 {
+                        let mut git = crate::command::quick_std("git");
+                        git.arg("status").output().unwrap();
+                    }
+                })
+            })
+            .collect();
+        let mut starts = Vec::new();
+        for agent in agents {
+            starts.extend(agent.await.unwrap());
+        }
+        for git in git {
+            git.await.unwrap();
+        }
+        stop.store(1, Ordering::Relaxed);
+        let gaps = beats.await.unwrap();
+        starts.sort();
+        let at = |all: &[Duration], share: f64| all[((all.len() - 1) as f64 * share) as usize];
+        println!(
+            "{gb} GB held: 100 starts, half within {:?}, worst {:?}; runtime late by {:?} at 99%, worst {:?}",
+            at(&starts, 0.5), at(&starts, 1.0), at(&gaps, 0.99), at(&gaps, 1.0)
+        );
+        assert!(held[0] == 1 && at(&gaps, 1.0) < Duration::from_secs(5));
+    }
 }
