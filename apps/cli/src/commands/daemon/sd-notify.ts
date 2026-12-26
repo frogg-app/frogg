@@ -52,6 +52,24 @@ export function defaultSdNotifyDeps(home: string | undefined): SdNotifyDeps {
   };
 }
 
+/**
+ * Makes this process the unit's main one again, once the Rust daemon that had that role is gone.
+ * systemd sees only its own children exit, and the daemon is ours: with agents still running in
+ * the unit it would notice nothing until the watchdog runs out. It does see us exit.
+ */
+export function reclaimMainPid(env: NodeJS.ProcessEnv, timeoutMs = 2000): Promise<void> {
+  if (!systemdNotifyEnabled(env)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const child = spawn("systemd-notify", [`MAINPID=${process.pid}`], {
+      stdio: "ignore",
+      env,
+      timeout: timeoutMs,
+    });
+    child.once("error", () => resolve());
+    child.once("exit", () => resolve());
+  });
+}
+
 /** Starts notifying; returns a stop function. A no-op without NOTIFY_SOCKET. */
 export function startSystemdNotify(deps: SdNotifyDeps): () => void {
   if (!systemdNotifyEnabled(deps.env)) return () => {};

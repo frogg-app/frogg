@@ -823,6 +823,10 @@ export async function startLocalDaemonForeground(
   const result = await Promise.resolve(
     runtime.spawnForeground(launch.command, launch.args, { env, stdio: "inherit" }),
   ).finally(() => stopNotify());
+  if (!nodeSupervisor && runtime.systemdNotify !== false) {
+    const sd = await import("./sd-notify.js");
+    await sd.reclaimMainPid(childEnv);
+  }
 
   if (result.error) {
     throw result.error;

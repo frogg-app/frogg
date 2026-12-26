@@ -21,6 +21,7 @@ Short notes for each Frogg Next release, newest first.
 - An automatic clean cut shows above the composer while it runs, and messages sent meanwhile wait
   for the new conversation.
 - Starting many agents at once no longer holds up a Linux host that uses a lot of memory.
+- On Linux the service restarts at once when the daemon is killed, instead of up to 30 seconds later.
 - Claude runs straight from the daemon, without a Node process in between.
   `FROGG_RS_NATIVE_CLAUDE=0` goes back.
 - Claude is told again to link files with their full path, so tapping one opens it.
