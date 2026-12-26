@@ -1700,6 +1700,8 @@ fn Row(
     let l = list::get();
     let fallback = StoredValue::new(fallback);
     let it = move || item.get().unwrap_or_else(|| fallback.get_value());
+    // The icon is only touched when the state changes, not on every update of a working agent.
+    let bucket = Memo::new(move |_| bucket_of(&it().s.agent));
     // Read live: the row keeps its key (and DOM) when its host becomes the active one, so the
     // host it was built with goes stale.
     let _ = host;
@@ -1738,7 +1740,7 @@ fn Row(
         <div
             class="srow2"
             data-k=fallback.with_value(Item::key)
-            data-st=move || crate::components::status_icon::state_of(bucket_of(&it().s.agent))
+            data-st=move || crate::components::status_icon::state_of(bucket.get())
             class:unread=move || turn_bucket(&it().s.agent) == Bucket::Review
             class:on=move || selected.get()
             class:hidden-row=hidden
@@ -1814,7 +1816,7 @@ fn Row(
             })}
             // Clean (#217): one status icon, the title, then provider mark · account · age. The
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
-            <StatusIcon bucket=Signal::derive(move || bucket_of(&it().s.agent)) />
+            <StatusIcon bucket=bucket />
             <div class="sl-mid">
                 <span class="sl-t">
                     {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
@@ -1873,7 +1875,7 @@ fn Row(
                     {move || if chat {
                         view! { <Icon ico=Ico::MessageSquare size=12.0 class="muted" /> }.into_any()
                     } else {
-                        view! { <StatusGlyph bucket=bucket_of(&it().s.agent) /> }.into_any()
+                        view! { <StatusGlyph bucket=bucket.get() /> }.into_any()
                     }}
                 </span>
                 <span class="srow2-title">
