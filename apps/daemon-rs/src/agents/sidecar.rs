@@ -339,7 +339,25 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
         Some(servers) => config.insert("mcpServers".into(), servers.clone()),
         None => config.remove("mcpServers"),
     };
+    if let Some(window) = input.auto_compact_window {
+        set_compact_window(&mut config, window);
+    }
     config
+}
+
+/// `providerOptions.settings.autoCompactWindow`, unless the agent has its own.
+fn set_compact_window(config: &mut Map<String, Value>, window: u64) {
+    let options = config.entry("providerOptions").or_insert(Value::Null);
+    if options.is_null() {
+        *options = json!({});
+    }
+    let Some(options) = options.as_object_mut() else {
+        return;
+    };
+    let settings = options.entry("settings").or_insert_with(|| json!({}));
+    if let Some(settings) = settings.as_object_mut() {
+        settings.entry("autoCompactWindow").or_insert(json!(window));
+    }
 }
 
 /// Slash commands by [`commands_key`], and when they were listed.
@@ -1309,6 +1327,22 @@ mod tests {
             (agent_id.as_str(), &event["type"]),
             ("a1", &json!("turn_failed"))
         );
+    }
+
+    #[test]
+    fn the_compaction_window_goes_into_claudes_settings() {
+        let mut turn = input("a1", "hi");
+        assert!(session_config("claude", &turn)
+            .get("providerOptions")
+            .is_none());
+        turn.auto_compact_window = Some(1_000_000);
+        let options = |turn: &TurnInput| session_config("claude", turn)["providerOptions"].clone();
+        let set = json!({ "settings": { "autoCompactWindow": 1_000_000 } });
+        assert_eq!(options(&turn), set);
+        // What the agent has stays, its own window included.
+        let own = json!({ "maxTurns": 3, "settings": { "autoCompactWindow": 200_000 } });
+        turn.config["providerOptions"] = own.clone();
+        assert_eq!(options(&turn), own);
     }
 
     /// After a restart or an idle unload the agent has no session: the rewind carries what

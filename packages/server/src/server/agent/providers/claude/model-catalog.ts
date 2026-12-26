@@ -126,6 +126,20 @@ export function buildClaudeModelDefinition(model: ModelInfo): AgentModelDefiniti
 }
 
 /**
+ * `Default (Opus 5.6)` for the CLI's "Default (recommended)" row: the name of the model it
+ * resolves to, from that model's own row, else its id.
+ */
+function defaultModelLabel(model: ModelInfo, models: readonly ModelInfo[]): string | undefined {
+  const resolved = model.resolvedModel;
+  if (model.value !== "default" || !resolved) return undefined;
+  const named = models.find(
+    (other) =>
+      other.value !== "default" && (other.value === resolved || other.resolvedModel === resolved),
+  );
+  return `Default (${named?.displayName ?? resolved})`;
+}
+
+/**
  * Turn a reported catalog into model definitions, recording capabilities as it
  * goes. The CLI lists models most-preferred first, so the first row is the
  * default unless one is flagged.
@@ -134,6 +148,7 @@ export function buildClaudeModelDefinitions(models: readonly ModelInfo[]): Agent
   recordClaudeModelCapabilities(models);
   return models.map((model, index) => {
     const definition = buildClaudeModelDefinition(model);
+    definition.label = defaultModelLabel(model, models) ?? definition.label;
     return index === 0 ? { ...definition, isDefault: true } : definition;
   });
 }

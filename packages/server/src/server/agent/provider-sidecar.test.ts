@@ -296,6 +296,35 @@ describe("provider sidecar", () => {
     sidecar.input.end();
   });
 
+  test("resumes an open session when Claude's compaction window changes", async () => {
+    const client = createTestAgentClient("claude");
+    const resume = vi.spyOn(client, "resumeSession");
+    const sidecar = startSidecar(client);
+    const config = { provider: "claude", cwd: home, modeId: "default" };
+    const windowed = {
+      ...config,
+      providerOptions: { settings: { autoCompactWindow: 1_000_000 } },
+    };
+    const handle = {
+      provider: "claude",
+      sessionId: "older",
+      metadata: { cwd: home, providerOptions: windowed.providerOptions },
+    };
+    const open = async (params: Record<string, unknown>) =>
+      await sidecar.request("session.open", { agentId: "a1", handle, ...params });
+    await open({ config });
+    // An earlier launch's window does not outlive the setting.
+    expect(resume.mock.calls[0]?.[0].metadata).toEqual({
+      cwd: home,
+      providerOptions: { settings: {} },
+    });
+    await open({ config: windowed });
+    await open({ config: windowed });
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(resume.mock.calls[1]?.[1]).toMatchObject(windowed);
+    sidecar.input.end();
+  });
+
   test("opens a session just for a rewind, unless a turn takes it over", async () => {
     const client = createTestAgentClient("claude");
     const resume = client.resumeSession.bind(client);

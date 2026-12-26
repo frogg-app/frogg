@@ -11,6 +11,7 @@ import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  buildClaudeModelDefinitions,
   resolveClaudeDisabledThinkingForModel,
 } from "./model-catalog.js";
 import { normalizeClaudeRuntimeModelId, resolveObservedClaudeModelId } from "./models.js";
@@ -67,6 +68,21 @@ const REPORTED_MODEL_IDS = SAMPLE_CLAUDE_MODELS.map((model) => model.value);
 const idsOf = (models: AgentModelDefinition[]) => models.map((model) => model.id);
 
 describe("the generated Claude catalog", () => {
+  it("names the model the default stands for", () => {
+    const [opus] = SAMPLE_CLAUDE_MODELS;
+    const row = {
+      ...opus!,
+      value: "default",
+      displayName: "Default (recommended)",
+      resolvedModel: opus!.value,
+    };
+    const label = (resolvedModel?: string) =>
+      buildClaudeModelDefinitions([{ ...row, resolvedModel }, opus!])[0]?.label;
+    expect(label(opus!.value)).toBe("Default (Opus 5)");
+    expect(label("glm-5")).toBe("Default (glm-5)");
+    expect(label()).toBe("Default (recommended)");
+  });
+
   it("offers exactly what the CLI reported, and nothing curated here", async () => {
     const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "frogg-claude-models-"));
     createdClaudeConfigDirs.push(configDir);

@@ -88,7 +88,24 @@ function launchSettings(config: AgentSessionConfig): string {
     config.systemPrompt ?? null,
     config.daemonAppendSystemPrompt ?? null,
     config.mcpServers ?? null,
+    compactWindow(config.providerOptions) ?? null,
   ]);
+}
+
+/** `settings.autoCompactWindow` in Claude's provider options: how full its context may get. */
+function compactWindow(providerOptions: unknown): unknown {
+  const { settings } = (providerOptions ?? {}) as { settings?: unknown };
+  return settings && typeof settings === "object"
+    ? (settings as { autoCompactWindow?: unknown }).autoCompactWindow
+    : undefined;
+}
+
+/** Provider options without `settings.autoCompactWindow`. */
+function withoutCompactWindow(providerOptions: unknown): unknown {
+  if (compactWindow(providerOptions) === undefined) return providerOptions;
+  const options = providerOptions as { settings: Record<string, unknown> };
+  const { autoCompactWindow: _window, ...settings } = options.settings;
+  return { ...options, settings };
 }
 
 /**
@@ -98,6 +115,9 @@ function launchSettings(config: AgentSessionConfig): string {
 function withoutLaunchSettings(handle: AgentPersistenceHandle): AgentPersistenceHandle {
   if (!handle.metadata) return handle;
   const { systemPrompt: _prompt, mcpServers: _servers, ...metadata } = handle.metadata;
+  if (metadata.providerOptions !== undefined) {
+    metadata.providerOptions = withoutCompactWindow(metadata.providerOptions);
+  }
   return { ...handle, metadata };
 }
 

@@ -108,6 +108,8 @@ export const ClaudeProviderOptionsSchema = z
       .optional(),
     settings: z
       .object({
+        /** Tokens Claude's context may hold before Claude compacts it by itself. */
+        autoCompactWindow: z.number().int().positive().optional(),
         permissions: PermissionRulesSchema.optional(),
         sandbox: z
           .object({
