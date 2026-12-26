@@ -383,6 +383,8 @@ struct Agent {
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
     queue: VecDeque<Queued>,
+    /// Set while a clean cut is made.
+    cutting: Option<auto_cut::Cutting>,
     /// How often it was stopped: a message on its way into the turn then must not run after.
     stops: u32,
     /// Full prompts of recent messages with attachments, by client message id, for matching
@@ -1457,6 +1459,9 @@ impl Hub {
             }),
         );
         s.insert("backgroundWork".into(), agent.background_work());
+        if let Some(cutting) = &agent.cutting {
+            s.insert("cleanCutRunning".into(), cutting.snapshot());
+        }
         s.insert(
             "activeTurn".into(),
             match &agent.active_turn {
@@ -3764,6 +3769,11 @@ impl Hub {
         if let Some(error) = provider.start_error(&agent.record) {
             return Err(error);
         }
+        // A clean cut is replacing the conversation: the message goes to the new one.
+        if let Some(cutting) = agent.cutting.as_mut().filter(|_| shell.is_none()) {
+            cutting.hold(message.clone(), from_user);
+            return Ok(id);
+        }
         // So does a command the provider can run while its turn goes on (`tryRunOutOfBand`).
         let attached = ["images", "attachments"].iter().any(|key| {
             let list = message.get(*key).and_then(Value::as_array);
@@ -4817,7 +4827,7 @@ impl Hub {
             let agent = state.agents.get_mut(&id).unwrap();
             let message_id = sender::provider_message_id(&agent.timeline.rows, message_id)
                 .unwrap_or_else(|| message_id.to_string());
-            agent.queue.clear();
+            agent.forget_queued();
             agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
@@ -6019,7 +6029,7 @@ impl Hub {
                 return fail(format!("Agent not found: {id}"));
             };
             agent.record.remove("archivedAt");
-            agent.queue.clear();
+            agent.forget_queued();
             agent.stops += 1;
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
@@ -6223,6 +6233,8 @@ impl Hub {
             Ok(plan) => plan,
             Err(e) => return respond(&key, Some(e)),
         };
+        // Until this returns, however it ends, messages wait.
+        let _hold = self.hold_messages(&id);
         let account = message
             .get("providerAccountId")
             .map(|v| v.as_str().map(str::to_owned));
@@ -6820,7 +6832,7 @@ impl Hub {
                 "Cannot stop agent {id} because its active run cancellation was not acknowledged"
             ));
         }
-        agent.queue.clear();
+        agent.forget_queued();
         agent.stops += 1;
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
@@ -6861,7 +6873,8 @@ impl Hub {
             .map_err(|e| Self::wait_response(request_id, "error", Value::Null, Some(e), None))?;
         let agent = state.agents.get_mut(&id).unwrap();
         let (tx, rx) = oneshot::channel();
-        if agent.status == "running" && agent.permissions.is_empty() {
+        let held = agent.cutting.as_ref().is_some_and(|c| c.holds());
+        if held || (agent.status == "running" && agent.permissions.is_empty()) {
             agent.waiters.push(tx);
         } else {
             let _ = tx.send(());
@@ -7011,7 +7024,7 @@ impl Hub {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
-            agent.queue.clear();
+            agent.forget_queued();
             agent.stops += 1;
             let id = agent.str("id").unwrap_or(key).to_string();
             self.clear_permissions(agent, &id, false, None);
@@ -7279,6 +7292,7 @@ impl Agent {
             cancel: None,
             cancel_rx: None,
             queue: VecDeque::new(),
+            cutting: None,
             stops: 0,
             attached_prompts: VecDeque::new(),
             env: Vec::new(),

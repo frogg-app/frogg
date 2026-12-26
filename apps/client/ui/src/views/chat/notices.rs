@@ -38,7 +38,7 @@ fn k_tokens(n: u64) -> String {
     }
 }
 
-fn parse_ms(iso: &str) -> Option<f64> {
+pub fn parse_ms(iso: &str) -> Option<f64> {
     let t = js_sys::Date::parse(iso);
     (!t.is_nan()).then_some(t)
 }

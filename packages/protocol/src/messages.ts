@@ -1308,6 +1308,10 @@ export const AgentSnapshotPayloadSchema = z.object({
       agents: z.number(),
     })
     .optional(),
+  // COMPAT(cleanCutRunning): added in v1.8.0, remove after 2027-12-26.
+  // Present while a clean cut is made, whoever started it. Messages sent meanwhile wait and go
+  // to the new conversation. Absent from older daemons.
+  cleanCutRunning: z.object({ startedAt: z.string() }).optional(),
   /**
    * COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
    * The account this agent launched with, echoed back so the composer can show

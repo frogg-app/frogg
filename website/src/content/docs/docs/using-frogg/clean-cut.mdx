@@ -151,8 +151,9 @@ They end with it and need no cut of their own.
 
 In Frogg Next, a turn that finishes with more context than the limit is followed by a clean cut,
 on every provider. It never happens during a turn, before the limit, or while queued messages,
-background work or a question to you are pending. A message you send while the summary is being
-written goes to the old conversation, and the cut is tried again after that turn.
+background work or a question to you are pending. The same strip shows it while it runs, and
+messages you send meanwhile are queued and go to the fresh conversation. If the cut fails, they go
+to the old one, and the cut is tried again after that turn.
 
 The limit is 400k tokens, and never more than 80% of the model's context window. Change it in
 **Settings → Host → Sessions → When the context fills up**, for all providers

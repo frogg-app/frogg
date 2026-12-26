@@ -69,6 +69,8 @@ pub struct Queued {
 #[derive(Clone, Copy)]
 struct Store {
     ops: RwSignal<HashMap<String, SessionOp>>,
+    /// Clean cuts the host reports: its own automatic ones, and those of other devices.
+    host_cuts: RwSignal<HashMap<String, SessionOp>>,
     queue: RwSignal<HashMap<String, Queued>>,
 }
 
@@ -83,8 +85,10 @@ fn store() -> Store {
             let owner = crate::state::app_root();
             let s = owner.with(|| Store {
                 ops: RwSignal::new(HashMap::new()),
+                host_cuts: RwSignal::new(HashMap::new()),
                 queue: RwSignal::new(HashMap::new()),
             });
+            owner.with(|| Effect::new(move |_| follow_host_cuts(s)));
             std::mem::forget(owner);
             c.set(Some(s));
             s
@@ -94,12 +98,68 @@ fn store() -> Store {
 
 /// The session's running operation (reactive).
 pub fn op_of(agent_id: &str) -> Option<SessionOp> {
-    store().ops.with(|m| m.get(agent_id).cloned())
+    let s = store();
+    s.ops
+        .with(|m| m.get(agent_id).cloned())
+        .or_else(|| s.host_cuts.with(|m| m.get(agent_id).cloned()))
+}
+
+/// The clean cuts running now, given those known before: `cuts` holds every session the host
+/// lists and when its cut started, if one runs. Also returns the sessions whose cut has ended.
+/// One that is not listed (the host is away) keeps its state.
+fn host_cuts(
+    before: &HashMap<String, SessionOp>,
+    cuts: &[(String, Option<f64>)],
+) -> (HashMap<String, SessionOp>, Vec<String>) {
+    let (mut now, mut ended) = (before.clone(), Vec::new());
+    for (id, started) in cuts {
+        match started {
+            Some(at) => {
+                now.entry(id.clone()).or_insert_with(|| SessionOp {
+                    label: cut_text().label,
+                    started_at: *at,
+                });
+            }
+            None => {
+                if now.remove(id).is_some() {
+                    ended.push(id.clone());
+                }
+            }
+        }
+    }
+    (now, ended)
+}
+
+/// Keeps `host_cuts` in step with the sessions, and sends what waited for a cut that ended.
+fn follow_host_cuts(s: Store) {
+    let cuts: Vec<_> = crate::state::get()
+        .sessions()
+        .into_iter()
+        .map(|x| {
+            let run = x.agent.raw.get("cleanCutRunning").filter(|c| !c.is_null());
+            let at = run.map(|c| {
+                let at = c.get("startedAt").and_then(Value::as_str);
+                at.and_then(super::notices::parse_ms)
+                    .unwrap_or_else(js_sys::Date::now)
+            });
+            (x.agent.id, at)
+        })
+        .collect();
+    let (now, ended) = s.host_cuts.with_untracked(|m| host_cuts(m, &cuts));
+    if s.host_cuts.with_untracked(|m| *m != now) {
+        s.host_cuts.set(now);
+    }
+    for id in ended {
+        // This device's own operation sends it when that ends.
+        if !s.ops.with_untracked(|m| m.contains_key(&id)) {
+            settle_queue(id, true);
+        }
+    }
 }
 
 /// Whether an operation runs on the session now (untracked): the composer queues instead.
 pub fn busy(agent_id: &str) -> bool {
-    store().ops.with_untracked(|m| m.contains_key(agent_id))
+    untrack(|| op_of(agent_id)).is_some()
 }
 
 /// The held message for a session (reactive).
@@ -193,7 +253,7 @@ where
     F: std::future::Future<Output = Result<(), String>> + 'static,
 {
     let app = crate::state::get();
-    if let Some(cur) = store().ops.with_untracked(|m| m.get(agent_id).cloned()) {
+    if let Some(cur) = untrack(|| op_of(agent_id)) {
         app.toasts.push(
             Toast::new(ToastKind::Needs, "Another operation is still running").detail(cur.label),
         );
@@ -566,6 +626,19 @@ mod tests {
             header_title("aaa", Some(&long)).chars().count(),
             MAX_TITLE + 1
         );
+    }
+
+    #[test]
+    fn host_cuts_start_and_end() {
+        let s = |id: &str, at| (id.to_owned(), at);
+        let (now, ended) = host_cuts(&HashMap::new(), &[s("a", Some(5.0)), s("b", None)]);
+        assert_eq!(now.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(now["a"].started_at, 5.0);
+        assert!(ended.is_empty());
+        // Not listed: still running as far as we know.
+        assert_eq!(host_cuts(&now, &[s("b", None)]), (now.clone(), vec![]));
+        let after = host_cuts(&now, &[s("a", None)]);
+        assert_eq!(after, (HashMap::new(), vec!["a".to_owned()]));
     }
 
     #[test]

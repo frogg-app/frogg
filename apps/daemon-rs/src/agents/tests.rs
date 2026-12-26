@@ -1187,7 +1187,7 @@ async fn a_clean_cut_leaves_the_old_conversation_behind() {
     let second = session().unwrap();
     assert_ne!(second, first);
 
-    // A message sent while the summary is written wins: the cut is refused, not half made.
+    // A turn that starts anyway while the summary is written wins: the cut is refused.
     keeper.slow.store(true, std::sync::atomic::Ordering::SeqCst);
     let cutting = tokio::spawn({
         let hub = hub.clone();
@@ -1213,6 +1213,82 @@ async fn a_clean_cut_leaves_the_old_conversation_behind() {
     let reply = cutting.await.unwrap();
     assert_eq!(reply["payload"]["accepted"], false, "{reply}");
     assert_eq!(session(), Some(second));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn messages_sent_during_a_clean_cut_wait_for_the_new_conversation() {
+    let home = temp_home();
+    let keeper = Arc::new(Keeper::default());
+    let hub = Hub::load_with(&home, vec![keeper.clone()]);
+    let id = idle_agent(&hub, "keeper", home.to_str().unwrap()).await;
+    run(&hub, &id, json!({ "text": "one" })).await;
+    let snapshot = || {
+        let state = hub.state.lock().unwrap();
+        hub.snapshot(&state.agents[&id])
+    };
+    let texts = || {
+        let state = hub.state.lock().unwrap();
+        let rows = state.agents[&id].timeline.rows.iter();
+        rows.filter_map(|r| match r.item["type"].as_str()? {
+            "user_message" => r.item["text"].as_str().map(str::to_owned),
+            "compaction" => Some("CUT".into()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let cut = || {
+        keeper.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hub = hub.clone();
+        let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+        tokio::spawn(async move { call(&hub, &conn(), cut).await })
+    };
+    let summarising = || async {
+        let writes = || {
+            let open = keeper.open.lock().unwrap();
+            open.keys().any(|a| a.starts_with("internal-"))
+        };
+        while !writes() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let wait = || {
+        let hub = hub.clone();
+        let wait = json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id });
+        tokio::spawn(async move { call(&hub, &conn(), wait).await })
+    };
+
+    let cutting = cut();
+    summarising().await;
+    assert!(snapshot()["cleanCutRunning"]["startedAt"].is_string());
+    for text in ["two", "three"] {
+        let message = json!({ "text": text, "activeTurnBehavior": "interrupt" });
+        hub.send(&id, &message).unwrap();
+    }
+    let waiting = wait();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(texts(), ["one"]);
+    assert_eq!(snapshot()["status"], "idle");
+    assert!(!waiting.is_finished());
+    keeper.gate.notify_one();
+    let reply = cutting.await.unwrap();
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    assert_eq!(waiting.await.unwrap()["payload"]["status"], "idle");
+    assert_eq!(texts(), ["one", "CUT", "two", "three"]);
+    assert!(snapshot().get("cleanCutRunning").is_none());
+
+    // Stopping the agent drops them, and frees whoever waits.
+    keeper.open.lock().unwrap().retain(|a, _| a == &id);
+    let cutting = cut();
+    summarising().await;
+    hub.send(&id, &json!({ "text": "four" })).unwrap();
+    let waiting = wait();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    hub.cancel(&id).unwrap();
+    assert_eq!(waiting.await.unwrap()["payload"]["status"], "idle");
+    keeper.gate.notify_one();
+    cutting.await.unwrap();
+    assert_eq!(texts(), ["one", "CUT", "two", "three", "CUT"]);
     std::fs::remove_dir_all(home).ok();
 }
 

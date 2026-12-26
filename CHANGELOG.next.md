@@ -16,6 +16,8 @@ Short notes for each Frogg Next release, newest first.
 - A turn that ends past the context limit (400k tokens) is followed by a clean cut, instead of the
   provider's early autocompact. Choose per provider in Settings → Host → Sessions.
 - Claude's default model shows which one it is: Default (Opus 5.6).
+- An automatic clean cut shows above the composer while it runs, and messages sent meanwhile wait
+  for the new conversation.
 - Toasts sit at the top right and slide down.
 - A compaction shows as one row, and leaves none when it is stopped or fails.
 

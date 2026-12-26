@@ -105,10 +105,119 @@ fn cuttable(agent: &Agent) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A clean cut under way: messages sent meanwhile wait here for the new conversation.
+pub(super) struct Cutting {
+    started_at: String,
+    /// Cuts running at once (the user's and an automatic one).
+    cuts: u32,
+    /// Send requests as they came, and whether the user made them.
+    held: Vec<(Value, bool)>,
+}
+
+impl Cutting {
+    /// The agent snapshot's `cleanCutRunning`.
+    pub(super) fn snapshot(&self) -> Value {
+        json!({ "startedAt": self.started_at })
+    }
+
+    pub(super) fn hold(&mut self, message: Value, from_user: bool) {
+        self.held.push((message, from_user));
+    }
+
+    pub(super) fn holds(&self) -> bool {
+        !self.held.is_empty()
+    }
+}
+
+impl Agent {
+    /// Drops every message that waits for a turn (the agent is stopped, archived or rewound).
+    pub(super) fn forget_queued(&mut self) {
+        self.queue.clear();
+        if let Some(cutting) = &mut self.cutting {
+            cutting.held.clear();
+        }
+        self.release_waiters();
+    }
+
+    /// Answers whoever waits for the agent to finish, unless a turn still will.
+    fn release_waiters(&mut self) {
+        if self.status != "running" {
+            for waiter in self.waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
+    }
+}
+
+/// Holds an agent's messages until dropped, then sends them.
+pub(super) struct Hold {
+    hub: Arc<Hub>,
+    id: String,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // The daemon is going down.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let held = {
+            let Ok(mut state) = self.hub.state.lock() else {
+                return;
+            };
+            let Some(agent) = state.agents.get_mut(&self.id) else {
+                return;
+            };
+            let Some(cutting) = &mut agent.cutting else {
+                return;
+            };
+            cutting.cuts -= 1;
+            if cutting.cuts > 0 {
+                return;
+            }
+            let held = std::mem::take(&mut cutting.held);
+            agent.cutting = None;
+            self.hub.publish(&mut state, &self.id);
+            held
+        };
+        // The cut may have failed: they then go to the conversation there is. The first starts
+        // a turn, which the others must not interrupt.
+        for (mut message, from_user) in held {
+            if let Some(message) = message.as_object_mut() {
+                message.remove("activeTurnBehavior");
+            }
+            if let Err(error) = self.hub.send_with(&self.id, &message, false, from_user) {
+                tracing::warn!(agent = %self.id, %error, "a message held by a clean cut was not sent");
+            }
+        }
+        if let Ok(mut state) = self.hub.state.lock() {
+            if let Some(agent) = state.agents.get_mut(&self.id) {
+                agent.release_waiters();
+            }
+        }
+    }
+}
+
 impl Hub {
+    /// Has messages to `id` wait until the result is dropped, and tells clients a cut runs.
+    pub(super) fn hold_messages(self: &Arc<Self>, id: &str) -> Option<Hold> {
+        let mut state = self.state.lock().unwrap();
+        let agent = state.agents.get_mut(id)?;
+        let cutting = agent.cutting.get_or_insert_with(|| Cutting {
+            started_at: super::now(),
+            cuts: 0,
+            held: Vec::new(),
+        });
+        cutting.cuts += 1;
+        self.publish(&mut state, id);
+        Some(Hold {
+            hub: self.clone(),
+            id: id.to_owned(),
+        })
+    }
+
     /// After a turn finished with nothing queued behind it: cuts the chat when its context went
-    /// past the limit. A message sent while the summary is written wins, and the next turn's
-    /// end tries again.
+    /// past the limit. A message sent while the summary is written waits for the cut.
     pub(super) async fn cut_past_limit(self: &Arc<Self>, id: &str) {
         let settings = crate::daemon_config_store::get(&self.home)["cleanCut"].take();
         {
