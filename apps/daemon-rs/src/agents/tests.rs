@@ -1217,6 +1217,48 @@ async fn a_clean_cut_leaves_the_old_conversation_behind() {
 }
 
 #[tokio::test]
+async fn a_turn_that_ends_past_the_context_limit_is_followed_by_a_cut() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Keeper::default())]);
+    let markers = |id: &str| {
+        let state = hub.state.lock().unwrap();
+        let rows = state.agents[id].timeline.rows.iter();
+        rows.filter_map(|r| r.item.get("cleanCut").cloned())
+            .collect::<Vec<_>>()
+    };
+    let clean_cut = |own: Value| {
+        let config = json!({ "daemon": { "cleanCut": { "providers": { "keeper": own } } } });
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+    };
+    let on = json!({ "contextLimitTokens": 60_000 });
+    let off = json!({ "contextLimit": false, "contextLimitTokens": 60_000 });
+    for (used, own, cuts) in [(60_000, &on, 0), (60_001, &off, 0), (60_001, &on, 1)] {
+        clean_cut(own.clone());
+        let id = idle_agent(&hub, "keeper", home.to_str().unwrap()).await;
+        let usage = json!({ "contextWindowUsedTokens": used, "contextWindowMaxTokens": 200_000 });
+        hub.state
+            .lock()
+            .unwrap()
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .record
+            .insert("lastUsage".into(), usage);
+        run(&hub, &id, json!({ "text": "one" })).await;
+        for _ in 0..100 {
+            if markers(&id).len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let made = markers(&id);
+        assert_eq!(made.len(), cuts, "{used} {own}");
+        assert!(made.iter().all(|m| m["reason"] == "context-limit"));
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn reloading_a_chat_closes_its_session_and_goes_on_with_it() {
     let home = temp_home();
     let keeper = Arc::new(Keeper::default());

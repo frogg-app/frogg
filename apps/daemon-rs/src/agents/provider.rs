@@ -93,6 +93,9 @@ pub struct TurnInput {
     /// `config.mcpServers` plus the daemon's own `frogg` server when injection
     /// is on, with this agent's bearer. None when there are none.
     pub mcp_servers: Option<Value>,
+    /// How large a context Claude lets grow before it compacts by itself, in tokens; None
+    /// leaves that to Claude (see `auto_cut::claude_window`).
+    pub auto_compact_window: Option<u64>,
     /// Variables given when the agent was created. They may hold secrets: never store them.
     pub env: Vec<(String, String)>,
 }

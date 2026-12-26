@@ -2600,6 +2600,8 @@ pub struct SetDaemonConfigRequestConfigCleanCut {
     pub idle_threshold_minutes: Option<serde_json::Value>,
     #[serde(rename = "summaryModel", skip_serializing_if = "Option::is_none")]
     pub summary_model: Option<serde_json::Value>,
+    #[serde(rename = "contextLimitTokens", skip_serializing_if = "Option::is_none")]
+    pub context_limit_tokens: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<serde_json::Value>,
 }

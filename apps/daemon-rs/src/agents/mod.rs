@@ -20,6 +20,7 @@ pub(crate) mod accounts;
 pub mod acp;
 pub mod agent_message;
 mod auto_cut;
+pub(crate) use auto_cut::DEFAULT_CONTEXT_LIMIT;
 mod auto_title;
 mod background;
 pub mod chat;
@@ -1043,6 +1044,10 @@ impl Hub {
             persistence: persistence.cloned(),
             config: config.cloned().unwrap_or(json!({})),
             mcp_servers: self.mcp_servers(id, config),
+            auto_compact_window: auto_cut::claude_window(
+                agent.str("provider").unwrap_or(""),
+                &crate::daemon_config_store::get(&self.home)["cleanCut"],
+            ),
             env: agent.env.clone(),
             ..TurnInput::default()
         }
@@ -6133,6 +6138,9 @@ impl Hub {
             (agent_id.to_string(), error.map_or(Ok(()), Err))
         };
         let target = |field: &str| message.get(field).cloned();
+        let moves = ["provider", "providerAccountId", "model"]
+            .iter()
+            .any(|key| message.get(key).is_some());
         let plan = (|| {
             let state = self.state.lock().unwrap();
             let id = Self::resolve(&state, &key)?;
@@ -6199,9 +6207,6 @@ impl Hub {
             let account = account.map(|v| v.as_str().map(str::to_owned));
             self.check_account_model(&provider, account, model.as_deref())?;
             let transcript = has_new.then(|| clean_cut_transcript(selected));
-            let moves = message.get("provider").is_some()
-                || message.get("providerAccountId").is_some()
-                || message.get("model").is_some();
             if transcript.is_none() && (previous.is_none() || !moves) {
                 return Err(NOTHING_TO_SUMMARISE.to_string());
             }
@@ -6296,6 +6301,18 @@ impl Hub {
             Some(a) => a.check_session_work("a clean cut").map(|()| self.provider_of(a)),
         }
         };
+        // Another cut may have landed meanwhile (the user's and an automatic one): that one
+        // stands, unless this one also moves the chat.
+        let landed = |agent: Option<&Agent>| {
+            let last = agent.and_then(|a| {
+                let mut rows = a.timeline.rows.iter().rev();
+                rows.find_map(|r| r.item.get("cleanCut"))
+            });
+            !reused && !moves && last != previous.as_ref()
+        };
+        if landed(self.state.lock().unwrap().agents.get(&id)) {
+            return respond(&id, None);
+        }
         let old_provider = idle(self.state.lock().unwrap().agents.get(&id));
         let old_provider = match old_provider {
             Ok(provider) => provider,
@@ -6310,6 +6327,9 @@ impl Hub {
         let mut state = self.state.lock().unwrap();
         if let Err(e) = idle(state.agents.get(&id)) {
             return respond(&id, Some(e));
+        }
+        if landed(state.agents.get(&id)) {
+            return respond(&id, None);
         }
         let agent = state.agents.get_mut(&id).unwrap();
         agent.process_closed();
@@ -6608,6 +6628,10 @@ impl Hub {
             let hub = self.clone();
             let id = id.to_string();
             tokio::spawn(async move { hub.auto_archive(&id, worktree, AUTO_ARCHIVE_GRACE).await });
+        } else if !queued && kind == "turn_completed" {
+            let hub = self.clone();
+            let id = id.to_string();
+            tokio::spawn(async move { hub.cut_past_limit(&id).await });
         }
         queued
     }

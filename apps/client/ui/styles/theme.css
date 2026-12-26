@@ -356,44 +356,24 @@
     transform: translateY(100%);
   }
 }
-@keyframes toast-in-side {
+@keyframes toast-in {
   0% {
     opacity: 0;
-    transform: translateX(28px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-@keyframes toast-in-up {
-  0% {
-    opacity: 0;
-    transform: translateY(18px);
+    transform: translateY(-18px);
   }
   100% {
     opacity: 1;
     transform: translateY(0);
   }
 }
-@keyframes toast-out-side {
-  0% {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  100% {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-@keyframes toast-out-down {
+@keyframes toast-out {
   0% {
     opacity: 1;
     transform: translateY(0);
   }
   100% {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(-12px);
   }
 }
 @keyframes corner {

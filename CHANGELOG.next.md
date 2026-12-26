@@ -6,6 +6,10 @@ Short notes for each Frogg Next release, newest first.
 
 - The Inbox points out forgotten sessions: stuck ones, and idle worktrees to merge or clean up.
 - Storage shows how long an open worktree has been idle instead of "in use".
+- A turn that ends past the context limit (400k tokens) is followed by a clean cut, instead of the
+  provider's early autocompact. Choose per provider in Settings → Host → Sessions.
+- Claude's default model shows which one it is: Default (Opus 5.6).
+- Toasts sit at the top right and slide down.
 
 ## 1.8.0-next.30 — 2026-12-24
 

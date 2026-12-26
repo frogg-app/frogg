@@ -521,7 +521,8 @@ button.sb-seg:hover {
   position: fixed;
   z-index: 90;
   right: 16px;
-  bottom: 36px;
+  /* Below the session header, so toasts cover neither its buttons nor the composer. */
+  top: calc(var(--title-h, 0px) + 104px);
   width: 380px;
   max-width: calc(100vw - 32px);
   display: flex;
@@ -532,15 +533,13 @@ button.sb-seg:hover {
   right: 10px;
   width: auto;
   max-width: none;
-  /* Below the session header, so toasts cover neither the composer nor navigation. */
   top: calc(env(safe-area-inset-top) + 120px);
-  bottom: auto;
 }
 .toasts:empty {
   display: none;
 }
 .toast-slot {
-  padding-top: 8px;
+  padding-bottom: 8px;
   display: grid;
   /* Never wider than the stack, whatever unbroken text the toast carries. */
   grid-template-columns: minmax(0, 1fr);
@@ -551,7 +550,7 @@ button.sb-seg:hover {
 }
 .toast-slot.leaving {
   grid-template-rows: 0fr;
-  padding-top: 0;
+  padding-bottom: 0;
 }
 .toast {
   --cut-bg: var(--raise);
@@ -562,20 +561,12 @@ button.sb-seg:hover {
 .toast-slot.leaving .toast {
   overflow: hidden;
 }
-.toast-in-side {
-  animation: toast-in-side calc(var(--dur-enter, 200ms) * var(--motion))
-    var(--ease-enter, var(--ease)) both;
+.toast-in {
+  animation: toast-in calc(var(--dur-enter, 200ms) * var(--motion)) var(--ease-enter, var(--ease))
+    both;
 }
-.toast-in-up {
-  animation: toast-in-up calc(var(--dur-enter, 200ms) * var(--motion))
-    var(--ease-enter, var(--ease)) both;
-}
-.toast-out-side {
-  animation: toast-out-side calc(var(--dur-exit, 140ms) * var(--motion))
-    var(--ease-exit, var(--ease-out)) both;
-}
-.toast-out-down {
-  animation: toast-out-down calc(var(--dur-exit, 140ms) * var(--motion))
+.toast-out {
+  animation: toast-out calc(var(--dur-exit, 140ms) * var(--motion))
     var(--ease-exit, var(--ease-out)) both;
 }
 .toast.k-ok {

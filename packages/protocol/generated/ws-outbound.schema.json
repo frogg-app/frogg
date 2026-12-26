@@ -42608,6 +42608,11 @@
                               ],
                               "additionalProperties": false
                             },
+                            "contextLimitTokens": {
+                              "type": "integer",
+                              "minimum": 50000,
+                              "maximum": 10000000
+                            },
                             "providers": {
                               "default": {},
                               "type": "object",
@@ -42646,6 +42651,14 @@
                                       "model"
                                     ],
                                     "additionalProperties": false
+                                  },
+                                  "contextLimit": {
+                                    "type": "boolean"
+                                  },
+                                  "contextLimitTokens": {
+                                    "type": "integer",
+                                    "minimum": 50000,
+                                    "maximum": 10000000
                                   }
                                 },
                                 "additionalProperties": false
@@ -43187,6 +43200,11 @@
                               ],
                               "additionalProperties": false
                             },
+                            "contextLimitTokens": {
+                              "type": "integer",
+                              "minimum": 50000,
+                              "maximum": 10000000
+                            },
                             "providers": {
                               "default": {},
                               "type": "object",
@@ -43225,6 +43243,14 @@
                                       "model"
                                     ],
                                     "additionalProperties": false
+                                  },
+                                  "contextLimit": {
+                                    "type": "boolean"
+                                  },
+                                  "contextLimitTokens": {
+                                    "type": "integer",
+                                    "minimum": 50000,
+                                    "maximum": 10000000
                                   }
                                 },
                                 "additionalProperties": false

@@ -1,5 +1,5 @@
 //! "Context & clean cut" (ui-next `settings/pages/ContextCleanCut.tsx`): the host's `cleanCut`
-//! config (auto triggers, idle threshold, summary model, per-provider overrides) and the device's
+//! config (context limit, auto triggers, idle threshold, summary model, per-provider overrides) and the device's
 //! stale cache warning.
 
 use leptos::prelude::*;
@@ -101,6 +101,84 @@ fn clean_cut_state(online: bool, loaded: bool, failed: bool) -> &'static str {
     }
 }
 
+/// Clean cut (Frogg) or the provider's own compaction, and the size it happens at.
+#[component]
+fn LimitRow(provider: String, label: String) -> impl IntoView {
+    const FROGG: &str = "frogg";
+    const OWN: &str = "own";
+    let cfg = config::get();
+    // Claude is the one provider that takes a size for its own compaction.
+    let claude = provider == "claude";
+    let ptr = format!("/cleanCut/providers/{provider}");
+    let settings = Memo::new(move |_| cfg.at(&ptr).unwrap_or(Value::Null));
+    let patch = move |fields: Value| {
+        let mut prov = Map::new();
+        prov.insert(provider.clone(), fields);
+        cfg.patch(json!({ "cleanCut": { "providers": prov } }));
+    };
+    let patch = StoredValue::new(patch);
+    let own =
+        Memo::new(move |_| settings.with(|s| s.get("contextLimit") == Some(&Value::Bool(false))));
+    let options = vec![
+        SelectOption::new(FROGG, "Frogg clean cut"),
+        SelectOption::new(OWN, format!("{label} autocompact")),
+    ];
+    let hint = Signal::derive(move || {
+        if !own.get() {
+            "Cuts after a turn that ends past the limit".to_owned()
+        } else if claude {
+            "Claude compacts as it nears the limit, also during a turn".to_owned()
+        } else {
+            "Left to the provider".to_owned()
+        }
+    });
+    view! {
+        <Row label=label hint=hint>
+            {move || (!own.get() || claude).then(|| {
+                let (min, max, placeholder) = if own.get() {
+                    (100.0, 1000.0, "auto")
+                } else {
+                    (MIN_LIMIT_K, MAX_LIMIT_K, "global")
+                };
+                view! {
+                    <NumField
+                        value=Signal::derive(move || settings.with(|s| limit_k(s.get("contextLimitTokens"))))
+                        on_change=Callback::new(move |v: Option<f64>| {
+                            patch.with_value(|p| p(json!({ "contextLimitTokens": limit_tokens(v) })))
+                        })
+                        unit="k"
+                        min=min
+                        max=max
+                        placeholder=placeholder
+                    />
+                }
+            })}
+            <div class="set-sel" style="width:200px">
+                <Select
+                    options=options
+                    value=Signal::derive(move || if own.get() { OWN } else { FROGG }.to_owned())
+                    on_change=Callback::new(move |v: String| {
+                        let frogg = if v == OWN { json!(false) } else { Value::Null };
+                        patch.with_value(|p| p(json!({ "contextLimit": frogg })))
+                    })
+                />
+            </div>
+        </Row>
+    }
+}
+
+const MIN_LIMIT_K: f64 = 50.0;
+const MAX_LIMIT_K: f64 = 10_000.0;
+
+/// Tokens as the thousands the field shows.
+fn limit_k(tokens: Option<&Value>) -> Option<f64> {
+    num(tokens).map(|t| t / 1000.0)
+}
+
+fn limit_tokens(k: Option<f64>) -> Value {
+    k.map_or(Value::Null, |k| json!((k * 1000.0).round() as u64))
+}
+
 #[component]
 fn Override(provider: String) -> impl IntoView {
     let cfg = config::get();
@@ -163,7 +241,9 @@ fn Override(provider: String) -> impl IntoView {
                     <Button
                         kind=ButtonKind::Danger
                         label="Remove override"
-                        on_press=Callback::new(move |_| patch(Value::Null))
+                        on_press=Callback::new(move |_| patch(json!({
+                            "idleThresholdMinutes": null, "summaryModel": null,
+                        })))
                     />
                 </Acts>
             </Block>
@@ -209,7 +289,11 @@ pub fn ContextCleanCut() -> impl IntoView {
             .and_then(|v| {
                 v.as_object().map(|o| {
                     o.iter()
-                        .filter(|(_, v)| !v.is_null())
+                        .filter(|(_, v)| {
+                            ["idleThresholdMinutes", "summaryModel"]
+                                .iter()
+                                .any(|k| v.get(*k).is_some_and(|v| !v.is_null()))
+                        })
                         .map(|(k, _)| k.clone())
                         .collect::<Vec<_>>()
                 })
@@ -222,7 +306,41 @@ pub fn ContextCleanCut() -> impl IntoView {
         cfg.providers.track();
         model_options(None)
     });
+    // An older daemon reports no limit and makes no such cuts.
+    let has_limit = Memo::new(move |_| cfg.at("/cleanCut/contextLimitTokens").is_some());
+    let limited = Memo::new(move |_| {
+        provider_entries()
+            .iter()
+            .filter(|e| e.get("enabled") != Some(&Value::Bool(false)))
+            .map(|e| {
+                let id = s(e, "provider");
+                let label = s(e, "label");
+                (id.clone(), if label.is_empty() { id } else { label })
+            })
+            .collect::<Vec<_>>()
+    });
     view! {
+        <Show when=move || has_limit.get()>
+            <Section title="When the context fills up">
+                <Row
+                    label="Context limit"
+                    hint="A turn that finishes past it is followed by a clean cut. Never above 80% of the model’s window"
+                >
+                    <NumField
+                        value=Signal::derive(move || limit_k(cfg.at("/cleanCut/contextLimitTokens").as_ref()))
+                        on_change=Callback::new(move |v: Option<f64>| cfg.patch(json!({ "cleanCut": { "contextLimitTokens": limit_tokens(v) } })))
+                        unit="k tokens"
+                        min=MIN_LIMIT_K
+                        max=MAX_LIMIT_K
+                    />
+                </Row>
+                <For
+                    each=move || limited.get()
+                    key=|p| p.clone()
+                    children=|(id, label)| view! { <LimitRow provider=id label=label /> }
+                />
+            </Section>
+        </Show>
         <Section title="Clean cut">
             {move || if has_cc.get() {
                 view! {
@@ -302,6 +420,14 @@ mod tests {
         assert_eq!(k, "claude/haiku/x");
         assert_eq!(parse_model(&k), m);
         assert_eq!(parse_model(AUTO), Value::Null);
+    }
+
+    #[test]
+    fn limits_are_shown_in_thousands() {
+        assert_eq!(limit_k(Some(&json!(400_000))), Some(400.0));
+        assert_eq!(limit_k(None), None);
+        assert_eq!(limit_tokens(Some(150.0)), json!(150_000));
+        assert_eq!(limit_tokens(None), Value::Null);
     }
 
     #[test]

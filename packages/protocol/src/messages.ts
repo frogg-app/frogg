@@ -245,6 +245,9 @@ const CleanCutIdleThresholdMinutesSchema = z
   .min(1)
   .max(CLEAN_CUT_IDLE_THRESHOLD_MAX_MINUTES);
 
+/** Tokens of context past which a finished turn is followed by a clean cut. */
+const CleanCutContextLimitTokensSchema = z.number().int().min(50_000).max(10_000_000);
+
 export const CleanCutSummaryModelSchema = z.object({
   provider: z.string().min(1).max(100),
   model: z.string().min(1).max(200),
@@ -255,6 +258,10 @@ export type CleanCutSummaryModel = z.infer<typeof CleanCutSummaryModelSchema>;
 export const CleanCutProviderSettingsSchema = z.object({
   idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.optional(),
   summaryModel: CleanCutSummaryModelSchema.optional(),
+  /** `false` leaves a full context to the provider's own compaction. On unless set. */
+  contextLimit: z.boolean().optional(),
+  /** With `contextLimit: false` on Claude: the size its own compaction runs at. */
+  contextLimitTokens: CleanCutContextLimitTokensSchema.optional(),
 });
 export type CleanCutProviderSettings = z.infer<typeof CleanCutProviderSettingsSchema>;
 
@@ -267,6 +274,8 @@ export const MutableCleanCutConfigSchema = z.object({
   }),
   idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.optional(),
   summaryModel: CleanCutSummaryModelSchema.optional(),
+  /** COMPAT(cleanCutContextLimit): added in v1.8.0; absent means an older daemon without it. */
+  contextLimitTokens: CleanCutContextLimitTokensSchema.optional(),
   providers: z.record(z.string(), CleanCutProviderSettingsSchema).default({}),
 });
 export type MutableCleanCutConfig = z.infer<typeof MutableCleanCutConfigSchema>;
@@ -281,6 +290,7 @@ export const MutableCleanCutConfigPatchSchema = z.object({
     .optional(),
   idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.nullable().optional(),
   summaryModel: CleanCutSummaryModelSchema.nullable().optional(),
+  contextLimitTokens: CleanCutContextLimitTokensSchema.nullable().optional(),
   providers: z
     .record(
       z.string().min(1),
@@ -288,6 +298,8 @@ export const MutableCleanCutConfigPatchSchema = z.object({
         .object({
           idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.nullable().optional(),
           summaryModel: CleanCutSummaryModelSchema.nullable().optional(),
+          contextLimit: z.boolean().nullable().optional(),
+          contextLimitTokens: CleanCutContextLimitTokensSchema.nullable().optional(),
         })
         .nullable(),
     )
@@ -1123,8 +1135,8 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
         // The cut moved a conversation with nothing new since the previous cut, so that
         // cut's summary carried over and no summariser ran. Older clients strip it.
         reusedSummary: z.boolean().optional(),
-        // Why the cut was made: "manual" (the user asked) or "cold-cache" (the
-        // daemon cut automatically because the prompt cache had expired). A
+        // Why the cut was made: "manual" (the user asked), or by the daemon: "cold-cache"
+        // (the prompt cache had expired) or "context-limit" (past its context limit). A
         // string rather than an enum so a future reason cannot fail the item.
         reason: z.string().optional(),
       })

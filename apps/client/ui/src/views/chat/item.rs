@@ -653,8 +653,13 @@ pub fn TimelineItem(
             let label = move || {
                 entry.with(|e| {
                     let item = &e.item;
-                    if item.get("cleanCut").is_some_and(|c| !c.is_null()) {
-                        "Clean cut · a fresh conversation, primed with a summary".to_owned()
+                    if let Some(cut) = item.get("cleanCut").filter(|c| !c.is_null()) {
+                        let why = match cut.get("reason").and_then(Value::as_str) {
+                            Some("context-limit") => "Clean cut at the context limit",
+                            Some("cold-cache") => "Clean cut, cache expired",
+                            _ => "Clean cut",
+                        };
+                        format!("{why} · a fresh conversation, primed with a summary")
                     } else if item.get("status").and_then(Value::as_str) == Some("loading") {
                         "Compacting the conversation…".to_owned()
                     } else {

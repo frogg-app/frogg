@@ -1,5 +1,5 @@
-//! Toasts (ui-next `toast/store.ts`, `ToastHost.tsx`, bracket variant): a bottom-right stack
-//! (bottom, full width on phones) of chamfered cards that slide in, snap their corner marks a beat
+//! Toasts (ui-next `toast/store.ts`, `ToastHost.tsx`, bracket variant): a top-right stack
+//! (full width on phones) of chamfered cards that slide down into place, newest lowest, snap their corner marks a beat
 //! later, drain a line over their lifetime, and hold while hovered.
 
 use std::collections::HashMap;
@@ -439,13 +439,7 @@ pub fn ToastHost() -> impl IntoView {
                         toasts.list.with(|l| l.iter().find(|x| x.id == id).and_then(|x| x.detail.clone()))
                     });
                     let (t_title, t_detail) = (t.title.clone(), t.detail.clone());
-                    let phone = app.viewport.phone();
-                    let motion = match (t.leaving, phone) {
-                        (false, false) => "toast-in-side",
-                        (false, true) => "toast-in-up",
-                        (true, false) => "toast-out-side",
-                        (true, true) => "toast-out-down",
-                    };
+                    let motion = if t.leaving { "toast-out" } else { "toast-in" };
                     let life = if t.life == 0 { TOAST_LIFE_MS } else { t.life };
                     let variant = app.prefs.get_untracked::<Option<String>>("toastStyle").unwrap_or_default();
                     let snap = !t.leaving;

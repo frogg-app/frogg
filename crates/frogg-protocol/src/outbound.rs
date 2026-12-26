@@ -9693,6 +9693,8 @@ pub struct GetDaemonConfigResponsePayloadConfigCleanCut {
     pub idle_threshold_minutes: Option<i64>,
     #[serde(rename = "summaryModel", skip_serializing_if = "Option::is_none")]
     pub summary_model: Option<GetDaemonConfigResponsePayloadConfigCleanCutSummaryModel>,
+    #[serde(rename = "contextLimitTokens", skip_serializing_if = "Option::is_none")]
+    pub context_limit_tokens: Option<i64>,
     pub providers: serde_json::Value,
 }
 
@@ -9951,6 +9953,8 @@ pub struct SetDaemonConfigResponsePayloadConfigCleanCut {
     pub idle_threshold_minutes: Option<i64>,
     #[serde(rename = "summaryModel", skip_serializing_if = "Option::is_none")]
     pub summary_model: Option<SetDaemonConfigResponsePayloadConfigCleanCutSummaryModel>,
+    #[serde(rename = "contextLimitTokens", skip_serializing_if = "Option::is_none")]
+    pub context_limit_tokens: Option<i64>,
     pub providers: serde_json::Value,
 }
 

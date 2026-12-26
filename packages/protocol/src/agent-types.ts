@@ -408,8 +408,11 @@ export interface CleanCutUsage {
   totalCostUsd?: number;
 }
 
-/** `cold-cache`: the daemon cut automatically because the prompt cache had expired. */
-export type CleanCutReason = "manual" | "cold-cache";
+/**
+ * `cold-cache`: the daemon cut automatically because the prompt cache had expired.
+ * `context-limit`: because a finished turn left the context past its limit.
+ */
+export type CleanCutReason = "manual" | "cold-cache" | "context-limit";
 
 // COMPAT(pluginTimelineItems): plugins were removed after v0.7.0. Older daemons can still send
 // these items; clients parse and ignore them. Remove after 2027-09-13.

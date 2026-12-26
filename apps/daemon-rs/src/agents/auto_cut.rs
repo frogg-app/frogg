@@ -2,12 +2,15 @@
 //! usage limit resets and after a restart cut a turn off. A conversation whose prompt cache has
 //! expired is sent again at full price; a summary is much shorter. While the cache is warm,
 //! resuming is cheaper, so nothing happens. Whatever goes wrong, the caller resumes the chat.
+//!
+//! Also the clean cut after a finished turn that left the context past its limit, instead of
+//! the provider's own compaction, which runs early and in the middle of a turn.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::{Hub, NOTHING_TO_SUMMARISE};
+use super::{Agent, Hub, NOTHING_TO_SUMMARISE};
 
 const MINUTE_MS: f64 = 60_000.0;
 
@@ -30,6 +33,44 @@ fn idle_threshold_ms(provider: &str, settings: &Value) -> Option<f64> {
     Some(general.map_or(ttl, |minutes| minutes * MINUTE_MS))
 }
 
+/// The context limit when the settings name none, in tokens.
+pub(crate) const DEFAULT_CONTEXT_LIMIT: u64 = 400_000;
+/// The limit never sits above this share of the model's window: a turn needs room to finish.
+const MAX_WINDOW_SHARE: f64 = 0.8;
+/// The largest window Claude takes. It stops at the model's own, so a turn that outgrows even
+/// that is still compacted rather than refused.
+const CLAUDE_MAX_WINDOW: u64 = 1_000_000;
+/// The smallest one it takes.
+const CLAUDE_MIN_WINDOW: u64 = 100_000;
+
+/// Whether Frogg cuts this provider's chats at the limit, rather than leave it to the provider.
+fn cuts_at_limit(provider: &str, settings: &Value) -> bool {
+    settings["providers"][provider]["contextLimit"] != false
+}
+
+/// The context size past which a finished turn is followed by a cut, None when Frogg makes none.
+fn context_limit(provider: &str, settings: &Value, window: Option<f64>) -> Option<f64> {
+    if !cuts_at_limit(provider, settings) {
+        return None;
+    }
+    let own = settings["providers"][provider]["contextLimitTokens"].as_f64();
+    let limit = own
+        .or_else(|| settings["contextLimitTokens"].as_f64())
+        .unwrap_or(DEFAULT_CONTEXT_LIMIT as f64);
+    let window = window.filter(|w| *w > 0.0);
+    Some(window.map_or(limit, |w| limit.min(w * MAX_WINDOW_SHARE)))
+}
+
+/// `TurnInput::auto_compact_window`: out of the way when Frogg cuts, else the size set for
+/// Claude's own compaction, if one is.
+pub(super) fn claude_window(provider: &str, settings: &Value) -> Option<u64> {
+    if cuts_at_limit(provider, settings) {
+        return Some(CLAUDE_MAX_WINDOW);
+    }
+    let own = settings["providers"][provider]["contextLimitTokens"].as_u64()?;
+    Some(own.clamp(CLAUDE_MIN_WINDOW, CLAUDE_MAX_WINDOW))
+}
+
 /// Which resume asks.
 #[derive(Clone, Copy)]
 pub(super) enum Trigger {
@@ -46,7 +87,64 @@ impl Trigger {
     }
 }
 
+/// Whether the daemon may cut this chat by itself now, else why not.
+fn cuttable(agent: &Agent) -> Result<(), &'static str> {
+    if agent.record.get("internal") == Some(&json!(true)) {
+        return Err("internal_agent");
+    }
+    if agent.status == "running" {
+        return Err("running");
+    }
+    if agent.has_session_work() {
+        return Err("background_work");
+    }
+    let session = agent.record.get("persistence").map(|p| &p["sessionId"]);
+    if session.and_then(Value::as_str).is_none_or(|s| s.is_empty()) {
+        return Err("no_provider_session");
+    }
+    Ok(())
+}
+
 impl Hub {
+    /// After a turn finished with nothing queued behind it: cuts the chat when its context went
+    /// past the limit. A message sent while the summary is written wins, and the next turn's
+    /// end tries again.
+    pub(super) async fn cut_past_limit(self: &Arc<Self>, id: &str) {
+        let settings = crate::daemon_config_store::get(&self.home)["cleanCut"].take();
+        {
+            let state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get(id) else {
+                return;
+            };
+            let usage = agent.record.get("lastUsage").unwrap_or(&Value::Null);
+            let used = usage["contextWindowUsedTokens"].as_f64().unwrap_or(0.0);
+            let window = usage["contextWindowMaxTokens"].as_f64();
+            let limit = context_limit(agent.str("provider").unwrap_or(""), &settings, window);
+            if limit.is_none_or(|limit| used <= limit) {
+                return;
+            }
+            // Over its usage limit it could not write the summary; it is about to resume.
+            let skipped = match cuttable(agent) {
+                Ok(()) if agent.is_archived() => Some("archived"),
+                Ok(()) if !agent.permissions.is_empty() => Some("waiting_for_an_answer"),
+                Ok(()) if agent.auto_resume.is_some() => Some("usage_limit"),
+                Ok(()) => None,
+                Err(reason) => Some(reason),
+            };
+            if let Some(reason) = skipped {
+                tracing::info!(agent = %id, used, reason, "no clean cut at the context limit");
+                return;
+            }
+        }
+        match self.cut(id, &json!({}), "context-limit").await.1 {
+            Ok(()) => tracing::info!(agent = %id, "clean cut at the context limit"),
+            Err(error) if error == NOTHING_TO_SUMMARISE => {}
+            Err(error) => {
+                tracing::warn!(agent = %id, %error, "clean cut at the context limit failed")
+            }
+        }
+    }
+
     /// `maybeAutoCleanCut`: cuts a chat that last reached its provider at `last_turn` when the
     /// settings ask for it and its cache is cold.
     pub(super) async fn auto_clean_cut(
@@ -81,18 +179,8 @@ impl Hub {
             let Some(agent) = state.agents.get(id) else {
                 return ("skipped", "agent_not_loaded".into());
             };
-            if agent.record.get("internal") == Some(&json!(true)) {
-                return ("skipped", "internal_agent".into());
-            }
-            if agent.status == "running" {
-                return ("skipped", "running".into());
-            }
-            if agent.has_session_work() {
-                return ("skipped", "background_work".into());
-            }
-            let session = agent.record.get("persistence").map(|p| &p["sessionId"]);
-            if session.and_then(Value::as_str).is_none_or(|s| s.is_empty()) {
-                return ("skipped", "no_provider_session".into());
+            if let Err(reason) = cuttable(agent) {
+                return ("skipped", reason.into());
             }
             agent.str("provider").unwrap_or("").to_string()
         };
@@ -118,6 +206,24 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_context_limit_follows_the_provider_and_leaves_room() {
+        let none = json!({});
+        assert_eq!(context_limit("pi", &none, None), Some(400_000.0));
+        assert_eq!(context_limit("claude", &none, Some(1e6)), Some(400_000.0));
+        assert_eq!(context_limit("claude", &none, Some(2e5)), Some(160_000.0));
+        assert_eq!(claude_window("claude", &none), Some(1_000_000));
+        let set = json!({ "contextLimitTokens": 300_000, "providers": {
+            "codex": { "contextLimitTokens": 90_000 },
+            "claude": { "contextLimit": false },
+            "claude-b": { "contextLimit": false, "contextLimitTokens": 60_000 } } });
+        assert_eq!(context_limit("pi", &set, None), Some(300_000.0));
+        assert_eq!(context_limit("codex", &set, None), Some(90_000.0));
+        assert_eq!(context_limit("claude", &set, None), None);
+        assert_eq!(claude_window("claude", &set), None);
+        assert_eq!(claude_window("claude-b", &set), Some(100_000));
+    }
 
     #[test]
     fn thresholds_follow_the_provider_then_the_general_setting() {

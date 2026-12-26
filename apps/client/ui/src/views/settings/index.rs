@@ -131,6 +131,8 @@ pub const ENTRIES: &[Entry] = &[
     e("context", "Idle threshold", "Empty uses the provider’s cache lifetime", "cache clean cut"),
     e("context", "Summary model", "", "clean cut summarise"),
     e("context", "Warn when sending re-bills cached context", "Cache expired warning with a Clean cut button", "stale cache tokens"),
+    e("context", "Context limit", "A turn that finishes past it is followed by a clean cut", "autocompact compaction tokens full"),
+    e("context", "Who compacts a full context", "Frogg’s clean cut or the provider’s own autocompact", "auto compact claude"),
     // Agents · Tools, skills & prompts
     e("tools", "Enable Frogg tools", "Lets agents create worktrees, start agents and schedule work (MCP)", "mcp"),
     e("tools", "Browser tools", "Agents can drive browser tabs", "mcp browser"),

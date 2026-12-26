@@ -147,6 +147,28 @@ the toast stays up longer. No toast appears when the agent has no subagents.
 Provider-native subagents, such as Claude Code tasks, live inside the parent's conversation.
 They end with it and need no cut of their own.
 
+## Automatic clean cut at the context limit
+
+In Frogg Next, a turn that finishes with more context than the limit is followed by a clean cut,
+on every provider. It never happens during a turn, before the limit, or while queued messages,
+background work or a question to you are pending. A message you send while the summary is being
+written goes to the old conversation, and the cut is tried again after that turn.
+
+The limit is 400k tokens, and never more than 80% of the model's context window. Change it in
+**Settings → Host → Sessions → When the context fills up**, for all providers
+or for one.
+
+Each provider can use its own autocompact instead. On Claude the choice also sets Claude Code's
+`autoCompactWindow`:
+
+- **Frogg clean cut** moves Claude's own compaction to the end of the model's window, where it only
+  catches a single turn that outgrows it.
+- **Claude autocompact** leaves it to Claude, at the size you enter (100k to 1000k) or, when
+  empty, at Claude's default.
+
+Other providers keep their own compaction either way; it can still run first if their limit is lower.
+The choice applies from the agent's next turn.
+
 ## Automatic clean cut on a cold cache
 
 When the daemon resumes an agent on its own, it makes a clean cut first if the provider's
@@ -167,7 +189,7 @@ still stands. If the summary fails, the daemon logs a warning and resumes the ol
 as it would have anyway.
 
 The divider reads **Clean cut: cache expired, new conversation** instead of the manual title.
-The timeline item records why the cut was made in `cleanCut.reason`: `manual` or `cold-cache`.
+The timeline item records why the cut was made in `cleanCut.reason`: `manual`, `cold-cache` or `context-limit`.
 Cuts recorded before the reason existed show the manual title.
 
 ### Settings
@@ -175,6 +197,8 @@ Cuts recorded before the reason existed show the manual title.
 Configure automatic clean cuts in **Settings → Agent rules → Context & clean cut**, or under `daemon.cleanCut` in
 [`config.json`](/docs/reference/configuration/#agents-and-tools). Changes apply live; no restart is needed.
 
+- **Context limit.** `contextLimitTokens` (at least 50,000), globally or per provider. A provider's
+  `contextLimit: false` turns the cut off and leaves compaction to that provider.
 - **Triggers.** `auto.usageLimit` and `auto.daemonRestart` turn each trigger on or off (both on by default).
 - **Idle threshold.** How long an agent must be idle before a cut. A per-provider value wins over the
   global `idleThresholdMinutes`, which wins over the provider's cache lifetime. The composer's

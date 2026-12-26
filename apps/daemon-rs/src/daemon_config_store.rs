@@ -118,6 +118,10 @@ pub fn resolve(persisted: &Value) -> Value {
     if let Some(v) = at("/cleanCut/summaryModel").filter(|v| v.is_object()) {
         clean_cut["summaryModel"] = v;
     }
+    // Always there: it tells clients that this daemon cuts at a context limit.
+    clean_cut["contextLimitTokens"] = at("/cleanCut/contextLimitTokens")
+        .filter(Value::is_number)
+        .unwrap_or_else(|| json!(crate::agents::DEFAULT_CONTEXT_LIMIT));
     clean_cut["providers"] = at("/cleanCut/providers").unwrap_or_else(|| json!({}));
 
     let mut alerts = json!({
@@ -302,7 +306,12 @@ fn merge_clean_cut(current: Option<&Value>, patch: &Value) -> Value {
         .filter(is_record)
         .unwrap_or_else(|| json!({}));
     let apply = |target: &mut Value, patch: &Value| {
-        for key in ["idleThresholdMinutes", "summaryModel"] {
+        for key in [
+            "idleThresholdMinutes",
+            "summaryModel",
+            "contextLimit",
+            "contextLimitTokens",
+        ] {
             match patch.get(key) {
                 Some(Value::Null) => {
                     target.as_object_mut().map(|o| o.remove(key));
@@ -946,6 +955,19 @@ mod tests {
         assert_eq!(next["autoArchiveAfterMerge"], true);
         assert_eq!(next["companionModel"], "c");
         assert_eq!(next["cleanCut"]["auto"]["usageLimit"], false);
+        assert_eq!(next["cleanCut"]["contextLimitTokens"], 400_000);
+        let limits = |limit: Value, tokens: Value| {
+            let own = json!({ "contextLimit": limit, "contextLimitTokens": tokens });
+            let clean_cut = json!({ "contextLimitTokens": tokens, "providers": { "pi": own } });
+            patch(&h, &json!({ "cleanCut": clean_cut })).unwrap()["cleanCut"].take()
+        };
+        let set = limits(json!(false), json!(90_000));
+        assert_eq!(set["contextLimitTokens"], 90_000);
+        let own = json!({ "contextLimit": false, "contextLimitTokens": 90_000 });
+        assert_eq!(set["providers"]["pi"], own);
+        let cleared = limits(Value::Null, Value::Null);
+        assert_eq!(cleared["contextLimitTokens"], 400_000);
+        assert_eq!(cleared["providers"], json!({}));
         let stored = load(&h);
         assert_eq!(
             stored["agents"]["metadataGeneration"]["providers"][0]["model"],
@@ -1060,10 +1082,12 @@ mod tests {
             serde_json::from_str(include_str!("../tests/fixtures/daemon-config/cases.json"))
                 .unwrap();
         let mut failures = Vec::new();
-        // Node has no `resources`.
+        // Node has no `resources` and no context limit.
         let resolve = |persisted: &Value| {
             let mut config = resolve(persisted);
             config.as_object_mut().unwrap().shift_remove("resources");
+            let clean_cut = config["cleanCut"].as_object_mut().unwrap();
+            clean_cut.shift_remove("contextLimitTokens");
             config
         };
         for case in fixture["resolve"].as_array().unwrap() {

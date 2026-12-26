@@ -854,6 +854,9 @@ impl ClaudeNativeProvider {
         let fast = config.pointer("/featureValues/fast_mode") == Some(&json!(true))
             && super::claude_history::supports_fast_mode(model) != Some(false);
         settings.insert("fastMode".into(), json!(fast));
+        if let Some(window) = input.auto_compact_window {
+            settings.entry("autoCompactWindow").or_insert(json!(window));
+        }
         let disabled = strings(skills.as_ref().and_then(|s| s.get("claudeDisabled")));
         if !disabled.is_empty() {
             let overrides: Map<String, Value> =
@@ -2240,6 +2243,24 @@ fn record_fast_models(models: &Value) {
     super::claude_history::record_fast_models(ids);
 }
 
+/// `Default (Opus 5.6)` for the CLI's "Default (recommended)" row: the name of the model it
+/// resolves to, from that model's own row, else its id. None for any other row, and when the
+/// CLI does not say what the default is.
+fn default_label(model: &Value, models: &Value) -> Option<String> {
+    if str_of(model, "value") != Some("default") {
+        return None;
+    }
+    let resolved = str_of(model, "resolvedModel")?;
+    let named = models
+        .as_array()?
+        .iter()
+        .find(|m| str_of(m, "value") != Some("default") && model_ids(m).contains(&resolved));
+    let name = named
+        .and_then(|m| str_of(m, "displayName"))
+        .unwrap_or(resolved);
+    Some(format!("Default ({name})"))
+}
+
 /// `buildClaudeModelDefinitions`: `AgentModelDefinition[]` from the CLI's `ModelInfo[]`.
 /// `windows` holds the context windows seen so far, by model id.
 fn models_of(models: &Value, windows: &HashMap<String, f64>) -> Vec<Value> {
@@ -2248,8 +2269,9 @@ fn models_of(models: &Value, windows: &HashMap<String, f64>) -> Vec<Value> {
         let Some(id) = str_of(model, "value") else {
             continue;
         };
-        let mut row = json!({ "provider": "claude", "id": id,
-            "label": str_of(model, "displayName").unwrap_or(id) });
+        let label = str_of(model, "displayName").unwrap_or(id);
+        let label = default_label(model, models).unwrap_or_else(|| label.to_owned());
+        let mut row = json!({ "provider": "claude", "id": id, "label": label });
         if let Some(d) = str_of(model, "description") {
             row["description"] = json!(d);
         }
@@ -4204,6 +4226,43 @@ mod tests {
         assert_eq!(of(&config, Some(Some("default:claude"))), None);
         config["providerAccounts"]["claude"]["enabled"] = json!(false);
         assert_eq!(of(&config, Some(Some("a2"))), None);
+    }
+
+    #[test]
+    fn the_default_model_says_which_one_it_is() {
+        let default = |resolved: &str| {
+            json!({ "value": "default", "displayName": "Default (recommended)",
+                    "resolvedModel": resolved })
+        };
+        let opus = json!({ "value": "opus", "displayName": "Opus 9",
+                           "resolvedModel": "claude-opus-9" });
+        let label = |default: Value| {
+            let models = models_of(&json!([default, opus]), &HashMap::new());
+            assert_eq!(models[1]["label"], "Opus 9");
+            models[0]["label"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(label(default("claude-opus-9")), "Default (Opus 9)");
+        assert_eq!(label(default("glm-5")), "Default (glm-5)");
+        assert_eq!(label(default("")), "Default (recommended)");
+    }
+
+    #[test]
+    fn the_compaction_window_is_a_launch_setting() {
+        let p = fake("compaction window").unwrap();
+        let settings = |turn: TurnInput| {
+            let args = p.plan(&turn).args;
+            let at = args.iter().position(|a| a == "--settings").unwrap();
+            serde_json::from_str::<Value>(&args[at + 1]).unwrap()
+        };
+        assert!(settings(input("a1", "hi"))
+            .get("autoCompactWindow")
+            .is_none());
+        let mut turn = input("a1", "hi");
+        turn.auto_compact_window = Some(1_000_000);
+        assert_eq!(settings(turn.clone())["autoCompactWindow"], 1_000_000);
+        // The agent's own settings win.
+        turn.provider_options = Some(json!({ "settings": { "autoCompactWindow": 200_000 } }));
+        assert_eq!(settings(turn)["autoCompactWindow"], 200_000);
     }
 
     #[test]
