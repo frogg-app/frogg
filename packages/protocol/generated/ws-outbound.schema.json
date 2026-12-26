@@ -6167,6 +6167,18 @@
                               ],
                               "additionalProperties": false
                             },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -7549,6 +7561,18 @@
                             "subagents",
                             "tasks",
                             "agents"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "cleanCutRunning": {
+                          "type": "object",
+                          "properties": {
+                            "startedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt"
                           ],
                           "additionalProperties": false
                         },
@@ -14047,6 +14071,18 @@
                               ],
                               "additionalProperties": false
                             },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -19894,6 +19930,18 @@
                           ],
                           "additionalProperties": false
                         },
+                        "cleanCutRunning": {
+                          "type": "object",
+                          "properties": {
+                            "startedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt"
+                          ],
+                          "additionalProperties": false
+                        },
                         "providerAccountId": {
                           "type": [
                             "string",
@@ -21061,6 +21109,18 @@
                                   "subagents",
                                   "tasks",
                                   "agents"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "cleanCutRunning": {
+                                "type": "object",
+                                "properties": {
+                                  "startedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "startedAt"
                                 ],
                                 "additionalProperties": false
                               },
@@ -22446,6 +22506,18 @@
                                   "subagents",
                                   "tasks",
                                   "agents"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "cleanCutRunning": {
+                                "type": "object",
+                                "properties": {
+                                  "startedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "startedAt"
                                 ],
                                 "additionalProperties": false
                               },
@@ -25698,6 +25770,18 @@
                               ],
                               "additionalProperties": false
                             },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -26907,6 +26991,18 @@
                                 "subagents",
                                 "tasks",
                                 "agents"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
                               ],
                               "additionalProperties": false
                             },
@@ -36413,6 +36509,18 @@
                               ],
                               "additionalProperties": false
                             },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
+                              ],
+                              "additionalProperties": false
+                            },
                             "providerAccountId": {
                               "type": [
                                 "string",
@@ -37595,6 +37703,18 @@
                               "subagents",
                               "tasks",
                               "agents"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "cleanCutRunning": {
+                            "type": "object",
+                            "properties": {
+                              "startedAt": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "startedAt"
                             ],
                             "additionalProperties": false
                           },
@@ -47012,6 +47132,18 @@
                                 "subagents",
                                 "tasks",
                                 "agents"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "cleanCutRunning": {
+                              "type": "object",
+                              "properties": {
+                                "startedAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt"
                               ],
                               "additionalProperties": false
                             },

@@ -2300,6 +2300,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
     pub process_state: Option<HubExecutionAgentUpdatePayloadAgentProcessState>,
     #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
     pub background_work: Option<HubExecutionAgentUpdatePayloadAgentBackgroundWork>,
+    #[serde(rename = "cleanCutRunning", skip_serializing_if = "Option::is_none")]
+    pub clean_cut_running: Option<HubExecutionAgentUpdatePayloadAgentCleanCutRunning>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -2812,6 +2814,12 @@ pub struct HubExecutionAgentUpdatePayloadAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentCleanCutRunning {
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4878,6 +4886,8 @@ pub struct AgentStatusPayloadInfo {
     pub process_state: Option<AgentStatusPayloadInfoProcessState>,
     #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
     pub background_work: Option<AgentStatusPayloadInfoBackgroundWork>,
+    #[serde(rename = "cleanCutRunning", skip_serializing_if = "Option::is_none")]
+    pub clean_cut_running: Option<AgentStatusPayloadInfoCleanCutRunning>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -5392,6 +5402,12 @@ pub struct AgentStatusPayloadInfoBackgroundWork {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoCleanCutRunning {
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponse {
     pub payload: FetchAgentsResponsePayload,
 }
@@ -5515,6 +5531,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
     pub process_state: Option<FetchAgentsResponsePayloadEntriesItemAgentProcessState>,
     #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
     pub background_work: Option<FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork>,
+    #[serde(rename = "cleanCutRunning", skip_serializing_if = "Option::is_none")]
+    pub clean_cut_running: Option<FetchAgentsResponsePayloadEntriesItemAgentCleanCutRunning>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -6033,6 +6051,12 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentCleanCutRunning {
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponsePayloadEntriesItemProject {
     #[serde(rename = "projectKey")]
     pub project_key: String,
@@ -6251,6 +6275,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
     pub process_state: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentProcessState>,
     #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
     pub background_work: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork>,
+    #[serde(rename = "cleanCutRunning", skip_serializing_if = "Option::is_none")]
+    pub clean_cut_running: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentCleanCutRunning>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -6770,6 +6796,12 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentCleanCutRunning {
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7837,6 +7869,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
     pub process_state: Option<ClearAgentAttentionResponsePayloadAgentsItemProcessState>,
     #[serde(rename = "backgroundWork", skip_serializing_if = "Option::is_none")]
     pub background_work: Option<ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork>,
+    #[serde(rename = "cleanCutRunning", skip_serializing_if = "Option::is_none")]
+    pub clean_cut_running: Option<ClearAgentAttentionResponsePayloadAgentsItemCleanCutRunning>,
     #[serde(
         rename = "providerAccountId",
         default,
@@ -8353,6 +8387,12 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemCleanCutRunning {
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
