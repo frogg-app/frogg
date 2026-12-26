@@ -78,9 +78,14 @@ impl Router {
     /// The sidecar died, and everything that ran in it.
     fn lost(&self) {
         let sink = self.background.lock().unwrap().clone();
+        // A turn that is just ending may still hold events it has yet to pass on. This one goes
+        // behind them: overtaking a count would leave the agent working for ever.
+        let map = self.map.lock().unwrap();
         for agent_id in std::mem::take(&mut *self.with_background.lock().unwrap()) {
-            if let Some(sink) = &sink {
-                let event = json!({ "type": "background_tasks", "closed": true });
+            let event = json!({ "type": "background_tasks", "closed": true });
+            if let Some((_, route)) = map.get(&agent_id) {
+                let _ = route.send(event);
+            } else if let Some(sink) = &sink {
                 let _ = sink.send(Background::Event { agent_id, event });
             }
         }
@@ -1265,13 +1270,16 @@ mod tests {
         provider.watch_background(sink);
         collect(&provider, input("a1", "then shell"), None).await;
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        while seen.len() < 2 {
             let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
             let Ok(Some(Background::Event { agent_id, event })) = next.await else {
                 panic!("no event");
             };
             assert_eq!(agent_id, "a1");
-            seen.push(event);
+            // Said as well when the turn had not quite ended as the sidecar died.
+            if event["type"] != "turn_failed" {
+                seen.push(event);
+            }
         }
         assert_eq!(
             seen,

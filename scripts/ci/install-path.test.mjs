@@ -165,7 +165,8 @@ for (const [version, health, expected] of [
     const service = await daemonFixture(t, version, health);
     const f = fixture(t, "bash", {
       FROGG_NO_SERVICE: "0",
-      FROGG_HEALTH_TIMEOUT: "0.1",
+      // Long enough for a busy runner to answer once.
+      FROGG_HEALTH_TIMEOUT: "2",
       FROGG_LISTEN: `0.0.0.0:${service.port}`,
     });
     const shimDir = path.join(f.home, "shim");

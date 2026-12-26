@@ -37,7 +37,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Page } from "playwright";
+import { chromium, type BrowserContext, type Page } from "playwright";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const dist = path.resolve(process.env.SMOKE_DIST ?? path.join(root, "apps/client/ui/dist"));
@@ -229,7 +229,10 @@ let stepName = "load";
 
 function watch(page: Page) {
   page.on("console", (m) => {
-    if (m.type() === "error") problems.push(`[${stepName}] console.error: ${m.text()}`);
+    // With the address: "Failed to load resource" does not name it.
+    if (m.type() === "error") {
+      problems.push(`[${stepName}] console.error: ${m.text()} (${m.location().url})`);
+    }
     // Debug builds warn about untracked reads and disposed signals; SMOKE_WARN=1 shows them.
     if (m.type() === "warning" && process.env.SMOKE_WARN === "1") {
       log(`console.warn: ${m.text().slice(0, 600)}`);
@@ -879,7 +882,7 @@ async function phone(page: Page, url: string, title: string) {
  * a 5-hour and a weekly window (the dev daemon has no real plan to read). Everything else passes
  * through untouched.
  */
-async function usageFixture(ctx: import("playwright").BrowserContext) {
+async function usageFixture(ctx: BrowserContext) {
   const at = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   const mock = {
     providerId: "mock",
@@ -919,6 +922,17 @@ async function usageFixture(ctx: import("playwright").BrowserContext) {
       ws.send(m);
     });
   });
+}
+
+/**
+ * Answers GitHub locally. The Daemon page lists releases from its API, whose rate limit CI runners
+ * share (403), and the app reads its changelog at boot (a 503 there failed a release).
+ */
+async function offlineGithub(ctx: BrowserContext) {
+  await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+  await ctx.route("https://raw.githubusercontent.com/**", (r) =>
+    r.fulfill({ contentType: "text/plain", body: "# Frogg Next changelog\n" }),
+  );
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────────────────────
@@ -985,9 +999,7 @@ try {
           localStorage.setItem("frogg-next:session-list", p);
       }, prefs);
     }
-    // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
-    // rate limit and get 403s, so answer it locally.
-    await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    await offlineGithub(ctx);
     if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(ctx);
     const page = await ctx.newPage();
     watch(page);
@@ -1001,7 +1013,7 @@ try {
       hasTouch: true,
       storageState: state,
     });
-    await phoneCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    await offlineGithub(phoneCtx);
     if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(phoneCtx);
     const phonePage = await phoneCtx.newPage();
     watch(phonePage);
@@ -1012,7 +1024,7 @@ try {
       viewport: { width: 1440, height: 900 },
       storageState: state,
     });
-    await archCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    await offlineGithub(archCtx);
     const archPage = await archCtx.newPage();
     watch(archPage);
     await archive(archPage, url, title);
