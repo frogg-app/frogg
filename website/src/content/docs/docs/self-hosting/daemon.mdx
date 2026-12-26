@@ -167,9 +167,9 @@ that file. It needs the daemon to run as root, `sudo` without a password, or a d
 on the host that can show the system's own password dialog. Otherwise copy the command and run it
 yourself. Frogg never asks for the password.
 
-When CPU use stays above 90%, or less than 10% of memory is available, for a minute, the app
+When CPU use stays above 90%, or less than 10% of memory is available, for 10 seconds, the app
 says so, at most once an hour per host, and names the largest consumer where the breakdown is
-available. **Don't show again** turns these messages off on that device. On macOS only CPU counts.
+available. The message goes away once the host recovers. **Don't show again** turns these messages off on that device. On macOS only CPU counts.
 
 ### Stale worktrees
 

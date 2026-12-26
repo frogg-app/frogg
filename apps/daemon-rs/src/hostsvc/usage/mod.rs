@@ -32,6 +32,10 @@ const SHORT_WINDOW: Duration = Duration::from_millis(500);
 const WATCH_COUNT_INTERVAL: Duration = Duration::from_secs(300);
 /// Percent in use at which the host is under pressure.
 const HIGH_CPU: f64 = 90.0;
+/// How long a shortage has to last before clients are told: a spike is no news.
+const PRESSURE_SECS: f64 = 10.0;
+/// How often the monitor reads the host's own figures (a few small files), to see that.
+const HOST_INTERVAL: Duration = Duration::from_secs(5);
 const PRESSURE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// How long something has been true, counting the window it was first seen in.
@@ -75,6 +79,8 @@ struct Sampler {
     memory_low: Lasting,
     watching: Option<(Instant, u64, u64)>,
     told: Option<Instant>,
+    /// The shortage clients were told of, until they are told it is over.
+    pressing: Option<&'static str>,
 }
 
 fn sampler() -> &'static Mutex<Sampler> {
@@ -315,39 +321,61 @@ impl Sampler {
         }
     }
 
-    /// The monitor's turn. Returns the push, when one is due.
+    /// The monitor's turn. Returns the push, when one is due: a shortage that has lasted, or
+    /// `kind: "none"` once the one clients were told of is over.
     fn tick(&mut self) -> Option<Value> {
+        let now = Instant::now();
         // A client's requests keep the sample fresh; the figures below follow it.
-        if self.table_at.is_none_or(|at| at.elapsed() > FRESH) {
-            let now = Instant::now();
+        if self
+            .cpu_at
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > FRESH)
+        {
             self.read_host(now);
-            let short = self.cpu.is_some_and(|c| c > HIGH_CPU)
-                || self.memory.available_percent() < advise::LOW_MEMORY;
+        }
+        let short = self.cpu_high.0.is_some() || self.memory_low.0.is_some();
+        let quiet = self.told.is_some_and(|at| at.elapsed() < PRESSURE_INTERVAL);
+        // The process table costs more: seldom, except to name the cause of what is about to be
+        // told.
+        let table_age = if short && !quiet {
+            FRESH
+        } else {
+            IDLE_INTERVAL - HOST_INTERVAL / 2
+        };
+        if self.table_at.is_none_or(|at| at.elapsed() > table_age) {
             let leads = leads();
             if short || !leads.is_empty() {
                 self.read_table(now, leads);
                 self.sampled_at = crate::agents::lifecycle::now_ms();
             }
         }
-        let now = Instant::now();
-        let kind = pressure_kind(
-            self.memory_low
-                .0
-                .map_or(0.0, |at| now.duration_since(at).as_secs_f64()),
-            self.cpu_high
-                .0
-                .map_or(0.0, |at| now.duration_since(at).as_secs_f64()),
-        )?;
-        if self.told.is_some_and(|at| at.elapsed() < PRESSURE_INTERVAL) {
+        if self.over() {
+            self.pressing = None;
+            return Some(json!({ "kind": "none", "percent": self.cpu.unwrap_or(0.0),
+                                "topCause": null }));
+        }
+        let secs = |l: &Lasting| l.0.map_or(0.0, |at| at.elapsed().as_secs_f64());
+        let kind = pressure_kind(secs(&self.memory_low), secs(&self.cpu_high))?;
+        if quiet {
             return None;
         }
         self.told = Some(now);
+        self.pressing = Some(kind);
         let percent = match kind {
             "memory" => 100.0 - self.memory.available_percent(),
             _ => self.cpu.unwrap_or(100.0),
         };
         Some(json!({ "kind": kind, "percent": round1(percent),
                      "topCause": self.breakdown.as_ref().and_then(|b| b.top(kind)) }))
+    }
+
+    /// Whether the shortage clients were told of has passed.
+    fn over(&self) -> bool {
+        match self.pressing {
+            Some("memory") => self.memory_low.0.is_none(),
+            Some(_) => self.cpu_high.0.is_none(),
+            None => false,
+        }
     }
 
     fn facts(&self) -> Facts {
@@ -398,9 +426,9 @@ impl Sampler {
 
 /// Which shortage has lasted; memory first, since it ends in killed programs.
 fn pressure_kind(memory_secs: f64, cpu_secs: f64) -> Option<&'static str> {
-    if memory_secs >= advise::SUSTAINED_SECS {
+    if memory_secs >= PRESSURE_SECS {
         Some("memory")
-    } else if cpu_secs >= advise::SUSTAINED_SECS {
+    } else if cpu_secs >= PRESSURE_SECS {
         Some("cpu")
     } else {
         None
@@ -498,10 +526,14 @@ pub fn start(hub: Option<Arc<Hub>>) {
     }
     tokio::spawn(async {
         loop {
-            tokio::time::sleep(IDLE_INTERVAL).await;
+            tokio::time::sleep(HOST_INTERVAL).await;
             let push = tokio::task::spawn_blocking(|| lock().tick()).await;
             if let Ok(Some(payload)) = push {
-                tracing::warn!(%payload, "this host is short of CPU or memory");
+                if payload["kind"] == "none" {
+                    tracing::info!("this host is no longer short of CPU or memory");
+                } else {
+                    tracing::warn!(%payload, "this host is short of CPU or memory");
+                }
                 let message = json!({ "type": "daemon.host.pressure", "payload": payload });
                 crate::fanout::send(json!({ "type": "session", "message": message }).to_string());
             }
@@ -569,10 +601,25 @@ mod tests {
     }
 
     #[test]
-    fn pressure_needs_a_minute() {
-        assert_eq!(pressure_kind(59.0, 59.0), None);
-        assert_eq!(pressure_kind(0.0, 60.0), Some("cpu"));
-        assert_eq!(pressure_kind(60.0, 60.0), Some("memory"));
+    fn a_short_spike_is_no_pressure() {
+        assert_eq!(pressure_kind(9.9, 9.9), None);
+        assert_eq!(pressure_kind(0.0, 10.0), Some("cpu"));
+        assert_eq!(pressure_kind(10.0, 10.0), Some("memory"));
+    }
+
+    #[test]
+    fn pressure_is_over_once_its_own_kind_passes() {
+        let now = Instant::now();
+        let mut s = Sampler::default();
+        assert!(!s.over(), "nothing was told");
+        s.pressing = Some("cpu");
+        s.cpu_high.update(now, HOST_INTERVAL, true);
+        assert!(!s.over());
+        s.cpu_high.update(now, HOST_INTERVAL, false);
+        s.memory_low.update(now, HOST_INTERVAL, true);
+        assert!(s.over());
+        s.pressing = Some("memory");
+        assert!(!s.over());
     }
 
     #[test]

@@ -6655,7 +6655,7 @@ export type DaemonHostApplyFixResponse = z.infer<typeof DaemonHostApplyFixRespon
 export const DaemonHostPressureSchema = z.object({
   type: z.literal("daemon.host.pressure"),
   payload: z.object({
-    /** cpu | memory */
+    /** cpu | memory, or none once the shortage last told of is over. */
     kind: z.string(),
     /** Percent of the CPU or memory in use. */
     percent: z.number(),

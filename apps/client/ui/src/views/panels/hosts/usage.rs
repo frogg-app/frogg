@@ -1,6 +1,6 @@
 //! What is using the host (daemon-rs `hostsvc/usage`): load per agent, the daemon and the rest;
 //! advisories with something to do about each; limits on what agents may take; and the toast
-//! when the host has been short of CPU or memory for a minute. Gated on
+//! while the host stays short of CPU or memory (a spike is not worth one). Gated on
 //! `server_info.features.hostUsage`.
 
 use frogg_client_core::{DaemonClient, Event, SendMessageOptions};
@@ -562,7 +562,7 @@ fn Limits() -> impl IntoView {
     }
 }
 
-/// "CPU has been above 90% for a minute" and what is behind it.
+/// What the host is short of and what is behind it.
 fn pressure_copy(p: &Value) -> Option<(String, String)> {
     let percent = p["percent"].as_f64()?.round();
     let title = match p["kind"].as_str()? {
@@ -572,7 +572,7 @@ fn pressure_copy(p: &Value) -> Option<(String, String)> {
     };
     let detail = match p["topCause"].as_str() {
         Some(who) => format!("Mostly {who}."),
-        None => "It has been for a minute.".into(),
+        None => "It has been for over 10 seconds.".into(),
     };
     Some((title, detail))
 }
@@ -582,33 +582,34 @@ fn due(last: Option<f64>, now: f64) -> bool {
     last.is_none_or(|at| !(0.0..HOUR_MS).contains(&(now - at)))
 }
 
-fn pressed(app: AppState, p: &Value) {
+/// Shows the toast for a push; returns its id.
+fn pressed(app: AppState, p: &Value) -> Option<u64> {
     if app
         .prefs
         .all
         .with_untracked(|m| m.get(MUTE_PREF) == Some(&json!(true)))
     {
-        return;
+        return None;
     }
-    let Some((title, detail)) = pressure_copy(p) else {
-        return;
-    };
+    let (title, detail) = pressure_copy(p)?;
     let host = app.hosts.active_id.get_untracked().unwrap_or_default();
     let mut told: std::collections::BTreeMap<String, f64> =
         crate::state::storage::get_json(TOLD_KEY).unwrap_or_default();
     let now = js_sys::Date::now();
     if !due(told.get(&host).copied(), now) {
-        return;
+        return None;
     }
     told.insert(host, now);
     crate::state::storage::set_json(TOLD_KEY, &told);
-    app.toasts.push(
-        Toast::new(ToastKind::Info, title)
-            .detail(detail)
-            .sticky()
-            .action("Show", move || open(app))
-            .secondary("Don't show again", move || app.prefs.set(MUTE_PREF, true)),
-    );
+    Some(
+        app.toasts.push(
+            Toast::new(ToastKind::Info, title)
+                .detail(detail)
+                .sticky()
+                .action("Show", move || open(app))
+                .secondary("Don't show again", move || app.prefs.set(MUTE_PREF, true)),
+        ),
+    )
 }
 
 /// Opens the active host's page at its Performance section.
@@ -622,6 +623,21 @@ pub fn open(app: AppState) {
 /// Listens for `daemon.host.pressure` on the active host. Call once from the app root.
 pub fn install(app: AppState) {
     let sub = StoredValue::new_local(None::<(DaemonClient, u64)>);
+    let live = StoredValue::new(None::<u64>);
+    let retire = move || {
+        if let Some(id) = live.try_update_value(Option::take).flatten() {
+            app.toasts.dismiss(id);
+        }
+    };
+    // Another host, or none: nothing would say when the shortage is over.
+    let at = Memo::new(move |_| {
+        let online = app.conn.active_link().conn == Conn::Online;
+        online.then(|| app.hosts.active_id.get()).flatten()
+    });
+    Effect::new(move |_| {
+        at.track();
+        retire();
+    });
     Effect::new(move |_| {
         if let Some((c, id)) = sub.try_update_value(Option::take).flatten() {
             c.unsubscribe(id);
@@ -635,8 +651,12 @@ pub fn install(app: AppState) {
             if f.kind != "daemon.host.pressure" {
                 return;
             }
-            if let Ok(p) = f.payload::<Value>() {
-                pressed(app, &p);
+            let Ok(p) = f.payload::<Value>() else { return };
+            if p["kind"] == "none" {
+                retire();
+            } else if let Some(id) = pressed(app, &p) {
+                retire();
+                live.set_value(Some(id));
             }
         });
         sub.set_value(Some((c.clone(), id)));
@@ -724,5 +744,6 @@ mod tests {
         assert_eq!(title, "Host CPU is at 97%");
         assert_eq!(detail, "Mostly “Fix”.");
         assert!(pressure_copy(&json!({ "kind": "disk", "percent": 1 })).is_none());
+        assert!(pressure_copy(&json!({ "kind": "none", "percent": 1 })).is_none());
     }
 }

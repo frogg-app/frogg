@@ -175,10 +175,18 @@ interface Message {
   payload?: Record<string, unknown>;
 }
 
+/** Set by `pretend`: tells the page the shortage is over, as the daemon does. */
+let recover = () => {};
+
 /** Puts the busy host in place of the daemon's report, and answers the fix itself. */
 async function pretend(ctx: BrowserContext) {
   await ctx.routeWebSocket(/\/ws/, (page) => {
     const server = page.connectToServer();
+    recover = () => {
+      const payload = { kind: "none", percent: 20, topCause: null };
+      const message = { type: "daemon.host.pressure", payload };
+      page.send(JSON.stringify({ type: "session", message }));
+    };
     page.onMessage((data) => {
       const text = `${data}`;
       if (typeof data === "string" && text.includes("daemon.host.apply_fix")) {
@@ -320,6 +328,8 @@ try {
   await desk.getByText("no administrator rights").waitFor();
   await desk.getByText("Host CPU is at 97%").first().waitFor();
   if ((await desk.getByText("Host CPU is at 97%").count()) > 1) throw new Error("toasts repeat");
+  recover();
+  await desk.getByText("Host CPU is at 97%").first().waitFor({ state: "detached" });
   await busy.close();
 
   const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
