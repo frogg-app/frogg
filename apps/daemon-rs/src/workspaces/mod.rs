@@ -31,6 +31,7 @@ pub mod git_runtime;
 pub(crate) mod host_counters;
 pub mod https;
 pub mod icons;
+mod idle_builds;
 pub mod labels;
 pub mod merge_archive;
 pub mod metadata;

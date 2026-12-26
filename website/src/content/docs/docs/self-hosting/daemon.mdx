@@ -189,6 +189,18 @@ The daemon removes stale worktrees 5 minutes after start and every 6 hours. Set
 turn off the automatic sweep and the idle rule (merged worktrees can still be cleaned by hand).
 The daemon reads the setting at each pass, and removes nothing while `config.json` cannot be read.
 
+### Idle build output
+
+With each of those passes, the Rust daemon also removes Cargo `target` folders from worktrees Frogg
+created, open or pinned ones included, once nothing has been built, committed or said in a chat
+there for 2 days, or half a day while the disk is low on space (under 10% or 5 GiB free, whichever
+is more). The next build starts from scratch. A folder stays while an agent works in the worktree, a
+terminal or a setup is open in it, a build is running or, on Linux, a program runs from it. Locked
+worktrees, project folders and worktrees made outside Frogg are left alone.
+
+Set `daemon.buildOutputRetentionDays` in `config.json` to change the wait, or `0` to turn this
+off. `daemon.worktreeRetentionDays: 0` turns it off too. Remove the key before downgrading to 1.7.
+
 ### Storage scan
 
 Daemons that advertise `storageScan` back the Storage tab: a host-wide breakdown of disk use by

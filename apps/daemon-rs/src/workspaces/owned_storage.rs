@@ -38,7 +38,7 @@ const GIT_PROBE: Opts<'static> = Opts {
     by_user: false,
     accept: &[0, 1],
 };
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEFAULT_RETENTION_DAYS: f64 = 7.0;
 /** Merged worktrees go sooner: their commits already live on the default branch. */
 pub(super) const MERGED_GRACE_MS: i64 = DAY_MS;
@@ -631,7 +631,7 @@ async fn delete_merged_branch(e: &StaleEntry) {
 
 /// Whether the periodic sweep may remove anything: not when the owner turned it off, and not
 /// while their setting cannot be read.
-fn sweep_enabled(home: &Path) -> bool {
+pub(super) fn sweep_enabled(home: &Path) -> bool {
     retention_setting(home).is_some_and(|days| days > 0.0)
 }
 
@@ -678,7 +678,7 @@ fn sweep_debris(scan: &DebrisScan) {
     }
 }
 
-/// Removes stale worktrees shortly after start, then every few hours (no Node worker: with one,
+/// Removes stale worktrees and idle build output shortly after start, then every few hours (no Node worker: with one,
 /// Node does).
 pub fn start_stale_sweep() {
     // Never against the home of whoever runs the tests.
@@ -689,6 +689,10 @@ pub fn start_stale_sweep() {
         tokio::time::sleep(SWEEP_INITIAL_DELAY).await;
         loop {
             sweep_stale(&Deps::live()).await;
+            {
+                let _guard = queue().lock().await;
+                super::idle_builds::sweep(&Deps::live()).await;
+            }
             tokio::time::sleep(SWEEP_INTERVAL).await;
         }
     });
@@ -1374,6 +1378,7 @@ mod tests {
             docker: false,
             account_dirs: Vec::new(),
             busy: Vec::new(),
+            working: Vec::new(),
             terminals: Vec::new(),
             unknown: None,
             reload: None,
@@ -1477,6 +1482,7 @@ mod tests {
             docker: false,
             account_dirs: Vec::new(),
             busy: Vec::new(),
+            working: Vec::new(),
             terminals: Vec::new(),
             unknown: None,
             reload: None,

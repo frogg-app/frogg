@@ -12,6 +12,8 @@ Short notes for each Frogg Next release, newest first.
 - The message about a host short of CPU or memory shows after 10 seconds of it, and goes away once
   the host recovers.
 - The Inbox points out forgotten sessions: stuck ones, and idle worktrees to merge or clean up.
+- Rust build output in a Frogg worktree goes after 2 idle days, or half a day when the disk is low
+  on space, even while its workspace is open. `daemon.buildOutputRetentionDays: 0` turns it off.
 - Storage shows how long an open worktree has been idle instead of "in use".
 - A turn that ends past the context limit (400k tokens) is followed by a clean cut, instead of the
   provider's early autocompact. Choose per provider in Settings → Host → Sessions.

@@ -164,6 +164,8 @@ pub struct Deps {
     pub account_dirs: Vec<PathBuf>,
     /// Folders of agents the hub holds (saved or not) and of running worktree setups.
     pub busy: Vec<PathBuf>,
+    /// Folders of agents at work now, in a turn or in the background, and of running setups.
+    pub working: Vec<PathBuf>,
     /// Folders of open terminals.
     pub terminals: Vec<PathBuf>,
     /// Why it is not known what is in use, if it is not. Nothing is removed then.
@@ -212,7 +214,7 @@ fn unreadable_agents(dir: &Path, skipped: &[PathBuf]) -> Result<Vec<PathBuf>, St
 }
 
 /// Each path as given and with its links resolved: git lists worktrees by their real path.
-fn with_real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(super) fn with_real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for p in paths {
@@ -280,6 +282,9 @@ impl Deps {
             .collect();
         let account_dirs = crate::agents::accounts::account_config_dirs(&ctx.home, &user_home());
         let mut busy = super::setup::running_worktrees();
+        let mut working = busy.clone();
+        working.extend(HUB.get().into_iter().flat_map(|hub| hub.working_cwds()));
+        let working = working.iter().map(|p| resolve(p)).collect();
         busy.extend(HUB.get().into_iter().flat_map(|hub| hub.held_cwds()));
         let mut busy: Vec<PathBuf> = busy.iter().map(|p| resolve(p)).collect();
         let unknown = match unreadable_agents(&ctx.home.join("agents"), &index.skipped) {
@@ -306,6 +311,7 @@ impl Deps {
             docker: true,
             account_dirs,
             busy,
+            working,
             terminals,
             unknown,
             reload: Some(Arc::new(Self::live)),
@@ -663,7 +669,7 @@ fn cached_size(target: &Path) -> Option<u64> {
         .map(|e| e.bytes)
 }
 
-fn forget_size(target: &Path) {
+pub(super) fn forget_size(target: &Path) {
     sizes()
         .lock()
         .unwrap()
@@ -1942,7 +1948,7 @@ async fn du_children(dir: &Path) -> anyhow::Result<Vec<(PathBuf, u64, i64, bool)
 }
 
 /// Which of `paths` git ignores inside `tree`.
-async fn git_ignored(tree: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
+pub(super) async fn git_ignored(tree: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     if paths.is_empty() {
         return HashSet::new();
     }
@@ -2374,6 +2380,7 @@ mod tests {
             docker: false,
             account_dirs: Vec::new(),
             busy: Vec::new(),
+            working: Vec::new(),
             terminals: Vec::new(),
             unknown: None,
             reload: None,

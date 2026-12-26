@@ -39,6 +39,7 @@ fn deps(home: &Path, workspaces: Vec<storage::Workspace>) -> storage::Deps {
         docker: false,
         account_dirs: Vec::new(),
         busy: Vec::new(),
+        working: Vec::new(),
         terminals: Vec::new(),
         unknown: None,
         reload: None,

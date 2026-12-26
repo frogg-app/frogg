@@ -106,6 +106,15 @@ impl Hub {
         state.agents.values().any(|a| a.is_working())
     }
 
+    /// Folders of the agents at work, in a turn or in the background.
+    pub fn working_cwds(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let working = state.agents.values().filter(|a| a.is_working());
+        working
+            .filter_map(|a| a.record.get("cwd")?.as_str().map(str::to_owned))
+            .collect()
+    }
+
     /// Folders of the agents that are not archived or still have a process.
     pub fn held_cwds(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();

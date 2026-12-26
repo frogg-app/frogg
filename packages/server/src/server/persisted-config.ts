@@ -359,6 +359,8 @@ export const PersistedConfigSchema = z
         /** Rust daemon: warn clients when more provider processes than this are live. 0 is off. */
         agentProcessWarnThreshold: z.number().int().min(0).optional(),
         worktreeRetentionDays: z.number().int().min(0).max(3650).optional(),
+        /** Rust daemon: remove a worktree's Cargo output after this many idle days. 0 is off. */
+        buildOutputRetentionDays: z.number().min(0).max(3650).optional(),
         autoResumeOnUsageLimit: z.boolean().optional(),
         /** Archive writes the chat out, bundles the session and removes a safe checkout. On unless false. */
         archiveCleanup: z.boolean().optional(),
