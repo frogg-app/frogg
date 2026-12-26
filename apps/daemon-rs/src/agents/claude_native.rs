@@ -749,6 +749,10 @@ impl ClaudeNativeProvider {
     /// The CLI argv (`ProcessTransport.initialize`) for an agent's settings, without the
     /// session binding.
     fn plan(&self, input: &TurnInput) -> LaunchPlan {
+        self.plan_with(input, crate::skills::launch_policy())
+    }
+
+    fn plan_with(&self, input: &TurnInput, skills: Option<Value>) -> LaunchPlan {
         let config = &input.config;
         let options = input
             .provider_options
@@ -836,7 +840,7 @@ impl ClaudeNativeProvider {
         for dir in strings(options.get("additionalDirectories")) {
             args.extend(["--add-dir".into(), dir]);
         }
-        let skills = crate::skills::launch_policy().filter(|_| !is_chat);
+        let skills = skills.filter(|_| !is_chat);
         if let Some(dir) = skills.as_ref().and_then(|s| str_of(s, "claudePluginDir")) {
             args.extend(["--plugin-dir".into(), dir.into()]);
         }
@@ -949,6 +953,22 @@ fn mode_of(input: &TurnInput) -> Option<String> {
         .or_else(|| str_of(&input.config, "modeId").map(str::to_owned))
 }
 
+/// [`mode_of`], or the default of an agent that never had one, as the sidecar's.
+fn launch_mode(spec: &ProviderSpec, input: &TurnInput) -> Option<String> {
+    let entry = json!({ "env": spec.env });
+    let default = || super::providers::default_mode("claude", Some(&entry)).map(str::to_owned);
+    mode_of(input).or_else(default)
+}
+
+/// The model a launch names; Claude's own default is not named.
+fn model_of(input: &TurnInput) -> Option<String> {
+    input
+        .model
+        .clone()
+        .or_else(|| str_of(&input.config, "model").map(str::to_owned))
+        .filter(|m| m != "default")
+}
+
 /// The transcript one of the daemon's own runs leaves: the CLI has no way to not write it in
 /// this mode, so it is deleted at close, as Node does.
 fn internal_transcript(session: &Session) -> Option<PathBuf> {
@@ -957,6 +977,49 @@ fn internal_transcript(session: &Session) -> Option<PathBuf> {
     let id = session.session_id.lock().unwrap().clone()?;
     let dirs = transcript_dirs(&owner.provider.spec, &input.provider_account_id);
     super::claude_history::find_transcript(&dirs, &input.cwd, &id).filter(|_| input.is_internal())
+}
+
+/// What a launch takes besides its plan: the conversation, and what can change without one.
+fn session_args(
+    resume: Option<&str>,
+    fresh: bool,
+    mode: Option<&str>,
+    model: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(mode) = mode {
+        args.extend(["--permission-mode".into(), mode.into()]);
+    }
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    match resume {
+        Some(id) if fresh => args.push(format!("--session-id={id}")),
+        Some(id) => args.push(format!("--resume={id}")),
+        None => {}
+    }
+    args
+}
+
+/// The arguments, environment and `initialize` request a first turn starts Claude with.
+#[cfg(test)]
+pub(super) fn launch(
+    spec: &ProviderSpec,
+    input: &TurnInput,
+    skills: Option<Value>,
+) -> (Vec<String>, Vec<(String, String)>, Value) {
+    let plan = ClaudeNativeProvider::from_spec(spec).plan_with(input, skills);
+    let resume = Some(input.resume_id()).filter(|id| !id.is_empty());
+    let (mode, model) = (launch_mode(spec, input), model_of(input));
+    let mut args = plan.args;
+    args.extend(session_args(
+        resume,
+        false,
+        mode.as_deref(),
+        model.as_deref(),
+    ));
+    let append = plan.append_system_prompt.as_deref();
+    (args, plan.env, initialize_request(append, plan.chat))
 }
 
 fn spawn_session(
@@ -968,21 +1031,7 @@ fn spawn_session(
 ) -> std::io::Result<Arc<Session>> {
     let mut command = crate::command::tool_for(&plan.command, &plan.env);
     crate::command::args(&mut command, &plan.args);
-    if let Some(mode) = mode {
-        command.args(["--permission-mode", mode]);
-    }
-    if let Some(model) = model {
-        command.args(["--model", model]);
-    }
-    match resume {
-        Some(id) if fresh => {
-            command.arg(format!("--session-id={id}"));
-        }
-        Some(id) => {
-            command.arg(format!("--resume={id}"));
-        }
-        None => {}
-    }
+    command.args(session_args(resume, fresh, mode, model));
     let cwd = if std::path::Path::new(&plan.cwd).is_dir() {
         PathBuf::from(&plan.cwd)
     } else {
@@ -1268,7 +1317,7 @@ async fn watch_workflow(session: std::sync::Weak<Session>, id: String) {
 }
 
 /// `initialize`: Frogg's hooks and appended system prompt; returns commands and models.
-async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Result<Value, String> {
+fn initialize_request(append: Option<&str>, chat: bool) -> Value {
     let mut hooks = Map::new();
     for (i, event) in HOOK_EVENTS.iter().enumerate() {
         hooks.insert(
@@ -1285,7 +1334,11 @@ async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Resu
     if chat {
         request["skills"] = json!([]);
     }
-    let reply = session.control(request).await?;
+    request
+}
+
+async fn initialize(session: &Session, append: Option<&str>, chat: bool) -> Result<Value, String> {
+    let reply = session.control(initialize_request(append, chat)).await?;
     *session.init.lock().unwrap() = reply.clone();
     Ok(reply)
 }
@@ -2003,12 +2056,8 @@ impl ClaudeNativeProvider {
             }
             session.kill().await;
         }
-        let mode = mode_of(input);
-        let model = input
-            .model
-            .clone()
-            .or_else(|| str_of(&input.config, "model").map(str::to_owned))
-            .filter(|m| m != "default");
+        let mode = launch_mode(&self.spec, input);
+        let model = model_of(input);
         let fresh = resume.as_ref().is_some_and(|id| {
             let mut fresh = self.fresh.lock().unwrap();
             if !fresh.contains(id) {

@@ -1,0 +1,353 @@
+{
+  "nothing set": {
+    "agentId": "agent-1",
+    "config": {
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "model, mode and effort": {
+    "agentId": "agent-1",
+    "config": {
+      "model": "claude-opus-9",
+      "modeId": "acceptEdits",
+      "thinkingOptionId": "high",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "bypass and max effort": {
+    "agentId": "agent-1",
+    "config": {
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "max",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "ultracode": {
+    "agentId": "agent-1",
+    "config": {
+      "thinkingOptionId": "ultracode",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "thinking off": {
+    "agentId": "agent-1",
+    "config": {
+      "thinkingOptionId": "off",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "thinking on": {
+    "agentId": "agent-1",
+    "config": {
+      "thinkingOptionId": "on",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "fast mode": {
+    "agentId": "agent-1",
+    "config": {
+      "model": "claude-opus-9",
+      "featureValues": {
+        "fast_mode": true
+      },
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "fast mode on a model without it": {
+    "agentId": "agent-1",
+    "config": {
+      "model": "claude-haiku-9",
+      "featureValues": {
+        "fast_mode": true
+      },
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "context limit": {
+    "agentId": "agent-1",
+    "config": {
+      "provider": "claude",
+      "cwd": "/tmp",
+      "providerOptions": {
+        "settings": {
+          "autoCompactWindow": 1000000
+        }
+      },
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "context limit of its own": {
+    "agentId": "agent-1",
+    "config": {
+      "providerOptions": {
+        "settings": {
+          "autoCompactWindow": 200000,
+          "permissions": {
+            "deny": ["Read(./.env)"]
+          }
+        }
+      },
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "system prompts": {
+    "agentId": "agent-1",
+    "config": {
+      "systemPrompt": "Be brief.",
+      "daemonAppendSystemPrompt": "Use the tools.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "provider": "claude",
+      "cwd": "/tmp"
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "mcp servers": {
+    "agentId": "agent-1",
+    "config": {
+      "provider": "claude",
+      "cwd": "/tmp",
+      "mcpServers": {
+        "local": {
+          "type": "stdio",
+          "command": "srv",
+          "args": ["-x"],
+          "env": {
+            "A": "1"
+          }
+        },
+        "frogg": {
+          "type": "http",
+          "url": "http://127.0.0.1:1/mcp",
+          "headers": {
+            "Authorization": "Bearer t"
+          }
+        },
+        "events": {
+          "type": "sse",
+          "url": "http://127.0.0.1:1/sse"
+        }
+      },
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "tool rules": {
+    "agentId": "agent-1",
+    "config": {
+      "providerOptions": {
+        "allowedTools": ["Read"],
+        "disallowedTools": ["WebSearch"],
+        "additionalDirectories": ["/srv/a", "/srv/b"]
+      },
+      "toolPolicy": {
+        "preapproved": [
+          {
+            "kind": "mcp",
+            "server": "frogg",
+            "tool": "list_agents"
+          }
+        ]
+      },
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "other claude options": {
+    "agentId": "agent-1",
+    "config": {
+      "providerOptions": {
+        "sandbox": {
+          "enabled": true
+        },
+        "extraArgs": {
+          "debug-file": "/tmp/x",
+          "chrome": null
+        }
+      },
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "resumed": {
+    "agentId": "agent-1",
+    "config": {
+      "model": "claude-opus-9",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": {
+      "provider": "claude",
+      "sessionId": "11111111-2222-3333-4444-555555555555",
+      "nativeHandle": "11111111-2222-3333-4444-555555555555"
+    },
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "built-in skills": {
+    "agentId": "agent-1",
+    "config": {
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": {
+      "claudePluginDir": "/srv/skills",
+      "claudeDisabled": ["frogg:delegate"]
+    },
+    "env": {},
+    "internal": false
+  },
+  "chat": {
+    "agentId": "agent-1",
+    "config": {
+      "chat": true,
+      "daemonAppendSystemPrompt": "You are in a standalone chat that is not attached to any project. You can read files anywhere on this machine, but you cannot run shell commands and you can only create or edit files inside the current working directory. When the user wants a change made elsewhere, show them the change to apply themselves.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "provider": "claude",
+      "cwd": "/tmp"
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "chat without the web": {
+    "agentId": "agent-1",
+    "config": {
+      "chat": true,
+      "featureValues": {
+        "web_access": false
+      },
+      "daemonAppendSystemPrompt": "You are in a standalone chat that is not attached to any project. You can read files anywhere on this machine, but you cannot run shell commands and you can only create or edit files inside the current working directory. When the user wants a change made elsewhere, show them the change to apply themselves.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "provider": "claude",
+      "cwd": "/tmp"
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": false
+  },
+  "agent environment": {
+    "agentId": "agent-1",
+    "config": {
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {
+      "FOO": "bar",
+      "FROGG_AGENT_ID": "someone-else"
+    },
+    "internal": false
+  },
+  "one of the daemon's own runs": {
+    "agentId": "internal-1",
+    "config": {
+      "modeId": "default",
+      "provider": "claude",
+      "cwd": "/tmp",
+      "daemonAppendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path."
+    },
+    "handle": null,
+    "accountId": null,
+    "skills": null,
+    "env": {},
+    "internal": true
+  }
+}

@@ -1,0 +1,105 @@
+[
+  { "name": "nothing set", "config": {} },
+  {
+    "name": "model, mode and effort",
+    "config": { "model": "claude-opus-9", "modeId": "acceptEdits", "thinkingOptionId": "high" }
+  },
+  {
+    "name": "bypass and max effort",
+    "config": { "modeId": "bypassPermissions", "thinkingOptionId": "max" }
+  },
+  { "name": "ultracode", "config": { "thinkingOptionId": "ultracode" } },
+  { "name": "thinking off", "config": { "thinkingOptionId": "off" } },
+  { "name": "thinking on", "config": { "thinkingOptionId": "on" } },
+  {
+    "name": "fast mode",
+    "config": { "model": "claude-opus-9", "featureValues": { "fast_mode": true } }
+  },
+  {
+    "name": "fast mode on a model without it",
+    "config": { "model": "claude-haiku-9", "featureValues": { "fast_mode": true } }
+  },
+  { "name": "context limit", "config": {}, "autoCompactWindow": 1000000 },
+  {
+    "name": "context limit of its own",
+    "config": {
+      "providerOptions": {
+        "settings": { "autoCompactWindow": 200000, "permissions": { "deny": ["Read(./.env)"] } }
+      }
+    },
+    "autoCompactWindow": 1000000
+  },
+  {
+    "name": "system prompts",
+    "config": { "systemPrompt": "Be brief.", "daemonAppendSystemPrompt": "Use the tools." }
+  },
+  {
+    "name": "mcp servers",
+    "config": {},
+    "mcpServers": {
+      "local": { "type": "stdio", "command": "srv", "args": ["-x"], "env": { "A": "1" } },
+      "frogg": {
+        "type": "http",
+        "url": "http://127.0.0.1:1/mcp",
+        "headers": { "Authorization": "Bearer t" }
+      },
+      "events": { "type": "sse", "url": "http://127.0.0.1:1/sse" }
+    }
+  },
+  {
+    "name": "tool rules",
+    "config": {
+      "providerOptions": {
+        "allowedTools": ["Read"],
+        "disallowedTools": ["WebSearch"],
+        "additionalDirectories": ["/srv/a", "/srv/b"]
+      },
+      "toolPolicy": { "preapproved": [{ "kind": "mcp", "server": "frogg", "tool": "list_agents" }] }
+    },
+    "disallowedTools": ["WebFetch"]
+  },
+  {
+    "name": "other claude options",
+    "config": {
+      "providerOptions": {
+        "sandbox": { "enabled": true },
+        "extraArgs": { "debug-file": "/tmp/x", "chrome": null }
+      }
+    }
+  },
+  {
+    "name": "resumed",
+    "config": { "model": "claude-opus-9" },
+    "resume": "11111111-2222-3333-4444-555555555555"
+  },
+  {
+    "name": "built-in skills",
+    "config": {},
+    "skills": { "claudePluginDir": "/srv/skills", "claudeDisabled": ["frogg:delegate"] }
+  },
+  {
+    "name": "chat",
+    "config": {
+      "chat": true,
+      "modeId": "bypassPermissions",
+      "providerOptions": { "allowedTools": ["Bash"], "disallowedTools": ["Read"] }
+    },
+    "mcpServers": { "frogg": { "type": "http", "url": "http://127.0.0.1:1/mcp" } },
+    "skills": { "claudePluginDir": "/srv/skills", "claudeDisabled": ["frogg:delegate"] },
+    "disallowedTools": ["WebFetch"]
+  },
+  {
+    "name": "chat without the web",
+    "config": { "chat": true, "featureValues": { "web_access": false } }
+  },
+  {
+    "name": "agent environment",
+    "config": {},
+    "env": { "FOO": "bar", "FROGG_AGENT_ID": "someone-else" }
+  },
+  {
+    "name": "one of the daemon's own runs",
+    "agentId": "internal-1",
+    "config": { "modeId": "bypassPermissions" }
+  }
+]

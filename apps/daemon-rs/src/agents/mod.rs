@@ -25,6 +25,8 @@ mod auto_title;
 mod background;
 pub mod chat;
 pub mod claude_history;
+#[cfg(test)]
+mod claude_launch_tests;
 pub mod claude_native;
 mod claude_tasks;
 mod coalesce;

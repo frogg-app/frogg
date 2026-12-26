@@ -20,6 +20,7 @@ Short notes for each Frogg Next release, newest first.
   says so, with the build's progress.
 - An automatic clean cut shows above the composer while it runs, and messages sent meanwhile wait
   for the new conversation.
+- Claude is told again to link files with their full path, so tapping one opens it.
 - Toasts sit at the top right and slide down.
 - A compaction shows as one row, and leaves none when it is stopped or fails.
 

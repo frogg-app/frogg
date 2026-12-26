@@ -1,0 +1,927 @@
+{
+  "nothing set": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "model, mode and effort": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--thinking",
+      "adaptive",
+      "--effort",
+      "high",
+      "--model",
+      "claude-opus-9",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "acceptEdits",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "bypass and max effort": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--thinking",
+      "adaptive",
+      "--effort",
+      "max",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "bypassPermissions",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "ultracode": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--thinking",
+      "adaptive",
+      "--effort",
+      "xhigh",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--settings",
+      "{\"ultracode\":true}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "thinking off": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--thinking",
+      "disabled",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "thinking on": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "fast mode": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--model",
+      "claude-opus-9",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--settings",
+      "{\"fastMode\":true}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "fast mode on a model without it": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--model",
+      "claude-haiku-9",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "context limit": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--settings",
+      "{\"autoCompactWindow\":1000000}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "context limit of its own": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--settings",
+      "{\"autoCompactWindow\":200000,\"permissions\":{\"deny\":[\"Read(./.env)\"]}}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "system prompts": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "Be brief.\n\nUse the tools.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "mcp servers": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--mcp-config",
+      "{\"mcpServers\":{\"local\":{\"type\":\"stdio\",\"command\":\"srv\",\"args\":[\"-x\"],\"env\":{\"A\":\"1\"}},\"frogg\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\",\"headers\":{\"Authorization\":\"Bearer t\"}},\"events\":{\"type\":\"sse\",\"url\":\"http://127.0.0.1:1/sse\"}}}",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "tool rules": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--allowedTools",
+      "Read,mcp__frogg__list_agents",
+      "--disallowedTools",
+      "WebSearch,WebFetch",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--add-dir",
+      "/srv/a",
+      "--add-dir",
+      "/srv/b"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "other claude options": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--debug-file",
+      "/tmp/x",
+      "--chrome",
+      "--settings",
+      "{\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "resumed": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--model",
+      "claude-opus-9",
+      "--permission-prompt-tool",
+      "stdio",
+      "--resume=11111111-2222-3333-4444-555555555555",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--settings",
+      "{\"fastMode\":false}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "built-in skills": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--plugin-dir",
+      "/srv/skills",
+      "--settings",
+      "{\"skillOverrides\":{\"frogg:delegate\":\"off\"}}"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "chat": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--tools",
+      "Read,Glob,Grep,Write,Edit,AskUserQuestion,WebSearch,WebFetch",
+      "--setting-sources=",
+      "--strict-mcp-config",
+      "--permission-mode",
+      "default",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "You are in a standalone chat that is not attached to any project. You can read files anywhere on this machine, but you cannot run shell commands and you can only create or edit files inside the current working directory. When the user wants a change made elsewhere, show them the change to apply themselves.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "skills": [],
+      "forwardSubagentText": true
+    }
+  },
+  "chat without the web": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--tools",
+      "Read,Glob,Grep,Write,Edit,AskUserQuestion",
+      "--setting-sources=",
+      "--strict-mcp-config",
+      "--permission-mode",
+      "default",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "You are in a standalone chat that is not attached to any project. You can read files anywhere on this machine, but you cannot run shell commands and you can only create or edit files inside the current working directory. When the user wants a change made elsewhere, show them the change to apply themselves.\n\nWhen you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "skills": [],
+      "forwardSubagentText": true
+    }
+  },
+  "agent environment": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources=user,project,local",
+      "--permission-mode",
+      "auto",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FOO": "bar",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "agent-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  },
+  "one of the daemon's own runs": {
+    "args": [
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--permission-prompt-tool",
+      "stdio",
+      "--tools",
+      "",
+      "--setting-sources=user,project,local",
+      "--strict-mcp-config",
+      "--permission-mode",
+      "default",
+      "--allow-dangerously-skip-permissions",
+      "--include-partial-messages",
+      "--no-session-persistence"
+    ],
+    "env": {
+      "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true",
+      "FROGG_AGENT_CWD": "/tmp",
+      "FROGG_AGENT_ID": "internal-1"
+    },
+    "initialize": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": ["hook_0"]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "hookCallbackIds": ["hook_1"]
+          }
+        ],
+        "SubagentStop": [
+          {
+            "hookCallbackIds": ["hook_2"]
+          }
+        ]
+      },
+      "appendSystemPrompt": "When you mention a file or folder on this machine, link it as a markdown link whose target is the full absolute path, e.g. [storage-4.png](/tmp/shots/storage-4.png). The link text can be short; the target must be the full path.",
+      "forwardSubagentText": true
+    }
+  }
+}

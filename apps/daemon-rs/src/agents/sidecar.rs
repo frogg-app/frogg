@@ -347,6 +347,12 @@ fn session_config(provider: &str, input: &TurnInput) -> Map<String, Value> {
     if let Some(window) = input.auto_compact_window {
         set_compact_window(&mut config, window);
     }
+    // The sidecar puts `systemPrompt` before this itself.
+    let added = config
+        .get("daemonAppendSystemPrompt")
+        .and_then(Value::as_str);
+    let added = super::join_system_prompt_parts(&[added.unwrap_or(""), super::PATH_LINK_PROMPT]);
+    config.insert("daemonAppendSystemPrompt".into(), json!(added));
     config
 }
 
@@ -414,11 +420,20 @@ fn record_catalog(reply: &Value) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn launch_request(input: &TurnInput, skills: Option<Value>) -> Value {
+    open_params_with(input, session_config("claude", input), skills)
+}
+
 /// `session.open`'s params, which `session.rewind` takes too.
 fn open_params(input: &TurnInput, config: Map<String, Value>) -> Value {
+    open_params_with(input, config, crate::skills::launch_policy())
+}
+
+fn open_params_with(input: &TurnInput, config: Map<String, Value>, skills: Option<Value>) -> Value {
     let account = input.provider_account_id.clone().map(|a| json!(a));
     // Chats load no skills.
-    let skills = crate::skills::launch_policy().filter(|_| !super::chat::enforced(&input.config));
+    let skills = skills.filter(|_| !super::chat::enforced(&input.config));
     let provider = config.get("provider").and_then(Value::as_str).unwrap_or("");
     let caps = crate::resources::sidecar_session_env(provider, input.cwd.as_ref(), &input.env);
     let env: Map<String, Value> = input

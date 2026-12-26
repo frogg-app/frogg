@@ -227,7 +227,7 @@ pub struct Listed {
 /// `defaultModeId` of an implementation (`AGENT_PROVIDER_DEFINITIONS`), which derived
 /// providers inherit. Claude's Auto mode needs the Anthropic API, so its default is
 /// "Always Ask" on Bedrock and Vertex (`claudeModeCatalog`).
-fn default_mode(extends: &str, entry: Option<&Value>) -> Option<&'static str> {
+pub(super) fn default_mode(extends: &str, entry: Option<&Value>) -> Option<&'static str> {
     let env_on = |key: &str| {
         let configured = entry
             .and_then(|e| e.get("env"))
