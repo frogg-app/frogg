@@ -33,6 +33,7 @@ mod frames;
 mod listen;
 mod log_env;
 mod service_installer;
+mod stall;
 mod standalone;
 mod startup_env;
 use frogg_protocol as generated;
@@ -496,6 +497,7 @@ async fn run() -> anyhow::Result<()> {
     }
 
     memory_trim::spawn();
+    stall::spawn();
 
     // Native relay (FROGG_RS_NATIVE_RELAY): this front resolves relay config, owns the keypair,
     // sockets and E2EE, and runs with or without Node behind it.
