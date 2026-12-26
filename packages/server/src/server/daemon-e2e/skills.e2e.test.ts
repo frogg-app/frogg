@@ -26,7 +26,11 @@ describe("built-in skills over the wire", () => {
   test("list, switch off, read and unknown ids", async () => {
     const listed = await client.listSkills();
     expect(listed.error).toBeNull();
-    expect(listed.skills.map((s) => s.id).sort()).toEqual(["delegate", "project-config"]);
+    expect(listed.skills.map((s) => s.id).sort()).toEqual([
+      "delegate",
+      "project-config",
+      "watch-build",
+    ]);
     expect(listed.skills.every((s) => s.enabled)).toBe(true);
 
     const off = await client.setSkillEnabled("delegate", false);

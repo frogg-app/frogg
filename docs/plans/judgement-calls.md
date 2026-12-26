@@ -25,3 +25,27 @@ was chosen, what else was possible, and what a change would take. Newest last.
   sent. A cut started by hand in the app still marks it "Not sent", as before.
 - **Limit:** a daemon restart during a cut loses messages the daemon holds (the app keeps its own).
 - **To change:** medium for storing held messages on disk; small for the rest.
+
+## 4. #333: watching a build is a CLI command, not something the daemon does
+
+- **Chosen:** `frogg ci watch`, run by the agent as a background command. When it ends the agent is
+  woken once, with the result and the errors.
+- **Instead:** the daemon watches and messages the session itself. That survives a daemon restart,
+  but needs a new request type and a way to say which session wants which build.
+- **Limit:** GitHub only, through `gh`. GitLab and Gitea still need a loop.
+- **To change:** medium.
+
+## 5. #333: "Waiting for build" shows in the open chat only
+
+- **Chosen:** the chat header and the strip under it. The session list still says Working.
+- **Instead:** the list too. It has no timeline to read the command from, so the daemon would have
+  to report it on the agent.
+- **Also:** `gh run watch` and loops around `gh run view` are recognised, so older habits show it too.
+- **To change:** medium.
+
+## 6. #332: the app's changelog and release checks are faked in the release smoke test
+
+- **Chosen:** the smoke test answers GitHub requests itself, so GitHub being down cannot block a
+  release.
+- **Instead:** keep the real request and ignore its failure.
+- **To change:** small.

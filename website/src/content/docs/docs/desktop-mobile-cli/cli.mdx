@@ -206,6 +206,20 @@ Alias `frogg permit`.
 | `frogg terminal send-keys <id> <keys...>`     | Type into a terminal (`-l` literal) |
 | `frogg script ls`, `start <name>`, `stop <name>` | Run [`frogg.json` scripts](/docs/reference/project-config/) (`--cwd`, `--workspace`) |
 
+## `frogg ci`
+
+`frogg ci watch [run]` waits for a GitHub Actions run, given by number or address, and prints how it
+ended: the result, and for a failure the job, the step and its errors. It prints nothing while it
+waits, so an agent that runs it in the background spends no tokens until it is over. In Frogg Next
+the session then says **Waiting for build**, with the run's progress.
+
+- Without a run it takes the newest on the current branch (`--branch` for another, `--repo` for
+  another repository).
+- `--then <workflow>` goes on to the run that the first one starts, a release for example.
+- `--interval <seconds>` (30) and `--timeout <minutes>` (none) set how it waits.
+- The exit code is 0 when it passed, 1 when it did not and 2 when it could not be watched.
+- It needs the [GitHub CLI](https://cli.github.com), signed in.
+
 ## `frogg provider`
 
 | Command                            | What it does |

@@ -149,6 +149,7 @@ fn sample(
         tool_call_id: None,
         open_id: None,
         kind_label: None,
+        build: None,
     }
 }
 

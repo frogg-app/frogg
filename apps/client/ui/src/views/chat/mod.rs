@@ -438,7 +438,7 @@ pub fn Chat(
     let strip_host = host.clone();
     view! {
         <div class="chat" class:phone=phone>
-            <ChatHead session=session on_back=on_back rows=all_rows />
+            <ChatHead session=session on_back=on_back rows=all_rows work=work />
             <div class="chat-sync" class:on=catching_up role="progressbar" aria-label="Updating the conversation" aria-hidden=move || (!catching_up.get()).to_string()></div>
             <sync_strip::SyncStrip host=strip_host tl=strip_tl agent_id=agent_id.clone() />
             {move || match work.detail.get() {
@@ -539,7 +539,13 @@ fn ChatHead(
     session: Memo<Option<crate::state::Session>>,
     on_back: Option<Callback<()>>,
     rows: Signal<Vec<timeline::Row>>,
+    work: subwork::SubWork,
 ) -> impl IntoView {
+    // Between turns, with nothing left to do until a build is over.
+    let awaits_build = Memo::new(move |_| {
+        session.with(|s| s.as_ref().is_some_and(|s| s.agent.status != "running"))
+            && work.items.with(|l| subwork::model::only_builds(l))
+    });
     // The whole first prompt line when the title is the daemon's cut-off prefix of it.
     let first_prompt = Memo::new(move |_| {
         rows.with(|r| {
@@ -619,7 +625,10 @@ fn ChatHead(
             </div>
             <div class="chat-sub">
                 <StatusGlyph bucket=bucket size=7.0 />
-                <span class=move || format!("chat-bucket b-{}", bucket.get().id())>{move || bucket_text(bucket.get())}</span>
+                <span class=move || format!("chat-bucket b-{}", bucket.get().id())>{move || match bucket.get() {
+                    Bucket::Working if awaits_build.get() => "Waiting for build",
+                    b => bucket_text(b),
+                }}</span>
                 <span class="faint">"·"</span>
                 <span class="chat-sub-t">{move || session.get().map(|s| provider_label(&s.agent.provider))}</span>
                 {move || session.get().map(|s| s.agent.model_label()).filter(|m| m != "default").map(|m| view! {

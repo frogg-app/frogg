@@ -29,6 +29,7 @@ describe("SkillCatalog", () => {
     expect(catalog.list().map((skill) => [skill.id, skill.enabled])).toEqual([
       ["delegate", true],
       ["project-config", true],
+      ["watch-build", true],
     ]);
   });
 
@@ -65,6 +66,7 @@ describe("SkillCatalog", () => {
     expect(restarted.list().find((skill) => skill.id === "delegate")?.enabled).toBe(false);
 
     await restarted.setEnabled("project-config", false);
+    await restarted.setEnabled("watch-build", false);
     expect(restarted.launchPolicy().claudePluginDir).toBeNull();
     expect(restarted.launchPolicy().codexRoot).toBeNull();
   });

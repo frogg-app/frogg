@@ -20,8 +20,9 @@ agent/workspace operations and the `frogg-release` skill for artifact and update
 - Pass repository, branch, requested targets, known runs, source SHA, allowed fixes
   and integration scope. Preserve existing user authorization. Current Frogg targets
   are Windows x64 Electron client, Linux x64 Node daemon, Android arm64 client.
-- Wait on runs with `gh run watch RUN_ID --exit-status` rather than a hand-rolled
-  polling loop. After each run finishes, check for new runs, advance existing
+- To wait for one run and report it, no monitor agent is needed: run
+  `frogg ci watch RUN_ID` as a background command (`--then Release` for a publish). It
+  costs nothing while it waits. Never use a hand-rolled polling loop. After each run finishes, check for new runs, advance existing
   repairs/builds and record results.
 - Store a small ledger in the monitor workspace's `.dev/build-monitor/`: repository,
   branch, monitor agent ID, source SHAs, workflow/run/job IDs, attempts and

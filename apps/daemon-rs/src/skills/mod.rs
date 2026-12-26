@@ -307,8 +307,10 @@ mod tests {
             "claude-plugin/.claude-plugin/plugin.json",
             "claude-plugin/skills/delegate/SKILL.md",
             "claude-plugin/skills/project-config/SKILL.md",
+            "claude-plugin/skills/watch-build/SKILL.md",
             "codex/frogg-delegate/SKILL.md",
             "codex/frogg-project-config/SKILL.md",
+            "codex/frogg-watch-build/SKILL.md",
         ] {
             assert_eq!(
                 std::fs::read_to_string(root.join(rel)).unwrap(),
@@ -328,7 +330,7 @@ mod tests {
             .handle(&json!({"type": "daemon.skills.list.request", "requestId": "r"}))
             .unwrap();
         assert_eq!(list["type"], "daemon.skills.list.response");
-        assert_eq!(list["payload"]["skills"].as_array().unwrap().len(), 2);
+        assert_eq!(list["payload"]["skills"].as_array().unwrap().len(), 3);
         assert_eq!(c.launch_policy()["claudeDisabled"], json!([]));
         let off = c
             .handle(
@@ -346,6 +348,7 @@ mod tests {
                 .unwrap();
         assert_eq!(state, json!({"disabled": ["delegate"]}));
         c.set_enabled("project-config", false).unwrap();
+        c.set_enabled("watch-build", false).unwrap();
         assert!(c.launch_policy()["claudePluginDir"].is_null());
         let unknown = c.handle(&json!({"type": "daemon.skills.get_content.request", "requestId": "r", "skillId": "x"})).unwrap();
         assert_eq!(unknown["payload"]["error"], "Unknown skill: x");
@@ -358,7 +361,11 @@ mod tests {
         let again = Catalog::initialize(&home, &brand());
         assert_eq!(
             again.launch_policy()["claudeDisabled"],
-            json!(["frogg:delegate", "frogg:project-config"])
+            json!([
+                "frogg:delegate",
+                "frogg:project-config",
+                "frogg:watch-build"
+            ])
         );
         let _ = std::fs::remove_dir_all(home);
     }

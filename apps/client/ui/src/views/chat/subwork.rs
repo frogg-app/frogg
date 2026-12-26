@@ -155,10 +155,24 @@ pub mod model {
         pub open_id: Option<String>,
         /// A subagent's type or name ("general-purpose"), when its label is the task.
         pub kind_label: Option<String>,
+        /// A background command that only waits for a CI run.
+        pub build: Option<BuildWait>,
+    }
+
+    /// The CI run a command waits for, when the command names it.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BuildWait {
+        pub run: Option<String>,
     }
 
     impl Item {
-        fn new(id: String, kind: Kind, label: String, status: Status, parent: &str) -> Self {
+        pub(super) fn new(
+            id: String,
+            kind: Kind,
+            label: String,
+            status: Status,
+            parent: &str,
+        ) -> Self {
             Self {
                 id,
                 kind,
@@ -174,6 +188,7 @@ pub mod model {
                 tool_call_id: None,
                 open_id: None,
                 kind_label: None,
+                build: None,
             }
         }
 
@@ -578,9 +593,62 @@ pub mod model {
             it.started_at = started;
             it.ended_at = note.and_then(|n| n.timestamp).and_then(iso_ms);
             it.tool_call_id = Some(cid);
+            it.build = build_wait(cmd);
+            if it.build.is_some() {
+                it.label = match status {
+                    Status::Running => "Waiting for build".into(),
+                    _ => "Build".into(),
+                };
+                it.detail = Some(cmd.to_owned());
+            }
             out.push(it);
         }
         out
+    }
+
+    /// Whether `cmd` waits for a CI run: `frogg ci watch`, `gh run watch`, or a loop around
+    /// `gh run view`.
+    pub fn build_wait(cmd: &str) -> Option<BuildWait> {
+        let words: Vec<&str> = cmd
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '(' | ')' | '"' | '\'' | '`'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let at = |seq: &[&str]| {
+            let found = words.windows(seq.len()).position(|w| w == seq);
+            found.map(|i| i + seq.len())
+        };
+        // Our own command goes by the brand's name, or a path to it.
+        let own = at(&["ci", "watch"]).filter(|end| {
+            let cli = end.checked_sub(3).map(|i| words[i]);
+            cli.is_some_and(|c| c.rsplit('/').next().unwrap_or(c).contains("frogg"))
+        });
+        let loops =
+            words.iter().any(|w| matches!(*w, "while" | "until")) && words.contains(&"sleep");
+        let end = own
+            .or_else(|| at(&["gh", "run", "watch"]))
+            .or_else(|| at(&["gh", "run", "view"]).filter(|_| loops))?;
+        let run = words[end..].iter().take(8).find_map(|w| {
+            let id = w.split_once("/actions/runs/").map_or(*w, |(_, rest)| {
+                rest.split(['/', '?', '#']).next().unwrap_or(rest)
+            });
+            (id.len() >= 6 && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+        });
+        Some(BuildWait { run })
+    }
+
+    /// Whether builds are all that still runs.
+    pub fn only_builds(items: &[Item]) -> bool {
+        let mut live = items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    Kind::BackgroundTask | Kind::Subagent | Kind::ChildSession
+                )
+            })
+            .filter(|i| matches!(i.status, Status::Running | Status::Attention))
+            .peekable();
+        live.peek().is_some() && live.all(|i| i.build.is_some())
     }
 
     /// The status a tool call row shows. `raw` is the timeline's, `sub` the live subagent it
@@ -1228,6 +1296,22 @@ fn PortChip(port: u64) -> impl IntoView {
 }
 
 /// Indented child row: kind glyph, label, port chip, elapsed (ticking while running), status.
+/// How the CI run an item waits for is getting on (reactive): "Release · b623de07 · 7/12 jobs · 6m".
+/// None while the run is not among those the host watches for the open checkouts.
+fn build_text(item: &Item, now: f64) -> Option<String> {
+    use crate::state::ci_float::{card_face, store};
+    let id = item.build.as_ref()?.run.as_ref()?;
+    let run = store().runs.with(|all| {
+        let mut runs = all.values().flatten();
+        runs.find(|r| r.id.rsplit(':').next() == Some(id)).cloned()
+    })?;
+    let started = run.started_at.as_deref().and_then(model::iso_ms);
+    let ended = run.completed_at.as_deref().and_then(model::iso_ms);
+    let secs = |to: f64| started.map(|from| ((to - from) / 1000.0).max(0.0));
+    let face = card_face(&run, secs(now), ended.and_then(secs));
+    Some(format!("{} · {}", face.title, face.sub))
+}
+
 #[component]
 fn ItemRow(item: Item, last: bool, nested: bool, work: SubWork) -> impl IntoView {
     let id = item.id.clone();
@@ -1278,7 +1362,9 @@ fn ItemRow(item: Item, last: bool, nested: bool, work: SubWork) -> impl IntoView
                         <StatusGlyph bucket=Signal::derive(move || status.get().bucket()) size=6.0 still=true />
                     </span>
                 </span>
-                {move || cur.with(|c| c.activity.clone()).map(|a| view! {
+                {move || cur.with(|c| c.activity.clone().or_else(|| {
+                    build_text(c, work.now.get())
+                })).map(|a| view! {
                     <span class="sw-activity t-mono">{a}</span>
                 })}
             </span>
@@ -1374,17 +1460,25 @@ pub fn SubWorkStrip(work: SubWork) -> impl IntoView {
         }
     });
     let settle = settle_of(tone);
+    let builds = Memo::new(move |_| shown.with(|l| model::only_builds(l)));
     let names = move || {
         shown.with(|l| {
-            let n: Vec<&str> = l
+            let n: Vec<String> = l
                 .iter()
                 .filter(|x| matches!(x.status, Status::Running | Status::Attention))
-                .map(|x| x.label.as_str())
+                .map(|x| match build_text(x, work.now.get()) {
+                    // The words before it say what this is when nothing else runs.
+                    Some(t) if builds.get() => t,
+                    Some(t) => format!("{} · {t}", x.label),
+                    None if builds.get() => String::new(),
+                    None => x.label.clone(),
+                })
+                .filter(|x| !x.is_empty())
                 .collect();
             let extra = n.len().saturating_sub(2);
             format!(
                 "{}{}",
-                n.iter().take(2).copied().collect::<Vec<_>>().join(", "),
+                n.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
                 if extra > 0 {
                     format!(" +{extra}")
                 } else {
@@ -1412,8 +1506,14 @@ pub fn SubWorkStrip(work: SubWork) -> impl IntoView {
                         <span class=move || format!("subwork-mark sw-{}", tone.get().id()) class:live=move || busy.get()></span>
                         {move || if busy.get() {
                             view! {
-                                <span class="subwork-n t-mono">{move || r.with(|r| r.running + r.attention)}</span>
-                                <span class="subwork-label">"running"</span>
+                                {move || (!builds.get() || r.with(|r| r.running > 1)).then(|| view! {
+                                    <span class="subwork-n t-mono">{move || r.with(|r| r.running + r.attention)}</span>
+                                })}
+                                <span class="subwork-label">{move || match (builds.get(), r.with(|r| r.running > 1)) {
+                                    (true, false) => "Waiting for build",
+                                    (true, true) => "builds to wait for",
+                                    _ => "running",
+                                }}</span>
                                 <span class="subwork-names">{names}</span>
                             }
                             .into_any()
@@ -1856,6 +1956,44 @@ mod tests {
         let settled = from_timeline("p", &rows(true), t0);
         assert_eq!(settled[0].status, Status::Failed);
         assert_eq!(time_text(&settled[0], 0.0), "10s");
+    }
+
+    #[test]
+    fn commands_that_wait_for_a_build() {
+        let run = |cmd: &str| build_wait(cmd).map(|b| b.run);
+        let id = || Some(Some("51964107033".to_owned()));
+        assert_eq!(run("frogg-next ci watch 51964107033 --then Release"), id());
+        assert_eq!(run("/opt/frogg/bin/frogg ci watch"), Some(None));
+        assert_eq!(
+            run("frogg ci watch https://github.com/o/r/actions/runs/51964107033/job/12"),
+            id()
+        );
+        assert_eq!(
+            run("cat > /tmp/w.sh <<'E' R=o/r gh run watch 51964107033 --repo $R --exit-status"),
+            id()
+        );
+        assert_eq!(
+            run("while :; do s=$(gh run view 51964107033 --json status); sleep 30; done"),
+            id()
+        );
+        assert_eq!(run("gh run view 51964107033 --log"), None);
+        assert_eq!(run("npm run ci watch"), None);
+        assert_eq!(run("cargo test"), None);
+    }
+
+    #[test]
+    fn only_builds_ignores_what_has_ended() {
+        let item = |kind, status, build: bool| {
+            let mut i = Item::new("x".into(), kind, "x".into(), status, "p");
+            i.build = build.then(BuildWait::default);
+            i
+        };
+        let build = item(Kind::BackgroundTask, Status::Running, true);
+        let done = item(Kind::BackgroundTask, Status::Done, false);
+        let agent = item(Kind::Subagent, Status::Running, false);
+        assert!(only_builds(&[build.clone(), done.clone()]));
+        assert!(!only_builds(&[build, agent]));
+        assert!(!only_builds(&[done]));
     }
 
     #[test]
