@@ -49,3 +49,14 @@ was chosen, what else was possible, and what a change would take. Newest last.
   release.
 - **Instead:** keep the real request and ignore its failure.
 - **To change:** small.
+
+## 7. #330: Claude runs without the Node sidecar by default
+
+- **Chosen:** the native provider is the default again. It was switched off on 2026-12-22 because it
+  could do less. A shared test now compares what both start Claude with, and the one large gap
+  (conversations open in two places) is ported. Tried with the real `claude` on Linux only.
+- **Kept:** the sidecar, behind `FROGG_RS_NATIVE_CLAUDE=0`. Removing it waits for a release that ran
+  on Windows and macOS too.
+- **Limits:** while a turn waits for the other place to finish, a change of mode or model waits with
+  it. Fast mode is said to be off explicitly, so Claude's own settings cannot turn it on.
+- **To change:** small, one default.

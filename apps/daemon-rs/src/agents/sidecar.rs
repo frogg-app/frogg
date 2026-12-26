@@ -301,9 +301,9 @@ pub(super) fn claude_modes() -> Value {
     ])
 }
 
-/// The Claude provider for a spec: native over stream-json (`claude_native.rs`) when
-/// `FROGG_RS_NATIVE_CLAUDE` turns it on, else the Node sidecar. With no sidecar to be found
-/// Claude is listed as unavailable, saying so: it never switches to the native one by itself.
+/// The Claude provider for a spec: native over stream-json (`claude_native.rs`), or the Node
+/// sidecar when `FROGG_RS_NATIVE_CLAUDE=0` picks it. With no sidecar to be found Claude is then
+/// listed as unavailable, saying so: it never switches to the native one by itself.
 pub fn claude_provider(spec: &super::provider::ProviderSpec) -> Arc<dyn Provider> {
     if super::claude_native::enabled() {
         return Arc::new(super::claude_native::ClaudeNativeProvider::from_spec(spec));
