@@ -1,10 +1,6 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import {
-  reclaimMainPid,
   startSystemdNotify,
   stripNotifyEnv,
   watchdogIntervalMs,
@@ -70,22 +66,3 @@ describe("Node-fallback sd_notify", () => {
     expect(watchdogIntervalMs({ WATCHDOG_USEC: "30000000" })).toBe(15_000);
   });
 });
-
-test.skipIf(process.platform === "win32")(
-  "takes the main process role back, and does without systemd-notify",
-  async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "sd-notify-"));
-    const log = path.join(dir, "log");
-    const tool = path.join(dir, "systemd-notify");
-    writeFileSync(tool, `#!/bin/sh\necho "$@" >> "${log}"\n`);
-    chmodSync(tool, 0o755);
-    try {
-      await reclaimMainPid({ PATH: `${dir}:/usr/bin:/bin` });
-      await reclaimMainPid({ PATH: `${dir}:/usr/bin:/bin`, NOTIFY_SOCKET: "/run/x" });
-      expect(readFileSync(log, "utf8")).toBe(`MAINPID=${process.pid}\n`);
-      await reclaimMainPid({ PATH: "/nowhere", NOTIFY_SOCKET: "/run/x" });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);

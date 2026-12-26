@@ -1,6 +1,7 @@
 import { brand } from "@frogg/branding";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { GRACEFUL_STOP_TIMEOUT_MS, gracefulStopScript } from "./graceful-stop.js";
 import { assertServiceCommandAllowed } from "./unit-guard.js";
 
 interface ServiceCommandResult {
@@ -99,6 +100,7 @@ export function stopOwnedDaemonService(
         return "preserve_execution";
       }
     }
+    adapter.run("/bin/sh", ["-c", gracefulStopScript(unit)], GRACEFUL_STOP_TIMEOUT_MS);
     command = "systemctl";
     args = ["--user", "stop", unit];
   } else if (adapter.platform === "darwin" && adapter.uid !== undefined) {

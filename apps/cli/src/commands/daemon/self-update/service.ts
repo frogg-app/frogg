@@ -8,6 +8,7 @@ import { bundleLauncherPath } from "./bundle.js";
 import { appendSelfUpdateLog, currentLinkPath } from "./layout.js";
 import { isInsideSystemdUnit } from "../service/state.js";
 import { upgradeWindowsRunKey } from "../service/windows-run-key.js";
+import { gracefulStopScript } from "../service/graceful-stop.js";
 import { assertServiceCommandAllowed } from "../service/unit-guard.js";
 
 /**
@@ -392,6 +393,7 @@ export function createSystemdServiceManager(
     overrides?.unitFile ?? systemdUnitPath(),
     isRunning,
     () => {
+      run("/bin/sh", ["-c", gracefulStopScript(SYSTEMD_UNIT)]);
       const result = run("systemctl", ["--user", "restart", SYSTEMD_UNIT]);
       if (result.status !== 0) {
         throw new Error(`systemctl --user restart ${SYSTEMD_UNIT} failed: ${result.stderr.trim()}`);

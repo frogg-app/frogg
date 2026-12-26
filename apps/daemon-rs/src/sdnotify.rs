@@ -85,13 +85,18 @@ impl Notifier {
         let _ = state;
     }
 
+    /// Never `MAINPID`: under the CLI systemd is not this process's parent, and it does not wait
+    /// for such a main process. A stop would SIGKILL the daemon before it marked the turns in
+    /// flight for the next one. The CLI stays the main process and passes the stop on.
+    const READY: &'static str = "READY=1";
+
     /// `READY=1` now, then `WATCHDOG=1` every half period from the runtime for as long as it
     /// keeps scheduling tasks.
     pub fn ready_and_watch(self) {
         if !self.enabled() {
             return;
         }
-        self.notify(&format!("READY=1\nMAINPID={}", std::process::id()));
+        self.notify(Self::READY);
         let Some(period) = self.watchdog else { return };
         let interval = (period / 2).max(Duration::from_millis(500));
         tracing::info!(
@@ -144,6 +149,23 @@ mod tests {
         let mut buf = [0u8; 64];
         let n = server.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"WATCHDOG=1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn ready_does_not_claim_the_units_main_process() {
+        let dir = std::env::temp_dir().join(format!("sdnotify-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notify.sock");
+        let server = UnixDatagram::bind(&path).unwrap();
+        Notifier {
+            socket: socket_addr(path.as_os_str()),
+            watchdog: None,
+        }
+        .ready_and_watch();
+        let mut buf = [0u8; 64];
+        let n = server.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
         let _ = std::fs::remove_dir_all(dir);
     }
 

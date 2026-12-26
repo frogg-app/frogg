@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { gracefulStopScript } from "./graceful-stop.js";
 import { assertServiceCommandAllowed } from "./unit-guard.js";
 
 /**
@@ -230,16 +231,16 @@ export function restartService(
       "--quiet",
       `--unit=${transient}`,
       "--",
-      "systemctl",
-      "--user",
-      "restart",
-      unit,
+      "/bin/sh",
+      "-c",
+      `${gracefulStopScript(unit)}\nexec systemctl --user restart '${unit}'`,
     ]);
     if (result.status === 0) return "systemd-run";
     // No systemd-run (or it refused): fall through and accept that this
     // process may not survive the stop. Better a restart that kills this
     // shell than a host left with a dead unit.
   }
+  if (deps.platform === "linux") deps.run("/bin/sh", ["-c", gracefulStopScript(unit)]);
   const result = deps.run("systemctl", ["--user", "restart", unit]);
   if (result.status !== 0) {
     throw new Error(`systemctl --user restart ${unit} failed: ${result.stderr?.trim() ?? ""}`);

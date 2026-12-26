@@ -424,6 +424,22 @@ inside_service_cgroup() {
   grep -Fq "/${SERVICE_NAME}.service" "${cgroup_file}" 2>/dev/null
 }
 
+# Up to 1.8.0-next.39 the daemon made itself the unit's main process, which systemd kills
+# without waiting: turns in flight were lost. Ask such a daemon to stop first. The same script
+# as apps/cli/src/commands/daemon/service/graceful-stop.ts.
+graceful_stop_script() {
+  cat <<EOF
+pid=\$(systemctl --user show '${SERVICE_NAME}.service' --property=MainPID --value 2>/dev/null)
+if [ "\$pid" -gt 1 ] 2>/dev/null; then
+parent=\$(ps -o ppid= -p "\$pid" 2>/dev/null | tr -d ' ')
+if [ -n "\$parent" ] && grep -Fq '/${SERVICE_NAME}.service' "/proc/\$parent/cgroup" 2>/dev/null; then
+kill -TERM "\$pid" 2>/dev/null; n=0
+while kill -0 "\$pid" 2>/dev/null && [ "\$n" -lt 100 ]; do sleep 0.2; n=\$((n + 1)); done
+fi
+fi
+EOF
+}
+
 restart_systemd_service() {
   if inside_service_cgroup && command -v systemd-run >/dev/null 2>&1; then
     # A transient unit lives outside the daemon's cgroup, so it survives the
@@ -435,13 +451,15 @@ restart_systemd_service() {
     log "the restart continues without this shell; check it with: ${BRAND_CLI} status"
     if systemd-run --user --collect --quiet \
       --unit="${SERVICE_NAME}-install-$$" \
-      -- /bin/sh -c "systemctl --user stop '${SERVICE_NAME}'; '${FROGG_INSTALL_DIR}/current/bin/${BRAND_CLI}' daemon stop --force >/dev/null 2>&1; systemctl --user start '${SERVICE_NAME}'"; then
+      -- /bin/sh -c "$(graceful_stop_script)
+systemctl --user stop '${SERVICE_NAME}'; '${FROGG_INSTALL_DIR}/current/bin/${BRAND_CLI}' daemon stop --force >/dev/null 2>&1; systemctl --user start '${SERVICE_NAME}'"; then
       SERVICE_RESTART_HANDED_OFF=1
       return 0
     fi
     log "systemd-run was refused; restarting inline (this shell may be terminated)"
   fi
   if systemctl --user is-active --quiet "${SERVICE_NAME}"; then
+    /bin/sh -c "$(graceful_stop_script)" || true
     systemctl --user stop "${SERVICE_NAME}"
   fi
   stop_existing_daemon

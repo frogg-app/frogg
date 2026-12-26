@@ -141,7 +141,8 @@ describe("restartService", () => {
   test("restarts the unit directly from outside its cgroup", () => {
     const { deps, calls } = restartDeps({ inside: false });
     expect(restartService(systemdRegistration, deps)).toBe("direct");
-    expect(calls).toEqual([["systemctl", "--user", "restart", UNIT]]);
+    expect(calls.at(-1)).toEqual(["systemctl", "--user", "restart", UNIT]);
+    expect(calls.map((call) => call[0])).toEqual(["/bin/sh", "systemctl"]);
   });
 
   test("hands the restart to a transient unit when called from inside the daemon cgroup", () => {
@@ -150,13 +151,15 @@ describe("restartService", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.[0]).toBe("systemd-run");
     expect(calls[0]).toContain(`--unit=${brand.id}-restart-1234`);
-    expect(calls[0]?.slice(-4)).toEqual(["systemctl", "--user", "restart", UNIT]);
+    expect(calls[0]?.at(-1)).toMatch(
+      new RegExp(`kill -TERM[^]*systemctl --user restart '${UNIT}'$`),
+    );
   });
 
   test("falls back to a direct restart when systemd-run is unavailable", () => {
     const { deps, calls } = restartDeps({ inside: true, systemdRunStatus: 1 });
     expect(restartService(systemdRegistration, deps)).toBe("direct");
-    expect(calls.map((call) => call[0])).toEqual(["systemd-run", "systemctl"]);
+    expect(calls.map((call) => call[0])).toEqual(["systemd-run", "/bin/sh", "systemctl"]);
   });
 
   test("a failing restart is reported with its stderr", () => {

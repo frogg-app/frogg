@@ -122,7 +122,8 @@ export function assertServiceCommandAllowed(
 ): void {
   if (!isUnderTest(env)) return;
   const name = path.basename(program).replace(/\.exe$/i, "");
-  if (SERVICE_MANAGERS.has(name)) {
+  const shell = name === "sh" && args.some((arg) => /\b(systemctl|launchctl)\b/.test(arg));
+  if (shell || SERVICE_MANAGERS.has(name)) {
     throw new Error(
       `Refusing to run ${[name, ...args].join(" ")} under test: inject a fake runner instead`,
     );
