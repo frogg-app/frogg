@@ -499,6 +499,8 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
     let on_input = Callback::new(move |data: String| {
         if ctrl.get_untracked() {
             ctrl.set(false);
+            // The program got another key than the one typed: nothing of it can be corrected.
+            handle.forget_typed();
             send(with_ctrl(&data));
         } else {
             send(data);
@@ -602,8 +604,11 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
                 }
             }
         >
-            <Terminal handle=handle on_input=on_input on_resize=on_resize autofocus=true />
-            {move || app.viewport.phone().then(|| view! { <KeyBar ctrl=ctrl send=Callback::new(send) /> })}
+            <Terminal handle=handle on_input=on_input on_resize=on_resize on_scroll_input=Callback::new(send) autofocus=true />
+            {move || app.viewport.phone().then(|| view! { <KeyBar ctrl=ctrl send=Callback::new(move |data| {
+                handle.forget_typed();
+                send(data);
+            }) /> })}
             <div class="pn-drop-ring" class:on=move || over.get()></div>
             {move || {
                 let s = sending.get();

@@ -137,7 +137,7 @@ pub fn rows(screen: &Screen, cursor: bool) -> Vec<Vec<Run>> {
             let text = if cell.has_contents() {
                 cell.contents()
             } else {
-                " ".to_string()
+                " "
             };
             match &mut cur {
                 Some((s, t)) if *s == style => t.push_str(&text),
@@ -150,7 +150,7 @@ pub fn rows(screen: &Screen, cursor: bool) -> Vec<Vec<Run>> {
                             style,
                         });
                     }
-                    cur = Some((style, text));
+                    cur = Some((style, text.to_owned()));
                 }
             }
         }
@@ -518,4 +518,13 @@ pub fn snapshot_to_ansi(state: &TerminalSnapshot) -> String {
         out.push_str("\x1b[?7h");
     }
     out
+}
+
+/// What to send so that a program that was sent `had` has `now`: a rubout for each character
+/// that is gone, then the new text.
+pub fn correction(had: &str, now: &str) -> String {
+    let same = had.chars().zip(now.chars()).take_while(|(a, b)| a == b);
+    let same: usize = same.map(|(c, _)| c.len_utf8()).sum();
+    let gone = had[same..].chars().count();
+    "\x7f".repeat(gone) + &now[same..].replace('\n', "\r")
 }

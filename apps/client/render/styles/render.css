@@ -711,6 +711,8 @@
   line-height: 1.25;
   font-variant-ligatures: none;
   cursor: text;
+  /* A finger scrolls the scrollback, which the browser knows nothing of. */
+  touch-action: none;
 }
 .fr-term-rows {
   white-space: pre;

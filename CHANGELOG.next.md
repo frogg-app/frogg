@@ -25,6 +25,8 @@ Short notes for each Frogg Next release, newest first.
 - Claude runs straight from the daemon, without a Node process in between.
   `FROGG_RS_NATIVE_CLAUDE=0` goes back.
 - Claude is told again to link files with their full path, so tapping one opens it.
+- Terminal on a phone: drag to scroll, and a word the keyboard corrects is replaced instead of typed
+  twice.
 - Toasts sit at the top right and slide down.
 - A compaction shows as one row, and leaves none when it is stopped or fails.
 

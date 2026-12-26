@@ -54,7 +54,7 @@ fn scrollback_and_wide_chars() {
     let mut p = parser(2, 10);
     p.process(b"one\r\ntwo\r\nthree\r\n\xe4\xbd\xa0ok");
     assert_eq!(text_of(&rows(p.screen(), false)[1]), "你ok");
-    p.set_scrollback(1);
+    p.screen_mut().set_scrollback(1);
     let r = rows(p.screen(), false);
     assert_eq!(text_of(&r[0]), "two");
     assert_eq!(text_of(&r[1]), "three");
@@ -132,7 +132,7 @@ fn snapshot_replays_verbatim_without_wrap_flags() {
     p.process(ansi.as_bytes());
     assert_eq!(p.screen().contents(), "aR\ncd");
     assert_eq!(p.screen().cursor_position(), (1, 2));
-    p.set_scrollback(1);
+    p.screen_mut().set_scrollback(1);
     assert_eq!(p.screen().contents(), "old\naR");
 }
 
@@ -182,4 +182,27 @@ fn wheel_reports_follow_the_mouse_encoding() {
     let mut p = parser(5, 20);
     p.process(b"\x1b[?1000h\x1b[?1006h");
     assert_eq!(p.screen().mouse_protocol_encoding(), E::Sgr);
+}
+
+#[test]
+fn a_keyboards_correction_replaces_the_word() {
+    use super::model::correction;
+    assert_eq!(correction("", "t"), "t");
+    assert_eq!(correction("termkna", "termknal"), "l");
+    assert_eq!(correction("termknal", "terminal "), "\x7f\x7f\x7f\x7final ");
+    assert_eq!(correction("ls", "l"), "\x7f");
+    assert_eq!(correction("ls", "ls"), "");
+    assert_eq!(correction("ls", "ls\n"), "\r");
+    assert_eq!(correction("né", "nè"), "\x7fè");
+    assert_eq!(correction("ni", "你"), "\x7f\x7f你");
+}
+
+/// `vt100` 0.15 got this wrong, and panicked with overflow checks on.
+#[test]
+fn scrolling_back_further_than_a_screen_shows_those_lines() {
+    let mut p = vt100::Parser::new(2, 10, 50);
+    p.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    p.screen_mut().set_scrollback(4);
+    assert_eq!(p.screen().contents(), "1\n2");
+    assert_eq!(super::model::rows(p.screen(), false).len(), 2);
 }

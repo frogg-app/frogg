@@ -11,7 +11,7 @@ leptos.workspace = true
 serde.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 similar = { version = "2", default-features = false, features = ["text"] }
-vt100 = "0.15"
+vt100 = "0.16"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
   "Clipboard",
@@ -25,11 +25,15 @@ web-sys = { version = "0.3", features = [
   "HtmlElement",
   "HtmlTextAreaElement",
   "KeyboardEvent",
+  "MediaQueryList",
   "MouseEvent",
   "Navigator",
+  "Performance",
+  "PointerEvent",
   "ResizeObserver",
   "ResizeObserverEntry",
   "Selection",
+  "TouchEvent",
   "WheelEvent",
   "Window",
 ] }

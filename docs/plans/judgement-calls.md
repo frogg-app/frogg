@@ -70,3 +70,15 @@ was chosen, what else was possible, and what a change would take. Newest last.
 - **Instead:** a separate helper program. It would have to be built, signed and shipped too.
 - **Left:** terminals, `gh`, `npm` and other rarer programs still start the old way.
 - **To change:** small.
+
+## 9. #244 and #245: typing and scrolling in the terminal on a phone
+
+- **Corrections:** the terminal gets a rubout for each character the keyboard replaces, then the new
+  text. In programs where that key does something else (vim outside insert mode) a correction would
+  misbehave, so keyboards are also asked not to autocorrect.
+- **Chinese and Japanese input** reaches the shell while it is composed and is then replaced. Waiting
+  for the final text looks cleaner, but would hide ordinary words on keyboards that compose them.
+- **Scrolling** runs on after a flick only in the scrollback. In full-screen programs it stops with
+  the finger, as it would go on sending keys. Pinch zoom no longer starts on the terminal.
+- **Tried** in Chromium's phone mode, not on a real phone.
+- **To change:** small.
