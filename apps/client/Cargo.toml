@@ -10,7 +10,7 @@ members = ["core", "render", "render/demo", "plugin-frame", "ui", "src-tauri"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.8.0-next.36"
+version = "1.8.0-next.37"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.85"

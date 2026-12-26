@@ -1,6 +1,6 @@
 {
   "name": "@frogg/app",
-  "version": "1.8.0-next.36",
+  "version": "1.8.0-next.37",
   "private": true,
   "main": "index.ts",
   "scripts": {
