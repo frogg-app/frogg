@@ -433,6 +433,16 @@ pub fn Chat(
         let (loaded, syncing) = (tl.loaded.clone(), tl.syncing.clone());
         Memo::new(move |_| loaded.get() && syncing.get() > 0)
     };
+    // Rows that come in once the chat is up are new, and are revealed from their first word; those
+    // it opens with, or catches up on, are history.
+    let (live_loaded, live_syncing) = (tl.loaded.clone(), tl.syncing.clone());
+    let opened = StoredValue::new(false);
+    set_timeout(
+        move || {
+            opened.try_set_value(true);
+        },
+        std::time::Duration::from_millis(400),
+    );
     let host_for_detail = host.clone();
     let strip_tl = tl.clone();
     let strip_host = host.clone();
@@ -481,7 +491,11 @@ pub fn Chat(
                                 let streaming = Signal::derive(move || {
                                     running.get() && last_key.get() == Some(uid)
                                 });
-                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming uid=uid /> }
+                                let fresh = opened.get_value()
+                                    && live_loaded.get_untracked()
+                                    && live_syncing.get_untracked() == 0
+                                    && last_key.get_untracked() == Some(uid);
+                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming uid=uid fresh=fresh /> }
                             }
                         />
                         // Keyed on the request id, so a live agent update keeps a half-typed reply.

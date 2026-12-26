@@ -5,6 +5,7 @@
 mod image;
 mod parse;
 mod path;
+mod stream;
 
 pub use image::{
     clear_image_cache, image_data_url, HostImage, ImageLoader, ImageRead, ImageRoot,
@@ -15,6 +16,7 @@ pub use parse::{
     safe_href, Align, Block, ImageSource, Inline, Item, Node,
 };
 pub use path::{file_path, FilePath};
+pub use stream::stream_prefix;
 
 use crate::code::CodeFence;
 use leptos::prelude::*;

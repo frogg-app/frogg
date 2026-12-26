@@ -16,6 +16,7 @@
 //!   (30 s cap), as the TS stub with `interruptError`.
 //! - "emit timeline items: <json>": emits exactly the scripted timeline rows
 //!   (`[{ "count"?: n, "item": {...} }]`, "{i}" = 1-based index), as the TS fake.
+//!   An item `{"type":"wait","ms":80}` pauses between rows.
 //! - an agent titled "Start failure agent": its turns fail to start (the TS
 //!   stub's `startError`), so `create_agent` with an initial prompt fails.
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
@@ -752,6 +753,12 @@ impl Provider for MockProvider {
             if let Some(items) = scripted_timeline_items(&prompt) {
                 let count = items.len();
                 for item in items {
+                    // `{"type":"wait","ms":80}` spaces rows out, as a model writing does.
+                    if item["type"] == "wait" {
+                        let ms = item["ms"].as_u64().unwrap_or(0).min(5_000);
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        continue;
+                    }
                     send(json!({ "type": "timeline", "provider": provider, "item": item })).await;
                 }
                 send(json!({ "type": "turn_completed", "provider": provider,

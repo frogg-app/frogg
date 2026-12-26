@@ -515,6 +515,9 @@ pub fn TimelineItem(
     /// The row's render id; with a [`SenderCtx`] in context, user messages show their sender.
     #[prop(optional)]
     uid: Option<u64>,
+    /// It came in while the chat was open, rather than with its history.
+    #[prop(optional)]
+    fresh: bool,
 ) -> impl IntoView {
     // The row's kind never changes; its content does (streamed text, a tool call settling).
     let kind = entry.with_untracked(|e| e.kind().to_owned());
@@ -581,7 +584,7 @@ pub fn TimelineItem(
                     <span class="tl-diamond"></span>
                     <span class="tl-who">{move || provider.get()}</span>
                 </div>
-                <RevealReply text=text streaming=streaming on_link=on_link() />
+                <RevealReply text=text streaming=streaming on_link=on_link() fresh=fresh />
                 {uid.zip(use_context::<ReplyActs>()).map(|(uid, acts)| view! {
                     <ReplyActions uid=uid text=text message_id=message_id acts=acts />
                 })}

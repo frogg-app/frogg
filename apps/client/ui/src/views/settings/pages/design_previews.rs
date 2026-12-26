@@ -236,7 +236,12 @@ const STREAM: &str = "The flicker came from the **session list** re-sorting on e
 - `SessionList` now memoises rows by `id`
 - the sort key ignores `updatedAt` while an agent is *working*
 
-Run `npm test` to confirm.";
+```rust
+let rows = sessions.sorted_by(shown_at);
+```
+
+1. Run `npm test`
+2. Check that **nothing jumps**";
 
 /// A short bursty stream of sample markdown through the production reply reveal.
 #[component]
@@ -268,7 +273,7 @@ fn Stream() -> impl IntoView {
                 let Some(cur) = len.try_get_untracked() else {
                     return;
                 };
-                let next = (cur + 2 + (js_sys::Math::random() * 12.0) as usize).min(total);
+                let next = (cur + 8 + (js_sys::Math::random() * 32.0) as usize).min(total);
                 if len.try_set(next).is_some() {
                     return;
                 }

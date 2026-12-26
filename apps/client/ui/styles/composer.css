@@ -338,20 +338,20 @@
 }
 .rv-fade {
   position: relative;
-  animation: rv-fade calc(180ms * var(--motion)) var(--ease) backwards;
+  animation: rv-fade calc(140ms * var(--motion)) var(--ease) var(--rv-d, 0ms) backwards;
 }
 .rv-blur {
-  animation: rv-blur calc(220ms * var(--motion)) var(--ease) backwards;
+  animation: rv-blur calc(180ms * var(--motion)) var(--ease) var(--rv-d, 0ms) backwards;
 }
 .rv-slide {
   position: relative;
-  animation: rv-slide calc(200ms * var(--motion)) var(--ease) backwards;
+  animation: rv-slide calc(150ms * var(--motion)) var(--ease) var(--rv-d, 0ms) backwards;
 }
 .rv-type {
-  animation: rv-type calc(90ms * var(--motion)) linear backwards;
+  animation: rv-type calc(50ms * var(--motion)) linear var(--rv-d, 0ms) backwards;
 }
 .rv-glow {
-  animation: rv-glow calc(700ms * var(--motion)) ease-out backwards;
+  animation: rv-glow calc(450ms * var(--motion)) ease-out var(--rv-d, 0ms) backwards;
 }
 .rv-wipe {
   mask-image: linear-gradient(90deg, #000 0%, #000 40%, transparent 55%, transparent 100%);
@@ -360,7 +360,17 @@
   -webkit-mask-size: 300% 100%;
   mask-repeat: no-repeat;
   -webkit-mask-repeat: no-repeat;
-  animation: rv-wipe calc(420ms * var(--motion)) var(--ease);
+  animation: rv-wipe calc(220ms * var(--motion)) var(--ease) var(--rv-d, 0ms) backwards;
+}
+/* What is not text (list markers, code, rows, rules, images) fades in whole. */
+@keyframes rv-el {
+  0% {
+    opacity: 0;
+  }
+}
+.rv-el,
+.rv-li::before {
+  animation: rv-el calc(140ms * var(--motion)) var(--ease) var(--rv-d, 0ms) backwards;
 }
 /* Scramble: the real text holds the layout (transparent) under a settling noise overlay. */
 .rv-scr {
@@ -378,9 +388,14 @@
   white-space: pre;
   color: var(--cyan2);
 }
-/* Caret mode: a block leads the stream, blinking once the stream pauses. */
-.rv-caret .fr-md > :last-child::after,
-.rv-caret .fr-md:empty::after {
+/* Caret mode: a block leads the stream, blinking once the stream pauses. In a list it follows
+   the last item's text. */
+.rv-caret .fr-md:empty::after,
+.rv-caret .fr-md > :last-child:not(ul, ol)::after,
+.rv-caret
+  .fr-md
+  > :last-child
+  :is(li:last-child > .fr-md-li > :last-child:not(ul, ol)):not(li:not(:last-child) *)::after {
   content: "";
   display: inline-block;
   width: 0.55em;
@@ -389,12 +404,14 @@
   vertical-align: -0.15em;
   background: var(--cyan);
 }
-.rv-caret.idle .fr-md > :last-child::after,
-.rv-caret.idle .fr-md:empty::after {
+.rv-caret.idle .fr-md::after,
+.rv-caret.idle .fr-md :last-child::after {
   animation: rv-blink calc(1000ms * var(--motion)) linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .rv {
+  .rv,
+  .rv-el,
+  .rv-li::before {
     animation: none !important;
   }
 }

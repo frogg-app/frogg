@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsCast;
 
 use crate::components::{Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::state::Bucket;
@@ -338,6 +339,8 @@ impl Toasts {
     }
 
     pub fn dismiss(&self, id: u64) {
+        // The toast under the pointer may be the one going; moving on the rest holds them again.
+        self.resume();
         self.timers.update_value(|m| {
             m.remove(&id);
         });
@@ -354,8 +357,7 @@ impl Toasts {
         set_timeout(
             move || {
                 list.update(|l| l.retain(|t| !t.leaving));
-                // An empty stack hides itself (`:empty`), so the pointer never "leaves" it:
-                // drop a hover hold that would otherwise freeze the next toasts.
+                // Nothing left to hold.
                 if list.with_untracked(Vec::is_empty) {
                     paused.set(false);
                     timers.update_value(|m| m.clear());
@@ -411,18 +413,71 @@ fn clock_now() -> String {
     )
 }
 
+/// A mouse resting on the stack this long no longer holds it.
+const HOLD_MS: u64 = 8000;
+
+/// Holds the countdowns while a mouse is over the stack. Only a mouse that moves there: a toast
+/// that comes up under a resting pointer counts down like any other. Enter and leave events are
+/// no guide: WebKit sends no leave when the toast under the pointer goes or the window loses it,
+/// and a tap has no leave at all, which left every toast on screen until the next hover.
+fn hold_on_hover(toasts: Toasts, stack: NodeRef<leptos::html::Div>) {
+    let rest = StoredValue::new_local(None::<TimeoutHandle>);
+    let release = move || {
+        if let Some(h) = rest.try_update_value(Option::take).flatten() {
+            h.clear();
+        }
+        toasts.resume();
+    };
+    let last = StoredValue::new((0, 0));
+    let moved = window_event_listener(leptos::ev::pointermove, move |e| {
+        // Browsers repeat a move, at the same place, when what is under the pointer changes.
+        let at = (e.screen_x(), e.screen_y());
+        if last.try_update_value(|l| std::mem::replace(l, at)) == Some(at) {
+            return;
+        }
+        let over = e.pointer_type() == "mouse"
+            && stack.try_get_untracked().flatten().is_some_and(|s| {
+                let on = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+                s.contains(on.as_ref())
+            });
+        if !over {
+            if toasts.paused.get_untracked() {
+                release();
+            }
+            return;
+        }
+        toasts.pause();
+        if let Some(h) = rest.try_update_value(Option::take).flatten() {
+            h.clear();
+        }
+        rest.set_value(set_timeout_with_handle(release, Duration::from_millis(HOLD_MS)).ok());
+    });
+    let blurred = window_event_listener(leptos::ev::blur, move |_| release());
+    let out = window_event_listener(leptos::ev::pointerout, move |e| {
+        // To nothing: it left the window.
+        if e.related_target().is_none() && toasts.paused.get_untracked() {
+            release();
+        }
+    });
+    on_cleanup(move || {
+        moved.remove();
+        blurred.remove();
+        out.remove();
+        release();
+    });
+}
+
 #[component]
 pub fn ToastHost() -> impl IntoView {
     let app = crate::state::get();
     let toasts = app.toasts;
+    let stack = NodeRef::<leptos::html::Div>::new();
+    hold_on_hover(toasts, stack);
     view! {
         <div
             class="toasts"
             class:phone=move || app.viewport.phone()
-            // Only a mouse hover holds the countdowns: a tap fires enter without a reliable
-            // leave, which used to freeze every toast on screen for good.
-            on:pointerenter=move |e: web_sys::PointerEvent| if e.pointer_type() == "mouse" { toasts.pause() }
-            on:pointerleave=move |_| toasts.resume()
+            node_ref=stack
         >
             <For
                 each=move || toasts.list.get()
