@@ -650,6 +650,10 @@ pub fn TimelineItem(
         }
         "compaction" => {
             let entry_for_summary = entry.clone();
+            // An unfinished compaction shows only while it runs: one that was stopped or failed
+            // never gets a finished state, and leaves no row.
+            let e = entry.clone();
+            let gone = move || !streaming.get() && e.with(Entry::is_compacting);
             let label = move || {
                 entry.with(|e| {
                     let item = &e.item;
@@ -694,7 +698,7 @@ pub fn TimelineItem(
                 }
                 .into_any(),
                 None => view! {
-                    <div class="tl-compaction">
+                    <div class="tl-compaction" class:hidden=gone>
                         <span class="tl-compaction-line"></span>
                         <span class="t-label">{label}</span>
                         <span class="tl-compaction-line"></span>

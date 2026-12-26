@@ -307,6 +307,9 @@
   gap: 10px;
   margin: 18px 0 4px;
 }
+.tl-compaction.hidden {
+  display: none;
+}
 .tl-compaction-line {
   flex: 1;
   height: 1px;

@@ -10,6 +10,7 @@ Short notes for each Frogg Next release, newest first.
   provider's early autocompact. Choose per provider in Settings → Host → Sessions.
 - Claude's default model shows which one it is: Default (Opus 5.6).
 - Toasts sit at the top right and slide down.
+- A compaction shows as one row, and leaves none when it is stopped or fails.
 
 ## 1.8.0-next.30 — 2026-12-24
 

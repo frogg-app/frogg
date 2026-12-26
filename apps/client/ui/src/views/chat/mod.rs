@@ -125,6 +125,7 @@ fn activity(last: Option<&Entry>, waiting: bool) -> String {
             }
         }
         Some(e) if e.kind() == "assistant_message" => "Writing".into(),
+        Some(e) if e.is_compacting() => "Compacting".into(),
         _ => "Thinking".into(),
     }
 }

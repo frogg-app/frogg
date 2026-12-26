@@ -66,6 +66,11 @@ impl Entry {
         self.item.get(k).and_then(Value::as_str)
     }
 
+    /// A provider compaction that has started and not finished.
+    pub fn is_compacting(&self) -> bool {
+        self.kind() == "compaction" && self.str("status") == Some("loading")
+    }
+
     /// The row identity ui-next keys on: the tool call or message id, else the sequence.
     fn base_key(&self) -> String {
         match (self.kind(), self.str("callId"), self.str("messageId")) {
@@ -85,18 +90,21 @@ fn str_of(v: &Value, k: &str) -> Option<String> {
 enum Fold {
     /// Streamed text joins the last row.
     Append(usize),
-    /// A tool call's later state replaces its row.
+    /// A tool call's or compaction's later state replaces its row.
     Replace(usize),
     Push,
 }
 
 /// Streamed chunks of one assistant message (or reasoning) fold into the last row; a tool call
-/// update replaces the row with its call id; anything else is a new row. `last` is the last
-/// entry, `find_call` the row holding a tool call id.
+/// update replaces the row with its call id; a compaction replaces the unfinished one it follows
+/// up (Claude repeats "compacting", then says it is done); anything else is a new row. `last` is
+/// the last entry, `find_call` the row holding a tool call id, `open_compaction` the row of the
+/// compaction still under way.
 fn fold(
     len: usize,
     last: Option<&Entry>,
     find_call: impl Fn(&str) -> Option<usize>,
+    open_compaction: impl Fn() -> Option<usize>,
     e: &Entry,
 ) -> Fold {
     let k = e.kind();
@@ -111,6 +119,11 @@ fn fold(
     }
     if k == "tool_call" {
         if let Some(i) = e.str("callId").and_then(find_call) {
+            return Fold::Replace(i);
+        }
+    }
+    if k == "compaction" && e.item.get("cleanCut").is_none_or(Value::is_null) {
+        if let Some(i) = open_compaction() {
             return Fold::Replace(i);
         }
     }
@@ -252,9 +265,18 @@ impl Timeline {
                         .is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
                 })
             };
+            // Only a message sent meanwhile may stand between: after other output, or in another
+            // turn, the earlier compaction was stopped or failed and this is a new one.
+            let open_compaction = || {
+                let i = rows
+                    .iter()
+                    .rposition(|r| r.entry.read_untracked().kind() != "user_message")?;
+                let x = rows[i].entry.read_untracked();
+                (x.is_compacting() && x.turn_id == e.turn_id).then_some(i)
+            };
             let f = {
                 let last = rows.last().map(|r| r.entry.read_untracked());
-                fold(rows.len(), last.as_deref(), find_call, &e)
+                fold(rows.len(), last.as_deref(), find_call, open_compaction, &e)
             };
             match f {
                 Fold::Append(i) | Fold::Replace(i) => {
@@ -1124,6 +1146,48 @@ mod tests {
             assert_eq!(got[0].str("status"), Some("completed"));
             assert_eq!((got[0].seq_start, got[0].seq_end), (1, 4));
             assert_eq!(got[1].str("status"), Some("running"));
+        }
+    }
+
+    #[test]
+    fn a_compaction_is_one_row() {
+        let c =
+            |seq, turn, status: &str| e(seq, turn, json!({"type":"compaction","status":status}));
+        let list = [
+            c(1, "t", "loading"),
+            c(2, "t", "loading"),
+            e(3, "t", json!({"type":"user_message","text":"hi"})),
+            c(4, "t", "completed"),
+            // A second one, which fails: the turn goes on, then compacts again.
+            c(5, "t", "loading"),
+            e(6, "t", json!({"type":"assistant_message","text":"x"})),
+            c(7, "t", "loading"),
+            // Stopped there; the next turn's is its own.
+            c(8, "u", "completed"),
+            e(
+                9,
+                "u",
+                json!({"type":"compaction","status":"completed","cleanCut":{}}),
+            ),
+        ];
+        for per_flush in [1, 3, 9] {
+            let got = streamed(&list, per_flush).entries_untracked();
+            let rows: Vec<_> = got
+                .iter()
+                .map(|e| (e.seq_start, e.str("status").unwrap_or(e.kind())))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (1, "completed"),
+                    (3, "user_message"),
+                    (5, "loading"),
+                    (6, "assistant_message"),
+                    (7, "loading"),
+                    (8, "completed"),
+                    (9, "completed"),
+                ]
+            );
         }
     }
 
