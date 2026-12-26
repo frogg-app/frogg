@@ -1,8 +1,8 @@
 //! Claude without the Node provider sidecar: the daemon drives the installed `claude` CLI
 //! over its stream-json protocol, the way the Agent SDK does (`sdk.mjs` `ProcessTransport`
-//! and `Query`, `providers/claude/agent.ts`). Opt in with `FROGG_RS_NATIVE_CLAUDE=1`,
-//! the same name on every brand like the other native areas; Claude runs through the sidecar
-//! (`sidecar.rs`) otherwise, with the worker or without it, until this does all it does.
+//! and `Query`, `providers/claude/agent.ts`). `FROGG_RS_NATIVE_CLAUDE=0`, the same name on
+//! every brand like the other native areas, goes back to the sidecar (`sidecar.rs`); both are
+//! held to the same launches by `claude_launch_tests.rs`.
 //!
 //! One `claude` process per agent session, started on the agent's first turn with
 //! `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`:
@@ -36,6 +36,7 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::claude_history::{LiveConverter, TaskState};
+use super::claude_linked::{Follower, Lease};
 use super::provider::{
     Background, BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider,
     ProviderEvent, ProviderSpec, TurnInput,
@@ -71,14 +72,14 @@ const RESERVED_ARGS: &[&str] = &[
     "verbose",
 ];
 
-/// Whether `FROGG_RS_NATIVE_CLAUDE` picks this provider over the sidecar.
+/// Whether Claude runs through this provider: unless `FROGG_RS_NATIVE_CLAUDE` picks the sidecar.
 pub fn enabled() -> bool {
-    opted_in(std::env::var("FROGG_RS_NATIVE_CLAUDE").ok().as_deref())
+    !opted_out(std::env::var("FROGG_RS_NATIVE_CLAUDE").ok().as_deref())
 }
 
-fn opted_in(value: Option<&str>) -> bool {
+fn opted_out(value: Option<&str>) -> bool {
     let value = value.unwrap_or_default().trim().to_ascii_lowercase();
-    matches!(value.as_str(), "1" | "true" | "yes" | "on")
+    matches!(value.as_str(), "0" | "false" | "no" | "off")
 }
 
 /// A frame for the running turn, from the reader task.
@@ -171,6 +172,10 @@ struct Session {
     context_window: Mutex<Option<f64>>,
     /// Results seen on this process (`completedResultTurns`).
     results: AtomicU64,
+    /// Its transcript, which another process can add to.
+    linked: Mutex<Follower>,
+    /// One did: this process has to be resumed to know of it.
+    outdated: AtomicBool,
 }
 
 impl Session {
@@ -359,12 +364,63 @@ impl Session {
         let mut route = self.route.lock().unwrap();
         if route.as_ref().is_some_and(|r| r.token == token) {
             *route = None;
+            // Everything written during the turn was its own.
+            let path = self.transcript();
+            self.linked.lock().unwrap().skip_to_end(path);
             self.busy.store(false, Ordering::SeqCst);
         }
         while let Ok(frame) = rx.try_recv() {
             self.dispatch(&mut route, frame);
         }
         self.open_for_messages(&mut route);
+    }
+
+    fn transcript(&self) -> Option<PathBuf> {
+        let id = self.session_id.lock().unwrap().clone()?;
+        if let Some(path) = self.linked.lock().unwrap().path() {
+            if path.file_stem().is_some_and(|stem| *stem == *id) {
+                return Some(path.into());
+            }
+        }
+        let owner = self.owner.lock().unwrap().clone()?;
+        owner.provider.transcript(&owner.input, &id)
+    }
+
+    /// Takes in turns another process ran in this conversation (`ingestForeignTranscriptLines`).
+    fn follow(&self, force: bool) {
+        let path = self.transcript();
+        if self.busy.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(foreign) = self.linked.lock().unwrap().poll(path, force) else {
+            return;
+        };
+        let Some(owner) = self.owner.lock().unwrap().clone() else {
+            return;
+        };
+        let sink = owner.provider.background.lock().unwrap().clone();
+        for mut item in super::claude_history::convert(&foreign.lines) {
+            let at = item.as_object_mut().and_then(|item| item.remove("_ts"));
+            let mut event =
+                json!({ "type": "timeline", "provider": owner.provider.spec.id, "item": item });
+            if let Some(at) = at {
+                event["timestamp"] = at;
+            }
+            if let Some(sink) = &sink {
+                let _ = sink.send(Background::Event {
+                    agent_id: owner.input.agent_id.clone(),
+                    event,
+                });
+            }
+        }
+        if foreign.advanced {
+            self.outdated.store(true, Ordering::SeqCst);
+        }
+        tracing::info!(
+            agent = %owner.input.agent_id,
+            advanced = foreign.advanced,
+            "picked up what another process added to a linked conversation"
+        );
     }
 
     async fn write(&self, frame: &Value) -> Result<(), String> {
@@ -654,7 +710,15 @@ impl ClaudeNativeProvider {
         let bin = std::env::var("FROGG_RS_CLAUDE_BIN")
             .ok()
             .filter(|bin| !bin.trim().is_empty())
-            .unwrap_or_else(|| "claude".into());
+            // Tests never start the installed one, which would spend the user's tokens.
+            .unwrap_or_else(|| {
+                if cfg!(test) {
+                    "no-claude-in-tests"
+                } else {
+                    "claude"
+                }
+                .into()
+            });
         super::sidecar::claude_command(&self.spec, &bin)
     }
 }
@@ -960,6 +1024,21 @@ fn launch_mode(spec: &ProviderSpec, input: &TurnInput) -> Option<String> {
     mode_of(input).or_else(default)
 }
 
+/// The stored conversation to go on with.
+fn resume_of(input: &TurnInput) -> Option<String> {
+    let stored = input.persistence.as_ref()?;
+    str_of(stored, "sessionId")
+        .or(str_of(stored, "nativeHandle"))
+        .map(str::to_owned)
+}
+
+/// Resolves when the turn is stopped.
+async fn canceled(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// The model a launch names; Claude's own default is not named.
 fn model_of(input: &TurnInput) -> Option<String> {
     input
@@ -1080,6 +1159,8 @@ fn spawn_session(
         busy: AtomicBool::new(false),
         context_window: Mutex::new(None),
         results: AtomicU64::new(0),
+        linked: Mutex::default(),
+        outdated: AtomicBool::new(false),
     });
     let tail = Arc::new(Mutex::new(String::new()));
     let stderr_done = {
@@ -1238,6 +1319,11 @@ async fn read_frame(session: &Arc<Session>, mut frame: Value) {
                 }
                 _ => {}
             }
+            if matches!(kind, "user" | "assistant") {
+                if let Some(uuid) = str_of(&frame, "uuid") {
+                    session.linked.lock().unwrap().sent(uuid);
+                }
+            }
             let (events, workflows) = {
                 let mut tasks = session.tasks.lock().unwrap();
                 (tasks.observe(&frame), tasks.take_started_workflows())
@@ -1259,6 +1345,20 @@ async fn read_frame(session: &Arc<Session>, mut frame: Value) {
                 tokio::spawn(watch_workflow(Arc::downgrade(session), id));
             }
         }
+    }
+}
+
+/// Follows the session's transcript while its process lives.
+async fn watch_transcript(session: std::sync::Weak<Session>) {
+    loop {
+        tokio::time::sleep(super::claude_linked::POLL).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        if !session.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || session.follow(false)).await;
     }
 }
 
@@ -2038,17 +2138,27 @@ fn fork_transcript(
 }
 
 impl ClaudeNativeProvider {
+    fn transcript(&self, input: &TurnInput, session_id: &str) -> Option<PathBuf> {
+        let dirs = transcript_dirs(&self.spec, &input.provider_account_id);
+        super::claude_history::find_transcript(&dirs, &input.cwd, session_id)
+    }
+
+    /// The transcript the next turn goes on in, once there is one.
+    fn next_transcript(&self, input: &TurnInput) -> Option<PathBuf> {
+        let session = self.sessions.lock().unwrap().get(&input.agent_id).cloned();
+        let live = session.and_then(|s| s.session_id.lock().unwrap().clone());
+        let stored = || resume_of(input);
+        self.transcript(input, &live.or_else(stored)?)
+    }
+
     /// The agent's session, started (or restarted when its launch settings changed).
     async fn session(&self, input: &TurnInput) -> Result<Arc<Session>, String> {
         let plan = self.plan(input);
         let existing = self.sessions.lock().unwrap().get(&input.agent_id).cloned();
-        let mut resume = input
-            .persistence
-            .as_ref()
-            .and_then(|p| str_of(p, "sessionId").or(str_of(p, "nativeHandle")))
-            .map(str::to_owned);
+        let mut resume = resume_of(input);
         if let Some(session) = existing {
-            if session.alive.load(Ordering::SeqCst) && session.key == plan.key {
+            let current = session.key == plan.key && !session.outdated.load(Ordering::SeqCst);
+            if session.alive.load(Ordering::SeqCst) && current {
                 return Ok(session);
             }
             if let Some(id) = session.session_id.lock().unwrap().clone() {
@@ -2109,6 +2219,9 @@ impl ClaudeNativeProvider {
             .lock()
             .unwrap()
             .insert(input.agent_id.clone(), session.clone());
+        if !input.is_internal() {
+            tokio::spawn(watch_transcript(Arc::downgrade(&session)));
+        }
         Ok(session)
     }
 
@@ -2686,7 +2799,7 @@ impl Provider for ClaudeNativeProvider {
         &self,
         input: TurnInput,
         out: mpsc::Sender<ProviderEvent>,
-        cancel: watch::Receiver<bool>,
+        mut cancel: watch::Receiver<bool>,
     ) -> BoxFut {
         let provider = self.spec.id.clone();
         let this = self.share();
@@ -2703,6 +2816,35 @@ impl Provider for ClaudeNativeProvider {
                     json!({ "type": "turn_failed", "provider": provider, "error": error }),
                 )
             };
+            // One process at a time runs a turn in a conversation (`TurnLease`).
+            let mut started = false;
+            let mut _lease = None;
+            let transcript = this
+                .next_transcript(&input)
+                .filter(|_| !input.is_internal());
+            if let Some(transcript) = transcript {
+                _lease = Lease::take(&transcript);
+                if _lease.is_none() {
+                    tracing::info!(agent = %input.agent_id, "waiting for another process's turn");
+                    let event = json!({ "type": "turn_started", "provider": provider });
+                    let _ = out.send(ProviderEvent::Stream(event)).await;
+                    started = true;
+                    tokio::select! {
+                        lease = Lease::wait(&transcript) => _lease = Some(lease),
+                        _ = canceled(&mut cancel) => {
+                            let event = json!({ "type": "turn_canceled", "provider": provider,
+                                "reason": "interrupted" });
+                            let _ = out.send(ProviderEvent::Stream(event)).await;
+                            return;
+                        }
+                    }
+                }
+                // What the other one finished moments ago comes before this turn.
+                let live = this.sessions.lock().unwrap().get(&input.agent_id).cloned();
+                if let Some(live) = live {
+                    live.follow(true);
+                }
+            }
             let session = match this.session(&input).await {
                 Ok(s) => s,
                 Err(e) => {
@@ -2763,7 +2905,9 @@ impl Provider for ClaudeNativeProvider {
 
             if let Some(wanted) = rewind_argument(&input.prompt) {
                 let send = |event| out.send(ProviderEvent::Stream(event));
-                let _ = send(json!({ "type": "turn_started", "provider": provider })).await;
+                if !started {
+                    let _ = send(json!({ "type": "turn_started", "provider": provider })).await;
+                }
                 let done = rewind_command(&session, &this.spec, &input, wanted).await;
                 let last = match done {
                     Ok(text) => {
@@ -2795,6 +2939,9 @@ impl Provider for ClaudeNativeProvider {
             let input = &owner.input;
             let frame =
                 this.prompt_frame(&input.prompt, &input.images, input.message_id.as_deref());
+            if let Some(uuid) = str_of(&frame, "uuid") {
+                session.linked.lock().unwrap().sent(uuid);
+            }
             if let Err(e) = session.write(&frame).await {
                 session.close_route(token, rx);
                 let _ = out.send(fail(format!("could not reach claude: {e}"))).await;
@@ -2808,8 +2955,10 @@ impl Provider for ClaudeNativeProvider {
                 prompt: str_of(&frame, "uuid").map(str::to_owned),
                 for_message: false,
             };
-            let started = json!({ "type": "turn_started", "provider": provider });
-            let _ = out.send(ProviderEvent::Stream(started)).await;
+            if !started {
+                let event = json!({ "type": "turn_started", "provider": provider });
+                let _ = out.send(ProviderEvent::Stream(event)).await;
+            }
             turn.run(&owner, out, cancel).await;
         })
     }
@@ -3369,6 +3518,170 @@ mod tests {
             assert_eq!(transcript.exists(), kept, "{agent}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A terminal, or another daemon, goes on in the same conversation.
+    #[tokio::test]
+    async fn turns_of_another_process_are_shown_and_resumed_from() {
+        let Some(mut p) = fake("") else { return };
+        let dir = std::env::temp_dir().join(format!("claude-linked-{}", uuid::Uuid::new_v4()));
+        let config_dir = dir.to_string_lossy().into_owned();
+        p.spec.env.insert("CLAUDE_CONFIG_DIR".into(), config_dir);
+        let project = super::super::claude_history::project_dir(&dir, "/tmp");
+        std::fs::create_dir_all(&project).unwrap();
+        let transcript = project.join("sess-1.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let (sink, mut background) = mpsc::unbounded_channel();
+        p.watch_background(sink);
+        run(&p, input("a1", "say hi"), None, Value::Null).await;
+        let pid = p.process_id("a1").unwrap();
+
+        // Its own next turn needs no new process.
+        run(&p, input("a1", "say hi"), None, Value::Null).await;
+        assert_eq!(p.process_id("a1"), Some(pid));
+
+        let said = json!({ "type": "user", "uuid": "u9", "sessionId": "sess-1",
+            "timestamp": "2026-12-26T10:00:00.000Z",
+            "message": { "role": "user", "content": "from the terminal" } });
+        std::fs::write(&transcript, format!("{{}}\n{said}\n")).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), background.recv());
+        let Ok(Some(Background::Event { agent_id, event })) = next.await else {
+            panic!("nothing shown");
+        };
+        assert_eq!(agent_id, "a1");
+        assert_eq!(event["item"]["text"], "from the terminal");
+        assert_eq!(event["timestamp"], "2026-12-26T10:00:00.000Z");
+        let events = run(&p, input("a1", "echo state"), None, Value::Null).await;
+        assert!(texts(&events).starts_with("resume=sess-1"));
+        assert_ne!(p.process_id("a1"), Some(pid));
+
+        // While the other one works, a turn waits, and Stop still ends it.
+        let lease = Lease::take(&transcript).unwrap();
+        let stop = Some(Duration::from_millis(200));
+        let events = run(&p, input("a1", "say hi"), stop, Value::Null).await;
+        let kinds: Vec<&str> = events.iter().filter_map(|e| str_of(e, "type")).collect();
+        assert_eq!(kinds, ["turn_started", "turn_canceled"]);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(lease);
+        });
+        let events = run(&p, input("a1", "say hi"), None, Value::Null).await;
+        assert_eq!(last_type(&events), "turn_completed");
+        let starts = events.iter().filter(|e| e["type"] == "turn_started");
+        assert_eq!(starts.count(), 1);
+        p.close("a1").await.unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The installed `claude`, signed in, with a few short turns:
+    /// `cargo test the_real_claude -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn the_real_claude_does_what_the_fake_one_does() {
+        let mut spec = ProviderSpec {
+            id: "claude".into(),
+            extends: "claude".into(),
+            command: Some(vec!["claude".into()]),
+            ..Default::default()
+        };
+        let dir = super::super::claude_history::config_dir();
+        spec.env
+            .insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into());
+        let p = ClaudeNativeProvider::from_spec(&spec);
+        let (sink, mut background) = mpsc::unbounded_channel();
+        p.watch_background(sink);
+        let cwd = std::env::temp_dir().join(format!("claude-real-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut turn = input("a1", "");
+        turn.cwd = cwd.to_string_lossy().into();
+        turn.config = json!({ "model": "haiku", "modeId": "default" });
+        turn.auto_compact_window = Some(150_000);
+        // The account of `CLAUDE_CONFIG_DIR`, not the host's active one, as for the terminal.
+        turn.provider_account_id = Some(None);
+        let ask = |prompt: &str| TurnInput {
+            prompt: prompt.into(),
+            persistence: p.persistence_handle("a1"),
+            ..turn.clone()
+        };
+        let report = |name: &str, events: &[Value]| {
+            let kinds: Vec<&str> = events.iter().filter_map(|e| str_of(e, "type")).collect();
+            println!("{name}: {} | {kinds:?}", texts(events));
+        };
+
+        let first = ask("Remember the word mango. Reply with just: ok");
+        let events = run(&p, first, None, Value::Null).await;
+        report("first", &events);
+        assert_eq!(last_type(&events), "turn_completed", "{events:?}");
+
+        let write = ask("Use the Bash tool to run exactly: echo made > made.txt");
+        let events = run(&p, write, None, json!({ "behavior": "allow" })).await;
+        report("permission", &events);
+        assert!(
+            events.iter().any(|e| e["type"] == "permission"),
+            "{events:?}"
+        );
+        assert!(cwd.join("made.txt").is_file());
+        let pid = p.process_id("a1");
+
+        let long = ask("Use the Bash tool to run exactly: sleep 60");
+        let stop = Some(Duration::from_secs(12));
+        let events = run(&p, long, stop, json!({ "behavior": "allow" })).await;
+        report("stop", &events);
+        assert_eq!(last_type(&events), "turn_canceled");
+
+        // Its own writes to the transcript are not another's.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let events = run(&p, ask("Which word? Just the word."), None, Value::Null).await;
+        report("after stop", &events);
+        assert!(texts(&events).to_lowercase().contains("mango"));
+        assert_eq!(p.process_id("a1"), pid, "restarted for its own writes");
+        while let Ok(event) = background.try_recv() {
+            if let Background::Event { event, .. } = event {
+                assert_ne!(event["type"], "timeline", "{event}");
+            }
+        }
+
+        // A terminal goes on in the same conversation.
+        let id = p.persistence_handle("a1").unwrap()["sessionId"].clone();
+        let resume = ["-p", "--model", "haiku", "--resume", id.as_str().unwrap()];
+        let other = tokio::process::Command::new("claude")
+            .args(resume)
+            .arg("The new word is papaya. Reply with just: ok")
+            .env("CLAUDE_CONFIG_DIR", &dir)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .output();
+        let other = other.await.unwrap();
+        assert!(other.status.success(), "{other:?}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut shown = Vec::new();
+        while let Ok(event) = background.try_recv() {
+            if let Background::Event { event, .. } = event {
+                shown.push(event);
+            }
+        }
+        println!("from the terminal: {shown:?}");
+        assert!(shown.iter().any(|e| e.to_string().contains("papaya")));
+        let events = run(
+            &p,
+            ask("Which is the new word? Just the word."),
+            None,
+            Value::Null,
+        );
+        let events = events.await;
+        report("after the terminal", &events);
+        assert!(texts(&events).to_lowercase().contains("papaya"));
+        assert_ne!(p.process_id("a1"), pid);
+
+        // Closed and opened again.
+        let next = ask("Name both words.");
+        p.close("a1").await.unwrap();
+        let events = run(&p, next, None, Value::Null).await;
+        report("resumed", &events);
+        let text = texts(&events).to_lowercase();
+        assert!(text.contains("mango") && text.contains("papaya"), "{text}");
+        p.close("a1").await.unwrap();
+        std::fs::remove_dir_all(&cwd).ok();
     }
 
     #[tokio::test]

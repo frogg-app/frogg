@@ -27,6 +27,7 @@ pub mod chat;
 pub mod claude_history;
 #[cfg(test)]
 mod claude_launch_tests;
+mod claude_linked;
 pub mod claude_native;
 mod claude_tasks;
 mod coalesce;

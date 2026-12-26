@@ -33,37 +33,14 @@ pub const NATIVE_AREAS: &[&str] = &[
     "PLUGINS",
 ];
 
-/// Not a default: Claude runs through the Node provider sidecar on every brand until the
-/// native provider (claude_native.rs) does all it does, and `1` opts in.
-const NATIVE_CLAUDE: &str = "FROGG_RS_NATIVE_CLAUDE";
-
-/// Set with the defaults, for the image a restart runs in this process.
-const DEFAULTS_APPLIED: &str = "FROGG_RS_NATIVE_DEFAULTS";
-
 /// Sets each unset `FROGG_RS_NATIVE_<AREA>` to `1`. Call before anything reads them.
 pub fn apply_native_defaults() {
-    let set = |key: &str| std::env::var_os(key).is_some();
-    let areas_set = || {
-        NATIVE_AREAS
-            .iter()
-            .all(|area| set(&format!("FROGG_RS_NATIVE_{area}")))
-    };
-    if inherited_claude_default(set(NATIVE_CLAUDE), areas_set(), set(DEFAULTS_APPLIED)) {
-        std::env::remove_var(NATIVE_CLAUDE);
-    }
-    std::env::set_var(DEFAULTS_APPLIED, "1");
     for area in NATIVE_AREAS {
         let key = format!("FROGG_RS_NATIVE_{area}");
         if std::env::var_os(&key).is_none() {
             std::env::set_var(key, "1");
         }
     }
-}
-
-/// Daemons up to 1.8.0-next.19 set native Claude with the other areas, and an update restarts
-/// into the new image with that environment. Nobody chose it then.
-fn inherited_claude_default(claude: bool, every_area: bool, by_this_version: bool) -> bool {
-    claude && every_area && !by_this_version
 }
 
 fn truthy(value: Option<String>) -> Option<bool> {
@@ -323,17 +300,6 @@ mod tests {
             false,
             false
         ));
-    }
-
-    #[test]
-    fn claude_is_native_only_when_someone_chose_it() {
-        assert!(!NATIVE_AREAS.contains(&"CLAUDE"));
-        // Left by the version before, across the restart of an update.
-        assert!(inherited_claude_default(true, true, false));
-        // From the service's own environment, and across this version's restarts.
-        assert!(!inherited_claude_default(true, false, false));
-        assert!(!inherited_claude_default(true, true, true));
-        assert!(!inherited_claude_default(false, true, false));
     }
 
     #[test]
