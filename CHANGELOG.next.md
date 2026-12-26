@@ -4,6 +4,13 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Pinned sessions have their own Pinned group at the very top of the list, across all your hosts.
+- An open chat keeps following new messages: a tap, or content shrinking, no longer stops it.
+- A chat says when it isn't connected, is still loading, or is up to date again, and tries again
+  when the latest messages fail to load.
+- Scrolled up in a chat, a button takes you to the latest and says when there are new messages.
+- The message about a host short of CPU or memory shows after 10 seconds of it, and goes away once
+  the host recovers.
 - The Inbox points out forgotten sessions: stuck ones, and idle worktrees to merge or clean up.
 - Storage shows how long an open worktree has been idle instead of "in use".
 - A turn that ends past the context limit (400k tokens) is followed by a clean cut, instead of the

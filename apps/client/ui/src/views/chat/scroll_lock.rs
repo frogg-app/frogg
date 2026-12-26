@@ -26,14 +26,38 @@ pub fn anchor_drift(saved: f64, now: f64) -> i32 {
     (now - saved).round() as i32
 }
 
-/// Whether the view is pinned after a scroll event. Only a move up unpins: the scroll event
-/// from our own jump to the end lands a frame later, after streamed content has grown again, so
-/// its gap can exceed PIN_PX without the user having moved; reading that as "scrolled away"
-/// stopped the view following.
-pub fn pinned_after_scroll(pinned: bool, gap: i32, top: i32, prev_top: i32) -> bool {
-    if gap < PIN_PX {
+/// A gesture still explains scroll events this long after its last input or scroll (momentum).
+const GESTURE_MS: f64 = 250.0;
+
+/// One scroll event, as [`pinned_after_scroll`] judges it.
+#[derive(Debug, Clone, Copy)]
+pub struct Moved {
+    /// Distance from the end.
+    pub gap: i32,
+    pub top: i32,
+    pub prev_top: i32,
+    /// The user is scrolling: wheel, finger, scrollbar or keys.
+    pub by_user: bool,
+    /// The content or the viewport changed size since the last look.
+    pub resized: bool,
+}
+
+/// Whether the view is pinned after a scroll event. Only the user moving up unpins:
+/// - the event from our own jump to the end lands a frame later, after streamed content has grown
+///   again, so its gap can exceed PIN_PX without the user having moved;
+/// - content that shrinks (a placeholder or a status line going) makes the browser move the view
+///   up by itself, and by the time the event arrives the content may have grown past PIN_PX.
+///
+/// Reading either as "scrolled away" stopped the view following. A move up without input that
+/// goes with no size change is something else scrolling on the user's behalf (find in page).
+pub fn pinned_after_scroll(pinned: bool, m: Moved) -> bool {
+    let up = m.top < m.prev_top;
+    if up && m.by_user {
+        // At once, not past PIN_PX: a slow drag up would be pulled back by every streamed chunk.
+        m.gap <= 1
+    } else if m.gap < PIN_PX {
         true
-    } else if top < prev_top {
+    } else if up && !m.resized {
         false
     } else {
         pinned
@@ -73,6 +97,32 @@ fn in_flow(el: &web_sys::HtmlElement) -> bool {
 }
 
 type Observer = (web_sys::ResizeObserver, Closure<dyn FnMut()>);
+type Input = (web_sys::HtmlElement, Closure<dyn FnMut(web_sys::Event)>);
+
+/// Input that can scroll the view, watched to tell the user's scrolling from the browser's own.
+const INPUTS: [&str; 4] = ["wheel", "touchmove", "pointerdown", "keydown"];
+
+/// Whether an input event scrolls. A press only does on the scrollbar: a tap that folds a row
+/// must not make the shrinking content look like the user scrolling up.
+fn scrolls(ev: &web_sys::Event, el: &web_sys::HtmlElement) -> bool {
+    match ev.type_().as_str() {
+        "pointerdown" => ev.dyn_ref::<web_sys::MouseEvent>().is_some_and(|m| {
+            f64::from(m.client_x())
+                >= el.get_bounding_client_rect().left() + f64::from(el.client_width())
+        }),
+        "keydown" => ev.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|k| {
+            matches!(
+                k.key().as_str(),
+                "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" | "Home" | "End" | " "
+            )
+        }),
+        _ => true,
+    }
+}
+
+fn now() -> f64 {
+    js_sys::Date::now()
+}
 
 /// The lock state of one scroller. `Copy`: hand it to closures freely.
 #[derive(Clone, Copy)]
@@ -81,6 +131,12 @@ pub struct ScrollLock {
     pinned: StoredValue<bool>,
     restore_from_bottom: StoredValue<Option<i32>>,
     last_top: StoredValue<i32>,
+    /// Viewport and content height at the last look.
+    size: StoredValue<(i32, i32)>,
+    /// When the user last scrolled (ms).
+    gesture: StoredValue<f64>,
+    /// Scrolled away from the end: the view no longer follows. For a "jump to latest" button.
+    pub away: RwSignal<bool>,
     /// A path from the top-level row down to the deepest in-flow element crossing the top
     /// edge, with each element's offset from it; held by the deepest entry still in the
     /// document, so growth inside a tall row above the fold moves it.
@@ -95,10 +151,83 @@ impl ScrollLock {
             pinned: StoredValue::new(true),
             restore_from_bottom: StoredValue::new(None),
             last_top: StoredValue::new(0),
+            size: StoredValue::new((0, 0)),
+            gesture: StoredValue::new(0.0),
+            away: RwSignal::new(false),
             anchor: StoredValue::new_local(Vec::new()),
         };
         this.observe_resizes();
+        this.observe_input();
         this
+    }
+
+    fn gesturing(&self) -> bool {
+        let at = self.gesture.try_get_value().unwrap_or(0.0);
+        (0.0..GESTURE_MS).contains(&(now() - at))
+    }
+
+    fn set_pinned(&self, pinned: bool) {
+        let _ = self.pinned.try_set_value(pinned);
+        if self.away.try_get_untracked() == Some(pinned) {
+            let _ = self.away.try_set(!pinned);
+        }
+    }
+
+    /// Moves to the end, remembering where that put the view: a later clamp is judged against it.
+    fn go_to_end(&self, el: &web_sys::HtmlElement) {
+        el.set_scroll_top(el.scroll_height());
+        let _ = self.last_top.try_set_value(el.scroll_top());
+        let _ = self
+            .size
+            .try_set_value((el.client_height(), el.scroll_height()));
+    }
+
+    /// Back to the end, following again.
+    pub fn follow(&self) {
+        self.set_pinned(true);
+        let _ = self.gesture.try_set_value(0.0);
+        let _ = self.anchor.try_set_value(Vec::new());
+        if let Some(el) = self.scroller.get_untracked() {
+            self.go_to_end(&el);
+        }
+    }
+
+    fn observe_input(&self) {
+        let this = *self;
+        let input = StoredValue::new_local(None::<Input>);
+        let drop_input = move || {
+            if let Some((el, cb)) = input.try_update_value(Option::take).flatten() {
+                for kind in INPUTS {
+                    let _ =
+                        el.remove_event_listener_with_callback(kind, cb.as_ref().unchecked_ref());
+                }
+            }
+        };
+        Effect::new(move |_| {
+            let Some(el) = this.scroller.get() else {
+                return;
+            };
+            drop_input();
+            let el: web_sys::HtmlElement = el.unchecked_into();
+            let el2 = el.clone();
+            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+                if scrolls(&ev, &el2) {
+                    let _ = this.gesture.try_set_value(now());
+                }
+            });
+            // Passive: watching must not hold up touch scrolling.
+            let options = web_sys::AddEventListenerOptions::new();
+            options.set_passive(true);
+            for kind in INPUTS {
+                let _ = el.add_event_listener_with_callback_and_add_event_listener_options(
+                    kind,
+                    cb.as_ref().unchecked_ref(),
+                    &options,
+                );
+            }
+            input.set_value(Some((el, cb)));
+        });
+        on_cleanup(drop_input);
     }
 
     fn capture_anchor(&self, el: &web_sys::HtmlElement) {
@@ -155,9 +284,24 @@ impl ScrollLock {
         let top = el.scroll_top();
         let gap = el.scroll_height() - top - el.client_height();
         let prev = self.last_top.try_get_value().unwrap_or(top);
-        let pinned = pinned_after_scroll(self.pinned.get_value(), gap, top, prev);
-        self.pinned.set_value(pinned);
+        let size = (el.client_height(), el.scroll_height());
+        let by_user = self.gesturing();
+        if by_user && top != prev {
+            self.gesture.set_value(now());
+        }
+        let pinned = pinned_after_scroll(
+            self.pinned.get_value(),
+            Moved {
+                gap,
+                top,
+                prev_top: prev,
+                by_user,
+                resized: self.size.get_value() != size,
+            },
+        );
+        self.set_pinned(pinned);
         self.last_top.set_value(top);
+        self.size.set_value(size);
         if pinned {
             self.anchor.set_value(Vec::new());
         } else if top == prev && self.anchor.with_value(|a| !a.is_empty()) {
@@ -195,7 +339,7 @@ impl ScrollLock {
                 el.set_scroll_top(el.scroll_height() - from_bottom);
                 this.capture_anchor(&el);
             } else if this.pinned.try_get_value().unwrap_or(false) {
-                el.set_scroll_top(el.scroll_height());
+                this.go_to_end(&el);
             } else {
                 this.hold_anchor(&el);
             }
@@ -225,10 +369,16 @@ impl ScrollLock {
                 let Some((ph, pc)) = last.try_get_value() else {
                     return;
                 };
-                if ph != 0 && (h != ph || content != pc) {
+                let pinned = this.pinned.try_get_value().unwrap_or(false);
+                if ph == 0 {
+                    // First laid out, or shown again: a pinned view starts at the end.
+                    if h != 0 && pinned {
+                        this.go_to_end(&el2);
+                    }
+                } else if h != ph || content != pc {
                     let gap = (pc - ph - el2.scroll_top()).max(0);
-                    if follow_on_resize(this.pinned.try_get_value().unwrap_or(false), gap) {
-                        el2.set_scroll_top(content);
+                    if follow_on_resize(pinned, gap) && (pinned || !this.gesturing()) {
+                        this.go_to_end(&el2);
                     } else {
                         this.hold_anchor(&el2);
                     }
@@ -263,19 +413,56 @@ mod tests {
         assert_eq!(anchor_drift(5.0, 5.2), 0);
     }
 
+    /// A move with no input behind it and nothing resized.
+    fn moved(gap: i32, top: i32, prev_top: i32) -> Moved {
+        Moved {
+            gap,
+            top,
+            prev_top,
+            by_user: false,
+            resized: false,
+        }
+    }
+
     #[test]
     fn near_the_end_pins() {
-        assert!(pinned_after_scroll(false, PIN_PX - 1, 500, 900));
+        assert!(pinned_after_scroll(false, moved(PIN_PX - 1, 900, 500)));
+        assert!(!pinned_after_scroll(false, moved(PIN_PX, 900, 500)));
     }
 
     #[test]
     fn only_a_move_up_unpins() {
-        assert!(!pinned_after_scroll(true, 400, 100, 300));
+        assert!(!pinned_after_scroll(true, moved(400, 100, 300)));
         // Our own jump to the end, read a frame late after more growth: still pinned.
-        assert!(pinned_after_scroll(true, 400, 300, 300));
-        assert!(pinned_after_scroll(true, 400, 350, 300));
+        assert!(pinned_after_scroll(true, moved(400, 300, 300)));
+        assert!(pinned_after_scroll(true, moved(400, 350, 300)));
         // Locked stays locked when scrolling down short of the end.
-        assert!(!pinned_after_scroll(false, 400, 350, 300));
+        assert!(!pinned_after_scroll(false, moved(400, 350, 300)));
+    }
+
+    #[test]
+    fn the_browser_moving_the_view_up_does_not_unpin() {
+        let clamp = Moved {
+            resized: true,
+            ..moved(400, 100, 300)
+        };
+        assert!(pinned_after_scroll(true, clamp));
+        assert!(!pinned_after_scroll(false, clamp), "locked stays locked");
+        let user = Moved {
+            by_user: true,
+            ..clamp
+        };
+        assert!(!pinned_after_scroll(true, user), "while content streams");
+    }
+
+    #[test]
+    fn a_slow_drag_up_unpins_at_once() {
+        let drag = |gap| Moved {
+            by_user: true,
+            ..moved(gap, 295, 300)
+        };
+        assert!(!pinned_after_scroll(true, drag(5)));
+        assert!(pinned_after_scroll(true, drag(0)), "a bounce at the end");
     }
 
     #[test]

@@ -30,6 +30,7 @@ mod sender;
 pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
+mod sync_strip;
 pub mod tool;
 pub mod usage_slot;
 
@@ -328,6 +329,20 @@ pub fn Chat(
             lock.settle();
         });
     }
+    // Scrolled up, the button back to the end says when messages came in meanwhile.
+    let unseen = RwSignal::new(false);
+    Effect::new(move |prev: Option<Option<u64>>| {
+        let last = last_key.get();
+        if prev.is_some_and(|p| p != last) && lock.away.get_untracked() {
+            unseen.set(true);
+        }
+        last
+    });
+    Effect::new(move |_| {
+        if !lock.away.get() {
+            unseen.set(false);
+        }
+    });
     let show_earlier = {
         let tl = tl.clone();
         move || {
@@ -348,8 +363,9 @@ pub fn Chat(
     let loaded = tl.loaded.clone();
     let rows = tl.rows.clone();
     let error = tl.error.clone();
+    let failed = tl.error.clone();
     let empty_note = move || {
-        (loaded.get() && rows.with(Vec::is_empty) && !running.get()).then(|| {
+        (loaded.get() && failed.with(Option::is_none) && rows.with(Vec::is_empty) && !running.get()).then(|| {
             view! { <div class="tl-empty t-label">"no messages yet · say what to do below"</div> }
         })
     };
@@ -418,10 +434,13 @@ pub fn Chat(
         Memo::new(move |_| loaded.get() && syncing.get() > 0)
     };
     let host_for_detail = host.clone();
+    let strip_tl = tl.clone();
+    let strip_host = host.clone();
     view! {
         <div class="chat" class:phone=phone>
             <ChatHead session=session on_back=on_back rows=all_rows />
             <div class="chat-sync" class:on=catching_up role="progressbar" aria-label="Updating the conversation" aria-hidden=move || (!catching_up.get()).to_string()></div>
+            <sync_strip::SyncStrip host=strip_host tl=strip_tl agent_id=agent_id.clone() />
             {move || match work.detail.get() {
                 Some(sub) => view! {
                     <subwork::SubWorkDetail
@@ -488,6 +507,12 @@ pub fn Chat(
                         </Show>
                     </div>
                 </div>
+                <Show when=move || lock.away.get()>
+                    <button class="tl-latest m-enter" class:fresh=unseen on:click=move |_| lock.follow()>
+                        <Icon ico=Ico::ArrowDown size=13.0 />
+                        <span>{move || crate::i18n::t(if unseen.get() { "chat.new_messages" } else { "chat.to_latest" })}</span>
+                    </button>
+                </Show>
                 <item::SelectionChip session=session />
                 <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
                 </div>

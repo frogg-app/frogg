@@ -338,7 +338,6 @@ enum Kind {
     Review,
     Waiting,
     Failed,
-    Offline,
 }
 
 impl Kind {
@@ -347,7 +346,6 @@ impl Kind {
             Kind::Review => "review",
             Kind::Waiting => "waiting",
             Kind::Failed => "failed",
-            Kind::Offline => "offline",
         }
     }
     fn tag(self) -> &'static str {
@@ -355,7 +353,6 @@ impl Kind {
             Kind::Review => "READY",
             Kind::Waiting => "WAITING",
             Kind::Failed => "FAILED",
-            Kind::Offline => "OFFLINE",
         }
     }
     fn glyph(self) -> Bucket {
@@ -363,7 +360,6 @@ impl Kind {
             Kind::Review => Bucket::Review,
             Kind::Waiting => Bucket::Working,
             Kind::Failed => Bucket::Failed,
-            Kind::Offline => Bucket::Idle,
         }
     }
 }
@@ -371,7 +367,6 @@ impl Kind {
 /// What a card's button does.
 #[derive(Debug, Clone, PartialEq)]
 enum Act {
-    Reconnect,
     SignIn(crate::state::signin::SignInTarget),
 }
 
@@ -386,13 +381,7 @@ struct Card {
 }
 
 fn run(act: Act) {
-    let app = crate::state::get();
     match act {
-        Act::Reconnect => {
-            if let Some(h) = app.hosts.active_id.get_untracked() {
-                app.conn.activate(&h);
-            }
-        }
         Act::SignIn(t) => crate::state::signin::open_sign_in(t),
     }
 }
@@ -456,15 +445,8 @@ pub fn SessionState(
         let s = session.get()?;
         let a: Agent = s.agent;
         if !online.get() {
-            return Some(Card {
-                kind: Kind::Offline,
-                title: "Host offline".into(),
-                detail:
-                    "Showing the last received conversation. Reconnect before sending a message."
-                        .into(),
-                mono: false,
-                action: Some(("Reconnect".into(), Act::Reconnect)),
-            });
+            // The strip under the header says so (`sync_strip`).
+            return None;
         }
         let b = bucket.get()?;
         if b == Bucket::Review {

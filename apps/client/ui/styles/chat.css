@@ -191,6 +191,40 @@
   }
 }
 
+/* Says when the chat is not live: no connection, or still catching up (sync_strip.rs). */
+.sync-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px var(--tl-gutter, 16px);
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--wash);
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 18px;
+}
+.sync-strip-t {
+  flex: 1;
+  min-width: 0;
+}
+.sync-strip.s-lost {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  color: var(--amber);
+}
+.sync-strip.s-ok {
+  color: var(--mint);
+}
+.sync-strip-retry {
+  flex: none;
+  min-height: 26px;
+  padding: 0 10px;
+  border: var(--bw) solid currentColor;
+  border-radius: var(--r-button);
+  color: inherit;
+  font-size: inherit;
+}
+
 .tl-user {
   align-self: flex-end;
   max-width: 85%;
@@ -1730,6 +1764,32 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* Back to the end of a chat scrolled up; lit once messages came in below. */
+.tl-latest {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: var(--bw) solid var(--line2);
+  border-radius: 999px;
+  background: var(--raise);
+  box-shadow: var(--elev-2);
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.tl-latest:hover {
+  color: var(--text);
+}
+.tl-latest.fresh {
+  border-color: var(--cyan2);
+  color: var(--cyan2);
 }
 .ci-float {
   position: absolute;

@@ -58,6 +58,8 @@ pub struct Link {
     /// Quick retries used since the last drop of a live connection; they don't count toward
     /// [`GIVE_UP_AFTER`].
     pub quick: u32,
+    /// Reads as online, but the app was away: a ping is out to see whether the host still answers.
+    pub checking: bool,
 }
 
 impl Default for Link {
@@ -71,6 +73,7 @@ impl Default for Link {
             error: None,
             paused: false,
             quick: 0,
+            checking: false,
         }
     }
 }
@@ -663,14 +666,28 @@ impl Connections {
                 self.redial_now(&id, &client);
             } else if probe {
                 let this = *self;
+                self.set_link(&id, |l| l.checking = true);
                 spawn_local(async move {
                     let probe_ms = Some(super::background::PROBE_TIMEOUT_MS);
-                    if client.measure_latency(probe_ms).await.is_err()
-                        && this.client_of(&id).is_some_and(|c| c.same_as(&client))
-                    {
+                    let dead = client.measure_latency(probe_ms).await.is_err();
+                    if !this.client_of(&id).is_some_and(|c| c.same_as(&client)) {
+                        return;
+                    }
+                    this.set_link(&id, |l| l.checking = false);
+                    if dead {
                         this.redial_now(&id, &client);
                     }
                 });
+            }
+        }
+    }
+
+    /// Dials a host that isn't online now, for a user asking to. Unlike [`Self::activate`] it
+    /// keeps the host's sessions on screen.
+    pub fn retry_now(&self, host_id: &str) {
+        if let Some(client) = self.client_of(host_id) {
+            if client.state() != ConnectionState::Connected {
+                self.redial_now(host_id, &client);
             }
         }
     }

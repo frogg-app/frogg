@@ -744,9 +744,20 @@ impl Viewed {
 }
 
 /// Asks the daemon for the streams of the agents viewed now, and no others.
-async fn sync_viewed(client: &DaemonClient) {
+async fn sync_viewed(client: &DaemonClient) -> Result<(), String> {
     let ids = VIEWED.with(|v| v.borrow().ids());
-    let _ = client.set_agent_timeline_subscription(&ids).await;
+    client
+        .set_agent_timeline_subscription(&ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Tries of a failed tail fetch on one connection; the chat offers a retry after that.
+const OPEN_TRIES: u32 = 6;
+
+/// Wait before the next try after `failed` ones: 1 s, doubling, 15 s cap.
+fn open_retry_ms(failed: u32) -> i32 {
+    (1_000 << failed.saturating_sub(1).min(4)).min(15_000)
 }
 
 /// The timeline of `agent_id` on `host_id`, created empty on first use.
@@ -844,11 +855,14 @@ async fn request(
 }
 
 /// Subscribes the client to the viewed agents' streams ([`listen`]) and fetches this one's tail.
+/// Either failing leaves the chat behind the host with nothing to bring it up to date, so both
+/// are tried again while the connection and the view last.
 pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
+    let mut failed = 0;
     loop {
         tl.syncing.update(|n| *n += 1);
         // Sent together, the subscription first, so the tail doesn't wait a round trip for it.
-        let (_, res) = futures::join!(
+        let (subscribed, res) = futures::join!(
             sync_viewed(&client),
             request_page(
                 &client,
@@ -858,14 +872,28 @@ pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
                 TAIL_LIMIT,
             )
         );
-        match res {
-            Ok(p) => tl.reset_with(&p),
-            Err(e) => {
-                tl.error.set(Some(e));
-                tl.loaded.set(true);
+        let res = res.map(|p| tl.reset_with(&p)).and(subscribed);
+        let again = tl.settle();
+        if let Err(e) = res {
+            failed += 1;
+            let live = || {
+                client.state() == ConnectionState::Connected
+                    && VIEWED.with(|v| v.borrow().0.contains_key(&agent_id))
+            };
+            if !live() {
+                return;
             }
-        }
-        if !tl.settle() {
+            tl.error.set(Some(e));
+            if failed >= OPEN_TRIES {
+                tl.loaded.set(true);
+                return;
+            }
+            crate::plugins::sandbox::sleep(open_retry_ms(failed)).await;
+            // Cleared: another fetch (a reconnect) got through meanwhile.
+            if !live() || tl.error.with_untracked(Option::is_none) {
+                return;
+            }
+        } else if !again {
             return;
         }
     }
@@ -937,7 +965,7 @@ pub fn unlisten(client: &DaemonClient, listener: u64, agent_id: &str) {
     spawn_local(async move {
         // A new connection starts without a subscription; `open` sends the one it needs.
         if client.state() == ConnectionState::Connected {
-            sync_viewed(&client).await;
+            let _ = sync_viewed(&client).await;
         }
     });
 }
@@ -1102,6 +1130,12 @@ mod tests {
             tl.flush();
         }
         tl
+    }
+
+    #[test]
+    fn failed_opens_back_off() {
+        let waits: Vec<_> = (1..OPEN_TRIES).map(open_retry_ms).collect();
+        assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000]);
     }
 
     #[test]
