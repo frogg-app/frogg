@@ -25,7 +25,7 @@ fn is_http(src: &str) -> bool {
 }
 
 /// Reads the image through the WebView (works for data:, blob: and readable http(s) URLs).
-async fn fetch_bytes(src: &str) -> Result<(Vec<u8>, String), String> {
+pub(super) async fn fetch_bytes(src: &str) -> Result<(Vec<u8>, String), String> {
     let w = web_sys::window().ok_or("no window")?;
     let res: web_sys::Response = JsFuture::from(w.fetch_with_str(src))
         .await
@@ -46,7 +46,7 @@ async fn fetch_bytes(src: &str) -> Result<(Vec<u8>, String), String> {
     Ok((js_sys::Uint8Array::new(&buf).to_vec(), blob.type_()))
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     let bin: String = bytes.iter().map(|b| char::from(*b)).collect();
     web_sys::window()
         .and_then(|w| w.btoa(&bin).ok())

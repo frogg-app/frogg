@@ -327,9 +327,11 @@ fn preview_of(a: &crate::state::agents::Agent, bucket: Bucket) -> String {
                 .and_then(|i| i.get("questions"))
                 .and_then(|q| q.get(0))
                 .and_then(|q| s(q, "question"))
-                .or_else(|| s(p, "title"))
-                .or_else(|| s(p, "description"))
-                .or_else(|| s(p, "name").map(|n| format!("Wants to use {n}")))
+                .or_else(|| {
+                    (p.get("kind").and_then(Value::as_str) == Some("plan"))
+                        .then(|| s(p, "title").unwrap_or_else(|| "Plan ready for review".into()))
+                })
+                .or_else(|| Some(crate::state::explain::request(p).headline()))
         }),
         Bucket::Failed => s(&a.raw, "lastError"),
         _ => None,
@@ -626,7 +628,7 @@ mod tests {
         assert_eq!(preview_of(&agent(q), Bucket::Needs), "Which db?");
         let mut perm = base.clone();
         perm["pendingPermissions"] = json!([{ "id": "p", "kind": "tool", "name": "Bash" }]);
-        assert_eq!(preview_of(&agent(perm), Bucket::Needs), "Wants to use Bash");
+        assert_eq!(preview_of(&agent(perm), Bucket::Needs), "Use Bash");
         let mut err = base.clone();
         err["lastError"] = json!("boom");
         assert_eq!(preview_of(&agent(err), Bucket::Failed), "boom");

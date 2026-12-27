@@ -47,6 +47,7 @@
 #![allow(dead_code)] // The API is for other streams; not all of it is called yet.
 
 pub mod alerts;
+pub mod copy_image;
 pub mod desktop;
 pub mod mic;
 pub mod save_image;
@@ -54,6 +55,7 @@ pub mod scan;
 pub mod sniff;
 pub mod ssh;
 
+pub use copy_image::copy_image;
 pub use save_image::{save_image, Saved};
 
 use leptos::task::spawn_local;

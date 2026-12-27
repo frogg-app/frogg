@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use super::util::plural;
+use super::util::{plural, Ask, Confirm};
 use crate::components::{Button, ButtonKind, Checkbox, Ico, Switch};
 use crate::shell::panel_head::PanelHead;
 use crate::state::branches::{cwd, group, selectable, store, GroupId, Item};
@@ -26,12 +26,42 @@ fn ago(iso: &str) -> String {
     }
 }
 
-/// Confirm steps before a delete.
-#[derive(Clone, Copy, PartialEq)]
-enum Step {
-    None,
-    Confirm,
-    Remote,
+/// Asks before the ticked items go, in a dialog so the button is where the eye is; a second time
+/// when remote branches are among them.
+fn confirm_delete(ask: RwSignal<Option<Ask>>) {
+    let b = store();
+    let remote: Vec<String> = b
+        .chosen()
+        .into_iter()
+        .filter(Item::remote)
+        .map(|i| i.name)
+        .collect();
+    // Built now, not when the first is answered: that dialog's own callbacks go with it.
+    let also = (!remote.is_empty()).then(|| {
+        Ask::new(
+            format!("Also delete {} on the remote?", plural(remote.len(), "remote branch")),
+            "Remote branches are deleted for everyone who uses this repository. This can't be undone from here.",
+            "Delete, including remote",
+            move || b.delete(true),
+        )
+        .detail(move || {
+            let rows = remote.iter().map(|n| view! { <li>{n.clone()}</li> }).collect_view();
+            view! { <ul class="br-remote t-mono sto-small">{rows}</ul> }.into_any()
+        })
+        .danger()
+    });
+    ask.set(Some(
+        Ask::new(
+            format!("Delete {}?", plural(b.chosen().len(), "item")),
+            "Local branches are deleted with git branch -D and worktree checkouts are removed. The host re-checks each one first and skips anything with new work.",
+            if also.is_some() { "Continue" } else { "Delete" },
+            move || match also.clone() {
+                Some(next) => ask.set(Some(next)),
+                None => b.delete(false),
+            },
+        )
+        .danger(),
+    ));
 }
 
 /// Settings › Project › Branches. Hidden behind a note on hosts without branch hygiene.
@@ -50,7 +80,7 @@ pub fn BranchesSettings() -> impl IntoView {
 #[component]
 pub fn BranchesView() -> impl IntoView {
     let b = store();
-    let step = RwSignal::new(Step::None);
+    let ask = RwSignal::new(None::<Ask>);
     let project = Memo::new(move |_| cwd());
     Effect::new(move |prev: Option<Option<String>>| {
         let c = project.get();
@@ -67,16 +97,10 @@ pub fn BranchesView() -> impl IntoView {
         }
         c
     });
-    Effect::new(move |_| {
-        if b.picked.with(Vec::is_empty) || b.deleting.get() {
-            step.set(Step::None);
-        }
-    });
-    let n_remote = move || b.chosen().iter().filter(|i| i.remote()).count();
     view! {
         <div class="sto br">
             <PanelHead title=Signal::derive(move || {
-                project.get().map(|c| format!("Branches · {}", base_name(&c))).unwrap_or_else(|| "Branches".into())
+                project.get().map(|c| base_name(&c).to_string()).unwrap_or_else(|| "Branches".into())
             })>
                 <Button
                     label="Refresh"
@@ -93,18 +117,20 @@ pub fn BranchesView() -> impl IntoView {
                 <AutoClean />
                 <Outcome />
                 {move || (b.report.with(Option::is_none) && b.loading.get()).then(|| view! {
-                    <div class="sto-an-empty">
+                    <div class="br-load" role="status">
                         <span class="sto-wait-dot"></span>
-                        <b>"Reading branches"</b>
-                        {move || match b.progress.get() {
-                            Some(p) => view! {
-                                <span class="faint t-mono sto-small br-progress">{p.label()}</span>
-                                {p.count().map(|c| view! { <span class="faint t-mono sto-small">{c}</span> })}
-                            }.into_any(),
-                            None => view! {
-                                <span class="faint">"Checking which branches are merged, which lost their upstream and which worktrees are finished."</span>
-                            }.into_any(),
-                        }}
+                        <span class="br-load-text">
+                            <span>
+                                "Reading branches"
+                                {move || b.progress.get().and_then(|p| p.count()).map(|c| view! { <span class="faint">{format!(" · {c}")}</span> })}
+                            </span>
+                            <span class="faint sto-small br-progress">
+                                {move || b.progress.get().map_or_else(|| "Checking what is merged and finished".into(), |p| p.label())}
+                            </span>
+                            {move || b.progress.get().and_then(|p| p.fraction()).map(|f| view! {
+                                <span class="sto-prog"><i style=format!("width:{:.1}%", f * 100.0)></i></span>
+                            })}
+                        </span>
                     </div>
                 })}
                 <div class="br-groups" class:busy=move || b.busy()>
@@ -120,58 +146,22 @@ pub fn BranchesView() -> impl IntoView {
             </div>
             <Show when=move || b.report.with(Option::is_some)>
                 <div class="br-foot">
-                    {move || match step.get() {
-                        Step::None => view! {
-                            <div class="sto-clean-foot">
-                                <span class="t-mono sto-small" style="color:var(--mint)">
-                                    {move || format!("Selected: {}", b.picked.with(Vec::len))}
-                                </span>
-                                <span class="sp"></span>
-                                <Button
-                                    label=Signal::derive(move || if b.deleting.get() { "Deleting…".to_string() } else { "Delete selected".to_string() })
-                                    kind=ButtonKind::Primary
-                                    icon=Ico::Trash2
-                                    disabled=Signal::derive(move || b.busy() || b.picked.with(Vec::is_empty))
-                                    on_press=Callback::new(move |_| step.set(Step::Confirm))
-                                />
-                            </div>
-                        }.into_any(),
-                        Step::Confirm => view! {
-                            <div class="sto-confirm cut cut-stroke">
-                                <b>{move || format!("Delete {}?", plural(b.chosen().len(), "item"))}</b>
-                                <p class="muted">"Local branches are deleted with git branch -D and worktree checkouts are removed. The host re-checks each one first and skips anything with new work."</p>
-                            </div>
-                            <div class="sto-clean-foot">
-                                <span class="sp"></span>
-                                <Button label="Back" kind=ButtonKind::Ghost on_press=Callback::new(move |_| step.set(Step::None)) />
-                                <Button
-                                    label=Signal::derive(move || if n_remote() > 0 { "Continue".to_string() } else { "Delete".to_string() })
-                                    kind=ButtonKind::Danger
-                                    on_press=Callback::new(move |_| if n_remote() > 0 { step.set(Step::Remote) } else { step.set(Step::None); b.delete(false); })
-                                />
-                            </div>
-                        }.into_any(),
-                        Step::Remote => view! {
-                            <div class="sto-confirm cut cut-stroke">
-                                <b>{move || format!("Also delete {} on the remote?", plural(n_remote(), "remote branch"))}</b>
-                                <p class="muted">"Remote branches are deleted for everyone who uses this repository. This can't be undone from here."</p>
-                                <ul class="br-remote t-mono sto-small">
-                                    {move || b.chosen().into_iter().filter(Item::remote).map(|i| view! { <li>{i.name}</li> }).collect_view()}
-                                </ul>
-                            </div>
-                            <div class="sto-clean-foot">
-                                <span class="sp"></span>
-                                <Button label="Back" kind=ButtonKind::Ghost on_press=Callback::new(move |_| step.set(Step::None)) />
-                                <Button
-                                    label="Delete, including remote"
-                                    kind=ButtonKind::Danger
-                                    on_press=Callback::new(move |_| { step.set(Step::None); b.delete(true); })
-                                />
-                            </div>
-                        }.into_any(),
-                    }}
+                    <div class="sto-clean-foot">
+                        <span class="t-mono sto-small" style="color:var(--mint)">
+                            {move || format!("Selected: {}", b.picked.with(Vec::len))}
+                        </span>
+                        <span class="sp"></span>
+                        <Button
+                            label=Signal::derive(move || if b.deleting.get() { "Deleting…".to_string() } else { "Delete selected".to_string() })
+                            kind=ButtonKind::Primary
+                            icon=Ico::Trash2
+                            disabled=Signal::derive(move || b.busy() || b.picked.with(Vec::is_empty))
+                            on_press=Callback::new(move |_| confirm_delete(ask))
+                        />
+                    </div>
                 </div>
             </Show>
+            <Confirm ask=ask />
         </div>
     }
 }

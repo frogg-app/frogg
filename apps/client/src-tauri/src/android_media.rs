@@ -1,4 +1,4 @@
-//! Save an image to the gallery on Android (the lightbox's Save button). The WebView ignores
+//! Copy an image, or save it to the gallery, on Android (the lightbox's menu and buttons). The WebView ignores
 //! `<a download>`, so the UI hands the image here: the bytes it read itself (data:, blob: and
 //! same-origin URLs), or an http(s) URL this side downloads when the WebView couldn't read it.
 //! The bytes go to the cache, then `MediaPlugin.kt` copies them into MediaStore Pictures/Frogg.
@@ -96,4 +96,38 @@ pub fn save<R: Runtime>(
         .map_err(|e| e.to_string());
     let _ = std::fs::remove_file(&path);
     saved.map(|s| s.uri)
+}
+
+#[derive(Serialize)]
+struct CopyArgs {
+    path: String,
+}
+
+/// Puts a PNG on the clipboard. The clip points at a file of ours that other apps read when they
+/// paste, so the file stays until the next copy.
+pub fn copy<R: Runtime>(app: &AppHandle<R>, png: &[u8]) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("copied-image");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // A new name each time: apps cache what they pasted by its address.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let path = dir.join(format!("image-{stamp}.png"));
+    std::fs::write(&path, png).map_err(|e| e.to_string())?;
+    app.state::<Native<R>>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>(
+            "copyImage",
+            CopyArgs {
+                path: path.to_string_lossy().into_owned(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }

@@ -514,11 +514,23 @@
   user-select: text;
 }
 .tool-cmd {
-  padding: 10px 12px 0;
+  padding: 10px 12px;
   font-size: calc(12px * var(--text-scale));
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.tool-cmd {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.tool-cmd + .tool-pre {
+  padding-top: 0;
+}
+.tool-note {
+  padding: 0 12px 10px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--faint);
 }
 .tool-pad {
   padding: 12px;
@@ -640,14 +652,99 @@
   font-size: calc(15px * var(--text-scale));
   margin-top: 10px;
 }
-.perm-what {
-  font-size: calc(14px * var(--text-scale));
-  margin-top: 8px;
+.perm-title {
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.perm-cmd {
-  color: var(--cyan2);
-  font-size: calc(13.5px * var(--text-scale));
+.perm-risk {
+  margin-top: 6px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.perm-risk.danger {
+  color: var(--coral);
+}
+.perm-risk.read {
+  color: var(--mint);
+}
+.perm-steps {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: calc(13px * var(--text-scale));
+  line-height: 1.45;
+  color: var(--text);
+}
+.perm-steps li {
+  position: relative;
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+}
+.perm-steps li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.6em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.perm-steps li.danger {
+  color: var(--coral);
+}
+.perm-steps li.danger::before {
+  background: var(--coral);
+}
+.perm-says {
+  color: var(--faint);
+}
+.perm-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0 0 -3px;
+  padding: 4px 6px 4px 0;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+  cursor: pointer;
+}
+.perm-more:hover {
+  color: var(--text);
+}
+.perm-chev {
+  display: inline-flex;
+  transition: transform calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
+}
+.perm-chev.open {
+  transform: rotate(90deg);
+}
+.perm-raw {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--wash);
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@media (pointer: coarse) {
+  .perm-more {
+    min-height: 36px;
+  }
+  /* No keyboard to press them on. */
+  .perm .btn-k {
+    display: none;
+  }
 }
 .perm-plan {
   margin-top: 6px;

@@ -228,94 +228,215 @@ fn markdown(text: &str) -> AnyView {
         .into_any()
 }
 
-/// The expanded pane for one tool detail.
-pub fn body(d: &Value) -> AnyView {
+/// The whole of what was asked, which the row above cuts to one line.
+fn asked(mark: &'static str, text: &str) -> AnyView {
+    let text = text.trim().to_owned();
+    view! {
+        <div class="tool-cmd t-mono">
+            {(!mark.is_empty()).then(|| view! { <span class="cyan2">{mark}</span> })}
+            {text}
+        </div>
+    }
+    .into_any()
+}
+
+fn note(text: impl Into<String>) -> AnyView {
+    let text: String = text.into();
+    view! { <div class="tool-note">{text}</div> }.into_any()
+}
+
+/// How far a call has got: what an empty result means depends on it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stage {
+    Running,
+    Done,
+    Failed,
+}
+
+/// The expanded pane for one tool detail: the whole request, then what came back or, while there
+/// is nothing, why not. Never empty, so opening a call always shows something.
+pub fn body(name: &str, d: &Value, stage: Stage) -> AnyView {
+    let text = |k: &str| s(d, k).filter(|t| !t.trim().is_empty());
     let path = s(d, "filePath").unwrap_or("");
+    // The error, if any, is shown above the pane.
+    let nothing = |done: &str| match stage {
+        Stage::Running => Some(note("Still running. Nothing back yet.")),
+        Stage::Done => Some(note(done)),
+        Stage::Failed => None,
+    };
+    let with = |head: AnyView, rest: Option<AnyView>| view! { {head} {rest} }.into_any();
     match s(d, "type").unwrap_or("") {
-        "shell" => match s(d, "output").filter(|o| !o.is_empty()) {
-            Some(o) => view! {
-                <div class="tool-shell">
-                    <div class="tool-cmd t-mono">
-                        <span class="cyan2">"$ "</span>{s(d, "command").unwrap_or("").to_owned()}
-                    </div>
-                    {pre(o)}
-                </div>
-            }
-            .into_any(),
-            None => ().into_any(),
-        },
+        "shell" => with(
+            asked("$ ", text("command").unwrap_or("")),
+            text("output")
+                .map(pre)
+                .or_else(|| nothing("Finished with no output.")),
+        ),
         "read" if is_image_file(path) => {
             let src = path.to_owned();
             view! { <div class="tool-pad tool-img"><HostImage src=src alt="" /></div> }.into_any()
         }
-        "read" | "write" => s(d, "content")
-            .map(|c| code(c, path))
-            .unwrap_or_else(|| ().into_any()),
+        "read" | "write" => {
+            let lines = n(d, "limit").map(|l| {
+                let from = n(d, "offset").unwrap_or(1).max(1);
+                format!(" · lines {from}–{}", from + l - 1)
+            });
+            with(
+                asked("", &format!("{path}{}", lines.unwrap_or_default())),
+                text("content")
+                    .map(|c| code(c, path))
+                    .or_else(|| nothing("The contents were not kept with this call.")),
+            )
+        }
         "edit" => {
-            let files = match (
-                s(d, "unifiedDiff").filter(|u| !u.is_empty()),
-                s(d, "oldString"),
-                s(d, "newString"),
-            ) {
-                (Some(u), _, _) => parse_unified(u),
-                (None, Some(o), Some(nw)) => vec![diff_texts(o, nw, path, 3)],
-                (None, None, Some(nw)) => return code(nw, path),
-                _ => return ().into_any(),
+            let change = match (text("unifiedDiff"), s(d, "oldString"), s(d, "newString")) {
+                (Some(u), _, _) => Some(parse_unified(u)),
+                (None, Some(o), Some(nw)) => Some(vec![diff_texts(o, nw, path, 3)]),
+                _ => None,
             };
-            view! { <div class="tool-diff"><DiffView files=files no_headers=true /></div> }
-                .into_any()
+            let rest = match (change, text("newString")) {
+                (Some(files), _) => Some(
+                    view! { <div class="tool-diff"><DiffView files=files no_headers=true /></div> }
+                        .into_any(),
+                ),
+                (None, Some(nw)) => Some(code(nw, path)),
+                _ => nothing("The change was not kept with this call."),
+            };
+            with(asked("", path), rest)
         }
         "search" => {
-            if let Some(c) = s(d, "content").filter(|c| !c.is_empty()) {
-                return pre(c);
-            }
-            if let Some(web) = d.get("webResults").and_then(Value::as_array) {
-                let md = web
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "- [{}]({})",
-                            s(r, "title").unwrap_or(""),
-                            s(r, "url").unwrap_or("")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !md.is_empty() {
-                    return markdown(&md);
-                }
-            }
-            let paths: Vec<&str> = d
+            let links = d
+                .get("webResults")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    format!(
+                        "- [{}]({})",
+                        s(r, "title").unwrap_or(""),
+                        s(r, "url").unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let paths = d
                 .get("filePaths")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .collect();
-            if paths.is_empty() {
-                ().into_any()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let found = if let Some(c) = text("content") {
+                Some(pre(c))
+            } else if !links.is_empty() {
+                Some(markdown(&links))
+            } else if !paths.is_empty() {
+                Some(pre(&paths))
             } else {
-                pre(&paths.join("\n"))
+                match n(d, "numMatches").or_else(|| n(d, "numFiles")) {
+                    Some(k) if k > 0 && stage == Stage::Done => Some(note(format!(
+                        "{k} found. The list was not kept with this call."
+                    ))),
+                    _ => nothing("Nothing found."),
+                }
+            };
+            with(asked("", text("query").unwrap_or("")), found)
+        }
+        "fetch" => {
+            let ask = text("prompt").map(|p| format!("\n{p}")).unwrap_or_default();
+            with(
+                asked("", &format!("{}{ask}", s(d, "url").unwrap_or(""))),
+                text("result")
+                    .map(|r| markdown(&r.chars().take(4000).collect::<String>()))
+                    .or_else(|| nothing("The page came back empty.")),
+            )
+        }
+        "plan" => match text("text") {
+            Some(t) => markdown(t),
+            None => note("The plan is empty."),
+        },
+        "sub_agent" => {
+            let steps = d
+                .get("actions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let tool = s(a, "toolName").unwrap_or("");
+                    format!("{tool}  {}", s(a, "summary").unwrap_or(""))
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let log = text("log").map(str::to_owned);
+            with(
+                asked("", text("description").unwrap_or("Subagent")),
+                log.or_else(|| (!steps.is_empty()).then_some(steps))
+                    .map(|l| pre(&l))
+                    .or_else(|| nothing("It left no log.")),
+            )
+        }
+        "plain_text" => {
+            let label = text("label");
+            let more = text("text").filter(|t| Some(*t) != label);
+            if name == super::cwd::TASK_NOTICE {
+                let notice = super::cwd::notice(label.or(more).unwrap_or("Background task"));
+                let how = notice.outcome.map_or_else(
+                    || "Finished in the background.".to_owned(),
+                    |o| format!("Ended in the background: {o}."),
+                );
+                let mark = if notice.command { "$ " } else { "" };
+                let rest = more.filter(|_| label.is_some()).map(pre);
+                return with(asked(mark, &notice.text), rest.or_else(|| Some(note(how))));
+            }
+            match (label, more) {
+                (Some(l), Some(m)) => with(asked("", l), Some(pre(m))),
+                (Some(t), None) | (None, Some(t)) => asked("", t),
+                (None, None) => with(asked("", name), nothing("No details came with this call.")),
             }
         }
-        "fetch" => s(d, "result")
-            .map(|r| markdown(&r.chars().take(4000).collect::<String>()))
-            .unwrap_or_else(|| ().into_any()),
-        "plan" => markdown(s(d, "text").unwrap_or("")),
-        "sub_agent" => s(d, "log")
-            .filter(|l| !l.is_empty())
-            .map(pre)
-            .unwrap_or_else(|| ().into_any()),
-        "plain_text" => s(d, "text")
-            .filter(|l| !l.is_empty())
-            .map(pre)
-            .unwrap_or_else(|| ().into_any()),
-        "worktree_setup" => pre(s(d, "log").unwrap_or("")),
-        "unknown" => {
-            let v = serde_json::json!({ "input": d.get("input"), "output": d.get("output") });
-            pre(&serde_json::to_string_pretty(&v).unwrap_or_default())
+        "worktree_setup" => {
+            let commands = d
+                .get("commands")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| s(c, "command"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            with(
+                asked("", s(d, "worktreePath").unwrap_or(name)),
+                text("log")
+                    .map(str::to_owned)
+                    .or_else(|| (!commands.is_empty()).then_some(commands))
+                    .map(|l| pre(&l))
+                    .or_else(|| nothing("Nothing needed setting up.")),
+            )
         }
-        _ => ().into_any(),
+        _ => {
+            let show = |k: &str| {
+                let v = d.get(k)?;
+                let empty = match v {
+                    Value::Null => true,
+                    Value::String(t) => t.trim().is_empty(),
+                    Value::Object(o) => o.is_empty(),
+                    Value::Array(a) => a.is_empty(),
+                    _ => false,
+                };
+                (!empty).then(|| match v {
+                    Value::String(t) => t.clone(),
+                    v => serde_json::to_string_pretty(v).unwrap_or_default(),
+                })
+            };
+            with(
+                asked("", &show("input").unwrap_or_else(|| name.to_owned())),
+                show("output")
+                    .map(|o| pre(&o))
+                    .or_else(|| nothing("Finished with nothing to show.")),
+            )
+        }
     }
 }
 
@@ -455,6 +576,13 @@ pub fn ToolCall(
                 })
         })
     });
+    let e = entry.clone();
+    let name = Memo::new(move |_| e.with(|e| e.str("name").unwrap_or("tool").to_owned()));
+    let stage = Memo::new(move |_| match status.get().as_str() {
+        "running" => Stage::Running,
+        "failed" => Stage::Failed,
+        _ => Stage::Done,
+    });
     // Long output arrives as its first lines; opening the call loads the rest.
     let e = entry.clone();
     let omitted = Memo::new(move |_| e.with(|e| timeline::output_omitted(&e.item)));
@@ -507,7 +635,7 @@ pub fn ToolCall(
     let pane = move || {
         view! {
             {move || error.get().map(|m| view! { <div class="tool-err t-mono">{m}</div> })}
-            <Clamp>{move || detail.with(body)}</Clamp>
+            <Clamp>{move || detail.with(|d| name.with(|n| body(n, d, stage.get())))}</Clamp>
             {rest}
         }
     };

@@ -4,6 +4,7 @@
 
 use leptos::prelude::*;
 
+use super::util::{Ask, Confirm};
 use crate::components::{Button, ButtonKind, Ico};
 use crate::state::disk::short;
 use crate::state::disk_clean::{store, Phase};
@@ -21,12 +22,7 @@ fn ago(ms: f64) -> String {
 #[component]
 pub fn CleanUp() -> impl IntoView {
     let c = store();
-    let confirming = RwSignal::new(false);
-    Effect::new(move |_| {
-        if c.phase.get() != Phase::Ready {
-            confirming.set(false);
-        }
-    });
+    let ask = RwSignal::new(None::<Ask>);
     let total = move || {
         c.analysis
             .with(|a| {
@@ -115,44 +111,35 @@ pub fn CleanUp() -> impl IntoView {
                 <Show when=move || c.phase.get() == Phase::Cleaning>
                     <JobBar />
                 </Show>
-                <Show
-                    when=move || confirming.get()
-                    fallback=move || view! {
-                        <div class="sto-clean-foot">
-                            <span class="t-mono sto-small" style="color:var(--mint)">
-                                {move || format!("Selected: {} of {}", short(chosen_bytes()), short(total()))}
-                            </span>
-                            <span class="sp"></span>
-                            <Button
-                                label=Signal::derive(move || if c.phase.get() == Phase::Cleaning { "Cleaning…".to_string() } else { "Clean selected".to_string() })
-                                kind=ButtonKind::Primary
-                                icon=Ico::Trash2
-                                disabled=Signal::derive(move || c.busy() || c.picked.with(Vec::is_empty))
-                                on_press=Callback::new(move |_| confirming.set(true))
-                            />
-                        </div>
-                    }
-                >
-                    <div class="sto-confirm cut cut-stroke">
-                        <b>{move || {
+                <div class="sto-clean-foot">
+                    <span class="t-mono sto-small" style="color:var(--mint)">
+                        {move || format!("Selected: {} of {}", short(chosen_bytes()), short(total()))}
+                    </span>
+                    <span class="sp"></span>
+                    <Button
+                        label=Signal::derive(move || if c.phase.get() == Phase::Cleaning { "Cleaning…".to_string() } else { "Clean selected".to_string() })
+                        kind=ButtonKind::Primary
+                        icon=Ico::Trash2
+                        disabled=Signal::derive(move || c.busy() || c.picked.with(Vec::is_empty))
+                        on_press=Callback::new(move |_| {
                             let n = c.chosen().len();
-                            format!("Clean {n} {} and free about {}?", if n == 1 { "category" } else { "categories" }, short(chosen_bytes()))
-                        }}</b>
-                        <p class="muted">"Files are deleted from disk. Branches stay; caches and build outputs rebuild on the next run. The host re-checks every item first and skips anything that changed."</p>
-                    </div>
-                    <div class="sto-clean-foot">
-                        <span class="sp"></span>
-                        <Button label="Back" kind=ButtonKind::Ghost on_press=Callback::new(move |_| confirming.set(false)) />
-                        <Button
-                            label=Signal::derive(move || format!("Clean {}", short(chosen_bytes())))
-                            kind=ButtonKind::Danger
-                            on_press=Callback::new(move |_| { confirming.set(false); c.clean(); })
-                        />
-                    </div>
-                </Show>
+                            let size = short(chosen_bytes());
+                            ask.set(Some(
+                                Ask::new(
+                                    format!("Clean {n} {} and free about {size}?", if n == 1 { "category" } else { "categories" }),
+                                    "Files are deleted from disk. Branches stay; caches and build outputs rebuild on the next run. The host re-checks every item first and skips anything that changed.",
+                                    format!("Clean {size}"),
+                                    move || c.clean(),
+                                )
+                                .danger(),
+                            ));
+                        })
+                    />
+                </div>
                 <Kept />
                 <Owned />
             </Show>
+            <Confirm ask=ask />
         </div>
     }
 }

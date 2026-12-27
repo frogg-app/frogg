@@ -12,25 +12,11 @@ use super::item::{on_link, on_path, path_title};
 use super::{client_or_toast, toast_err};
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::shell::toast::ToastKind;
+use crate::state::explain::{self, Explained, Risk};
 use crate::state::projects::permission_response;
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
-}
-
-/// The shell command a request carries, for the headline.
-fn command_of(p: &Value) -> Option<String> {
-    let input = p.get("input")?;
-    match input.get("command").or_else(|| input.get("cmd"))? {
-        Value::String(c) => Some(c.clone()),
-        Value::Array(a) => Some(
-            a.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
-        _ => None,
-    }
 }
 
 /// Returns whether the answer was sent, so callers can re-enable their buttons on failure.
@@ -75,12 +61,12 @@ pub fn PermissionCard(
     let plan_text = plan
         .then(|| p.get("input").and_then(|i| s(i, "plan")).map(str::to_owned))
         .flatten();
-    let cmd = command_of(&p);
     let name = s(&p, "name").unwrap_or("tool").to_owned();
-    let what = cmd
-        .clone()
-        .or_else(|| s(&p, "title").map(str::to_owned))
-        .unwrap_or_else(|| name.clone());
+    let what = if plan {
+        s(&p, "title").unwrap_or("Plan").to_owned()
+    } else {
+        explain::request(&p).headline()
+    };
     let description = s(&p, "description").map(str::to_owned);
     let extra: Vec<(String, String)> = p
         .get("actions")
@@ -184,18 +170,16 @@ pub fn PermissionCard(
                 <span class="perm-keys t-mono">"a approve · esc deny"</span>
             </div>
             <div class="perm-title t-display">
-                {if plan { "Plan ready for review" } else { "Permission needed" }}
+                {if plan { "Plan ready for review".to_owned() } else { what }}
             </div>
-            {match (plan_text, cmd) {
-                (Some(t), _) => view! {
-                    <div class="perm-plan"><Markdown text=t on_link=on_link() on_path=on_path() path_title=path_title() /></div>
-                }.into_any(),
-                (None, Some(c)) => view! {
-                    <div class="perm-what">"Run "<span class="perm-cmd t-mono">{c}</span></div>
-                }.into_any(),
-                (None, None) => view! { <div class="perm-what">{what}</div> }.into_any(),
+            {plan_text.map(|t| view! {
+                <div class="perm-plan"><Markdown text=t on_link=on_link() on_path=on_path() path_title=path_title() /></div>
+            })}
+            {if plan {
+                description.map(|d| view! { <div class="perm-desc">{d}</div> }).into_any()
+            } else {
+                request_body(&p)
             }}
-            {description.map(|d| view! { <div class="perm-desc">{d}</div> })}
             <Show when=move || replying.get()>
                 <input
                     class="input field-box perm-reply"
@@ -263,6 +247,64 @@ pub fn PermissionCard(
         </div>
     }
     .into_any()
+}
+
+/// Under a request's headline: its parts, the agent's own words and the folded original.
+pub fn request_body(p: &Value) -> AnyView {
+    let e = explain::request(p);
+    let headline = e.headline();
+    let note = explain::agent_note(p).filter(|n| *n != headline);
+    let command = explain::command_of(p).is_some();
+    view! {
+        <Steps e=e />
+        {note.map(|n| view! {
+            <div class="perm-desc"><span class="perm-says">"The agent says: "</span>{n}</div>
+        })}
+        {explain::raw_of(p).map(|r| view! { <Raw text=r command=command /> })}
+    }
+    .into_any()
+}
+
+/// The parts of the request when there are several, and what it can do at worst.
+#[component]
+fn Steps(e: Explained) -> impl IntoView {
+    let note = match e.risk() {
+        Risk::Danger => Some(("danger", "May be hard to undo")),
+        Risk::Read => Some(("read", "Only looks, changes nothing")),
+        Risk::Change | Risk::Run => None,
+    };
+    let steps = (e.steps.len() > 1).then(|| {
+        e.steps
+            .into_iter()
+            .map(|s| view! { <li class:danger=s.risk == Risk::Danger>{s.text}</li> })
+            .collect_view()
+    });
+    view! {
+        {note.map(|(class, text)| view! { <div class=format!("perm-risk {class}")>{text}</div> })}
+        {steps.map(|s| view! { <ul class="perm-steps">{s}</ul> })}
+    }
+}
+
+/// The request word for word, folded until asked for.
+#[component]
+fn Raw(text: String, command: bool) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let what = if command { "command" } else { "details" };
+    view! {
+        <button
+            class="perm-more"
+            aria-expanded=move || open.get().to_string()
+            on:click=move |_| open.update(|o| *o = !*o)
+        >
+            <span class="perm-chev" class:open=move || open.get()>
+                <Icon ico=Ico::ChevronRight size=13.0 />
+            </span>
+            {move || format!("{} {what}", if open.get() { "Hide" } else { "Show" })}
+        </button>
+        <Show when=move || open.get()>
+            <pre class="perm-raw t-mono">{text.clone()}</pre>
+        </Show>
+    }
 }
 
 /// One question of an AskUserQuestion-style request.

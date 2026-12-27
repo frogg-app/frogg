@@ -1,9 +1,13 @@
 package app.frogg.next
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -21,13 +25,36 @@ class SaveImageArgs {
   lateinit var mime: String
 }
 
+@InvokeArg
+class CopyImageArgs {
+  lateinit var path: String
+}
+
 /**
- * Saves images to the gallery for the lightbox's Save button (src-tauri/src/android_media.rs).
+ * Copies images to the clipboard, and saves images to the gallery for the lightbox's Save button (src-tauri/src/android_media.rs).
  * The WebView ignores `<a download>`, so Rust writes the bytes to the cache and this copies them
  * into MediaStore under Pictures/Frogg. minSdk is 29: scoped storage, no storage permission.
  */
 @TauriPlugin
 class MediaPlugin(private val activity: Activity) : Plugin(activity) {
+  /** The file is under the cache, which res/xml/file_paths.xml shares through the FileProvider. */
+  @Command
+  fun copyImage(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(CopyImageArgs::class.java)
+      val uri = FileProvider.getUriForFile(
+        activity,
+        activity.packageName + ".fileprovider",
+        File(args.path),
+      )
+      val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+      clipboard.setPrimaryClip(ClipData.newUri(activity.contentResolver, "Image", uri))
+      invoke.resolve(JSObject())
+    } catch (ex: Exception) {
+      invoke.reject(ex.message ?: "Couldn't copy the image")
+    }
+  }
+
   @Command
   fun saveImage(invoke: Invoke) {
     val args = try {

@@ -51,7 +51,7 @@ pub use chips::{AccountChip, ProviderChip};
 pub use item::TimelineItem;
 pub use lightbox::Lightbox;
 pub use notices::{ComposerNotices, Viewers};
-pub use permission::PermissionCard;
+pub use permission::{request_body, PermissionCard};
 
 /// Rows rendered at first; "Show earlier" widens the window before asking the host for more.
 const WINDOW: usize = 120;

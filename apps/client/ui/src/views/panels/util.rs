@@ -68,6 +68,7 @@ pub fn Confirm(ask: RwSignal<Option<Ask>>) -> impl IntoView {
                                         label=a.action
                                         kind=kind
                                         on_press=Callback::new(move |_| {
+                                            // First, so `run` can ask again.
                                             ask.set(None);
                                             run.run(());
                                         })

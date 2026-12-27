@@ -1,6 +1,7 @@
 //! One image at the largest size the window allows, on the dialog scrim (ui-next
-//! `markdown/Lightbox.tsx`). The backdrop, the close button and Esc close it; Save downloads the
-//! image (Android: into the gallery). Any `<img>` in the chat (sent attachments, markdown, tool
+//! `markdown/Lightbox.tsx`). Anywhere outside the picture, the close button and Esc close it; Save
+//! downloads the image (Android: into the gallery). A right-click or long press on it, or on any
+//! picture in the chat, opens a menu to copy or save it. Any `<img>` in the chat (sent attachments, markdown, tool
 //! output) opens it on click.
 
 use std::cell::Cell;
@@ -9,7 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
-use crate::components::{Ico, Icon};
+use crate::components::{Ico, Icon, Menu, MenuItem};
 use crate::native;
 use crate::shell::toast::{Toast, ToastKind};
 
@@ -59,6 +60,69 @@ pub fn on_image_click(ev: leptos::ev::MouseEvent) {
     }
     ev.prevent_default();
     open(src, img.alt());
+}
+
+/// The picture a menu is open for, and where.
+#[derive(Clone, PartialEq)]
+struct Target {
+    image: Shown,
+    at: (f64, f64),
+}
+
+/// The picture under a right-click or long press, when it is one of ours to copy.
+fn menu_target(ev: &web_sys::MouseEvent) -> Option<Target> {
+    let img = ev.target()?.dyn_into::<web_sys::HtmlImageElement>().ok()?;
+    img.closest(".chat-body, .lightbox").ok().flatten()?;
+    let src = img.current_src();
+    (!src.is_empty()).then(|| Target {
+        image: Shown {
+            src,
+            alt: img.alt(),
+        },
+        at: (f64::from(ev.client_x()), f64::from(ev.client_y())),
+    })
+}
+
+/// Whether a click on the image's box is on the picture: a tall or wide one leaves gaps at the
+/// sides of its box, and those are outside it.
+fn on_picture(rect: (f64, f64, f64, f64), natural: (f64, f64), at: (f64, f64)) -> bool {
+    let (x, y, w, h) = rect;
+    if natural.0 <= 0.0 || natural.1 <= 0.0 {
+        return true;
+    }
+    let k = (w / natural.0).min(h / natural.1);
+    let (pw, ph) = (natural.0 * k, natural.1 * k);
+    (at.0 - (x + w / 2.0)).abs() <= pw / 2.0 && (at.1 - (y + h / 2.0)).abs() <= ph / 2.0
+}
+
+fn on_image(ev: &leptos::ev::MouseEvent) -> bool {
+    let Some(img) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok())
+    else {
+        return false;
+    };
+    let r = img.get_bounding_client_rect();
+    on_picture(
+        (r.x(), r.y(), r.width(), r.height()),
+        (
+            f64::from(img.natural_width()),
+            f64::from(img.natural_height()),
+        ),
+        (f64::from(ev.client_x()), f64::from(ev.client_y())),
+    )
+}
+
+fn copy(src: String) {
+    // Started here, inside the click: browsers only allow a copy while handling one.
+    let copying = native::copy_image(src);
+    spawn_local(async move {
+        let toast = match copying.await {
+            Ok(()) => Toast::new(ToastKind::Ok, "Image copied"),
+            Err(e) => Toast::new(ToastKind::Error, "Couldn't copy the image").detail(e),
+        };
+        crate::state::get().toasts.push(toast);
+    });
 }
 
 /// Saves the shown image; `busy` blocks a second tap while one runs.
@@ -132,14 +196,50 @@ fn begin(g: &mut Gesture, pts: &[(f64, f64)]) {
 #[component]
 pub fn Lightbox() -> impl IntoView {
     let shown = state();
+    let menu = RwSignal::new(None::<Target>);
+    // Kept while the menu fades out.
+    let last = RwSignal::new(None::<Target>);
+    let saving = RwSignal::new(false);
+    let menus = window_event_listener(leptos::ev::contextmenu, move |ev| {
+        if let Some(t) = menu_target(&ev) {
+            ev.prevent_default();
+            last.set(Some(t.clone()));
+            menu.set(Some(t));
+        }
+    });
+    let items = vec![
+        MenuItem::new("Copy image", move || {
+            if let Some(t) = last.get_untracked() {
+                copy(t.image.src);
+            }
+        })
+        .icon(Ico::Copy),
+        MenuItem::new("Save image", move || {
+            if let Some(t) = last.get_untracked() {
+                save(t.image.src, t.image.alt, saving);
+            }
+        })
+        .icon(Ico::Download),
+    ];
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() == "Escape" && shown.get_untracked().is_some() {
+        // The menu over it closes first, through the modal stack.
+        if ev.key() == "Escape" && menu.get_untracked().is_none() && shown.get_untracked().is_some()
+        {
             ev.stop_immediate_propagation();
             shown.set(None);
         }
     });
-    on_cleanup(move || handle.remove());
+    on_cleanup(move || {
+        handle.remove();
+        menus.remove();
+    });
     view! {
+        <Menu
+            open=Signal::derive(move || menu.with(Option::is_some))
+            on_close=Callback::new(move |_| menu.set(None))
+            items=items
+            point=Signal::derive(move || last.get().map(|t| t.at))
+        />
         <leptos::portal::Portal>
             {move || shown.get().map(|s| {
                 let alt = s.alt.clone();
@@ -148,6 +248,7 @@ pub fn Lightbox() -> impl IntoView {
                 });
                 let busy = RwSignal::new(false);
                 let (save_src, save_alt) = (s.src.clone(), s.alt.clone());
+                let copy_src = s.src.clone();
                 let g = RwSignal::new(Gesture { scale: 1.0, ..Default::default() });
                 let transform = move || {
                     let g = g.get();
@@ -208,7 +309,7 @@ pub fn Lightbox() -> impl IntoView {
                                 src=s.src
                                 alt=s.alt
                                 style:transform=transform
-                                on:click=|ev| ev.stop_propagation()
+                                on:click=|ev| if on_image(&ev) { ev.stop_propagation() }
                                 on:dblclick=on_dbl
                                 on:touchstart=on_start
                                 on:touchmove=on_move
@@ -218,6 +319,17 @@ pub fn Lightbox() -> impl IntoView {
                             {caption}
                         </div>
                         <div class="lightbox-actions">
+                            <button
+                                class="lightbox-x"
+                                aria-label="Copy image"
+                                title="Copy"
+                                on:click={
+                                    let src = copy_src.clone();
+                                    move |_| copy(src.clone())
+                                }
+                            >
+                                <Icon ico=Ico::Copy size=18.0 />
+                            </button>
                             <button
                                 class="lightbox-x"
                                 aria-label="Save image"
@@ -235,5 +347,19 @@ pub fn Lightbox() -> impl IntoView {
                 }
             })}
         </leptos::portal::Portal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_picture;
+
+    #[test]
+    fn the_gap_beside_a_tall_picture_is_outside_it() {
+        // 100x200 shown in a 400x200 box at (10, 20): the picture spans x 160..260.
+        let hit = |x, y| on_picture((10.0, 20.0, 400.0, 200.0), (100.0, 200.0), (x, y));
+        assert!(hit(210.0, 120.0) && hit(161.0, 21.0));
+        assert!(!hit(100.0, 120.0) && !hit(300.0, 120.0));
+        assert!(on_picture((0.0, 0.0, 9.0, 9.0), (0.0, 0.0), (1.0, 1.0)));
     }
 }

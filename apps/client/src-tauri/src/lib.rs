@@ -16,6 +16,7 @@
 //! - `save_text { name, text }` → false when the save dialog was cancelled
 //! - `save_image { name, mime?, data?, url? }` → gallery URI (Android only; see android_media.rs)
 //! - `clipboard_write { text }`, `clipboard_read` → string
+//! - `clipboard_write_image { data }`: a base64 PNG onto the clipboard
 //! - `take_pending_link` → the `frogg-next://` link that launched or reached the app, if any;
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
@@ -410,6 +411,23 @@ fn clipboard_read<R: Runtime>(app: AppHandle<R>) -> Result<String, String> {
     app.clipboard().read_text().map_err(|e| e.to_string())
 }
 
+/// Puts a picture on the clipboard; `data` is a base64 PNG.
+#[tauri::command]
+async fn clipboard_write_image<R: Runtime>(app: AppHandle<R>, data: String) -> Result<(), String> {
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    return android_media::copy(&app, &png);
+    #[cfg(not(target_os = "android"))]
+    {
+        let image = tauri::image::Image::from_bytes(&png).map_err(|e| e.to_string())?;
+        app.clipboard()
+            .write_image(&image)
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[tauri::command]
 fn take_pending_link<R: Runtime>(app: AppHandle<R>) -> Option<String> {
     app.state::<Shell>().pending_link.lock().unwrap().take()
@@ -592,6 +610,7 @@ pub fn run() {
             save_image,
             clipboard_write,
             clipboard_read,
+            clipboard_write_image,
             take_pending_link,
             update_check,
             update_install,

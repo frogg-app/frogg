@@ -1972,12 +1972,7 @@ fn Row(
                             .map(str::to_owned)
                     })
                     .flatten();
-                let fallback = perm
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| perm.get("name").and_then(|v| v.as_str()))
-                    .unwrap_or("permission")
-                    .to_owned();
+                let what = crate::state::explain::request(&perm).headline();
                 let perm_id = perm.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 let agent_id = x.s.agent.id.clone();
                 let act = move |ev: leptos::ev::MouseEvent| {
@@ -1997,7 +1992,7 @@ fn Row(
                             } else if let Some(q) = asked {
                                 view! { <span class="perm-ask">{q}</span> }.into_any()
                             } else {
-                                view! { <span class="t-mono perm-text">{fallback}</span> }.into_any()
+                                view! { <span class="perm-text" title=what.clone()>{what.clone()}</span> }.into_any()
                             }}
                         </span>
                         <button class="approve cut" on:click=act>

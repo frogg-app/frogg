@@ -25,12 +25,11 @@ fn summary(s: &Session) -> String {
         if p.get("kind").and_then(Value::as_str) == Some("plan") {
             return "Plan ready for review".into();
         }
-        let what = p
-            .get("title")
-            .and_then(Value::as_str)
-            .or_else(|| p.get("name").and_then(Value::as_str))
-            .unwrap_or("a tool");
-        return format!("{} wants to run {what}", provider_label(&s.agent.provider));
+        if p.get("kind").and_then(Value::as_str) == Some("question") {
+            return format!("{} has a question", provider_label(&s.agent.provider));
+        }
+        let what = crate::state::explain::request(&p).headline();
+        return format!("{} asks: {what}", provider_label(&s.agent.provider));
     }
     s.last_error()
         .unwrap_or_else(|| "Finished · ready to review".into())
@@ -217,23 +216,24 @@ pub fn InboxDetail(
                                 let aid = a.id.clone();
                                 let aid2 = a.id.clone();
                                 let kind = p.get("kind").and_then(Value::as_str).unwrap_or("tool").to_owned();
-                                let title = p
-                                    .get("title")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| p.get("name").and_then(Value::as_str))
-                                    .unwrap_or("Permission")
-                                    .to_owned();
-                                let detail = p
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned)
-                                    .or_else(|| p.get("input").map(|i| serde_json::to_string_pretty(i).unwrap_or_default()))
-                                    .unwrap_or_default();
                                 let simple = kind != "plan" && kind != "question";
+                                let head = match kind.as_str() {
+                                    "plan" => "Plan ready".to_owned(),
+                                    "question" => "Question".to_owned(),
+                                    _ => crate::state::explain::request(&p).headline(),
+                                };
+                                let text = p
+                                    .pointer("/input/questions/0/question")
+                                    .or_else(|| p.get("description"))
+                                    .and_then(Value::as_str)
+                                    .filter(|_| !simple)
+                                    .map(str::to_owned);
+                                let body = simple.then(|| crate::views::chat::request_body(&p));
                                 view! {
                                     <div class="inbox-box perm cut cut-stroke flip">
-                                        <span class="inbox-box-head amber">{if kind == "plan" { "Plan ready".to_string() } else { title }}</span>
-                                        <pre class="t-mono inbox-pre">{detail}</pre>
+                                        <span class="inbox-box-head amber">{head}</span>
+                                        {text.map(|t| view! { <div class="perm-desc">{t}</div> })}
+                                        {body}
                                         <div class="inbox-actions">
                                             {if simple {
                                                 view! {

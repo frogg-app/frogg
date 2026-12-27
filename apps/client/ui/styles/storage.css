@@ -296,7 +296,7 @@
   position: relative;
   flex: 1;
   min-height: 300px;
-  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+  background: var(--panel);
   border: var(--bw) solid var(--line);
   overflow: hidden;
   user-select: none;
@@ -653,8 +653,6 @@
   padding: 48px 16px;
   text-align: center;
   font-size: calc(13px * var(--text-scale));
-  border: var(--bw) solid var(--line);
-  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
 }
 .sto-an-empty .faint {
   max-width: 420px;
@@ -780,8 +778,7 @@
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  border: var(--bw) solid var(--line);
-  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+  background: var(--panel);
   cursor: pointer;
 }
 .br-groups {
@@ -869,9 +866,67 @@
   }
 }
 
-/* Branch report: the branch or worktree being checked right now. */
-.sto-an-empty .br-progress {
-  max-width: 100%;
+/* In Settings the page has the heading and the scrolling: the view is plain content there, with
+   its lists on the same surface as every other settings card. */
+.set-pg .br {
+  height: auto;
+}
+.set-pg .br > .panel-head {
+  padding: 0 0 12px;
+  flex-wrap: nowrap;
+}
+.set-pg .br > .panel-head > .panel-title {
+  flex: 1;
+  color: var(--muted);
+}
+.set-pg .br-body {
+  padding: 0;
+  gap: 20px;
+  overflow: visible;
+}
+.set-pg .br .sto-an-list {
+  border-top: 0;
+  background: var(--panel);
+}
+.set-pg .br .sto-an-row {
+  padding: 11px 14px;
+}
+.set-pg .br .sto-an-row:last-child {
+  border-bottom: 0;
+}
+.set-pg .br-ghead {
+  padding: 0 14px 6px;
+}
+.set-pg .br-auto {
+  padding: 13px 14px;
+}
+/* The action stays in reach however long the list is. */
+.set-pg .br-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 16px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  background: var(--bg2);
+}
+.br-load {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  background: var(--panel);
+}
+.br-load-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.br-load .sto-prog {
+  margin-top: 6px;
+}
+.br-load .br-progress {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -47,6 +47,13 @@ impl Progress {
             .map(|t| format!("{} of {t}", self.completed.min(t)))
     }
 
+    /// How far along, 0 to 1, once the total is known.
+    pub fn fraction(&self) -> Option<f64> {
+        self.total
+            .filter(|t| *t > 0)
+            .map(|t| self.completed.min(t) as f64 / t as f64)
+    }
+
     /// What is being checked right now.
     pub fn label(&self) -> String {
         match (self.phase.as_str(), &self.item) {
