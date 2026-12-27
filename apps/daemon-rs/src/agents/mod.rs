@@ -3611,8 +3611,9 @@ impl Hub {
         // fetched rows would cut a tool lifecycle or a merged text run.
         let call_id = message.get("callId").and_then(Value::as_str);
         let page = if let Some(call_id) = call_id {
-            let mut entries = projection::projected(&agent.timeline.rows);
-            entries.retain(|e| e.item.get("callId").and_then(Value::as_str) == Some(call_id));
+            let entries: Vec<_> = projection::tool_call(&agent.timeline.rows, call_id)
+                .into_iter()
+                .collect();
             projection::Page {
                 start_seq: entries.first().map(|e| e.seq_start),
                 end_seq: entries.last().map(|e| e.seq_end),
@@ -3634,19 +3635,14 @@ impl Hub {
                 None if direction == "after" => 0,
                 None => 200,
             };
-            let full;
+            // The whole timeline is read in place: copying it holds every agent up.
             let rows = if projection::needs_full_timeline(
                 &result.rows,
                 result.has_older,
                 result.has_newer,
                 page_limit,
             ) {
-                full = agent.timeline.fetch(&timeline::FetchOptions {
-                    direction: Some(timeline::Direction::Tail),
-                    cursor: None,
-                    limit: Some(0.0),
-                });
-                &full.rows
+                &agent.timeline.rows
             } else {
                 &result.rows
             };

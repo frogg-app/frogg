@@ -4,9 +4,9 @@
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// `claudeProjectDirSync`.
 #[allow(dead_code)] // For the Claude provider's by-cwd lookup.
@@ -1709,10 +1709,19 @@ struct TaskNotification {
     raw_text: Option<String>,
 }
 
-fn tag_value(text: &str, tag: &str) -> Option<String> {
-    let pattern = format!(r"(?i)<{t}>\s*([\s\S]*?)\s*</{t}>", t = regex::escape(tag));
-    Regex::new(&pattern)
-        .ok()?
+fn tag_value(text: &str, tag: &'static str) -> Option<String> {
+    // Kept once made: compiling one takes milliseconds, and a long transcript asks thousands of
+    // times.
+    static PATTERNS: Mutex<BTreeMap<&'static str, Regex>> = Mutex::new(BTreeMap::new());
+    let pattern = {
+        let mut patterns = PATTERNS.lock().unwrap_or_else(|e| e.into_inner());
+        let made = patterns.entry(tag).or_insert_with(|| {
+            let tag = regex::escape(tag);
+            Regex::new(&format!(r"(?i)<{tag}>\s*([\s\S]*?)\s*</{tag}>")).expect("a tag's pattern")
+        });
+        made.clone()
+    };
+    pattern
         .captures(text)
         .and_then(|c| trimmed_non_empty(&c[1]))
 }
@@ -1815,7 +1824,7 @@ fn task_notification_from_system_record(entry: &Value) -> Option<TaskNotificatio
     {
         return None;
     }
-    let from_raw = |tag: &str| raw.as_deref().and_then(|r| tag_value(r, tag));
+    let from_raw = |tag: &'static str| raw.as_deref().and_then(|r| tag_value(r, tag));
     Some(TaskNotification {
         message_id: trimmed_field(entry, "uuid").or_else(|| trimmed_field(entry, "message_id")),
         task_id: trimmed_field(entry, "task_id").or_else(|| from_raw("task-id")),
@@ -3712,6 +3721,19 @@ mod tests {
         let raw = serde_json::to_string(&out[1]).unwrap();
         assert!(!raw.contains(png), "base64 must not reach the tool output");
         assert!(!is_provider_image_markdown("![x](/tmp/elsewhere/a.png)"));
+    }
+
+    #[test]
+    fn tags_are_read_from_a_notification() {
+        let text = "<task-notification>\n<Task-ID> a1 </task-id>\n<status></status>\n\
+            <summary>one\ntwo</summary></task-notification>";
+        // Twice: the second time from the kept pattern.
+        for _ in 0..2 {
+            assert_eq!(tag_value(text, "task-id").as_deref(), Some("a1"));
+            assert_eq!(tag_value(text, "summary").as_deref(), Some("one\ntwo"));
+            assert_eq!(tag_value(text, "status"), None);
+            assert_eq!(tag_value(text, "output-file"), None);
+        }
     }
 
     #[test]

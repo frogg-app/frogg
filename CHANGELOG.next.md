@@ -4,6 +4,8 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Switching sessions no longer hangs. Opening a chat with thousands of messages held up every
+  other session on the host for seconds, their live output included.
 - Pinned sessions have their own Pinned group at the very top of the list, across all your hosts.
 - An open chat keeps following new messages: a tap, or content shrinking, no longer stops it.
 - A chat says when it isn't connected, is still loading, or is up to date again, and tries again

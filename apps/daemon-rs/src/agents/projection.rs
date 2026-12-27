@@ -3,6 +3,9 @@
 //! `projectTimelineRows` in `agent/timeline-projection.ts` (assistant and
 //! reasoning merges; tool-call lifecycle collapse by `callId`).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::store::timeline::Row;
@@ -35,17 +38,6 @@ impl Entry {
         }
         out
     }
-
-    fn absorb(&mut self, row_seq: i64, kind: &'static str) {
-        self.seq_end = self.seq_end.max(row_seq);
-        match self.ranges.last_mut() {
-            Some(last) if row_seq <= last.1 + 1 => last.1 = last.1.max(row_seq),
-            _ => self.ranges.push((row_seq, row_seq)),
-        }
-        if !self.collapsed.contains(&kind) {
-            self.collapsed.push(kind);
-        }
-    }
 }
 
 fn kind(item: &Value) -> &str {
@@ -66,24 +58,88 @@ pub fn canonical(rows: &[Row]) -> Vec<Entry> {
         .collect()
 }
 
-pub fn projected(rows: &[Row]) -> Vec<Entry> {
-    let mut out: Vec<Entry> = Vec::new();
-    for entry in canonical(rows) {
-        let item_kind = kind(&entry.item).to_string();
+/// A projected entry still pointing into its rows, so that projecting a long history copies none
+/// of it: only the entries a page keeps are built ([`Draft::build`]).
+#[derive(Debug, Clone)]
+struct Draft<'a> {
+    /// The row that opened it, for its turn and time.
+    first: &'a Row,
+    item: &'a Value,
+    /// The merged text, once a second chunk joined.
+    text: Option<String>,
+    seq_start: i64,
+    seq_end: i64,
+    ranges: Vec<(i64, i64)>,
+    collapsed: Vec<&'static str>,
+}
+
+impl<'a> Draft<'a> {
+    fn new(row: &'a Row) -> Self {
+        Self {
+            first: row,
+            item: &row.item,
+            text: None,
+            seq_start: row.seq,
+            seq_end: row.seq,
+            ranges: vec![(row.seq, row.seq)],
+            collapsed: Vec::new(),
+        }
+    }
+
+    fn absorb(&mut self, row_seq: i64, kind: &'static str) {
+        self.seq_end = self.seq_end.max(row_seq);
+        match self.ranges.last_mut() {
+            Some(last) if row_seq <= last.1 + 1 => last.1 = last.1.max(row_seq),
+            _ => self.ranges.push((row_seq, row_seq)),
+        }
+        if !self.collapsed.contains(&kind) {
+            self.collapsed.push(kind);
+        }
+    }
+
+    fn build(self) -> Entry {
+        let mut item = self.item.clone();
+        if let Some(text) = self.text {
+            item["text"] = Value::String(text);
+        }
+        Entry {
+            item,
+            turn_id: self.first.turn_id.clone(),
+            timestamp: self.first.timestamp.clone(),
+            seq_start: self.seq_start,
+            seq_end: self.seq_end,
+            ranges: self.ranges,
+            collapsed: self.collapsed,
+        }
+    }
+}
+
+fn text_of(item: &Value) -> &str {
+    item.get("text").and_then(Value::as_str).unwrap_or("")
+}
+
+fn drafts(rows: &[Row]) -> Vec<Draft<'_>> {
+    let mut out: Vec<Draft> = Vec::new();
+    // Where each tool call is in `out`. Ids are strings; anything else compares by its JSON.
+    let mut calls: HashMap<Cow<str>, usize> = HashMap::new();
+    for row in rows {
+        let item_kind = kind(&row.item);
         // Tool calls: a later row for the same callId replaces the earlier one.
         if item_kind == "tool_call" {
-            let call = entry.item.get("callId").cloned();
-            if let Some(prev) = out.iter_mut().rev().find(|e| {
-                kind(&e.item) == "tool_call"
-                    && call.is_some()
-                    && e.item.get("callId") == call.as_ref()
-            }) {
-                prev.item = entry.item;
-                prev.absorb(entry.seq_start, "tool_lifecycle");
-                continue;
+            if let Some(call) = row.item.get("callId") {
+                let key = match call.as_str() {
+                    Some(id) => Cow::Borrowed(id),
+                    None => Cow::Owned(format!("\u{0}{call}")),
+                };
+                if let Some(&i) = calls.get(&key) {
+                    out[i].item = &row.item;
+                    out[i].absorb(row.seq, "tool_lifecycle");
+                    continue;
+                }
+                calls.insert(key, out.len());
             }
         }
-        let merge_kind = match item_kind.as_str() {
+        let merge_kind = match item_kind {
             "assistant_message" => Some("assistant_merge"),
             "reasoning" => Some("reasoning_merge"),
             _ => None,
@@ -92,27 +148,46 @@ pub fn projected(rows: &[Row]) -> Vec<Entry> {
             // `mergeAssistantChunks`: adjacent rows of one turn, and for
             // assistant text one message (a later chunk without an id joins).
             let other_message = merge == "assistant_merge"
-                && entry.item.get("messageId").is_some_and(|m| !m.is_null())
-                && last.item.get("messageId") != entry.item.get("messageId");
-            if kind(&last.item) == item_kind
-                && last.turn_id == entry.turn_id
-                && last.seq_end + 1 == entry.seq_start
+                && row.item.get("messageId").is_some_and(|m| !m.is_null())
+                && last.item.get("messageId") != row.item.get("messageId");
+            if kind(last.item) == item_kind
+                && last.first.turn_id == row.turn_id
+                && last.seq_end + 1 == row.seq
                 && !other_message
             {
-                let text = entry.item.get("text").and_then(Value::as_str).unwrap_or("");
-                let joined = format!(
-                    "{}{}",
-                    last.item.get("text").and_then(Value::as_str).unwrap_or(""),
-                    text
-                );
-                last.item["text"] = json!(joined);
-                last.absorb(entry.seq_start, merge);
+                let item = last.item;
+                last.text
+                    .get_or_insert_with(|| text_of(item).to_owned())
+                    .push_str(text_of(&row.item));
+                last.absorb(row.seq, merge);
                 continue;
             }
         }
-        out.push(entry);
+        out.push(Draft::new(row));
     }
     out
+}
+
+pub fn projected(rows: &[Row]) -> Vec<Entry> {
+    drafts(rows).into_iter().map(Draft::build).collect()
+}
+
+/// The projected entry of one tool call, built from its own rows.
+pub fn tool_call(rows: &[Row], call_id: &str) -> Option<Entry> {
+    let mut found: Option<Draft> = None;
+    for row in rows.iter().filter(|r| {
+        kind(&r.item) == "tool_call"
+            && r.item.get("callId").and_then(Value::as_str) == Some(call_id)
+    }) {
+        match &mut found {
+            Some(d) => {
+                d.item = &row.item;
+                d.absorb(row.seq, "tool_lifecycle");
+            }
+            None => found = Some(Draft::new(row)),
+        }
+    }
+    found.map(Draft::build)
 }
 
 /// One page of the projected view (`selectProjectedTimelinePage`).
@@ -142,16 +217,16 @@ pub fn needs_full_timeline(rows: &[Row], has_older: bool, has_newer: bool, limit
     if !has_newer || limit == 0 {
         return false;
     }
-    projected(rows).len() < limit
+    drafts(rows).len() < limit
 }
 
-fn bounds_of(entries: &[Entry]) -> (i64, i64) {
-    entries.iter().fold((i64::MAX, i64::MIN), |(lo, hi), e| {
+fn bounds_of<'a>(entries: impl Iterator<Item = &'a Draft<'a>>) -> (i64, i64) {
+    entries.fold((i64::MAX, i64::MIN), |(lo, hi), e| {
         (lo.min(e.seq_start), hi.max(e.seq_end))
     })
 }
 
-fn first_source_seq_in(entry: &Entry, start: i64, end: i64) -> Option<i64> {
+fn first_source_seq_in(entry: &Draft, start: i64, end: i64) -> Option<i64> {
     entry.ranges.iter().find_map(|&(s, e)| {
         let first = s.max(start);
         (first <= e.min(end)).then_some(first)
@@ -168,7 +243,7 @@ pub fn select_page(
     cursor_seq: Option<i64>,
     limit: usize,
 ) -> Page {
-    let all = projected(rows);
+    let all = drafts(rows);
     if all.is_empty() {
         return match direction {
             "after" => {
@@ -236,7 +311,7 @@ pub fn select_page(
                     i += 1;
                     keep.contains(&(i - 1))
                 });
-                all
+                all.into_iter().map(Draft::build).collect::<Vec<_>>()
             };
             let end_seq = if entries.is_empty() { None } else { end_seq };
             Page {
@@ -255,7 +330,7 @@ pub fn select_page(
                     ..Page::default()
                 };
             }
-            let mut eligible: Vec<Entry> = all.into_iter().filter(|e| e.seq_start <= end).collect();
+            let mut eligible: Vec<Draft> = all.into_iter().filter(|e| e.seq_start <= end).collect();
             let total = eligible.len();
             if limit > 0 && limit < total {
                 eligible.drain(..total - limit);
@@ -265,7 +340,7 @@ pub fn select_page(
                 end_seq: Some(end),
                 has_older: eligible.len() < total,
                 has_newer: end < max_seq,
-                entries: eligible,
+                entries: eligible.into_iter().map(Draft::build).collect(),
             }
         }
         _ => {
@@ -276,16 +351,15 @@ pub fn select_page(
             } else {
                 &all[all.len() - limit..]
             };
-            let (mut lo, mut hi) = bounds_of(take);
+            let (mut lo, mut hi) = bounds_of(take.iter());
             let mut count = take.len();
-            let mut selected: Vec<Entry>;
+            let mut selected: Vec<&Draft>;
             loop {
                 selected = all
                     .iter()
                     .filter(|e| e.seq_start <= hi && e.seq_end >= lo)
-                    .cloned()
                     .collect();
-                let (nlo, nhi) = bounds_of(&selected);
+                let (nlo, nhi) = bounds_of(selected.iter().copied());
                 if selected.len() == count && nlo == lo && nhi == hi {
                     break;
                 }
@@ -296,7 +370,7 @@ pub fn select_page(
                 end_seq: Some(hi),
                 has_older: lo > min_seq,
                 has_newer: false,
-                entries: selected,
+                entries: selected.into_iter().cloned().map(Draft::build).collect(),
             }
         }
     }
@@ -353,5 +427,124 @@ mod tests {
         assert_eq!(after.entries[0].ranges, vec![(2, 2), (11, 11)]);
         assert_eq!((after.start_seq, after.end_seq), (Some(11), Some(11)));
         assert!(needs_full_timeline(&rows[9..], true, false, 100));
+    }
+
+    /// The projection as first written: every row copied, every tool call searched for.
+    fn plain(rows: &[Row]) -> Vec<Entry> {
+        let mut out: Vec<Entry> = Vec::new();
+        let absorb = |e: &mut Entry, seq: i64, how: &'static str| {
+            e.seq_end = e.seq_end.max(seq);
+            match e.ranges.last_mut() {
+                Some(last) if seq <= last.1 + 1 => last.1 = last.1.max(seq),
+                _ => e.ranges.push((seq, seq)),
+            }
+            if !e.collapsed.contains(&how) {
+                e.collapsed.push(how);
+            }
+        };
+        for entry in canonical(rows) {
+            let k = kind(&entry.item).to_string();
+            let id = |e: &Entry, key: &str| e.item.get(key).cloned();
+            if k == "tool_call" && id(&entry, "callId").is_some() {
+                let same = |e: &&mut Entry| {
+                    kind(&e.item) == "tool_call" && id(e, "callId") == id(&entry, "callId")
+                };
+                if let Some(prev) = out.iter_mut().rev().find(same) {
+                    prev.item = entry.item;
+                    absorb(prev, entry.seq_start, "tool_lifecycle");
+                    continue;
+                }
+            }
+            let how = match k.as_str() {
+                "assistant_message" => "assistant_merge",
+                "reasoning" => "reasoning_merge",
+                _ => "",
+            };
+            if let Some(last) = out.last_mut().filter(|_| !how.is_empty()) {
+                let other = how == "assistant_merge"
+                    && id(&entry, "messageId").is_some_and(|m| !m.is_null())
+                    && id(last, "messageId") != id(&entry, "messageId");
+                if kind(&last.item) == k
+                    && last.turn_id == entry.turn_id
+                    && last.seq_end + 1 == entry.seq_start
+                    && !other
+                {
+                    let text = format!("{}{}", text_of(&last.item), text_of(&entry.item));
+                    last.item["text"] = json!(text);
+                    absorb(last, entry.seq_start, how);
+                    continue;
+                }
+            }
+            out.push(entry);
+        }
+        out
+    }
+
+    #[test]
+    fn projecting_in_place_changes_nothing() {
+        let mut seed = 7u64;
+        let mut roll = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for _ in 0..300 {
+            let mut seq = 0;
+            let rows: Vec<Row> = (0..60)
+                .map(|_| {
+                    seq += 1 + i64::from(roll(12) == 0);
+                    let text = format!("t{seq} ");
+                    let item = match roll(9) {
+                        0 => json!({ "type": "user_message", "text": text }),
+                        1 => json!({ "type": "reasoning", "text": text }),
+                        2 => {
+                            json!({ "type": "assistant_message", "text": text, "messageId": null })
+                        }
+                        3 => json!({ "type": "assistant_message", "text": text,
+                            "messageId": roll(2) }),
+                        4 => json!({ "type": "assistant_message" }),
+                        5 => json!({ "type": "tool_call", "callId": roll(2), "status": text }),
+                        6 => json!({ "type": "tool_call", "status": text }),
+                        _ => json!({ "type": "tool_call", "callId": format!("c{}", roll(6)),
+                            "status": text }),
+                    };
+                    let mut row = row(seq, item);
+                    row.turn_id = (roll(8) > 0).then(|| format!("turn{}", seq / 20));
+                    row.timestamp = text;
+                    row
+                })
+                .collect();
+            let same = |a: &[Entry], b: &[Entry]| {
+                let json = |e: &[Entry]| e.iter().map(|e| e.to_payload("p")).collect::<Vec<_>>();
+                assert_eq!(json(a), json(b));
+            };
+            let want = plain(&rows);
+            same(&projected(&rows), &want);
+            let one: Vec<Entry> = tool_call(&rows, "c1").into_iter().collect();
+            let is_one = |e: &&Entry| e.item["callId"] == "c1";
+            let expected: Vec<Entry> = want.iter().filter(is_one).cloned().collect();
+            same(&one, &expected);
+        }
+    }
+
+    /// A chat of thousands of calls is opened under the lock every agent needs: once 2.5 s.
+    #[test]
+    fn a_page_of_a_very_long_chat_is_quick() {
+        let mut rows = Vec::new();
+        for i in 0..40_000 {
+            for status in ["running", "completed"] {
+                let output = "x".repeat(200);
+                rows.push(row(
+                    rows.len() as i64 + 1,
+                    json!({ "type": "tool_call",
+                    "callId": format!("c{i}"), "status": status, "detail": { "output": output } }),
+                ));
+            }
+        }
+        let last = rows.len() as i64;
+        let started = std::time::Instant::now();
+        let page = select_page(&rows, (1, last), "tail", None, 200);
+        assert_eq!(page.entries.len(), 200);
+        // Searching for each call took minutes; the margin is for a busy machine.
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }
