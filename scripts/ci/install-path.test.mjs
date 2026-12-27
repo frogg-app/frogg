@@ -207,6 +207,8 @@ test("repeat service installation stops the service and detached owner before ac
       "systemctl --user daemon-reload",
       "systemctl --user enable frogg-daemon",
       "systemctl --user is-active --quiet frogg-daemon",
+      // Asks a daemon from before 1.8.0-next.40 to stop by itself first (graceful_stop_script).
+      "systemctl --user show frogg-daemon.service --property=MainPID --value",
       "systemctl --user stop frogg-daemon",
       `frogg daemon stop --home ${f.home}/.frogg`,
       "systemctl --user start frogg-daemon",
@@ -238,9 +240,11 @@ test("an installer running inside the daemon cgroup hands the restart to a trans
   }
   f.env.PATH = `${shimDir}:/usr/bin:/bin`;
   const { stdout } = await promisify(execFile)("bash", [installer], { env: f.env });
-  const commands = readFileSync(f.env.FROGG_TEST_COMMAND_LOG, "utf8").split("\n");
-  const handoff = commands.find((line) => line.startsWith("systemd-run"));
-  assert.ok(handoff, `expected a systemd-run hand-off, got:\n${commands.join("\n")}`);
+  const log = readFileSync(f.env.FROGG_TEST_COMMAND_LOG, "utf8");
+  const commands = log.split("\n");
+  // The script it hands over runs over several lines.
+  const handoff = log.slice(log.indexOf("systemd-run"));
+  assert.match(handoff, /^systemd-run/, `expected a systemd-run hand-off, got:\n${log}`);
   assert.match(handoff, /--unit=frogg-daemon-install-\d+/);
   assert.match(handoff, /systemctl --user stop 'frogg-daemon'/);
   assert.match(handoff, /systemctl --user start 'frogg-daemon'/);
