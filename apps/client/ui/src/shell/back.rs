@@ -246,6 +246,14 @@ fn in_h_scroller(target: Option<web_sys::EventTarget>) -> bool {
     false
 }
 
+/// Whether the touch is on something dragged by hand (`data-own-drag`): that drag is all it does.
+fn on_draggable(target: Option<web_sys::EventTarget>) -> bool {
+    use wasm_bindgen::JsCast;
+    target
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|e| e.closest("[data-own-drag]").ok().flatten().is_some())
+}
+
 fn selecting() -> bool {
     web_sys::window()
         .and_then(|w| w.get_selection().ok().flatten())
@@ -303,6 +311,7 @@ pub fn SwipeBack(
         let px = t.client_x() as f64;
         on.set_value(false);
         let ok = !settling.get_untracked()
+            && !on_draggable(ev.target())
             && (px <= EDGE || may_start(px, in_h_scroller(ev.target()), selecting()));
         start.set_value(ok.then(|| (px, t.client_y() as f64, now())));
     };

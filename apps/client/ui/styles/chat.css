@@ -2012,6 +2012,28 @@
 .ci-card-tog.open svg {
   transform: none;
 }
+/* Phone: at the top centre, under the status line, stacking and opening downward. */
+.chat.phone .ci-float {
+  top: 8px;
+  bottom: auto;
+  left: calc(50% - 118px);
+  right: auto;
+  flex-direction: column;
+}
+.chat.phone .ci-card {
+  flex-direction: column-reverse;
+}
+.chat.phone .ci-card-tog svg {
+  transform: none;
+}
+.chat.phone .ci-card-tog.open svg {
+  transform: rotate(180deg);
+}
+.chat.phone .ci-detail {
+  padding: 4px 12px 10px;
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+}
 .ci-detail {
   position: relative;
   padding: 10px 12px 0;

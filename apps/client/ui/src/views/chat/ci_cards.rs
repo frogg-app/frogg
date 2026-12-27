@@ -1,7 +1,7 @@
 //! Small draggable cards for the checkout's live CI runs, floating over the chat (ui-next
 //! `ci/FloatingCiCards.tsx`). The run's progress is a ring drawn round the whole card border; a
-//! failed run closes the ring in coral. Details expands the card upward into one pane listing
-//! its jobs, and the ring follows the pane's whole outline.
+//! failed run closes the ring in coral. Details expands the card upward (down on a phone)
+//! into one pane listing its jobs, and the ring follows the pane's whole outline.
 
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
@@ -33,7 +33,8 @@ fn tint(t: Tone) -> &'static str {
     }
 }
 
-/// Mounts the watch for `cwd` and floats its cards, stacked up from the bottom right.
+/// Mounts the watch for `cwd` and floats its cards, stacked up from the bottom right, or down
+/// from the top centre on a phone.
 #[component]
 pub fn FloatingCiCards(#[prop(into)] cwd: Signal<Option<String>>) -> impl IntoView {
     let f = ci_float::store();
@@ -218,6 +219,7 @@ fn Card(run: Memo<Option<Run>>, fallback: Run) -> impl IntoView {
         <div
             node_ref=card
             class="ci-card"
+            data-own-drag=""
             class:lifted=dragging
             class:open=open_now
             style=style
