@@ -6,7 +6,8 @@
 //! focused (a focused window has toasts and the Inbox). Android and iOS honour the agent
 //! notification toggles (`notifyEnabled`, `notifyFinished`, `notifyPermission`, `notifyError`,
 //! state/notify.rs) and stay quiet only while that very session is open in the foreground.
-//! Everywhere: per-session mute (`notifyMuted`), the `sound` channel with `playSound`, and quiet
+//! Everywhere: per-session mute (`notifyMuted`), sessions that plugins started
+//! (`notifyPluginSessions`), the `sound` channel with `playSound`, and quiet
 //! hours (`quietFrom`–`quietTo`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -83,6 +84,12 @@ pub struct Focus {
     pub foreground: bool,
     /// The alert's session is the one open on screen.
     pub viewing: bool,
+}
+
+/// Whether the alerts of a session may show, given whether a plugin started it.
+fn wants_plugin_sessions(prefs: &serde_json::Map<String, Value>, from_plugin: bool) -> bool {
+    let on = prefs.get("notifyPluginSessions").and_then(Value::as_bool);
+    !from_plugin || on.unwrap_or(true)
 }
 
 /// What an alert of `kind` about `agent_id` should do now: `None` to stay silent, else whether
@@ -405,6 +412,11 @@ pub fn install() {
         let active_host = app.hosts.active_id.get_untracked();
         let selected = app.ui.selected.get_untracked();
         for ev in fire {
+            let from_plugin =
+                untrack(|| crate::state::plugin_sessions::owner(&ev.host, &ev.agent)).is_some();
+            if !wants_plugin_sessions(&prefs, from_plugin) {
+                continue;
+            }
             let focus = Focus {
                 foreground,
                 viewing: active_host.as_deref() == Some(ev.host.as_str())
@@ -559,6 +571,14 @@ mod tests {
         assert_eq!(decide(&prefs, "finished", "a", false, AWAY, NOON), None);
         assert!(decide(&prefs, "finished", "b", true, AWAY, NOON).is_some());
         assert!(decide(&prefs, "finished", "b", false, AWAY, NOON).is_some());
+    }
+
+    #[test]
+    fn plugin_sessions_notify_unless_turned_off() {
+        let off = p(json!({ "notifyPluginSessions": false }));
+        assert!(wants_plugin_sessions(&p(json!({})), true));
+        assert!(!wants_plugin_sessions(&off, true));
+        assert!(wants_plugin_sessions(&off, false));
     }
 
     #[test]

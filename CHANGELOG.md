@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Turn off notifications from plugin sessions (Frogg Next).** Settings › Notifications & inbox has
+  **Notify about plugin sessions**. Off, sessions that plugins started, and the ones under them, raise
+  no OS alerts on that device; mentions of you still do. It starts on.
 - **Discord sessions are plugin sessions (Frogg Next).** Sessions the Discord plugin starts for a
   thread now belong to it: they are in its Sessions tab, and **Plugin sessions** decides whether the
   session list shows them. Sessions started before this stay where they were.

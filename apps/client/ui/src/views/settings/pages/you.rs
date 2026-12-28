@@ -762,6 +762,9 @@ pub fn Notifications() -> impl IntoView {
                 <NotifyPermission />
             </Row>
             <Row label="Play sound"><PrefToggle key="playSound" /></Row>
+            <Row label="Notify about plugin sessions" hint="OS alerts when a session a plugin started needs you, fails or finishes">
+                <PrefToggle key="notifyPluginSessions" />
+            </Row>
             <Row label="Quiet hours" hint="Hold OS alerts; Inbox still records">
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))

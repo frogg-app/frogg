@@ -73,6 +73,7 @@ pub fn defaults() -> Map<String, Value> {
         "notifyPermission": true,
         "notifyError": true,
         "notifyMuted": [],
+        "notifyPluginSessions": true,
         "quietFrom": "22:00",
         "quietTo": "07:30",
         "companion": true,

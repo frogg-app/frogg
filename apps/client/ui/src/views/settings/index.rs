@@ -102,6 +102,7 @@ pub const ENTRIES: &[Entry] = &[
     e("notify", "Show toasts for", "Hovering a toast holds it", "popup toast"),
     e("notify", "OS notifications", "Desktop and push alerts while Frogg isn't focused", "push desktop alerts"),
     t("notify", "Play sound", "", "playSound"),
+    t("notify", "Notify about plugin sessions", "OS alerts when a session a plugin started needs you, fails or finishes", "notifyPluginSessions"),
     e("notify", "Quiet hours", "Hold desktop and push; Inbox still records", "do not disturb dnd"),
     // You · Voice & Companion
     e("voice", "Enable Companion", "A host companion that tracks your sessions' topics and tasks", "voice assistant"),
