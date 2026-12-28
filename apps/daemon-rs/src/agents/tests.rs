@@ -1358,6 +1358,31 @@ async fn reloading_a_chat_closes_its_session_and_goes_on_with_it() {
 }
 
 #[tokio::test]
+async fn an_archived_chat_can_be_read_after_its_folder_is_removed() {
+    let home = temp_home();
+    let folder = home.join("removed-worktree");
+    std::fs::create_dir_all(&folder).unwrap();
+    let hub = Hub::load_with(&home, vec![Arc::new(Keeper::default())]);
+    let create = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": "keeper", "cwd": folder.to_str().unwrap() } });
+    let reply = call(&hub, &conn(), create).await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    run(&hub, &id, json!({ "text": "one" })).await;
+    hub.mutate(&id, |agent| {
+        agent.record.insert("archivedAt".into(), json!(now()));
+        Ok(())
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let fetch = json!({ "type": "fetch_agent_timeline_request", "requestId": "t", "agentId": id });
+    let reply = call(&hub, &conn(), fetch).await;
+    assert_eq!(reply["payload"]["error"], Value::Null, "{reply}");
+    let entries = reply["payload"]["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{reply}");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
 async fn a_wait_without_a_time_limit_lasts_as_long_as_the_turn() {
     let home = temp_home();
     let keeper = Arc::new(Keeper::default());

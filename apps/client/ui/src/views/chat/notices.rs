@@ -73,6 +73,25 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
             .try_with(|s| s.as_ref().map(|s| s.agent.id.clone()).unwrap_or_default())
             .unwrap_or_default()
     });
+    let archived = Memo::new(move |_| {
+        session
+            .try_with(|s| s.as_ref().is_some_and(|s| s.agent.archived_at.is_some()))
+            .unwrap_or(false)
+    });
+    let unarchiving = RwSignal::new(false);
+    let unarchive = move |_| {
+        let host = crate::state::get().active_host();
+        let (Some(host), Some(s)) = (host, session.get_untracked()) else {
+            return;
+        };
+        unarchiving.set(true);
+        spawn_local(async move {
+            if let Err(e) = crate::state::projects::unarchive_open(&host, &s).await {
+                toast_err("Could not unarchive", e);
+            }
+            let _ = unarchiving.try_set(false);
+        });
+    };
     let op = Memo::new(move |_| ops::op_of(&id.get()));
     let queued = Memo::new(move |_| ops::queued_of(&id.get()));
     let resume_at = Memo::new(move |_| {
@@ -98,7 +117,7 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
     let now = use_now(fast);
     let cfg = crate::state::config::get();
     let cold = Memo::new(move |_| {
-        if op.with(Option::is_some) {
+        if archived.get() || op.with(Option::is_some) {
             return false;
         }
         let Some(s) = session.try_get().flatten() else {
@@ -164,7 +183,8 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
         });
     });
     let any = move || {
-        cold.get()
+        archived.get()
+            || cold.get()
             || resume_at.get().is_some()
             || op.with(Option::is_some)
             || queued.with(Option::is_some)
@@ -172,6 +192,15 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
     view! {
         <Show when=any>
             <div class="nt-list">
+                <Show when=move || archived.get()>
+                    <div class="nt-note">
+                        <Icon ico=Ico::Archive size=13.0 />
+                        <span class="nt-t">"This session is archived"</span>
+                        <button class="nt-link nt-main" disabled=move || unarchiving.get() on:click=unarchive>
+                            {move || if unarchiving.get() { "Unarchiving…" } else { "Unarchive" }}
+                        </button>
+                    </div>
+                </Show>
                 {move || op.get().map(|o| view! {
                     <div class="nt-note nt-progress m-enter" aria-live="polite">
                         <StatusGlyph bucket=Bucket::Working size=7.0 />

@@ -310,6 +310,11 @@
   padding: 0;
   cursor: pointer;
 }
+.nt-link.nt-main {
+  margin-left: auto;
+  min-height: 26px;
+  color: var(--text);
+}
 .nt-link:hover {
   color: var(--text);
 }

@@ -946,9 +946,60 @@ fn archived_page(v: &Value) -> (Vec<HistoryEntry>, Option<String>) {
     (entries, next)
 }
 
-/// Refreshing an archived agent unarchives it on the daemon.
+/// What has to happen to a chat's workspace before the chat itself is unarchived.
+#[derive(Debug, PartialEq)]
+enum Folder {
+    Ready,
+    Recreate,
+    Gone(&'static str),
+}
+
+/// Reads a `workspace.recovery.inspect` state.
+fn folder_of(state: &Value) -> Folder {
+    match (state["kind"].as_str(), state["reason"].as_str()) {
+        (Some("recoverable"), _) if state["action"] == "restore" => Folder::Recreate,
+        (Some("unavailable"), Some("worktree_branch_missing")) => Folder::Gone(
+            "Its worktree was removed and no branch was recorded, so it cannot be recreated. You can still read the chat.",
+        ),
+        (Some("unavailable"), Some("workspace_directory_missing" | "project_directory_missing")) => {
+            Folder::Gone("Its folder no longer exists on the host. You can still read the chat.")
+        }
+        _ => Folder::Ready,
+    }
+}
+
+/// Unarchives a chat on the daemon, first recreating its worktree when that was removed.
+async fn unarchive(id: &str, workspace: Option<&str>) -> Result<(), String> {
+    let client = need()?;
+    if let Some(w) = workspace {
+        // A host that cannot say is asked to unarchive the chat all the same.
+        if let Ok(state) = client.inspect_workspace_recovery(w).await {
+            match folder_of(&state) {
+                Folder::Ready => {}
+                Folder::Recreate => client.restore_workspace(w).await.map_err(err)?,
+                Folder::Gone(why) => return Err(why.into()),
+            }
+        }
+    }
+    // Refreshing an archived agent unarchives it on the daemon.
+    client.refresh_agent(id).await.map_err(err)?;
+    Ok(())
+}
+
+/// Unarchives a chat that is open (from Search); it joins the session list again.
+pub async fn unarchive_open(host: &str, s: &super::Session) -> Result<(), String> {
+    let id = &s.agent.id;
+    unarchive(id, s.agent.raw["workspaceId"].as_str()).await?;
+    super::get().agents.by_host.update(|m| {
+        if let Some(s) = m.get_mut(host).and_then(|l| l.get_mut(id)) {
+            s.agent.archived_at = None;
+        }
+    });
+    Ok(())
+}
+
 pub async fn restore_session(e: &HistoryEntry) -> Result<(), String> {
-    need()?.refresh_agent(&e.id()).await.map_err(err)?;
+    unarchive(&e.id(), e.str("workspaceId").as_deref()).await?;
     let app = super::get();
     let mut agent = e.agent.clone();
     agent["archivedAt"] = Value::Null;
@@ -1434,6 +1485,27 @@ mod history_tests {
         let a = json!({ "id": "a1", "provider": "claude", "cwd": "/x", "status": status,
                         "updatedAt": status, "archivedAt": archived });
         crate::state::Session::from_entry(&a, None).unwrap()
+    }
+
+    #[test]
+    fn unarchiving_recreates_a_removed_worktree_and_explains_a_lost_one() {
+        let of = |v: Value| folder_of(&v);
+        assert_eq!(
+            of(json!({ "kind": "recoverable", "action": "restore" })),
+            Folder::Recreate
+        );
+        assert_eq!(
+            of(json!({ "kind": "recoverable", "action": "unarchive" })),
+            Folder::Ready
+        );
+        let gone = |r: &str| of(json!({ "kind": "unavailable", "reason": r }));
+        assert!(matches!(gone("worktree_branch_missing"), Folder::Gone(_)));
+        assert!(matches!(
+            gone("workspace_directory_missing"),
+            Folder::Gone(_)
+        ));
+        assert_eq!(gone("workspace_not_archived"), Folder::Ready);
+        assert_eq!(of(Value::Null), Folder::Ready);
     }
 
     #[test]

@@ -599,6 +599,19 @@ impl DaemonClient {
         Ok(f.json()["payload"].clone())
     }
 
+    /// Whether an archived workspace can come back, and how: `{ kind: "recoverable", action }`
+    /// or `{ kind: "unavailable", reason, message }`.
+    pub async fn inspect_workspace_recovery(&self, workspace_id: &str) -> Result<Value> {
+        let f = self
+            .ns_frame(
+                "workspace.recovery.inspect.request",
+                json!({ "workspaceId": workspace_id }),
+                None,
+            )
+            .await?;
+        Ok(f.json()["payload"]["state"].clone())
+    }
+
     /// Restores an archived workspace (recreating a shelved checkout) and starts setup.
     pub async fn restore_workspace(&self, workspace_id: &str) -> Result<()> {
         let f = self
