@@ -670,7 +670,6 @@ const KINDS: &[(&str, &str)] = &[
     ("finished", "Finished"),
     ("host", "Host storage & security"),
     ("updates", "Updates available"),
-    ("plugins", "Plugin notifications"),
     ("pairing", "Pairing requests"),
 ];
 
@@ -753,6 +752,19 @@ pub fn Notifications() -> impl IntoView {
                                 </tr>
                             })
                             .collect_view()}
+                        // Not a kind: it decides whether the ones above count for these sessions.
+                        <tr data-set-row="Plugin sessions">
+                            <td class="set-table-name">"Plugin sessions (all of the above, for sessions plugins start)"</td>
+                            <td></td>
+                            <td class="set-table-cell">
+                                <Toggle
+                                    value=Signal::derive(move || prefs.flag("notifyPluginSessions"))
+                                    on_change=Callback::new(move |v: bool| prefs.set("notifyPluginSessions", v))
+                                    label="Plugin sessions: Desktop"
+                                />
+                            </td>
+                            <td></td>
+                        </tr>
                     </tbody>
                 </table>
             </div>
@@ -762,9 +774,6 @@ pub fn Notifications() -> impl IntoView {
                 <NotifyPermission />
             </Row>
             <Row label="Play sound"><PrefToggle key="playSound" /></Row>
-            <Row label="Notify about plugin sessions" hint="OS alerts when a session a plugin started needs you, fails or finishes">
-                <PrefToggle key="notifyPluginSessions" />
-            </Row>
             <Row label="Quiet hours" hint="Hold OS alerts; Inbox still records">
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))
@@ -807,6 +816,7 @@ fn AgentNotifySection() -> impl IntoView {
                 <Row label="Agent finished"><PrefToggle key="notifyFinished" /></Row>
                 <Row label="Needs permission"><PrefToggle key="notifyPermission" /></Row>
                 <Row label="Error"><PrefToggle key="notifyError" /></Row>
+                <Row label="Sessions plugins start"><PrefToggle key="notifyPluginSessions" /></Row>
             </Show>
             <Show when=move || { muted() > 0 }>
                 <Row label="Muted sessions" hint=Signal::derive(move || format!("{} muted from the session menu", muted()))>

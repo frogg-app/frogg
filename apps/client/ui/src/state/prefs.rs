@@ -64,7 +64,6 @@ pub fn defaults() -> Map<String, Value> {
             "finished": ch(true, true, false),
             "host": ch(true, true, false),
             "updates": ch(true, false, false),
-            "plugins": ch(true, false, false),
             "pairing": ch(true, true, true),
         },
         "playSound": true,
