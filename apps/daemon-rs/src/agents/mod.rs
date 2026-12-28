@@ -4164,8 +4164,10 @@ impl Hub {
             };
             let ready = ready.await;
             if let Err(error) = ready {
-                self.fail_turn(&id, &turn_id, &error);
-                continue;
+                if self.fail_turn(&id, &turn_id, &error) {
+                    continue;
+                }
+                return;
             }
             if went_live {
                 self.check_process_threshold();
@@ -4183,13 +4185,19 @@ impl Hub {
             let task = match task {
                 Ok(task) => task,
                 Err(error) => {
-                    self.fail_turn(&id, &turn_id, &error);
-                    continue;
+                    if self.fail_turn(&id, &turn_id, &error) {
+                        continue;
+                    }
+                    return;
                 }
             };
             let terminal = self.relay_turn(&id, &turn_id, &mut rx).await;
             let _ = task.await;
-            self.finish(&id, &turn_id, terminal);
+            // With nothing queued the agent is idle, or already in a turn its session opened
+            // by itself: that one is not this loop's to settle.
+            if !self.finish(&id, &turn_id, terminal) {
+                return;
+            }
         }
     }
 
@@ -4232,11 +4240,11 @@ impl Hub {
         Some(tokio::spawn(provider.run_turn(input.clone(), tx, cancel)))
     }
 
-    /// Ends a turn that could not start.
-    fn fail_turn(self: &Arc<Self>, id: &str, turn_id: &str, error: &str) {
+    /// Ends a turn that could not start. True when queued prompts remain.
+    fn fail_turn(self: &Arc<Self>, id: &str, turn_id: &str, error: &str) -> bool {
         let failure = json!({ "type": "turn_failed", "error": error });
         self.apply_stream(id, turn_id, failure.clone());
-        self.finish(id, turn_id, Some(failure));
+        self.finish(id, turn_id, Some(failure))
     }
 
     /// Applies a turn's events until its stream ends; returns the terminal event.
@@ -6526,11 +6534,18 @@ impl Hub {
 
     /// Ends a turn: run state, attention, persistence, waiters. True when queued prompts
     /// remain, so the agent stays running for them.
-    fn finish(self: &Arc<Self>, id: &str, _turn_id: &str, terminal: Option<Value>) -> bool {
+    fn finish(self: &Arc<Self>, id: &str, turn_id: &str, terminal: Option<Value>) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(agent) = state.agents.get_mut(id) else {
             return false;
         };
+        // Another turn took over: ending this one must not make the agent look idle, or a
+        // clean cut closes the session under the turn that runs.
+        let active = agent.active_turn.as_ref().map(|t| t.0.as_str());
+        if !turn_id.is_empty() && active.is_some_and(|active| active != turn_id) {
+            tracing::warn!(agent = %id, turn = turn_id, "a turn ended after another took over");
+            return false;
+        }
         let kind = terminal
             .as_ref()
             .and_then(|t| t.get("type"))

@@ -2041,6 +2041,100 @@ async fn a_turn_the_session_starts_itself_runs_and_hands_over_to_a_queued_prompt
     std::fs::remove_dir_all(home).ok();
 }
 
+/// A session that starts a turn by itself at the moment the prompt's own turn ends, as Claude
+/// does when it reads a message sent into that turn.
+#[derive(Default)]
+struct Overlapper {
+    waker: Waker,
+    /// Kept: the session's turns never end.
+    own: Mutex<Vec<mpsc::Sender<ProviderEvent>>>,
+}
+
+impl Provider for Overlapper {
+    fn id(&self) -> &str {
+        "overlapper"
+    }
+    fn watch_background(&self, sink: mpsc::UnboundedSender<provider::Background>) {
+        self.waker.watch_background(sink);
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        let (own, _cancel) = self.waker.wake(&input.agent_id);
+        self.own.lock().unwrap().push(own);
+        Box::pin(async move {
+            // Past the wait between two looks at whether the turn before is over.
+            tokio::time::sleep(Duration::from_millis(9)).await;
+            let completed = json!({ "type": "turn_completed" });
+            let _ = out.send(ProviderEvent::Stream(completed)).await;
+        })
+    }
+}
+
+/// Otherwise the agent looks idle while its session works: a clean cut closed the session under
+/// the turn, which lost the message it was answering.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_the_session_starts_as_another_ends_is_left_running() {
+    let home = temp_home();
+    let provider = Arc::new(Overlapper::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let mut agents = Vec::new();
+    for _ in 0..200 {
+        agents.push(idle_agent(&hub, "overlapper", home.to_str().unwrap()).await);
+    }
+    // At once: the more they wait for each other, the more often the two turns meet.
+    let turn_of = |id: &String| {
+        let agent = &hub.state.lock().unwrap().agents[id];
+        agent.active_turn.as_ref().map(|t| t.0.clone())
+    };
+    let mut prompted = Vec::new();
+    for id in &agents {
+        hub.send_with(id, &json!({ "text": "go" }), false, true)
+            .unwrap();
+        prompted.push(turn_of(id));
+    }
+    // The sessions' turns never end: each agent has to get to its own and stay there.
+    let missing = || {
+        let left = agents.iter().zip(&prompted).filter(|(id, prompted)| {
+            let turn = turn_of(id);
+            turn.is_none() || turn == **prompted
+        });
+        left.count()
+    };
+    for _ in 0..100 {
+        if missing() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(missing(), 0, "of {} turns", agents.len());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_late_does_not_end_the_one_that_took_over() {
+    let home = temp_home();
+    let hub = Hub::load_with(&home, vec![Arc::new(Waker::default())]);
+    let id = idle_agent(&hub, "waker", home.to_str().unwrap()).await;
+    let turn = {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        Hub::begin_turn(agent);
+        agent.active_turn.clone().unwrap().0
+    };
+    let status = || hub.state.lock().unwrap().agents[&id].status;
+    let completed = || Some(json!({ "type": "turn_completed" }));
+    assert!(!hub.finish(&id, "turn-before", completed()));
+    assert_eq!(status(), "running");
+    assert!(!hub.finish(&id, &turn, completed()));
+    assert_eq!(status(), "idle");
+    std::fs::remove_dir_all(home).ok();
+}
+
 /// Ends a "plan" turn with a deferred approval card; records every other turn.
 #[derive(Default)]
 struct Planner {
