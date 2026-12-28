@@ -162,7 +162,7 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             view! { <p::prs::CiRunDetail id=id on_back=on_back /> }.into_any()
         }
         Detail::File(path) => {
-            let on_back = back(Box::new(move || ui.open_file(None)));
+            let on_back = back(Box::new(|| crate::state::nav_history::close_file(None)));
             view! { <p::files::FileViewer path=path on_back=on_back /> }.into_any()
         }
         Detail::Settings(id) => {

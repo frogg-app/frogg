@@ -125,8 +125,86 @@ thread_local! {
     static HISTORY: std::cell::RefCell<History<NavSnap>> = std::cell::RefCell::new(History::new(100));
 }
 
+/// Where a file opened by a link goes back to when it is closed.
+struct FileReturn {
+    root: Option<String>,
+    file: String,
+    page: NavSnap,
+    /// The Files root and typed folder behind `page`.
+    from: (Option<String>, Option<String>),
+}
+
+thread_local! {
+    static RETURNS: std::cell::RefCell<Vec<FileReturn>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The Files root and typed folder, to hand to [`file_opened`] once a link's file is found.
+pub fn files_place() -> (Option<String>, Option<String>) {
+    let f = super::files::store();
+    (f.root.get_untracked(), f.browse.get_untracked())
+}
+
+/// A link is about to open `file`: closing it returns to the page shown now. Call before the
+/// Files tool takes over; `from` is [`files_place`] from before the link was looked up.
+pub fn file_opened(file: &str, from: (Option<String>, Option<String>)) {
+    let page = untrack(capture);
+    let root = super::files::store().root.get_untracked();
+    if page.tool == Tool::Files && page.file_path.as_deref() == Some(file) && from.0 == root {
+        return;
+    }
+    RETURNS.with(|r| {
+        r.borrow_mut().push(FileReturn {
+            root,
+            file: file.to_owned(),
+            page,
+            from,
+        })
+    });
+}
+
+pub fn forget_file_returns() {
+    RETURNS.with(|r| r.borrow_mut().clear());
+}
+
+/// Closes the open file: back to the page whose link opened it, else to `next` (another tab) or
+/// the Files tree.
+pub fn close_file(next: Option<String>) {
+    let ui = super::get().ui;
+    let f = super::files::store();
+    let (root, file) = (f.root.get_untracked(), ui.file_path.get_untracked());
+    let back = RETURNS.with(|r| {
+        let mut r = r.borrow_mut();
+        let ours = r
+            .last()
+            .is_some_and(|b| b.root == root && Some(&b.file) == file.as_ref());
+        ours.then(|| r.pop()).flatten()
+    });
+    let Some(FileReturn { mut page, from, .. }) = back else {
+        return ui.open_file(next);
+    };
+    if page.tool == Tool::Files {
+        f.browse.set(from.1);
+        if let Some(root) = from.0 {
+            f.set_root(root);
+        }
+    } else {
+        page.file_path = next;
+        if let Some(id) = &page.selected {
+            crate::views::chat::place::resume(id);
+        }
+    }
+    apply(page);
+}
+
 /// Records every page change for the life of the app.
 pub fn install() {
+    // Leaving Files any other way settles where its files go back to.
+    let tool = super::get().ui.tool;
+    Effect::new(move |_| {
+        if tool.get() != Tool::Files {
+            forget_file_returns();
+        }
+    });
     let snap = Memo::new(move |_| capture());
     Effect::new(move |_| {
         let s = snap.get();

@@ -20,6 +20,7 @@ use crate::shell::toast::{Toast, ToastKind};
 use crate::state::checkout::{base_name, online, session_cwd};
 use crate::state::files::{parent_of, store, Doc, Entry, Listing};
 use crate::state::html_page::{default_mode, view_kind};
+use crate::state::nav_history;
 use crate::state::ui::Tool;
 use crate::state::{self};
 
@@ -56,10 +57,12 @@ pub fn open_path(p: FilePath) {
     let cwd = untrack(session_cwd);
     spawn_local(async move {
         let f = store();
+        let from = nav_history::files_place();
         match f.open_from(cwd, &p.path).await {
             Ok(Some(file)) => {
                 f.goto_line.set(p.line.map(|l| (file.clone(), l)));
                 f.goto_view.set(p.line.is_none().then(|| file.clone()));
+                nav_history::file_opened(&file, from);
                 app.ui.tool.set(Tool::Files);
                 f.preview_tab(&file);
                 app.ui.open_file(Some(file));
@@ -730,7 +733,6 @@ fn has_draft(path: &str) -> bool {
 
 /// Closes tabs and, when the open one went, opens its neighbour.
 fn close_and_pick(closing: Vec<String>, path: &str, on: bool) {
-    let app = state::get();
     let f = store();
     let next = f.tabs.with_untracked(|ts| {
         let i = ts.iter().position(|x| x == path)?;
@@ -740,7 +742,7 @@ fn close_and_pick(closing: Vec<String>, path: &str, on: bool) {
     });
     f.close_tabs(&closing);
     if on {
-        app.ui.open_file(next);
+        nav_history::close_file(next);
     }
 }
 

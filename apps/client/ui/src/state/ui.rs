@@ -258,6 +258,7 @@ impl Ui {
 
     /// A different host has different sessions and files: drop everything that pointed into it.
     pub fn reset_for_host_switch(&self) {
+        super::nav_history::forget_file_returns();
         self.selected.set(None);
         self.diff_path.set(None);
         self.aside_diff.set(None);

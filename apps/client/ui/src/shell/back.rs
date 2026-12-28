@@ -145,7 +145,9 @@ fn go_back(app: AppState) -> bool {
             Tool::Terminals if ui.terminal_id.get_untracked().is_some() => ui.open_terminal(None),
             _ if untrack(|| ui.sessions_terminal()).is_some() => ui.open_session_terminal(None),
             Tool::Prs if ui.open_run.get_untracked().is_some() => ui.open_run.set(None),
-            Tool::Files if ui.file_path.get_untracked().is_some() => ui.open_file(None),
+            Tool::Files if ui.file_path.get_untracked().is_some() => {
+                crate::state::nav_history::close_file(None)
+            }
             Tool::Settings if ui.settings_page.get_untracked().is_some() => ui.open_settings(None),
             Tool::Inbox if ui.inbox_id.get_untracked().is_some() => ui.open_inbox(None),
             _ => ui.select(None),

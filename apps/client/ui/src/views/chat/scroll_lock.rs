@@ -130,6 +130,8 @@ pub struct ScrollLock {
     pub scroller: NodeRef<leptos::html::Div>,
     pinned: StoredValue<bool>,
     restore_from_bottom: StoredValue<Option<i32>>,
+    /// Where a reopened view starts instead of the end (`start_at`).
+    restore_top: StoredValue<Option<i32>>,
     last_top: StoredValue<i32>,
     /// Viewport and content height at the last look.
     size: StoredValue<(i32, i32)>,
@@ -150,6 +152,7 @@ impl ScrollLock {
             scroller: NodeRef::new(),
             pinned: StoredValue::new(true),
             restore_from_bottom: StoredValue::new(None),
+            restore_top: StoredValue::new(None),
             last_top: StoredValue::new(0),
             size: StoredValue::new((0, 0)),
             gesture: StoredValue::new(0.0),
@@ -314,6 +317,17 @@ impl ScrollLock {
         }
     }
 
+    /// The scroll offset while scrolled away from the end.
+    pub fn place(&self) -> Option<i32> {
+        (!self.pinned.try_get_value()?).then(|| self.last_top.try_get_value())?
+    }
+
+    /// Opens at `top`, not following, once the first content is in. Call before mounting.
+    pub fn start_at(&self, top: i32) {
+        self.set_pinned(false);
+        self.restore_top.set_value(Some(top));
+    }
+
     /// Before rows are added above (load earlier): the next `settle` keeps the distance from
     /// the end.
     pub fn keep_place(&self) {
@@ -331,7 +345,11 @@ impl ScrollLock {
             let Some(el) = this.scroller.try_get_untracked().flatten() else {
                 return;
             };
-            if let Some(from_bottom) = this
+            if let Some(top) = this.restore_top.try_update_value(Option::take).flatten() {
+                el.set_scroll_top(top);
+                let _ = this.last_top.try_set_value(el.scroll_top());
+                this.capture_anchor(&el);
+            } else if let Some(from_bottom) = this
                 .restore_from_bottom
                 .try_update_value(Option::take)
                 .flatten()

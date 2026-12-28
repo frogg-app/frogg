@@ -36,6 +36,38 @@ pub enum Listing {
     Entries(Vec<Entry>),
 }
 
+/// Largest text file the viewer shows: every line becomes a row.
+const MAX_TEXT_BYTES: u64 = 1_000_000;
+/// Largest picture it shows. Screenshots are often over a megabyte.
+const MAX_PICTURE_BYTES: u64 = 50_000_000;
+
+/// The read limit for viewing `path`. Pictures go by the daemon's own list (`image_mime`); an SVG
+/// counts as text, since it has a Source tab.
+fn view_limit(path: &str) -> u64 {
+    let lower = path.to_ascii_lowercase();
+    if [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        MAX_PICTURE_BYTES
+    } else {
+        MAX_TEXT_BYTES
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn pictures_may_be_larger_than_text() {
+        assert_eq!(view_limit("plans/b-1440p.png"), MAX_PICTURE_BYTES);
+        assert_eq!(view_limit("Photo.JPG"), MAX_PICTURE_BYTES);
+        assert_eq!(view_limit("logo.svg"), MAX_TEXT_BYTES);
+        assert_eq!(view_limit("png"), MAX_TEXT_BYTES);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Files {
     pub root: RwSignal<Option<String>>,
@@ -393,7 +425,7 @@ impl Files {
         let root = self.root.get_untracked().ok_or("no folder open")?;
         let c = get().conn.client().ok_or("not connected")?;
         let res = c
-            .read_file(&root, &path, Some(1_000_000))
+            .read_file(&root, &path, Some(view_limit(&path)))
             .await
             .map_err(err_text)?;
         // An SVG is a picture with a source.

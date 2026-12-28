@@ -19,6 +19,7 @@ mod notices;
 pub(crate) mod origin;
 pub mod people;
 mod permission;
+pub mod place;
 mod plugin_message;
 mod queued;
 mod quote;
@@ -317,6 +318,35 @@ pub fn Chat(
     // still while content changes (rows added above, streaming, images).
     let lock = scroll_lock::ScrollLock::new();
     let scroller = lock.scroller;
+    // Back from a file one of its links opened: the same rows at the same offset.
+    if let Some(back) = place::take(&id.get_value()) {
+        if back.detail.is_some() {
+            work.detail.set(back.detail);
+        }
+        if let Some((first, top)) = back.scroll {
+            let older = tl
+                .rows
+                .with_untracked(|r| r.iter().position(|x| x.uid == first).map(|i| r.len() - i));
+            if let Some(n) = older {
+                window.set(n.max(WINDOW));
+                lock.start_at(top);
+            }
+        }
+    }
+    {
+        let rows = tl.rows.clone();
+        on_cleanup(move || {
+            let first = rows.with_untracked(|r| {
+                let w = window.try_get_untracked().unwrap_or(WINDOW);
+                r.get(r.len().saturating_sub(w)).map(|x| x.uid)
+            });
+            place::save(place::Place {
+                agent: id.try_get_value().unwrap_or_default(),
+                detail: work.detail.try_get_untracked().flatten(),
+                scroll: first.zip(lock.place()),
+            });
+        });
+    }
     let on_scroll = move |_| lock.on_scroll();
     let keep_place = move || lock.keep_place();
     {
