@@ -9,6 +9,10 @@ use crate::ledger::has;
 use crate::triage::agent_name;
 
 pub const TRIAGE_ROLE: &str = "discord-triage";
+/// What the daemon stamps on agents made over its plugin API. These are made over the WebSocket, so
+/// they carry it themselves: clients then list them in the plugin's Sessions tab.
+const CREATED_BY_LABEL: &str = "frogg.createdBy";
+const CREATED_BY: &str = "plugin:frogg.discord";
 
 pub fn is_triage(a: &Value) -> bool {
     a["labels"]["role"] == TRIAGE_ROLE
@@ -69,6 +73,7 @@ impl Ctx {
         let a = &self.settings.agent;
         let mut labels = serde_json::Map::new();
         labels.insert("role".into(), json!(TRIAGE_ROLE));
+        labels.insert(CREATED_BY_LABEL.into(), json!(CREATED_BY));
         let ws = self.store.load()?.workspace_id;
         let images: Option<Vec<inbound::CreateAgentRequestImagesItem>> =
             (!images.is_empty()).then(|| {

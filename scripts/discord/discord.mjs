@@ -1919,6 +1919,9 @@ function paz() {
 
 // Triage agents are named after their task, so they're found by this label rather than their title.
 const TRIAGE_ROLE = "discord-triage";
+// What the daemon stamps on agents made over its plugin API: clients list them in the plugin's
+// Sessions tab. These are made over the WebSocket, so they carry it themselves.
+const CREATED_BY = { "frogg.createdBy": "plugin:frogg.discord" };
 const isTriage = (a) => a.labels?.role === TRIAGE_ROLE || a.title?.startsWith("Discord triage");
 
 // Triage sessions read "DISCORD: <topic>" so they stand out among other agents in Frogg.
@@ -1957,7 +1960,7 @@ async function spawn(list, topic) {
     thinkingOptionId: "low",
     cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
     title: short ? agentName(short) : "Discord triage",
-    labels: { role: TRIAGE_ROLE },
+    labels: { role: TRIAGE_ROLE, ...CREATED_BY },
     initialPrompt: prompt,
     ...(images.length ? { images } : {}),
     ...(first.onBehalfOf ? { onBehalfOf: first.onBehalfOf } : {}),

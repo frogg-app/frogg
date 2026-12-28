@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Discord sessions are plugin sessions (Frogg Next).** Sessions the Discord plugin starts for a
+  thread now belong to it: they are in its Sessions tab, and **Plugin sessions** decides whether the
+  session list shows them. Sessions started before this stay where they were.
 - **Sessions that plugins start stay out of your list (Frogg Next).** **Plugin sessions** in the
   session list's display options now starts on **Hide**. A line under the list says how many are
   hidden and how many need attention, and opens them; searching and the command center still find

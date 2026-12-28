@@ -20,7 +20,10 @@ async fn new_post_spawns_a_triage_agent_and_commits() {
     let creates = e.dm().of_type("create_agent_request");
     assert_eq!(creates.len(), 1);
     let c = &creates[0];
-    assert_eq!(c["labels"], json!({ "role": "discord-triage" }));
+    assert_eq!(
+        c["labels"],
+        json!({ "role": "discord-triage", "frogg.createdBy": "plugin:frogg.discord" })
+    );
     assert_eq!(c["config"]["provider"], "claude");
     assert_eq!(c["config"]["model"], "opus");
     assert_eq!(c["config"]["thinkingOptionId"], "low");
