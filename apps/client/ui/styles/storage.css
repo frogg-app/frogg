@@ -557,8 +557,61 @@
   .sto-main {
     overflow: visible;
   }
+  .sto-side,
+  .sto-main {
+    flex: none;
+    min-width: 0;
+  }
+  .sto-main {
+    padding: 14px 16px;
+  }
   .sto-cards {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The tabs take a full row (scrolling inside it if they must); scan state and its button sit
+     on the row below, so nothing widens the page. */
+  .sto-tabs {
+    flex-wrap: wrap;
+  }
+  .sto-tabs > .seg {
+    flex: 1 0 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .sto-tabs > .seg .seg-opt {
+    flex: 1 0 auto;
+    padding-inline: 5px;
+  }
+  .sto-tabs > .sp {
+    display: none;
+  }
+  .sto-tabs > .sto-state {
+    flex: 1;
+    min-width: 0;
+  }
+  .sto-ticker,
+  .sto-selbar {
+    flex-wrap: wrap;
+  }
+  .sto-crumbs {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  /* What is being measured goes under the controls, beside the running total. */
+  .sto-ticker > .sto-path {
+    flex: 1 1 60%;
+  }
+  .sto-selbar > .faint:first-child {
+    flex: 1 1 100%;
+  }
+  .sto-sel-title,
+  .sto-sel-path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .sto-table .hide-narrow {
     display: none;
