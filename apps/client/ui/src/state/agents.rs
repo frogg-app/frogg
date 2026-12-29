@@ -198,6 +198,16 @@ pub fn turn_bucket(a: &Agent) -> Bucket {
     }
 }
 
+/// Whether a session still wants the user: it asks for something, or failed and was not opened
+/// since. A failure that was read stays listed as Failed but counts on no badge.
+pub fn wants_user(a: &Agent) -> bool {
+    match turn_bucket(a) {
+        Bucket::Needs => true,
+        Bucket::Failed => a.requires_attention == Some(true),
+        _ => false,
+    }
+}
+
 /// Whether a push says something the user may be waiting on (a session appeared, changed state,
 /// asks for something or was renamed), rather than a running one reporting progress.
 fn is_news(before: Option<&Session>, now: &Session) -> bool {
@@ -243,6 +253,8 @@ pub(crate) fn drop_archiving(sessions: &mut HashMap<String, Session>, archiving:
 pub struct Buckets {
     pub needs: usize,
     pub failed: usize,
+    /// Asking for something, or failed and not opened since ([`wants_user`]).
+    pub waiting: usize,
     pub review: usize,
     pub working: usize,
     pub idle: usize,
@@ -324,6 +336,7 @@ impl Agents {
             {
                 let subs = crate::state::sessions::subwork::running_subagents(&s.agent.id);
                 b.subagents += subs;
+                b.waiting += usize::from(wants_user(&s.agent));
                 match bucket_of(&s.agent) {
                     Bucket::Needs => b.needs += 1,
                     Bucket::Failed => b.failed += 1,
@@ -487,6 +500,25 @@ mod tests {
             bucket_of(&Agent::from_value(&agent("error")).unwrap()),
             Bucket::Failed
         );
+    }
+
+    #[test]
+    fn a_failure_wants_the_user_until_it_is_read() {
+        let mut v = agent("error");
+        v["requiresAttention"] = json!(true);
+        v["attentionReason"] = json!("error");
+        assert!(wants_user(&Agent::from_value(&v).unwrap()));
+        // What the daemon leaves after `clear_agent_attention`.
+        v["requiresAttention"] = json!(false);
+        v["attentionReason"] = Value::Null;
+        let read = Agent::from_value(&v).unwrap();
+        assert!(!wants_user(&read));
+        assert_eq!(bucket_of(&read), Bucket::Failed);
+        // A question waits until it is answered, read or not.
+        let mut v = agent("idle");
+        v["pendingPermissions"] = json!([{"id":"p"}]);
+        v["requiresAttention"] = json!(false);
+        assert!(wants_user(&Agent::from_value(&v).unwrap()));
     }
 
     #[test]

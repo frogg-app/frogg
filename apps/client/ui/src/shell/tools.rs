@@ -228,7 +228,7 @@ pub fn move_in_order(order: &[String], tool: Tool, delta: i32) -> Vec<String> {
 }
 
 /// Rail / tab badges per the `railBadge` pref: "attention" counts sessions needing you (and
-/// needs + failed on the inbox), "unread" counts every unread session, "none" shows nothing.
+/// needs + unread failures on the inbox), "unread" counts every unread session, "none" shows nothing.
 /// Sessions a plugin started and the list hides count on Plugins instead of Sessions, failed ones
 /// included; the inbox has them all.
 pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
@@ -253,14 +253,11 @@ pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
                 _ => unread(app.sessions()) - unread(plugin_sessions::listed(host)),
             }
         }
-        _ => {
-            let waiting = |b: &crate::state::agents::Buckets| b.needs + b.failed;
-            match tool {
-                Tool::Sessions => app.agents.listed_buckets(host).needs,
-                Tool::Inbox => waiting(&app.agents.buckets(host)),
-                _ => waiting(&app.agents.buckets(host)) - waiting(&app.agents.listed_buckets(host)),
-            }
-        }
+        _ => match tool {
+            Tool::Sessions => app.agents.listed_buckets(host).needs,
+            Tool::Inbox => app.agents.buckets(host).waiting,
+            _ => app.agents.buckets(host).waiting - app.agents.listed_buckets(host).waiting,
+        },
     };
     (n > 0).then_some(n)
 }

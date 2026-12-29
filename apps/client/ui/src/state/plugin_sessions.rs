@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 
+use super::agents::wants_user;
 use super::sessions::{self, SessionExt};
 use super::{bucket_of, Bucket, Session};
 
@@ -31,20 +32,15 @@ type Owners = HashMap<String, Owner>;
 pub struct Tally {
     /// Those the plugin started, without the ones nested under them.
     pub sessions: usize,
-    /// Waiting for an answer or failed, nested ones included.
+    /// Waiting for an answer, or failed and not opened since; nested ones included.
     pub attention: usize,
 }
 
 impl Tally {
-    pub fn add(&mut self, root: bool, bucket: Bucket) {
+    pub fn add(&mut self, root: bool, waits: bool) {
         self.sessions += usize::from(root);
-        self.attention += usize::from(wants_owner(bucket));
+        self.attention += usize::from(waits);
     }
-}
-
-/// States a hidden session must not keep to itself.
-pub fn wants_owner(b: Bucket) -> bool {
-    matches!(b, Bucket::Needs | Bucket::Failed)
 }
 
 /// The root of a session's family as the list nests it: archived parents don't list.
@@ -141,7 +137,7 @@ pub fn tally(plugin: &str) -> Tally {
             let Some(all) = m.get(&host) else { return };
             for (id, owner) in o.iter().filter(|(_, o)| o.plugin == plugin) {
                 if let Some(s) = all.get(id) {
-                    t.add(owner.root, bucket_of(&s.agent));
+                    t.add(owner.root, wants_user(&s.agent));
                 }
             }
         });
@@ -240,10 +236,10 @@ mod tests {
     #[test]
     fn the_tally_counts_roots_and_everything_that_waits() {
         let mut t = Tally::default();
-        t.add(true, Bucket::Idle);
-        t.add(true, Bucket::Failed);
-        t.add(false, Bucket::Needs);
-        t.add(false, Bucket::Review);
+        t.add(true, false);
+        t.add(true, true);
+        t.add(false, true);
+        t.add(false, false);
         assert_eq!((t.sessions, t.attention), (2, 2));
     }
 }

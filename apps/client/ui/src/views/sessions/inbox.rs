@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::menus::toast_err;
 use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::shell::panel_head::{GroupHead, PanelHead};
+use crate::state::agents::wants_user;
 use crate::state::forgotten;
 use crate::state::projects;
 use crate::state::sessions::{ago, parse_ms, provider_label, SessionExt};
@@ -35,11 +36,13 @@ fn summary(s: &Session) -> String {
         .unwrap_or_else(|| "Finished · ready to review".into())
 }
 
+/// A failure leaves once it is read, as a finished turn does.
 fn bucketed(b: Bucket) -> Vec<Session> {
     let mut v: Vec<Session> = crate::state::get()
         .sessions()
         .into_iter()
         .filter(|s| turn_bucket(&s.agent) == b)
+        .filter(|s| b != Bucket::Failed || wants_user(&s.agent))
         .collect();
     v.sort_by(|a, b| parse_ms(&b.agent.updated_at).total_cmp(&parse_ms(&a.agent.updated_at)));
     v

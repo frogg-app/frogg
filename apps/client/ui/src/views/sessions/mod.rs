@@ -27,7 +27,8 @@ use leptos::prelude::*;
 use crate::components::{
     Brackets, Button, ButtonKind, Ico, Icon, ProviderMark, SkeletonRows, StatusGlyph, StatusIcon,
 };
-use crate::state::plugin_sessions::{self, Tally};
+use crate::state::agents::wants_user;
+use crate::state::plugin_sessions::Tally;
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
 use crate::state::{bucket_of, turn_bucket, Bucket, Conn, Session};
@@ -725,7 +726,9 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
                     });
                     hidden_by.len() - 1
                 });
-            hidden_by[at].tally.add(r == i, b);
+            hidden_by[at]
+                .tally
+                .add(r == i, wants_user(&pool[i].s.agent));
         } else {
             total += 1;
             *counts.entry(b).or_insert(0) += 1;
@@ -747,10 +750,10 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
         let r = roots[i];
         let b = bucket_of(&pool[i].s.agent);
         let live = matches!(b, Bucket::Working | Bucket::Needs);
-        // What a plugin's tab counts as needing you has a row there.
+        // What a plugin's tab counts as needing you has a row there, a failure also once read.
         let keep = subagents == "all"
             || (subagents == "active" && live)
-            || (plugin.is_some() && plugin_sessions::wants_owner(b));
+            || (plugin.is_some() && matches!(b, Bucket::Needs | Bucket::Failed));
         if r != i && shown.contains(&r) && keep {
             let mut x = pool[i].clone();
             x.nested = true;
