@@ -1322,7 +1322,7 @@ pub fn notice_item(event: &Value) -> Option<Value> {
         "metadata": metadata }))
 }
 
-fn strip_ansi(text: &str) -> String {
+pub(super) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

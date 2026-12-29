@@ -260,3 +260,39 @@ fn requests() {
     assert_eq!(request(&files).headline(), "Apply file changes");
     assert_eq!(raw_of(&files), None);
 }
+
+#[test]
+fn says_what_a_script_in_the_command_does() {
+    let gist = |c: &str| shell(c).scripts.join("; ");
+    let shots = "cd ~/.cache/k; cat > s.mjs <<'E'\nimport {chromium} from 'playwright-core';\n\
+        fs.readFileSync('a.png');await p.screenshot({path:'b.jpg'});\nE\nnode s.mjs; ls";
+    assert_eq!(
+        gist(shots),
+        "opens a browser, takes screenshots and reads files"
+    );
+    assert_eq!(
+        gist("python3 - <<'E'\nimport shutil\nshutil.rmtree('/a')\nE"),
+        "deletes files"
+    );
+    assert_eq!(
+        gist("node -e \"require('child_process')\""),
+        "runs other programs"
+    );
+    // Code that isn't in the request, or that names nothing known, is not described.
+    assert_eq!(gist("node other.mjs"), "");
+    assert_eq!(gist("node -e 'console.log(1)'"), "");
+}
+
+#[test]
+fn says_why_it_was_asked() {
+    let of = |m: Value| why(&json!({ "name": "Bash", "metadata": m }));
+    assert_eq!(of(json!({ "toolUseId": "t" })), None);
+    assert_eq!(
+        of(json!({ "reason": "Writes to agent memory", "reasonType": "classifier" })).as_deref(),
+        Some("Auto mode’s check stopped it: Writes to agent memory")
+    );
+    assert_eq!(
+        of(json!({ "reasonType": "workingDir", "blockedPath": "/x" })).as_deref(),
+        Some("It reaches outside the project folder (/x)")
+    );
+}

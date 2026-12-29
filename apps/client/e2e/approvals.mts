@@ -29,7 +29,26 @@ const check = (ok: unknown, what: string) => {
 
 const LOOK = `F=/home/dev/.claude/projects/-home-dev-app/7dfd14f2-3b7c/tool-results/br8hnlf9f.txt
 grep "said" $F | grep -E "\\.said|'said'" | cut -c1-600 | head -30; echo ==; sed -n '186,189p' site/hub/style.css; tail -60 $F | cut -c1-400; grep -n "conversation(" site/hub/chat.js; ls plugin/test node_modules | head -40`;
+const SCRIPT = `cd ~/.cache/shots; cat > sheets.mjs <<'E'
+import { chromium } from "playwright-core";
+const page = await (await chromium.launch()).newPage();
+await page.setContent(fs.readFileSync("a.html", "utf8"));
+await page.screenshot({ path: "/tmp/a.jpg" });
+E
+node sheets.mjs; ls /tmp/*.jpg; git status`;
 const DELETE = "cd /home/user && rm -rf project3 && git push origin main";
+
+/** Swaps the mock's command, and says why the request was made, wherever a request is in `v`. */
+function swap(v: unknown, command: string, metadata: object | null): void {
+  if (!v || typeof v !== "object") return;
+  const o = v as Record<string, unknown>;
+  const input = o.input as Record<string, unknown> | undefined;
+  if (input?.command === "echo mock") {
+    input.command = command;
+    if (metadata && o.kind === "tool") o.metadata = metadata;
+  }
+  for (const x of Object.values(o)) swap(x, command, metadata);
+}
 
 /** Text with no output, by the kind of call. */
 const CALLS: [string, string, Record<string, unknown>, string][] = [
@@ -89,11 +108,15 @@ await run(
     const ctx = await context(phone, state);
     await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
     let command = LOOK;
+    let metadata: object | null = null;
     await ctx.routeWebSocket(/\/ws/, (ws) => {
       const server = ws.connectToServer();
       server.onMessage((m) => {
         if (typeof m !== "string") return ws.send(m);
-        ws.send(m.replaceAll('"echo mock"', JSON.stringify(command)));
+        if (!m.includes('"echo mock"')) return ws.send(m);
+        const frame = JSON.parse(m);
+        swap(frame, command, metadata);
+        ws.send(JSON.stringify(frame));
       });
     });
     const page = await ctx.newPage();
@@ -123,6 +146,25 @@ await run(
     check((await card.locator(".perm-raw").innerText()).includes("cut -c1-600"), "and opens");
     await shot(page, "approval-open");
 
+    check((await card.locator(".perm-why").count()) === 0, "no reason given, none made up");
+
+    command = SCRIPT;
+    metadata = { reasonType: "classifier", reason: "Runs a script it just wrote" };
+    await (await open("Looks around")).click();
+    await card.locator(".perm-why").waitFor({ timeout: T });
+    check(
+      (await card.locator(".perm-why").innerText()).includes("Runs a script it just wrote"),
+      "the card says why it asks",
+    );
+    check(
+      (await card.locator(".perm-script").innerText()).includes(
+        "opens a browser, takes screenshots and reads files",
+      ),
+      "and what the script does",
+    );
+    await shot(page, "approval-script");
+
+    metadata = null;
     command = DELETE;
     row = await open("Deletes");
     await row.click();

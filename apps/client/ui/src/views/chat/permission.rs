@@ -255,8 +255,15 @@ pub fn request_body(p: &Value) -> AnyView {
     let headline = e.headline();
     let note = explain::agent_note(p).filter(|n| *n != headline);
     let command = explain::command_of(p).is_some();
+    let scripts = e.scripts.join("; ");
     view! {
+        {explain::why(p).map(|w| view! {
+            <div class="perm-desc perm-why"><span class="perm-says">"Why it asks: "</span>{w}</div>
+        })}
         <Steps e=e />
+        {(!scripts.is_empty()).then(|| view! {
+            <div class="perm-desc perm-script"><span class="perm-says">"The script, from its code: "</span>{scripts}</div>
+        })}
         {note.map(|n| view! {
             <div class="perm-desc"><span class="perm-says">"The agent says: "</span>{n}</div>
         })}

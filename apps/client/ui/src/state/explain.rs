@@ -34,6 +34,8 @@ pub struct Step {
 pub struct Explained {
     /// Never empty.
     pub steps: Vec<Step>,
+    /// What the scripts it runs appear to do, for those whose code is in the request.
+    pub scripts: Vec<String>,
 }
 
 impl Explained {
@@ -41,6 +43,7 @@ impl Explained {
         let text = text.into();
         Self {
             steps: vec![Step { text, risk }],
+            scripts: vec![],
         }
     }
 
@@ -215,6 +218,122 @@ pub fn request(p: &Value) -> Explained {
     Explained::one(text, Risk::Run)
 }
 
+/// Why the agent's own checks stopped to ask, when the daemon passed that on.
+pub fn why(p: &Value) -> Option<String> {
+    let m = p.get("metadata")?;
+    let path = s(m, "blockedPath");
+    let text = match (s(m, "reason"), s(m, "reasonType")) {
+        (Some(r), Some("classifier")) => format!("Auto mode’s check stopped it: {r}"),
+        (Some(r), _) => r.to_owned(),
+        (None, kind) => match kind {
+            Some("rule") => "One of your permission rules asks before this",
+            Some("mode") => "The current mode asks before this",
+            Some("hook") => "A hook asked for your approval",
+            Some("sandboxOverride") => "It runs outside the sandbox",
+            Some("workingDir") => "It reaches outside the project folder",
+            Some("safetyCheck") => "A safety check flagged it",
+            Some("classifier") => "Auto mode’s check didn’t clear it",
+            Some("subcommandResults") => "At least one part of the command needs approval",
+            _ if path.is_some() => "It touches a protected path",
+            _ => return None,
+        }
+        .to_owned(),
+    };
+    Some(match path.filter(|f| !text.contains(f)) {
+        Some(f) => format!("{text} ({f})"),
+        None => text,
+    })
+}
+
+/// What a script appears to do, worst first, from the calls its code names. It can miss things,
+/// so it says nothing rather than calling a script harmless.
+fn code_gist(code: &str) -> Option<String> {
+    const SIGNS: &[(&str, &[&str])] = &[
+        (
+            "deletes files",
+            &[
+                "unlink(",
+                "unlinkSync(",
+                "rmSync(",
+                "fs.rm(",
+                "rmdir(",
+                "rmdirSync(",
+                "rmtree(",
+                "os.remove(",
+            ],
+        ),
+        (
+            "runs other programs",
+            &[
+                "child_process",
+                "subprocess",
+                "os.system(",
+                "os.popen(",
+                "execSync(",
+                "spawnSync(",
+            ],
+        ),
+        ("stops processes", &["process.kill(", "os.kill("]),
+        (
+            "uses the network",
+            &[
+                "fetch(",
+                "http.request(",
+                "https.request(",
+                "http.get(",
+                "https.get(",
+                "axios",
+                "requests.",
+                "urllib",
+                "httpx",
+                "WebSocket(",
+                "socket.",
+            ],
+        ),
+        ("opens a browser", &["playwright", "puppeteer", "selenium"]),
+        ("takes screenshots", &[".screenshot("]),
+        (
+            "writes files",
+            &[
+                "writeFile",
+                "appendFile",
+                "createWriteStream(",
+                "write_text(",
+                "write_bytes(",
+                ".write(",
+                "copyFile",
+                "renameSync(",
+                "shutil.copy",
+                "shutil.move",
+            ],
+        ),
+        (
+            "reads files",
+            &[
+                "readFile",
+                "createReadStream(",
+                "read_text(",
+                "read_bytes(",
+                "open(",
+            ],
+        ),
+        (
+            "uses a database",
+            &["sqlite", "psycopg", "mysql", "mongodb"],
+        ),
+        (
+            "reads environment variables",
+            &["process.env", "os.environ", "os.getenv("],
+        ),
+    ];
+    let found: Vec<String> = SIGNS
+        .iter()
+        .filter(|(_, signs)| signs.iter().any(|x| code.contains(x)))
+        .map(|(what, _)| (*what).to_owned())
+        .collect();
+    (!found.is_empty()).then(|| join(&found, 10))
+}
+
 /// Explains a shell command.
 pub fn shell(cmd: &str) -> Explained {
     let mut e = Eval::default();
@@ -231,7 +350,10 @@ pub fn shell(cmd: &str) -> Explained {
             s.risk = Risk::Run;
         }
     }
-    Explained { steps: e.steps }
+    Explained {
+        steps: e.steps,
+        scripts: e.scripts,
+    }
 }
 
 fn is_shell(p: &str) -> bool {
@@ -359,6 +481,9 @@ struct Eval {
     blocks: usize,
     root: bool,
     opaque: bool,
+    /// Files this command writes from a heredoc, and their text.
+    written: HashMap<String, String>,
+    scripts: Vec<String>,
 }
 
 const MAX_DEPTH: usize = 6;
@@ -603,6 +728,17 @@ impl Eval {
             words = &words[1..];
         }
         let argv: Vec<String> = words.iter().flat_map(|w| self.expand(w)).collect();
+        let body = seg.heredoc.as_ref();
+        if let (Some(body), Some("cat")) = (body, argv.first().map(String::as_str)) {
+            for r in seg.redirs.iter().filter(|r| r.op == ">" || r.op == ">>") {
+                let to = self.at(&self.expand(&r.target).join(" "));
+                let text = self.written.entry(to).or_default();
+                if r.op == ">" {
+                    text.clear();
+                }
+                text.push_str(body);
+            }
+        }
         let fetched = if argv.first().is_some_and(|p| !p.is_empty()) {
             self.program(&argv, input, depth)
         } else {
@@ -643,6 +779,15 @@ impl Eval {
             return None;
         }
         self.program(argv, input, depth + 1)
+    }
+
+    /// Notes what a script's code appears to do.
+    fn gist(&mut self, code: Option<String>) {
+        if let Some(g) = code.and_then(|c| code_gist(&c)) {
+            if !self.scripts.contains(&g) {
+                self.scripts.push(g);
+            }
+        }
     }
 
     fn unknown(&mut self, argv: &[String]) {
@@ -1397,11 +1542,13 @@ impl Eval {
                 } else if let (Some(m), true) = (a.value(&["-m"]), lang == "Python") {
                     self.push(Risk::Run, format!("Run the Python module {m}"));
                 } else if a.value(&["-c", "-e", "-p", "--eval"]).is_some() || prog == "perl" {
+                    self.gist(a.value(&["-c", "-e", "-p", "--eval"]).map(str::to_owned));
                     self.push(
                         Risk::Run,
                         format!("Run a short {lang} script written in the command"),
                     );
                 } else if let Some(f) = a.ops.iter().find(|o| *o != "-") {
+                    self.gist(self.written.get(&self.at(f)).cloned());
                     self.push(Risk::Run, format!("Run the {lang} script {}", self.at(f)));
                 } else if let Some(url) = input.fetched {
                     self.push(
@@ -1414,6 +1561,7 @@ impl Eval {
                         format!("Run the previous step’s output as a {lang} script"),
                     );
                 } else {
+                    self.gist(input.heredoc);
                     self.push(
                         Risk::Run,
                         format!("Run a short {lang} script written in the command"),

@@ -1565,6 +1565,17 @@ fn permission_request(provider: &str, request: &Value, before_plan: Option<&str>
     if let Some(t) = str_of(request, "tool_use_id") {
         metadata.insert("toolUseId".into(), json!(t));
     }
+    // Why the CLI asks instead of running it: its own words, the kind of check, and the path.
+    for (from, to) in [
+        ("decision_reason", "reason"),
+        ("decision_reason_type", "reasonType"),
+        ("blocked_path", "blockedPath"),
+    ] {
+        let text = super::pi::strip_ansi(str_of(request, from).unwrap_or(""));
+        if !text.trim().is_empty() {
+            metadata.insert(to.into(), json!(text.trim()));
+        }
+    }
     if name == "ExitPlanMode" {
         if let Some(plan) = input.get("plan").filter(|p| p.is_string()) {
             metadata.insert("planText".into(), plan.clone());
@@ -4499,6 +4510,17 @@ mod tests {
         p.close("a1").await.unwrap();
     }
 
+    #[test]
+    fn a_permission_says_why_it_was_asked() {
+        let ask = json!({ "tool_name": "Bash", "tool_use_id": "t", "input": { "command": "ls /x" },
+            "decision_reason": "\u{1b}[1mOutside the project\u{1b}[0m ", "decision_reason_type": "workingDir",
+            "blocked_path": "/x" });
+        let meta = &permission_request("claude", &ask, None)["metadata"];
+        assert_eq!(meta["reason"], "Outside the project");
+        assert_eq!(meta["reasonType"], "workingDir");
+        assert_eq!(meta["blockedPath"], "/x");
+    }
+
     #[tokio::test]
     async fn permissions_round_trip_through_can_use_tool() {
         let Some(p) = fake("") else { return };
@@ -4513,6 +4535,7 @@ mod tests {
         assert_eq!(prompt["request"]["name"], "Bash");
         assert_eq!(prompt["request"]["kind"], "tool");
         assert_eq!(prompt["request"]["metadata"]["toolUseId"], "tu-1");
+        assert_eq!(prompt["request"]["metadata"].get("reason"), None);
         // The fake echoes the decision and the updated input it was given.
         assert_eq!(texts(&events), "allow:ls");
         let tool = events
