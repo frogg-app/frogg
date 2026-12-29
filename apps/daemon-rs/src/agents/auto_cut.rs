@@ -245,7 +245,7 @@ impl Hub {
                 return;
             }
         }
-        match self.cut(id, &json!({}), "context-limit").await.1 {
+        match self.cut(id, &json!({}), "context-limit", false).await.1 {
             Ok(()) => tracing::info!(agent = %id, "clean cut at the context limit"),
             Err(error) if error == NOTHING_TO_SUMMARISE => {}
             Err(error) => {
@@ -302,7 +302,7 @@ impl Hub {
         if ((super::lifecycle::now_ms() - last_turn) as f64) <= threshold {
             return ("warm", "idle_within_threshold".into());
         }
-        match self.cut(id, &json!({}), "cold-cache").await.1 {
+        match self.cut(id, &json!({}), "cold-cache", false).await.1 {
             Ok(()) => ("cut", "idle_past_threshold".into()),
             Err(error) if error == NOTHING_TO_SUMMARISE => {
                 ("unchanged", "nothing_new_since_last_cut".into())

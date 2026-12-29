@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{lifecycle, now, Agent, Hub, State};
+use super::{lifecycle, now, Agent, EventKind, Hub, State};
 
 /// How long after its background work ended an agent that archives itself is given to start the
 /// turn that reads the results.
@@ -38,7 +38,47 @@ impl Work {
     }
 }
 
+/// What a session runs besides its turn, taken down before a clean cut closes it.
+#[derive(Default)]
+pub(super) struct SessionWork {
+    pub(super) subagents: Vec<String>,
+    tasks: u64,
+}
+
+impl SessionWork {
+    /// What the summary says of it: the new conversation would otherwise wait for its results.
+    pub(super) fn note(&self) -> Option<String> {
+        let count = |n: u64, what: &str| {
+            (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+        };
+        let parts: Vec<String> = [
+            count(self.subagents.len() as u64, "sub-agent"),
+            count(self.tasks, "background command"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "\n\nStopped by the clean cut: {}. No results will arrive from this work; start \
+                 it again if it is still needed.",
+                parts.join(" and ")
+            )
+        })
+    }
+}
+
 impl Agent {
+    pub(super) fn session_work(&self) -> SessionWork {
+        if !self.process_live {
+            return SessionWork::default();
+        }
+        SessionWork {
+            subagents: self.work.subagents.iter().cloned().collect(),
+            tasks: self.work.tasks,
+        }
+    }
+
     pub(super) fn in_turn(&self) -> bool {
         self.status == "running" || self.active_turn.is_some()
     }
@@ -130,6 +170,29 @@ impl Hub {
                 work.subagents.remove(sub);
             }
         });
+    }
+
+    /// Shows sub-agents that were stopped with their session as canceled: nothing else would.
+    pub(super) fn cancel_subagents(&self, state: &mut State, id: &str, subagents: &[String]) {
+        for sub in subagents {
+            let key = (id.to_string(), sub.clone());
+            let Some(provider) = state
+                .subagents
+                .get(&key)
+                .filter(|s| s.descriptor["status"] == "running")
+                .map(|s| s.descriptor["provider"].clone())
+            else {
+                continue;
+            };
+            let event = json!({ "type": "upsert", "id": sub, "status": "canceled" });
+            if let Some(payload) = Self::apply_subagent(state, id, &provider, &event) {
+                self.emit(
+                    id,
+                    EventKind::Subagents,
+                    json!({ "type": "agent.provider_subagents.update", "payload": payload }),
+                );
+            }
+        }
     }
 
     /// How many background shells and monitors the live session has; `closed` when it died

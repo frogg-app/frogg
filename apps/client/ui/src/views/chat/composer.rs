@@ -1419,7 +1419,16 @@ pub fn Composer(
                             let cut_btn = can_cut.get().then(|| {
                                 let blocked = cut_blocked.get();
                                 let off = idle || blocked.is_some();
-                                let tip = blocked.unwrap_or("Send with a clean cut");
+                                let stops = session.with(|s| {
+                                    s.as_ref().is_some_and(|s| {
+                                        crate::state::background_work(&s.agent).in_session() > 0
+                                    })
+                                });
+                                let tip = blocked.unwrap_or(if stops {
+                                    "Send with a clean cut: stops its background work"
+                                } else {
+                                    "Send with a clean cut"
+                                });
                                 view! {
                                     <span class="cut-send-wrap">
                                         <span class="cut-send-tip t-mono">{tip}</span>

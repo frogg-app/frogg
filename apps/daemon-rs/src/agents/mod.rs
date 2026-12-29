@@ -4959,7 +4959,7 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let (id, result) = self.cut(&key, message, "manual").await;
+        let (id, result) = self.cut(&key, message, "manual", true).await;
         let mut payload = json!({
             "requestId": request_id, "agentId": id,
             "accepted": result.is_ok(), "error": result.as_ref().err(),
@@ -5016,7 +5016,7 @@ impl Hub {
                     result["status"] = json!("skipped");
                     result["reason"] = json!("running");
                 } else {
-                    match self.cut(&child, &json!({}), "manual").await.1 {
+                    match self.cut(&child, &json!({}), "manual", false).await.1 {
                         Ok(()) => result["status"] = json!("cut"),
                         Err(e) if e == NOTHING_TO_SUMMARISE => {
                             result["status"] = json!("skipped");
@@ -6162,12 +6162,14 @@ impl Hub {
     }
 
     /// One clean cut: (resolved id, outcome). An empty `message` keeps the
-    /// agent's provider, account and model. `reason` goes on the marker.
+    /// agent's provider, account and model. `reason` goes on the marker. With `stop_work` (the
+    /// user asked for it) background work of the session is stopped rather than refusing the cut.
     async fn cut(
         self: &Arc<Self>,
         key: &str,
         message: &Value,
         reason: &str,
+        stop_work: bool,
     ) -> (String, Result<(), String>) {
         let key = key.to_string();
         let resolved = Self::resolve(&self.state.lock().unwrap(), &key);
@@ -6190,7 +6192,9 @@ impl Hub {
                     "Wait for the agent to finish its turn before making a clean cut.".to_string(),
                 );
             }
-            agent.check_session_work("a clean cut")?;
+            if !stop_work {
+                agent.check_session_work("a clean cut")?;
+            }
             let rows = &agent.timeline.rows;
             let start = rows
                 .iter()
@@ -6270,7 +6274,7 @@ impl Hub {
             .map(|v| v.as_str().map(str::to_owned));
         let mut summary_model = None;
         let mut summary_usage = Map::new();
-        let (summary, reused) = match transcript {
+        let (mut summary, reused) = match transcript {
             Some(transcript) => {
                 let prompt = clean_cut_prompt(&transcript, &cwd);
                 let candidates = self
@@ -6340,6 +6344,7 @@ impl Hub {
                 "The agent started another turn before the clean cut was made. Try again when it is done."
                     .to_string(),
             ),
+            Some(a) if stop_work => Ok(self.provider_of(a)),
             Some(a) => a.check_session_work("a clean cut").map(|()| self.provider_of(a)),
         }
         };
@@ -6355,10 +6360,13 @@ impl Hub {
         if landed(self.state.lock().unwrap().agents.get(&id)) {
             return respond(&id, None);
         }
-        let old_provider = idle(self.state.lock().unwrap().agents.get(&id));
-        let old_provider = match old_provider {
-            Ok(provider) => provider,
-            Err(e) => return respond(&id, Some(e)),
+        let (old_provider, stopped) = {
+            let state = self.state.lock().unwrap();
+            let agent = state.agents.get(&id);
+            match idle(agent) {
+                Ok(provider) => (provider, agent.map(Agent::session_work).unwrap_or_default()),
+                Err(e) => return respond(&id, Some(e)),
+            }
         };
         // The open session holds the old conversation: closed before the next turn can reach it.
         if let Some(old) = old_provider {
@@ -6372,6 +6380,10 @@ impl Hub {
         }
         if landed(state.agents.get(&id)) {
             return respond(&id, None);
+        }
+        self.cancel_subagents(&mut state, &id, &stopped.subagents);
+        if let Some(note) = stopped.note() {
+            summary.push_str(&note);
         }
         let agent = state.agents.get_mut(&id).unwrap();
         agent.process_closed();

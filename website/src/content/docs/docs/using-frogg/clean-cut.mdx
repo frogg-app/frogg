@@ -26,7 +26,11 @@ points below are not shown.
 ## Make a clean cut
 
 The agent must be idle; a running agent refuses with "Wait for the agent to finish its turn
-before making a clean cut." The entry points:
+before making a clean cut." Background work (sub-agents and background commands) does not block
+a cut you ask for on a Frogg Next daemon: the cut stops it, and the summary tells the fresh
+conversation so. Automatic cuts leave a session with background work alone.
+
+The entry points:
 
 | Where | What happens |
 | ----- | ------------ |

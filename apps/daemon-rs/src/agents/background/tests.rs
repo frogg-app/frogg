@@ -65,9 +65,9 @@ async fn nothing_cleans_up_an_agent_with_background_work() {
         let (unloaded, skipped) = hub.unload_idle(Some(&[id.clone()]), None, NOW);
         assert!(unloaded.is_empty());
         assert_eq!(skipped, [(id.clone(), "background_work")]);
-        let cut = json!({ "type": "agent.clean_cut.request", "requestId": "c", "agentId": id });
-        let refused = call(&hub, &conn(), cut).await.to_string();
-        assert!(refused.contains("background work"), "{refused}");
+        // Nor does a cut nobody asked for.
+        let refused = hub.cut(&id, &json!({}), "cold-cache", false).await.1;
+        assert!(refused.unwrap_err().contains("background work"));
 
         // Over: the idle clock starts now, so the agent can still read the results.
         stream(&hub, &id, done);
@@ -78,6 +78,40 @@ async fn nothing_cleans_up_an_agent_with_background_work() {
         assert!(hub.sweep_idle(7.0, now).is_empty());
         let later = hub.unload_idle(None, Some(60_000), now + 61_000).0;
         assert_eq!(later, [id]);
+        std::fs::remove_dir_all(home).ok();
+    }
+}
+
+#[tokio::test]
+async fn a_clean_cut_the_user_asks_for_stops_background_work() {
+    for (busy, what) in [
+        (subagent("running"), "1 sub-agent."),
+        (shells(2), "2 background commands."),
+    ] {
+        let home = temp_home();
+        let hub = Hub::load(&home);
+        let id = idle(&hub, &home).await;
+        stream(
+            &hub,
+            &id,
+            json!({ "type": "timeline", "provider": "mock",
+                "item": { "type": "user_message", "text": "hello" } }),
+        );
+        stream(&hub, &id, busy);
+        assert!(working(&hub, &id));
+
+        let cut = json!({ "type": "agent.clean_cut.request", "requestId": "c", "agentId": id });
+        let reply = call(&hub, &conn(), cut).await;
+        assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+        assert!(!working(&hub, &id));
+        let state = hub.state.lock().unwrap();
+        let marker = &state.agents[&id].timeline.rows.last().unwrap().item["cleanCut"];
+        let summary = marker["summary"].as_str().unwrap();
+        assert!(summary.contains(what), "{summary}");
+        for sub in state.subagents.values() {
+            assert_eq!(sub.descriptor["status"], "canceled");
+        }
+        drop(state);
         std::fs::remove_dir_all(home).ok();
     }
 }

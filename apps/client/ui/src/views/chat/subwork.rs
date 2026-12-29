@@ -529,8 +529,10 @@ pub mod model {
             .filter_map(|r| call_id(r).map(|c| (r, c)))
             .filter(|(_, c)| c.starts_with("task_notification_"))
             .collect();
+        // A clean cut closed the session, and with it every command started before.
+        let cut = rows.iter().rposition(|r| r.item.get("cleanCut").is_some());
         let mut out = Vec::new();
-        for r in rows {
+        for (at, r) in rows.iter().enumerate() {
             let Some(cid) = call_id(r) else { continue };
             let Some(d) = r.item.get("detail") else {
                 continue;
@@ -572,6 +574,7 @@ pub mod model {
             let status = match note {
                 Some(_) if matches!(note_status, Some("failed" | "killed")) => Status::Failed,
                 Some(_) => Status::Done,
+                None if cut.is_some_and(|cut| at < cut) => Status::Idle,
                 None if started.is_some_and(|t| now - t > BG_STALE_MS) => Status::Idle,
                 None => Status::Running,
             };
@@ -1953,6 +1956,16 @@ mod tests {
         assert_eq!(open[0].kind, Kind::BackgroundTask);
         let stale = from_timeline("p", &rows(false), t0 + BG_STALE_MS + 1.0);
         assert_eq!(stale[0].status, Status::Idle);
+        let marker = json!({ "type": "compaction", "cleanCut": { "summary": "s" } });
+        let mut cut = rows(false);
+        cut.push(TimelineSrc {
+            timestamp: None,
+            item: &marker,
+        });
+        assert_eq!(
+            from_timeline("p", &cut, t0 + 1000.0)[0].status,
+            Status::Idle
+        );
         let settled = from_timeline("p", &rows(true), t0);
         assert_eq!(settled[0].status, Status::Failed);
         assert_eq!(time_text(&settled[0], 0.0), "10s");

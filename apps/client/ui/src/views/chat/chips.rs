@@ -170,15 +170,15 @@ pub fn ProviderChip(
         };
         let op = ops::op_of(&s.agent.id);
         let background = background_work(&s.agent).in_session() > 0;
-        let can_cut = s.agent.status != "running" && !background;
-        let hint = if background {
-            "Wait for its background work to finish".to_owned()
-        } else if !can_cut {
+        let can_cut = s.agent.status != "running";
+        let hint = if !can_cut {
             "Wait for the turn to finish".to_owned()
         } else if let Some(o) = &op {
             format!("{}…", o.label)
         } else if reuses.get() {
             "Summary carries over: no new cost".into()
+        } else if background {
+            "Clean cut: stops its background work".into()
         } else {
             "Clean cut: summarise, then continue there".into()
         };
@@ -414,8 +414,11 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
         let a = s.agent;
         let cur = current.get().map(|c| c.id);
         let op = ops::op_of(&a.id);
-        let idle = a.status != "running" && background_work(&a).in_session() == 0;
-        let can_move = idle && has_feature("agentProviderAccountTransfer");
+        let idle = a.status != "running";
+        // A move is refused while background work runs; a clean cut stops it.
+        let can_move = idle
+            && background_work(&a).in_session() == 0
+            && has_feature("agentProviderAccountTransfer");
         let can_cut = idle && has_feature("agentCleanCut");
         let busy = op.map(|o| format!("{}…", o.label));
         let mine: Vec<Account> = list
