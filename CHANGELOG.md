@@ -8,6 +8,8 @@
 - **Swap Gemini CLI for Antigravity in one step (Frogg Next).** A host that still has Gemini CLI shows
   **Replace with Antigravity** in that provider's settings, which removes it, adds Antigravity and
   opens its sign-in. Frogg no longer offers to install Gemini CLI.
+- **Adding Antigravity goes on to its Google sign-in (Frogg Next).** The set-up sheet said it had no
+  sign-in in the app unless **Multiple accounts** was on.
 - **Antigravity runs at the thinking level you choose (Frogg Next).** Its models were listed once for
   each level, and the thinking picker's level then replaced the one in the model's name. Each model
   is now listed once, with its own levels in the picker.

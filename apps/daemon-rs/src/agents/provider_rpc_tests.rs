@@ -882,3 +882,28 @@ async fn google_accounts_keep_their_sign_ins_apart() {
     .await;
     assert_eq!(signed_in().await, (false, true));
 }
+
+/// Adding Antigravity goes on to its sign-in, with "Multiple accounts" still off.
+#[tokio::test]
+async fn a_provider_with_accounts_off_can_still_be_signed_in() {
+    let d = Dirs::new();
+    let list = |provider: Option<&str>| json!({ "type": "provider.account.list.request", "requestId": "l", "provider": provider });
+    let p = d.ok(list(Some("antigravity"))).await;
+    assert_eq!(p["accounts"].as_array().unwrap().len(), 1);
+    let account = &p["accounts"][0];
+    assert_eq!(account["id"], "default:antigravity");
+    assert_eq!(account["authenticated"], false);
+    // The sign-in terminal starts there.
+    assert!(Path::new(account["configDir"].as_str().unwrap()).is_dir());
+    let token = d
+        .user
+        .join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(token, "{}").unwrap();
+    let p = d.ok(list(Some("antigravity"))).await;
+    assert_eq!(p["accounts"][0]["authenticated"], true);
+    // The accounts page asks about no provider, and does not list it.
+    let p = d.ok(list(None)).await;
+    let all = p["accounts"].as_array().unwrap();
+    assert!(all.iter().all(|a| a["provider"] != "antigravity"));
+}

@@ -176,6 +176,11 @@ pub async fn handle(home: &Path, user_home: &Path, message: &Value) -> (Vec<Valu
         warnings.extend(store.sync_aliases());
     }
     let mut payload = store.build_result(message["includeHidden"] == true);
+    if !mutation {
+        if let Some(account) = store.sign_in_account(&s("provider")) {
+            payload["accounts"] = json!([account]);
+        }
+    }
     payload["requestId"] = request_id;
     if !warnings.is_empty() {
         payload["warnings"] = json!(warnings);
@@ -775,6 +780,21 @@ impl Store {
                 .then_with(|| locale_cmp(&text(a, "name"), &text(b, "name")))
         });
         states
+    }
+
+    /// The default account of a provider whose accounts are off, for a client that asks about that
+    /// provider to sign it in: signing in to the default needs no opt-in. Its directory is the
+    /// home, as the sign-in starts there and the provider's own may not exist yet.
+    fn sign_in_account(&self, provider: &str) -> Option<Value> {
+        let cap = self.capability(provider)?;
+        if cap["enabled"] == true || unverified(&cap) || !home_mode(&cap) {
+            return None;
+        }
+        let mut state = self.default_record(&cap, DEFAULT_NAME, iso(0));
+        state["configDir"] = json!(self.user);
+        state["authenticated"] = json!(authenticated(&state, Some(&cap)));
+        state["isActive"] = json!(true);
+        Some(state)
     }
 
     /// `syncAliases`: every stored account but a hidden one, or an unnamed default, which is the
