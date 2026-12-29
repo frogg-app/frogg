@@ -61,6 +61,31 @@ describe("PluginRuntime events and speech", () => {
     });
   });
 
+  it("keeps notices until they are cleared, bounded in number and size", async () => {
+    const { runtime, hooks } = await startRuntime({
+      capabilities: ["rpc", "ui.contribute"],
+      code: `export default (ctx) => {
+        ctx.rpc.handle("set", (p) => { ctx.ui.setNotice(p.id, p.notice); return true; });
+      };`,
+    });
+    const action = { label: "Go", method: "go", params: { n: 1 }, extra: true };
+    const notice = { title: "x".repeat(200), actions: [action, action, action] };
+    await runtime.call("set", { id: "a", notice }, {});
+    expect(runtime.noticeList).toEqual([
+      {
+        id: "a",
+        title: "x".repeat(120),
+        level: "info",
+        actions: Array(2).fill({ label: "Go", method: "go", params: { n: 1 } }),
+      },
+    ]);
+    for (const id of ["b", "c", "d", "e"]) await runtime.call("set", { id, notice }, {});
+    await expect(runtime.call("set", { id: "f", notice }, {})).rejects.toThrow("too many notices");
+    await runtime.call("set", { id: "a", notice: null }, {});
+    expect(runtime.noticeList.map((n) => n.id)).toEqual(["b", "c", "d", "e"]);
+    expect(hooks.badgesChanged).toHaveBeenCalledTimes(6);
+  });
+
   it("leaves ctx.speech out without the speech capability", async () => {
     const { runtime } = await startRuntime({
       capabilities: ["rpc"],

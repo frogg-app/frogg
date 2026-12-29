@@ -11,6 +11,7 @@ use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::shell::panel_head::{GroupHead, PanelHead};
 use crate::state::agents::wants_user;
 use crate::state::forgotten;
+use crate::state::plugin_contrib;
 use crate::state::projects;
 use crate::state::sessions::{ago, parse_ms, provider_label, SessionExt};
 use crate::state::{turn_bucket, Bucket, Session, Tool};
@@ -80,7 +81,8 @@ pub fn InboxPanel() -> impl IntoView {
             </PanelHead>
             {move || err.get().map(|e| view! { <span class="t-mono sheet-err pad">{e}</span> })}
             <div class="panel-scroll">
-                <Show when=move || total() == 0 && forgotten::store().items().is_empty()>
+                <PluginQuestions />
+                <Show when=move || total() == 0 && plugin_contrib::waiting() == 0 && forgotten::store().items().is_empty()>
                     <span class="t-label inbox-empty">"nothing needs you"</span>
                 </Show>
                 {GROUPS
@@ -127,7 +129,7 @@ pub fn InboxPanel() -> impl IntoView {
                 <ForgottenList />
                 <ToastLog />
             </div>
-            <span class="t-mono inbox-foot">"Session approvals, failures, finished and forgotten work, past toasts"</span>
+            <span class="t-mono inbox-foot">"Approvals, questions from plugins, failures, finished and forgotten work, past toasts"</span>
         </div>
     }
 }
@@ -284,6 +286,39 @@ pub fn InboxDetail(
                 .into_any()
             }}
         </div>
+    }
+}
+
+/// Inbox section: what plugins ask (`ctx.ui.setNotice`), answered in place.
+#[component]
+fn PluginQuestions() -> impl IntoView {
+    let list = Memo::new(move |_| plugin_contrib::store().with(|c| c.notices.clone()));
+    view! {
+        <Show when=move || list.with(|l| !l.is_empty())>
+            <GroupHead label="From plugins" count=Signal::derive(move || list.with(Vec::len)) />
+            <For
+                each=move || list.get()
+                key=|n| (n.plugin_id.clone(), n.id.clone(), n.title.clone(), n.detail.clone())
+                children=move |n| view! {
+                    <div class="forgotten-row">
+                        <span class="forgotten-title strong">{n.title.clone()}</span>
+                        {n.detail.clone().map(|d| view! { <span class="forgotten-reason">{d}</span> })}
+                        <div class="inbox-actions">
+                            {n.actions.iter().enumerate().map(|(i, a)| {
+                                let (plugin, a) = (n.plugin_id.clone(), a.clone());
+                                view! {
+                                    <Button
+                                        label=a.0.clone()
+                                        kind=if i == 0 { ButtonKind::Primary } else { ButtonKind::Ghost }
+                                        on_press=Callback::new(move |_| plugin_contrib::answer(&plugin, &a))
+                                    />
+                                }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                }
+            />
+        </Show>
     }
 }
 

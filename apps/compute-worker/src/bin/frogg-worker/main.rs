@@ -1,0 +1,170 @@
+//! Frogg Worker: runs on the PC that lends its power. Dials out to one Frogg daemon, opens no ports,
+//! and only accepts browser and, if its owner allows them, build and CI jobs, which it passes into a
+//! sandbox.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod app;
+mod builds;
+mod ci;
+mod config;
+mod feature;
+#[cfg(windows)]
+mod flyout;
+mod log;
+mod pc;
+mod policy;
+mod sandbox;
+#[cfg_attr(windows, path = "tray.rs")]
+#[cfg_attr(not(windows), path = "console.rs")]
+mod ui;
+
+use app::App;
+use compute_worker::keys;
+use std::{
+    fs, io,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// In the settings folder, which the sandbox can't reach: what a second start asks of this one.
+const REQUEST: &str = "request";
+const QUIT: &str = "quit";
+
+fn main() {
+    if let Err(e) = run() {
+        say!("{e}");
+        ui::fatal(&e.to_string());
+        std::process::exit(1);
+    }
+}
+
+/// `--pair <link>` or a bare link: that link. `--quit`: [`QUIT`]. Anything else asks for nothing.
+fn asked(args: impl Iterator<Item = String>) -> io::Result<Option<String>> {
+    let mut args = args.peekable();
+    match args.next().as_deref() {
+        Some("--quit") => Ok(Some(QUIT.into())),
+        Some("--pair") => match args.next().filter(|l| keys::parse_link(l).is_some()) {
+            Some(link) => Ok(Some(link)),
+            None => Err(io::Error::other("That isn't a Frogg Worker pairing link.")),
+        },
+        Some(a) if keys::parse_link(a).is_some() => Ok(Some(a.into())),
+        _ => Ok(None),
+    }
+}
+
+/// Leaves a request for the worker already running, and waits until it has taken it.
+fn hand_over(dir: &Path, request: &str) -> io::Result<()> {
+    let (file, draft) = (dir.join(REQUEST), dir.join("request.new"));
+    keys::write_private(&draft, request.as_bytes())?;
+    fs::rename(&draft, &file)?;
+    let start = Instant::now();
+    while file.exists() {
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = fs::remove_file(&file);
+            return Err(io::Error::other(
+                "Frogg Worker is already running and didn't answer. Quit it, then try again.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+fn take_requests(app: &App, dir: &Path) {
+    let file = dir.join(REQUEST);
+    loop {
+        if let Ok(request) = fs::read_to_string(&file) {
+            let _ = fs::remove_file(&file);
+            if request == QUIT {
+                app.quit();
+            }
+            match app.pair(&request) {
+                Ok(true) => say!("paired"),
+                Ok(false) => say!("ignored a request that isn't a pairing link"),
+                Err(e) => say!("couldn't save the pairing: {e}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn run() -> io::Result<()> {
+    let dir = config::dir();
+    fs::create_dir_all(&dir)?;
+    log::open(&dir);
+    let request = asked(std::env::args().skip(1))?;
+    if !ui::only_one() {
+        return match request {
+            Some(r) => hand_over(&dir, &r),
+            None => Err(io::Error::other("Frogg Worker is already running.")),
+        };
+    }
+    if request.as_deref() == Some(QUIT) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(dir.join(REQUEST));
+    let mut config = config::load()?;
+    if let Some(link) = request {
+        config.link = link;
+    }
+    config::save(&config)?;
+    let keys = keys::load_or_create(&dir.join("worker.key"))?;
+    let runtime = std::env::current_exe()?.parent().unwrap().join("runtime");
+    if !runtime.is_dir() {
+        return Err(io::Error::other(
+            "The runtime folder is missing. Extract the whole zip and run it from there.",
+        ));
+    }
+    sandbox::clean_up(&dir);
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1)
+    };
+    let app = Arc::new(App::new(config, keys, runtime));
+    say!(
+        "Frogg Worker {}, code {}",
+        env!("CARGO_PKG_VERSION"),
+        app.code()
+    );
+    let a = app.clone();
+    ctrlc::set_handler(move || a.quit()).map_err(io::Error::other)?;
+    let a = app.clone();
+    std::thread::spawn(move || a.watch_pc());
+    let a = app.clone();
+    std::thread::spawn(move || a.run_network());
+    let a = app.clone();
+    std::thread::spawn(move || take_requests(&a, &dir));
+    ui::run(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_its_arguments() {
+        let link = keys::make_link("10.0.0.2:6970", &[7; 32]);
+        let ask = |a: &[&str]| asked(a.iter().map(|s| s.to_string()));
+        assert_eq!(ask(&["--pair", &link]).unwrap(), Some(link.clone()));
+        assert_eq!(ask(&[&link]).unwrap(), Some(link));
+        assert_eq!(ask(&["--quit"]).unwrap().as_deref(), Some(QUIT));
+        assert_eq!(ask(&["--quiet"]).unwrap(), None);
+        assert_eq!(ask(&[]).unwrap(), None);
+        assert!(ask(&["--pair", "http://x"]).is_err());
+        assert!(ask(&["--pair"]).is_err());
+    }
+
+    #[test]
+    fn hands_over_to_the_running_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(REQUEST);
+        let taker = std::thread::spawn(move || loop {
+            if let Ok(r) = fs::read_to_string(&file) {
+                fs::remove_file(&file).unwrap();
+                break r;
+            }
+        });
+        hand_over(dir.path(), "a link").unwrap();
+        assert_eq!(taker.join().unwrap(), "a link");
+    }
+}

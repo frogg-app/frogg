@@ -5,6 +5,7 @@
 //! the plugin RPC method named by its id (docs/plans/plugins.md, "Contribution → RPC method").
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -27,6 +28,8 @@ pub struct Contributions {
     pub commands: Vec<Contribution>,
     pub session_actions: Vec<Contribution>,
     pub composer_actions: Vec<Contribution>,
+    /// Questions waiting for an answer.
+    pub notices: Vec<Notice>,
 }
 
 thread_local! {
@@ -99,6 +102,9 @@ pub fn parse(v: &Value) -> Contributions {
         out.session_actions.extend(list("sessionActions"));
         out.composer_actions.extend(list("composerActions"));
     }
+    out.notices = parse_notices(v).into_values().collect();
+    out.notices
+        .sort_by(|a, b| (&a.plugin_id, &a.id).cmp(&(&b.plugin_id, &b.id)));
     out
 }
 
@@ -139,6 +145,134 @@ pub fn invoke(c: &Contribution, params: Value) {
     });
 }
 
+/// `(label, method, params)`.
+pub type NoticeAction = (String, String, Value);
+
+/// A plugin's `ctx.ui.setNotice`. Its toast stays up until the plugin clears it or the person
+/// closes it; the Inbox keeps it until the plugin clears it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub plugin_id: String,
+    pub id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    kind: ToastKind,
+    /// The main one first.
+    pub actions: Vec<NoticeAction>,
+}
+
+/// How many plugin questions wait on the active host (reactive).
+pub fn waiting() -> usize {
+    store().with(|c| c.notices.len())
+}
+
+/// Presses a notice's button. The plugin clears the notice once it has the answer.
+pub fn answer(plugin: &str, (_, method, params): &NoticeAction) {
+    let (plugin, method, params) = (plugin.to_owned(), method.clone(), params.clone());
+    spawn_local(async move {
+        let call = crate::views::panels::plugins::call_plugin;
+        if let Err(e) = call(&plugin, &method, Some(params)).await {
+            let t = Toast::new(ToastKind::Error, "That didn't work").detail(e);
+            crate::state::get().toasts.push(t);
+        }
+    });
+}
+
+thread_local! {
+    /// Notices already raised here, with their toast, by plugin and notice id.
+    static NOTICES: std::cell::RefCell<HashMap<(String, String), (Notice, u64)>> = Default::default();
+}
+
+fn parse_notices(v: &Value) -> HashMap<(String, String), Notice> {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let mut out = HashMap::new();
+    for c in v["contributions"].as_array().into_iter().flatten() {
+        let Some(plugin) = text(&c["pluginId"]) else {
+            continue;
+        };
+        for n in c["notices"].as_array().into_iter().flatten() {
+            let (Some(id), Some(title)) = (text(&n["id"]), text(&n["title"])) else {
+                continue;
+            };
+            let actions = n["actions"].as_array().into_iter().flatten();
+            let actions: Vec<_> = actions
+                .filter_map(|a| {
+                    Some((text(&a["label"])?, text(&a["method"])?, a["params"].clone()))
+                })
+                .take(2)
+                .collect();
+            let kind = match n["level"].as_str() {
+                Some("error") => ToastKind::Error,
+                _ if !actions.is_empty() => ToastKind::Needs,
+                Some("success") => ToastKind::Ok,
+                _ => ToastKind::Info,
+            };
+            let notice = Notice {
+                plugin_id: plugin.clone(),
+                id: id.clone(),
+                title,
+                detail: text(&n["detail"]),
+                kind,
+                actions,
+            };
+            out.insert((plugin.clone(), id), notice);
+        }
+    }
+    out
+}
+
+/// Raises new notices from a `plugins.get_contributions` payload and takes down cleared ones, so
+/// an answer given in one app removes the question from the others.
+pub fn sync_notices(v: &Value) {
+    let toasts = crate::state::get().toasts;
+    let mut now = parse_notices(v);
+    NOTICES.with_borrow_mut(|shown| {
+        shown.retain(|key, (notice, toast)| {
+            if now.get(key) == Some(notice) {
+                now.remove(key);
+                return true;
+            }
+            toasts.dismiss(*toast);
+            false
+        });
+        for (key, n) in now {
+            let run = |a: &NoticeAction| {
+                let (plugin, a) = (n.plugin_id.clone(), a.clone());
+                move || answer(&plugin, &a)
+            };
+            // The plugin clears the notice once it has the answer, so a failed press can be retried.
+            let mut t = Toast::new(n.kind, n.title.clone())
+                .sticky()
+                .keep_on_action();
+            if let Some(d) = &n.detail {
+                t = t.detail(d.clone());
+            }
+            if let Some(a) = n.actions.first() {
+                t = t.action(a.0.clone(), run(a));
+            }
+            if let Some(a) = n.actions.get(1) {
+                t = t.secondary(a.0.clone(), run(a));
+            }
+            let id = toasts.push(t);
+            shown.insert(key, (n, id));
+        }
+    });
+}
+
+/// `ctx.ui.notify`: a passing toast.
+pub fn notify(payload: &Value) {
+    let Some(message) = payload["message"].as_str().filter(|m| !m.is_empty()) else {
+        return;
+    };
+    let kind = match payload["level"].as_str() {
+        Some("error") => ToastKind::Error,
+        Some("warning") => ToastKind::Needs,
+        Some("success") => ToastKind::Ok,
+        _ => ToastKind::Info,
+    };
+    crate::state::get().toasts.push(Toast::new(kind, message));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +295,22 @@ mod tests {
         assert_eq!(c.session_actions[0].id, "acme.jira.link");
         assert_eq!(c.composer_actions[0].title, "Insert ticket");
         assert_eq!(parse(&json!({})), Contributions::default());
+    }
+
+    #[test]
+    fn notices_keep_two_actions_and_skip_unusable_ones() {
+        let v = json!({"contributions": [{"pluginId": "frogg.workers", "notices": [
+            {"id": "a", "title": "New computer", "level": "info", "actions": [
+                {"label": "Approve", "method": "approve", "params": {"code": "x"}},
+                {"label": "Reject", "method": "reject"}, {"label": "More", "method": "more"}]},
+            {"id": "b", "level": "info", "actions": []},
+        ]}, {"pluginId": "old.host"}]});
+        let all = parse_notices(&v);
+        assert_eq!(all.len(), 1);
+        let n = &all[&("frogg.workers".to_owned(), "a".to_owned())];
+        assert_eq!(n.kind, ToastKind::Needs);
+        assert_eq!(n.actions.len(), 2);
+        assert_eq!(n.actions[0].2, json!({"code": "x"}));
     }
 
     #[test]

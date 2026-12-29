@@ -521,6 +521,13 @@ fn Card(
         let id = id.clone();
         move |_| plugin_sessions::tally(&id)
     });
+    let asked = Memo::new({
+        let id = id.clone();
+        move |_| {
+            crate::state::plugin_contrib::store()
+                .with(|c| c.notices.iter().any(|n| n.plugin_id == id))
+        }
+    });
     let to_sessions = {
         let (target, id) = (t3.clone(), id.clone());
         Callback::new(move |_: ()| open_plugin(&target, &id, "sessions"))
@@ -560,6 +567,7 @@ fn Card(
                     view! {
                         {(sessions > 0).then(|| chip("pl-chip pl-chip-go t-mono", sessions_text(sessions)))}
                         {(working > 0).then(|| chip("pl-chip pl-chip-go t-mono work", working_text(working)))}
+                        {asked.get().then(|| view! { <span class="pl-chip t-mono warn">{t("plg.waiting")}</span> })}
                         {(attention > 0).then(|| chip("pl-chip pl-chip-go t-mono warn", attention_text(attention)))}
                     }
                 }}

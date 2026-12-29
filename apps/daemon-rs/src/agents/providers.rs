@@ -44,6 +44,61 @@ pub struct PluginProvider {
     pub spec: ProviderSpec,
 }
 
+/// Variables an active plugin adds to agents (`ctx.providers.setEnvironment`).
+#[derive(Debug, Clone)]
+pub struct PluginEnv {
+    pub plugin_id: String,
+    pub vars: Vec<(String, String)>,
+}
+
+const MAX_PLUGIN_VARS: usize = 20;
+const MAX_PLUGIN_VAR: usize = 4000;
+
+/// Checks `environment.register`: the registration's token and its variables.
+pub fn env_from_plugin(params: &Value) -> Result<(String, PluginEnv), String> {
+    let text = |key: &str| params[key].as_str().filter(|s| !s.is_empty());
+    let (Some(token), Some(plugin_id)) = (text("token"), text("pluginId")) else {
+        return Err("token and pluginId are required".into());
+    };
+    let all = params["env"].as_object().ok_or("env must be an object")?;
+    if all.len() > MAX_PLUGIN_VARS {
+        return Err(format!("At most {MAX_PLUGIN_VARS} variables"));
+    }
+    let mut vars = Vec::new();
+    for (name, value) in all {
+        let plain = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        // The daemon's own, and what decides which programs run.
+        let ours = name == "PATH" || name.starts_with("FROGG_AGENT_") || name == "FROGG_HOME";
+        if name.is_empty() || !name.bytes().all(plain) || ours {
+            return Err(format!("A plugin can't set {name}"));
+        }
+        match value.as_str() {
+            Some(v) if v.len() <= MAX_PLUGIN_VAR && !v.contains(['\0', '\n']) => {
+                vars.push((name.clone(), v.to_string()))
+            }
+            _ => return Err(format!("{name} must be a line of text")),
+        }
+    }
+    let plugin_id = plugin_id.to_string();
+    Ok((token.to_string(), PluginEnv { plugin_id, vars }))
+}
+
+/// `own` with the variables of a plugin it doesn't set itself. NODE_OPTIONS is a list, so both count.
+pub fn with_plugin_env(
+    own: &[(String, String)],
+    plugin: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut env = own.to_vec();
+    for (k, v) in plugin {
+        match env.iter_mut().find(|(name, _)| name == k) {
+            Some((_, had)) if k == "NODE_OPTIONS" => *had = format!("{had} {v}"),
+            Some(_) => {}
+            None => env.push((k.clone(), v.clone())),
+        }
+    }
+    env
+}
+
 /// Checks a plugin's provider definition (the shape of an `agents.providers` entry plus `id`).
 /// The error is shown to the plugin.
 pub fn from_plugin(home: &Path, params: &Value) -> Result<PluginProvider, String> {

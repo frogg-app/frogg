@@ -1,12 +1,15 @@
 //! Plugins (ui-next `PluginsPanel.tsx`, `daemon/plugins.ts`): installed plugins with enable /
 //! update / uninstall, the catalog with a permission confirm before install, and plugin sources.
 
+use std::collections::HashSet;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::util::Ask;
+use super::worker_install::{pairing_link, InstallWorker};
 use crate::components::{Button, ButtonKind, Ico, Icon, Select, SelectOption, TextInput};
 use crate::i18n::t;
 use crate::state::{self};
@@ -392,6 +395,29 @@ fn PluginPanel(
         });
     };
     load();
+    // Kept here, so an item stays open when the list is drawn again.
+    let opened = RwSignal::new(HashSet::<String>::new());
+    // `ctx.ui.refreshPanel` arrives as a change to the plugin's contributions. A form is left alone:
+    // reloading would drop what is being typed.
+    if let Some(c) = state::get().conn.client() {
+        let sub = c.subscribe(move |e| {
+            if let frogg_client_core::Event::Session(f) = e {
+                if f.kind != "plugins.changed" {
+                    return;
+                }
+                let p = f.payload::<Value>().unwrap_or_default();
+                let mine = p["reason"] == "contributions"
+                    && ids.try_with_value(|i| p["pluginId"] == i.0.as_str()) == Some(true);
+                let form =
+                    content.try_with_untracked(|c| c.as_ref().is_some_and(|c| c["kind"] == "form"));
+                if mine && form == Some(false) {
+                    load();
+                }
+            }
+        });
+        let c = leptos::__reexports::send_wrapper::SendWrapper::new(c);
+        on_cleanup(move || c.unsubscribe(sub));
+    }
     view! {
         <section class="pl-panel" class:wide=wide aria-label=title.clone()>
             <div class="pl-panel-head">
@@ -415,7 +441,21 @@ fn PluginPanel(
                 Some(match v["kind"].as_str().unwrap_or_default() {
                     "markdown" => {
                         let md = without_title(&s(&v, "markdown"), &name.get_value());
-                        view! { <frogg_render::Markdown text=md on_link=Callback::new(|u: String| crate::native::open_external(&u)) /> }.into_any()
+                        let link = ids.with_value(|(p, i)| pairing_link(p, i, &md));
+                        let text = view! {
+                            <frogg_render::Markdown text=md on_link=Callback::new(|u: String| crate::native::open_external(&u)) />
+                        };
+                        match link.filter(|_| crate::native::worker::worker().is_some()) {
+                            // One button does it all here, so the steps wait out of the way.
+                            Some(link) => view! {
+                                <InstallWorker link />
+                                <details class="pl-worker-hand">
+                                    <summary>{move || t("plg.worker.by_hand")}</summary>
+                                    {text}
+                                </details>
+                            }.into_any(),
+                            None => text.into_any(),
+                        }
                     }
                     "list" => {
                         let items = v["items"].as_array().cloned().unwrap_or_default();
@@ -425,7 +465,7 @@ fn PluginPanel(
                         } else {
                             items
                                 .into_iter()
-                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item reload=Callback::new(move |_| load()) /> })
+                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item opened=opened reload=Callback::new(move |_| load()) /> })
                                 .collect_view()
                                 .into_any()
                         }
@@ -461,7 +501,12 @@ pub(crate) fn http_url(u: &str) -> bool {
 }
 
 #[component]
-fn PanelItem(plugin_id: String, item: Value, reload: Callback<()>) -> impl IntoView {
+fn PanelItem(
+    plugin_id: String,
+    item: Value,
+    opened: RwSignal<HashSet<String>>,
+    reload: Callback<()>,
+) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let action = item["action"].clone();
@@ -469,7 +514,10 @@ fn PanelItem(plugin_id: String, item: Value, reload: Callback<()>) -> impl IntoV
         .as_str()
         .filter(|u| http_url(u))
         .map(str::to_owned);
-    let can = !action.is_null() || url.is_some();
+    // Labelled buttons take the place of the single Open.
+    let buttons: Vec<Value> = item["actions"].as_array().cloned().unwrap_or_default();
+    let can = buttons.is_empty() && (!action.is_null() || url.is_some());
+    let owner = plugin_id.clone();
     let run = move |_| {
         if busy.get_untracked() {
             return;
@@ -499,13 +547,48 @@ fn PanelItem(plugin_id: String, item: Value, reload: Callback<()>) -> impl IntoV
             }
         });
     };
+    // With details, the row opens them and the buttons sit below, next to what they are about.
+    let detail = item["detail"].as_str().map(str::to_owned);
+    let id = StoredValue::new(s(&item, "id"));
+    let is_open = Memo::new(move |_| opened.with(|o| id.with_value(|i| o.contains(i))));
+    let row_buttons = move || {
+        buttons
+            .iter()
+            .map(|b| view! { <PanelButton plugin_id=owner.clone() button=b.clone() reload=reload error=error /> })
+            .collect_view()
+    };
+    let head = view! {
+        <span class="pn-plugin-item-text">
+            <span>{s(&item, "title")}</span>
+            {item["subtitle"].as_str().map(|t| view! { <span class="t-mono pn-small faint">{t.to_owned()}</span> })}
+        </span>
+        {item["badge"].as_str().map(|b| view! {
+            <span class=format!("pn-pill t-mono {}", badge_class(item["tone"].as_str()))>{b.to_owned()}</span>
+        })}
+    };
     view! {
         <div class="pn-plugin-item">
-            <div class="pn-plugin-item-text">
-                <span>{s(&item, "title")}</span>
-                {item["subtitle"].as_str().map(|t| view! { <span class="t-mono pn-small faint">{t.to_owned()}</span> })}
-            </div>
-            {item["badge"].as_str().map(|b| view! { <span class="pn-pill t-mono">{b.to_owned()}</span> })}
+            {match detail.is_some() {
+                true => view! {
+                    <button
+                        type="button"
+                        class="pn-plugin-item-head"
+                        aria-expanded=move || is_open.get().to_string()
+                        on:click=move |_| opened.update(|o| {
+                            let id = id.get_value();
+                            if !o.remove(&id) {
+                                o.insert(id);
+                            }
+                        })
+                    >
+                        {head}
+                        <span class="pn-plugin-item-chev" class:open=is_open>
+                            <Icon ico=Ico::ChevronRight size=14.0 class="faint" />
+                        </span>
+                    </button>
+                }.into_any(),
+                false => view! { {head} {row_buttons()} }.into_any(),
+            }}
             {can.then(|| view! {
                 <Button
                     label=Signal::derive(move || if busy.get() { "Opening…".to_owned() } else { "Open".to_owned() })
@@ -513,8 +596,88 @@ fn PanelItem(plugin_id: String, item: Value, reload: Callback<()>) -> impl IntoV
                     on_press=Callback::new(run.clone())
                 />
             })}
+            {detail.map(|md| {
+                let md = StoredValue::new(md);
+                let row_buttons = StoredValue::new_local(row_buttons);
+                view! {
+                    <Show when=move || is_open.get()>
+                        <div class="pn-plugin-item-detail">
+                            <frogg_render::Markdown
+                                text=md.get_value()
+                                on_link=Callback::new(|u: String| crate::native::open_external(&u))
+                            />
+                            <div class="pn-plugin-item-actions">
+                                {row_buttons.with_value(|b| b())}
+                            </div>
+                        </div>
+                    </Show>
+                }
+            })}
             {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
         </div>
+    }
+}
+
+/// A list item's labelled button. One with `confirm` asks in place and runs on the second press.
+#[component]
+fn PanelButton(
+    plugin_id: String,
+    button: Value,
+    reload: Callback<()>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let armed = RwSignal::new(false);
+    let label = s(&button, "label");
+    let confirm = button["confirm"].as_str().map(str::to_owned);
+    let asks = confirm.is_some();
+    let shown = move || match &confirm {
+        Some(c) if armed.get() => c.clone(),
+        _ => label.clone(),
+    };
+    let run = move |()| {
+        if busy.get_untracked() {
+            return;
+        }
+        if asks && !armed.get_untracked() {
+            armed.set(true);
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let (p, b) = (plugin_id.clone(), button.clone());
+        spawn_local(async move {
+            let params = (!b["params"].is_null()).then(|| b["params"].clone());
+            let r = plugin_rpc(p, s(&b, "method"), params).await;
+            let _ = busy.try_set(false);
+            let _ = armed.try_set(false);
+            match r {
+                Ok(_) => reload.run(()),
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    view! {
+        <Button
+            label=Signal::derive(shown)
+            kind=if asks { ButtonKind::Danger } else { ButtonKind::Ghost }
+            busy=busy
+            on_press=Callback::new(run)
+        />
+    }
+}
+
+/// The colour a plugin asked for on a list item's badge; unknown ones keep the plain look.
+fn badge_class(tone: Option<&str>) -> &'static str {
+    match tone {
+        Some("good") => "pn-pill-mint",
+        Some("info") => "pn-pill-info",
+        Some("warn") => "pn-pill-warn",
+        Some("bad") => "pn-pill-bad",
+        Some("neutral") => "pn-pill-neutral",
+        _ => "",
     }
 }
 
@@ -820,10 +983,16 @@ pub(crate) fn Sources(l: Lists, ask: RwSignal<Option<Ask>>) -> impl IntoView {
 /// theme store, which lists them in Settings → You. Hosts without plugins contribute none.
 pub fn init_plugin_themes() {
     let app = state::get();
+    // Changes come in bursts and replies can overtake each other: an older one must not bring back
+    // what a newer one took away.
+    let asked = StoredValue::new(0u64);
+    let applied = StoredValue::new(0u64);
     let reload = move || {
         let Some(c) = app.conn.client().filter(|c| c.is_connected()) else {
             return;
         };
+        asked.update_value(|n| *n += 1);
+        let turn = asked.get_value();
         spawn_local(async move {
             let Ok(v) = state::config::ns(
                 &c,
@@ -834,7 +1003,12 @@ pub fn init_plugin_themes() {
             else {
                 return;
             };
+            if turn < applied.get_value() {
+                return;
+            }
+            applied.set_value(turn);
             app.theme.set_contributed(&contributed_themes(&v));
+            crate::state::plugin_contrib::sync_notices(&v);
             crate::state::plugin_contrib::set_host(crate::state::plugin_contrib::parse(&v));
         });
     };
@@ -850,6 +1024,10 @@ pub fn init_plugin_themes() {
                             if let frogg_client_core::Event::Session(f) = e {
                                 if f.kind == "plugins.changed" {
                                     reload();
+                                } else if f.kind == "plugins.notify" {
+                                    crate::state::plugin_contrib::notify(
+                                        &f.payload().unwrap_or_default(),
+                                    );
                                 }
                             }
                         });
@@ -858,6 +1036,7 @@ pub fn init_plugin_themes() {
                 }
                 None if had.is_some() => {
                     app.theme.set_contributed(&[]);
+                    crate::state::plugin_contrib::sync_notices(&Value::Null);
                     crate::state::plugin_contrib::set_host(Default::default());
                 }
                 None => {}

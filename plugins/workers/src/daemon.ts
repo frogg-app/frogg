@@ -1,0 +1,389 @@
+import { constants } from "node:fs";
+import { execFile } from "node:child_process";
+import { access, chmod, readFile, readdir, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import type { PluginContext, PluginRpcContext } from "@frogg/plugin-api";
+import { Runners } from "../client/runners.mjs";
+import { agentEnvironment } from "./agents.ts";
+import { CATALOGUE } from "./catalogue.ts";
+import { Github, parseRepos } from "./github.ts";
+import { Hub, type Command } from "./hub.ts";
+import { Toolbox } from "./toolbox.ts";
+import {
+  addGuide,
+  browserHelp,
+  downloadItems,
+  buildHelp,
+  CI_EMPTY,
+  ciForm,
+  ciItems,
+  licencesText,
+  notices,
+  panelItems,
+  providerNotices,
+  summary,
+  termsForm,
+  toolForm,
+  toolItems,
+  type Ci,
+  type Computer,
+  type Download,
+} from "./view.ts";
+
+/** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
+const PLAYWRIGHT_VERSIONS = ["1.63", "1.66"];
+const REFRESH_MS = 1000;
+/** The ID this plugin's own GitHub provider introduces itself with. */
+const GITHUB = "github";
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** This host's address on the local network, skipping container and VPN-style bridges. */
+function lanAddress(): string {
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (/^(docker|br-|veth|virbr|vmnet|zt|tailscale|utun|vEthernet)/i.test(name)) continue;
+    const found = list?.find((a) => a.family === "IPv4" && !a.internal);
+    if (found) return found.address;
+  }
+  return "127.0.0.1";
+}
+
+async function findDownloads(dir: string): Promise<Download[]> {
+  const files = (await readdir(dir).catch(() => [])).filter((f) => /^[a-z0-9][\w.-]*$/i.test(f));
+  return Promise.all(
+    files.sort().map(async (file) => {
+      return { file, bytes: (await stat(path.join(dir, file))).size };
+    }),
+  );
+}
+
+export default async function activate(ctx: PluginContext): Promise<void> {
+  const canAsk = ctx.host.features.includes("ui.notices");
+  const downloadDir = path.join(root, "downloads");
+  const downloads = findDownloads(downloadDir);
+  const program = path.join(
+    root,
+    "bin",
+    `${process.platform}-${process.arch}`,
+    process.platform === "win32" ? "frogg-workers-hub.exe" : "frogg-workers-hub",
+  );
+  // Installing a plugin can drop the executable bit. Only touch the file then: on a dev-linked
+  // plugin any change here reloads it, which would never end.
+  await access(program, constants.X_OK).catch(() => chmod(program, 0o755).catch(() => {}));
+
+  let computers: Computer[] = [];
+  let ci: Ci = { providers: [], jobs: [] };
+  let key = "";
+  let problem: string | null = "starting";
+  let shown = new Set<string>();
+  let hub: Hub | null = null;
+
+  const port = async (name: string, fallback: number) => {
+    const n = Number((await ctx.settings.get(name)) ?? fallback);
+    return Number.isInteger(n) && n > 0 && n < 65536 ? n : fallback;
+  };
+
+  let refresh: ReturnType<typeof setTimeout> | null = null;
+  const refreshSoon = () => {
+    refresh ??= setTimeout(() => {
+      refresh = null;
+      ctx.ui.refreshPanel("workers");
+      ctx.ui.refreshPanel("ci");
+      ctx.ui.refreshPanel("tools");
+    }, REFRESH_MS);
+  };
+  const toolbox = new Toolbox({
+    dir: ctx.plugin.dataDir,
+    hub: program,
+    onChange: refreshSoon,
+    log: (message) => ctx.log.info(message),
+  });
+  void toolbox.tidy().catch((e: Error) => ctx.log.warn(`old downloads: ${e.message}`));
+
+  function updateCi(now: Ci): void {
+    const known = new Set(ci.providers.map((p) => p.id));
+    ci = now;
+    if (!canAsk)
+      for (const p of now.providers)
+        if (p.state === "waiting" && !known.has(p.id))
+          ctx.ui.notify(`${p.name} wants to run CI jobs. See Plugins, Frogg Workers, CI jobs.`);
+    update(computers);
+  }
+
+  function update(all: Computer[]): void {
+    const known = new Set(computers.filter((c) => c.state === "waiting").map((c) => c.code));
+    computers = all;
+    const asking = ci.providers.filter((p) => p.state === "waiting").length;
+    ctx.ui.setBadge("ci", asking > 0 ? String(asking) : null);
+    const waiting = all.filter((c) => c.state === "waiting");
+    ctx.ui.setBadge("workers", waiting.length > 0 ? String(waiting.length) : null);
+    if (canAsk) {
+      const now = notices(all);
+      for (const [id, notice] of providerNotices(ci, now.size)) now.set(id, notice);
+      // Clear first: the host allows only a few at once.
+      for (const id of shown) if (!now.has(id)) ctx.ui.setNotice(id, null);
+      for (const [id, notice] of now)
+        if (!shown.has(id) || id === "more") ctx.ui.setNotice(id, notice);
+      shown = new Set(now.keys());
+    } else {
+      for (const c of waiting)
+        if (!known.has(c.code))
+          ctx.ui.notify(
+            `${c.name || "A computer"} wants to join as a worker. See Plugins, Frogg Workers.`,
+          );
+    }
+    refreshSoon();
+  }
+
+  let starting = Promise.resolve();
+  const restart = async () => {
+    hub?.stop();
+    hub = null;
+    if (ctx.signal.aborted) return;
+    const [p, c] = [await port("port", 6970), await port("clientPort", 6971)];
+    hub = new Hub({
+      program,
+      env: {
+        FROGG_WORKERS_DIR: ctx.plugin.dataDir,
+        FROGG_WORKERS_DOWNLOADS: downloadDir,
+        FROGG_WORKERS_PORT: String(p),
+        FROGG_WORKERS_CLIENT_PORT: String(c),
+        FROGG_WORKERS_CI_ALLOW: String((await ctx.settings.get("ciAllow")) ?? ""),
+      },
+      onReady: (k) => {
+        key = k;
+        problem = null;
+        ctx.log.info(`workers connect on port ${p}`);
+      },
+      onComputers: update,
+      onCi: updateCi,
+      onLog: (message) => ctx.log.info(message),
+      onError: (e) => {
+        problem = e;
+        ctx.log.warn(`the workers service stopped: ${e}`);
+        refreshSoon();
+      },
+    });
+    hub.start();
+  };
+  // One at a time: each waits for the one before.
+  const start = () => (starting = starting.then(restart));
+  await start();
+
+  let agentNote = "";
+  const setAgentBrowsers = async () => {
+    const on = (await ctx.settings.get("agentBrowsers")) === true;
+    const can = ctx.host.features.includes("agents.environment") && ctx.providers;
+    agentNote =
+      on && !can
+        ? "Agents' browsers still open on this host. Using lent computers needs a Frogg Next release newer than next.48."
+        : "";
+    refreshSoon();
+    if (!can) return;
+    const env = on
+      ? await agentEnvironment(
+          path.join(root, "client"),
+          ctx.plugin.dataDir,
+          await port("clientPort", 6971),
+        )
+      : null;
+    await can.setEnvironment(env);
+    ctx.log.info(on ? "new agents' browsers use lent computers" : "agents' browsers stay here");
+  };
+  let changingAgents = Promise.resolve();
+  const updateAgents = () =>
+    (changingAgents = changingAgents.then(setAgentBrowsers).catch((e: Error) => {
+      agentNote = `Agents' browsers: ${e.message}`;
+      ctx.log.warn(agentNote);
+      refreshSoon();
+    }));
+  await updateAgents();
+
+  let github: Github | null = null;
+  let githubStop: AbortController | null = null;
+  const githubToken = async () => {
+    const own = String((await ctx.settings.get("githubToken")) ?? "").trim();
+    if (own) return own;
+    try {
+      const { stdout } = await promisify(execFile)("gh", ["auth", "token"], { timeout: 10_000 });
+      return stdout.trim();
+    } catch {
+      throw new Error("set a GitHub token in the settings, or sign in with gh on this host");
+    }
+  };
+  let badRepos = "";
+  const startGithub = async () => {
+    githubStop?.abort();
+    githubStop = github = null;
+    const { repos, bad } = parseRepos(String((await ctx.settings.get("githubRepos")) ?? ""));
+    badRepos = bad.length > 0 ? `not a repository: ${bad.join(", ")}` : "";
+    if (repos.length === 0 || ctx.signal.aborted) return refreshSoon();
+    const script = (name: string) => readFile(path.join(root, "client", "github", name), "utf8");
+    const stop = (githubStop = new AbortController());
+    github = new Github({
+      repos,
+      runners: new Runners({
+        id: GITHUB,
+        name: "GitHub Actions",
+        dataDir: ctx.plugin.dataDir,
+        workersDir: ctx.plugin.dataDir,
+      }),
+      file: path.join(ctx.plugin.dataDir, "github-runners.json"),
+      scripts: { start: await script("start.cjs"), hook: await script("hook.cjs") },
+      tools: Object.keys(CATALOGUE.windows),
+      token: githubToken,
+      log: (message) => ctx.log.info(message),
+      onChange: refreshSoon,
+    });
+    void github.run(stop.signal);
+  };
+  let changing = Promise.resolve();
+  const restartGithub = () =>
+    (changing = changing.then(startGithub).catch((e) => ctx.log.warn(`GitHub: ${e}`)));
+  await restartGithub();
+
+  ctx.settings.onChange((k) => {
+    if (k === "port" || k === "clientPort") void start();
+    if (k === "agentBrowsers" || k === "clientPort") void updateAgents();
+    if (k === "githubRepos") void restartGithub();
+    if (k === "ciAllow")
+      void ctx.settings
+        .get("ciAllow")
+        .then((v) => hub?.send("ci-allow", String(v ?? "")))
+        .catch((e: Error) =>
+          ctx.ui.notify(`Private addresses for CI jobs: ${e.message}`, "warning"),
+        );
+  });
+  ctx.signal.addEventListener("abort", () => {
+    if (refresh) clearTimeout(refresh);
+    githubStop?.abort();
+    toolbox.stop();
+    hub?.stop();
+  });
+
+  const person = (context: PluginRpcContext) => {
+    if (context.agentId) throw new Error("Only a person can do this, in Frogg.");
+  };
+  const decide = async (cmd: Command, code: unknown, context: PluginRpcContext) => {
+    person(context);
+    if (!hub) throw new Error("Frogg Workers isn't running on this host.");
+    await hub.send(cmd, String(code ?? ""));
+    return { ok: true };
+  };
+  const answers: Record<string, Command> = {
+    "workers.approve": "approve",
+    "workers.reject": "reject",
+    "workers.remove": "remove",
+    "ci.allow": "provider-allow",
+    "ci.block": "provider-block",
+    "ci.remove": "provider-remove",
+    "ci.cancel": "cancel-job",
+  };
+  for (const [method, cmd] of Object.entries(answers))
+    ctx.rpc.handle(method, (params, context: PluginRpcContext) =>
+      decide(cmd, (params as { code?: unknown } | null)?.code, context),
+    );
+  const githubNote = () => {
+    // Until then its badge says it.
+    const allowed = ci.providers.some((p) => p.id === GITHUB && p.state === "allowed");
+    return [badRepos, allowed && github?.problem].filter(Boolean).join("; ");
+  };
+  ctx.rpc.handle("panel.ci.render", () => ({
+    kind: "list",
+    items: ciItems(ci, { [GITHUB]: githubNote() }),
+    emptyText: problem ? `Not running: ${problem}` : badRepos || CI_EMPTY,
+  }));
+  ctx.rpc.handle("panel.ci-answer.render", () => ciForm(ci));
+  ctx.rpc.handle("panel.ci-answer.submit", (params, context: PluginRpcContext) => {
+    const { provider, answer } =
+      (params as { values?: { provider?: unknown; answer?: unknown } } | null)?.values ?? {};
+    const cmd = answers[`ci.${answer}`];
+    if (!cmd || cmd === "cancel-job") throw new Error("Choose an answer.");
+    return decide(cmd, provider, context);
+  });
+  const change = async (action: unknown, name: unknown, context: PluginRpcContext) => {
+    person(context);
+    if (action === "add") await toolbox.add(String(name ?? ""));
+    else if (action === "remove") await toolbox.remove(String(name ?? ""));
+    else throw new Error("Choose what to do.");
+    return { ok: true };
+  };
+  for (const action of ["add", "remove"])
+    ctx.rpc.handle(`tools.${action}`, (params, context: PluginRpcContext) =>
+      change(action, (params as { name?: unknown } | null)?.name, context),
+    );
+  ctx.rpc.handle("tools.accept", async (params, context: PluginRpcContext) => {
+    person(context);
+    await toolbox.accept(String((params as { terms?: unknown } | null)?.terms ?? ""));
+    return { ok: true };
+  });
+  ctx.rpc.handle("panel.tools.render", async () => ({
+    kind: "list",
+    items: toolItems(await toolbox.list()),
+  }));
+  ctx.rpc.handle("panel.tool-change.render", async () => toolForm(await toolbox.list()));
+  ctx.rpc.handle("panel.tool-change.submit", (params, context: PluginRpcContext) => {
+    const { name, action } =
+      (params as { values?: { name?: unknown; action?: unknown } } | null)?.values ?? {};
+    return change(action, name, context);
+  });
+  ctx.rpc.handle("panel.licences.render", async () => ({
+    kind: "markdown",
+    markdown: licencesText(await toolbox.list()),
+  }));
+  ctx.rpc.handle("panel.terms.render", async () =>
+    termsForm(toolbox.terms(), await toolbox.accepted()),
+  );
+  ctx.rpc.handle("panel.terms.submit", async (params, context: PluginRpcContext) => {
+    person(context);
+    const values = (params as { values?: Record<string, unknown> } | null)?.values ?? {};
+    const before = new Set((await toolbox.accepted()).map((a) => a.id));
+    for (const { terms, tools } of toolbox.terms()) {
+      if (values[terms.id] === true) await toolbox.accept(terms.id);
+      else if (values[terms.id] === false && before.has(terms.id))
+        throw new Error(`Already accepted. To stop using it, remove ${tools.join(" and ")}.`);
+    }
+    return { ok: true };
+  });
+  ctx.rpc.handle("workers.status", () => ({
+    message: problem ? `Not running: ${problem}` : summary(computers),
+  }));
+  ctx.rpc.handle("panel.workers.render", () => ({
+    kind: "list",
+    items: [
+      ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
+      ...panelItems(computers, ctx.plugin.version),
+    ],
+    emptyText: problem ? `Not running: ${problem}` : "No computers yet. See Install.",
+  }));
+  const address = async () => {
+    const host = String((await ctx.settings.get("address")) || lanAddress());
+    return `${host}:${await port("port", 6970)}`;
+  };
+  ctx.rpc.handle("panel.download.render", async () => ({
+    kind: "list",
+    items: problem
+      ? []
+      : downloadItems(`http://${await address()}`, ctx.plugin.version, await downloads),
+    emptyText: problem ? `Not running: ${problem}` : "This build has no downloads.",
+  }));
+  ctx.rpc.handle("panel.add.render", async () => ({
+    kind: "markdown",
+    markdown: key
+      ? addGuide(`frogg-worker://${await address()}/${key}`)
+      : `Not running: ${problem ?? "starting"}`,
+  }));
+  ctx.rpc.handle("tool.browser_worker", async () =>
+    browserHelp(
+      computers,
+      `ws://127.0.0.1:${await port("clientPort", 6971)}/`,
+      PLAYWRIGHT_VERSIONS,
+      path.join(root, "client", "browser.cjs"),
+    ),
+  );
+  ctx.rpc.handle("tool.build_worker", async () =>
+    buildHelp(computers, program, await port("clientPort", 6971)),
+  );
+}

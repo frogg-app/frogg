@@ -1,0 +1,100 @@
+{
+  "id": "frogg.workers",
+  "name": "Frogg Workers",
+  "version": "0.5.0",
+  "apiVersion": 2,
+  "scope": "daemon",
+  "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits.",
+  "author": "Frogg",
+  "entry": { "daemon": "dist/daemon.js" },
+  "capabilities": ["rpc", "ui.contribute", "settings.store", "network", "process.spawn"],
+  "contributes": {
+    "commands": [{ "id": "workers.status", "title": "Frogg Workers: show status" }],
+    "panels": [
+      { "id": "workers", "title": "Computers", "kind": "list" },
+      { "id": "ci", "title": "CI jobs", "kind": "list" },
+      { "id": "ci-answer", "title": "Allow or block a CI system", "kind": "form" },
+      { "id": "tools", "title": "Tools for sandboxes", "kind": "list" },
+      { "id": "terms", "title": "Terms to accept", "kind": "form" },
+      { "id": "tool-change", "title": "Add or remove a tool", "kind": "form" },
+      { "id": "licences", "title": "Licences", "kind": "markdown" },
+      { "id": "download", "title": "Get Frogg Worker", "kind": "list" },
+      { "id": "add", "title": "Set it up", "kind": "markdown" }
+    ],
+    "tabs": [
+      {
+        "id": "computers",
+        "title": "Computers",
+        "panels": ["workers"],
+        "commands": ["workers.status"]
+      },
+      { "id": "ci", "title": "CI jobs", "panels": ["ci", "ci-answer"] },
+      {
+        "id": "tools",
+        "title": "Build tools",
+        "panels": ["tools", "terms", "tool-change", "licences"]
+      },
+      { "id": "install", "title": "Install", "panels": ["add", "download"] },
+      "settings"
+    ],
+    "agentTools": [
+      {
+        "id": "browser_worker",
+        "title": "Browser on a Frogg Worker",
+        "description": "Whether a computer lent through Frogg Workers can run a Playwright browser now, and how to connect to it. Its browser is faster than one on this host and has a GPU. Read-only."
+      },
+      {
+        "id": "build_worker",
+        "title": "Build on a Frogg Worker",
+        "description": "Whether a computer lent through Frogg Workers can run a heavy build such as cargo build or clippy now, and the command that does it. Read-only."
+      }
+    ],
+    "settings": [
+      {
+        "key": "agentBrowsers",
+        "title": "Use for all agents' browsers",
+        "type": "boolean",
+        "default": false,
+        "description": "Playwright scripts of agents started from now on open Chromium on a lent computer. Without a free one they use this host, as before. Their pages load through this host."
+      },
+      {
+        "key": "address",
+        "title": "Address of this host",
+        "type": "string",
+        "description": "What other computers use to reach this host, such as 192.168.1.20. Empty: found automatically."
+      },
+      {
+        "key": "port",
+        "title": "Port for workers",
+        "type": "number",
+        "default": 6970,
+        "description": "Workers connect here. Computers already added keep the old port until you pair them again."
+      },
+      {
+        "key": "clientPort",
+        "title": "Port for browser jobs",
+        "type": "number",
+        "default": 6971,
+        "description": "Playwright, builds and CI systems connect here, on this host only."
+      },
+      {
+        "key": "githubRepos",
+        "title": "GitHub repositories",
+        "type": "string",
+        "description": "Their jobs with runs-on [self-hosted, windows, x64, frogg-worker] run on lent computers. Pull requests never do. Such as owner/app. A job gets a build tool by adding its name to runs-on; owner/app+node adds it to all jobs. Separate with spaces."
+      },
+      {
+        "key": "githubToken",
+        "title": "GitHub token",
+        "type": "secret",
+        "description": "Needs write access to administration, to add runners, and read access to actions. It stays on this host. Empty: uses gh's sign-in here."
+      },
+      {
+        "key": "ciAllow",
+        "title": "Private addresses CI jobs may reach",
+        "type": "string",
+        "description": "CI jobs reach the internet through this host, but nothing on its network. Add exceptions such as jenkins.lan:8080. Separate with spaces."
+      }
+    ]
+  }
+}

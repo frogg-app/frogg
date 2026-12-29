@@ -103,6 +103,7 @@ merged (`scripts/release/streams-core.mjs`).
 | `daemon-bundle`    | Full builds: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win-x64`, `win-arm64`. Core builds: `linux-x64` only. Packs each bundle with a `.sha256` sidecar |
 | `android`          | Stable and `-beta.N` (as frogg beta). Builds the arm64-v8a APK with `scripts/release/build-android-apk.mjs --serial`       |
 | `next-rs`          | `-next.N` only. Calls `rust-client.yml`: Frogg Next (the Rust client) for Linux x64 (AppImage, deb), Windows x64 (NSIS) and macOS arm64 (dmg), the universal APK, its update feeds and one checksum list. See [Frogg Next](#frogg-next) |
+| `next-worker`, `next-worker-attach` | `-next.N` only, in every scope. The signed Windows Frogg Worker package from `worker-package.yml`, which the desktop app installs. With a reused CI run, `next-late` attaches that run's package instead. `publish` doesn't wait for it |
 | `updater-manifest` | Skipped on a manual `platforms: default` run. Generates `release.json` with the release's `client`. On stable and `-beta.N` it also generates the classic Electron feeds (`electron-latest*.yml` or `electron-beta*.yml`) and `SHA256SUMS-desktop` from the uploaded binaries; on `-next.N` it names Frogg Next's feeds and checksum list. Then runs `verify-release-assets.mjs` |
 | `docker`           | Only with Docker Hub credentials. Builds `deploy/docker/base/Dockerfile` for `linux/amd64` and pushes it |
 | `publish`          | Clears the draft flag only if `meta`, `daemon-bundle` and `updater-manifest` succeeded, `docker` succeeded or was skipped, the run was not a manual `platforms: default` run, and the client's jobs succeeded: `desktop` and `android` on stable and `-beta.N`, `next-rs` on `-next.N` |
@@ -200,6 +201,7 @@ Next:
 | `frogg-next-latest.yml`, `frogg-next-latest-mac.yml`, `frogg-next-latest-linux.yml` | electron-updater feeds that move Electron Frogg Next installs onto the Rust build |
 | `Frogg-Next-<v>-SHA256SUMS`                    | checksums of the Frogg Next assets         |
 | `Frogg-Next-<v>-android-universal.apk`         | Frogg Next APK (`next-rs`)                 |
+| `Frogg-Worker-<v>-windows-x64.zip` and `.sig`  | Frogg Worker for Windows, signed with the updater key. Only on a release that has the key: the app refuses it unsigned |
 
 Other desktop files (`.dmg`, `.deb`, Linux `.tar.gz`) follow the electron-builder pattern
 `Frogg-<version>-<os>-<arch>.<ext>`. Check real names with

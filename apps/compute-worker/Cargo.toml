@@ -1,0 +1,63 @@
+[package]
+name = "frogg-compute-worker"
+version = "0.5.0"
+publish = false
+description = "Frogg Workers: lends a networked computer's idle CPU and GPU to a Frogg daemon"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.80"
+
+[lib]
+name = "compute_worker"
+
+[features]
+# Development only: runs jobs as plain child processes, with NO isolation. Never ship it.
+dev-no-sandbox = []
+
+[dependencies]
+snow = "0.10"
+crc32fast = "1"
+sha2 = "0.10"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = { version = "0.13", default-features = false }
+base64 = "0.22"
+ctrlc = { version = "3", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }
+tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
+png = "0.18"
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+tray-icon = { version = "0.25", default-features = false }
+windows-sys = { version = "0.59", features = [
+  "Wdk_System_SystemInformation",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Media",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_JobObjects",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

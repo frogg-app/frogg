@@ -230,7 +230,7 @@ pub fn move_in_order(order: &[String], tool: Tool, delta: i32) -> Vec<String> {
 /// Rail / tab badges per the `railBadge` pref: "attention" counts sessions needing you (and
 /// needs + unread failures on the inbox), "unread" counts every unread session, "none" shows nothing.
 /// Sessions a plugin started and the list hides count on Plugins instead of Sessions, failed ones
-/// included; the inbox has them all.
+/// included; the inbox has them all. Questions from plugins count on both.
 pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
     use crate::state::plugin_sessions;
     if !matches!(tool, Tool::Sessions | Tool::Inbox | Tool::Plugins) {
@@ -259,7 +259,12 @@ pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
             _ => app.agents.buckets(host).waiting - app.agents.listed_buckets(host).waiting,
         },
     };
-    (n > 0).then_some(n)
+    // Questions from plugins always wait for a person, whichever sessions are counted.
+    let asked = match tool {
+        Tool::Inbox | Tool::Plugins if mode != "none" => crate::state::plugin_contrib::waiting(),
+        _ => 0,
+    };
+    (n + asked > 0).then_some(n + asked)
 }
 
 /// The ring turning around the Plugins icon while a plugin's session works; nothing on other

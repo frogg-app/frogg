@@ -1075,6 +1075,8 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub themes: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemThemesItem>>,
     pub badges: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemNoticesItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1210,6 +1212,24 @@ pub enum PluginsGetContributionsResponsePayloadContributionsItemThemesItemDensit
     Comfortable,
     #[serde(rename = "airy")]
     Airy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetContributionsResponsePayloadContributionsItemNoticesItem {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub level: String,
+    pub actions: Vec<PluginsGetContributionsResponsePayloadContributionsItemNoticesItemActionsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetContributionsResponsePayloadContributionsItemNoticesItemActionsItem {
+    pub method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

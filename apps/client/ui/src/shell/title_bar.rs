@@ -244,7 +244,7 @@ fn Live() -> impl IntoView {
     });
     view! {
         {move || {
-            let n = buckets.get().needs;
+            let n = buckets.get().needs + crate::state::plugin_contrib::waiting();
             (n > 0).then(|| view! {
                 <button class="tb-live tb-needs" on:click=move |_| app.ui.set_tool(Tool::Inbox)>
                     <StatusGlyph bucket=Bucket::Needs size=7.0 />

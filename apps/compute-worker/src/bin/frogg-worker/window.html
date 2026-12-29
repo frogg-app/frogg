@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"
+  />
+  <title>Frogg Worker</title>
+  <style>
+    :root {
+      --bg: #131418;
+      --card: #1c1d23;
+      --line: #2a2c34;
+      --text: #eceef2;
+      --muted: #9aa0ab;
+      --faint: #6c727d;
+      --accent: #4fcbdc;
+      --amber: #e5b254;
+      --green: #6fcf87;
+      --look: var(--faint);
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font:
+        13px/1.45 "Inter",
+        "Segoe UI Variable Text",
+        "Segoe UI",
+        sans-serif;
+      user-select: none;
+      cursor: default;
+      overflow: hidden;
+    }
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      background: none;
+      border: 0;
+      cursor: pointer;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 10px 12px 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    header img {
+      width: 26px;
+      height: 26px;
+    }
+    header b {
+      font-weight: 600;
+    }
+    header small {
+      flex: 1;
+      color: var(--faint);
+      font-size: 12px;
+      user-select: text;
+    }
+    .x {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      color: var(--muted);
+      font-size: 17px;
+      line-height: 1;
+    }
+    .x:hover {
+      background: var(--card);
+      color: var(--text);
+    }
+    #all {
+      display: flex;
+      flex-direction: column;
+      max-height: 100vh;
+    }
+    main {
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #353842 transparent;
+      display: grid;
+      /* Long text must be cut, not widen the page. */
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      padding: 14px 16px;
+    }
+    .state {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      column-gap: 12px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--look);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--look) 20%, transparent);
+      margin-left: 4px;
+    }
+    .state h1 {
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    .state p {
+      color: var(--muted);
+    }
+    .btn {
+      padding: 7px 15px;
+      border-radius: 99px;
+      background: #292b33;
+      font-weight: 600;
+    }
+    .btn:hover {
+      background: #343741;
+    }
+    .btn.go {
+      background: var(--accent);
+      color: #06282d;
+    }
+    .btn.go:hover {
+      background: #6bd7e5;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 11px;
+    }
+    .code {
+      text-align: center;
+      gap: 4px;
+      border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    }
+    .code strong {
+      font:
+        600 22px/1.3 "Cascadia Mono",
+        Consolas,
+        monospace;
+      letter-spacing: 1px;
+      user-select: text;
+    }
+    .code span,
+    .hint {
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .row span:last-child,
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+    .row .cut {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #ciJob span:first-child {
+      flex: none;
+    }
+    .row span:first-child {
+      color: var(--muted);
+    }
+    .bar {
+      position: relative;
+      height: 5px;
+      border-radius: 3px;
+      background: #2c2e37;
+      margin-top: 6px;
+    }
+    .bar i {
+      display: block;
+      height: 100%;
+      width: 0;
+      border-radius: 3px;
+      background: var(--faint);
+      transition: width 0.5s ease-out;
+    }
+    .bar.w i {
+      background: var(--accent);
+    }
+    .bar u {
+      position: absolute;
+      top: -3px;
+      width: 2px;
+      height: 11px;
+      border-radius: 1px;
+      background: var(--amber);
+    }
+    h2 {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    input[type="range"] {
+      appearance: none;
+      width: 100%;
+      height: 18px;
+      background: none;
+      margin-top: 2px;
+      display: block;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 5px;
+      border-radius: 3px;
+      background: linear-gradient(90deg, var(--accent) var(--v), #2c2e37 var(--v));
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      margin-top: -5px;
+      border-radius: 50%;
+      background: #f4f6f9;
+    }
+    select {
+      font: inherit;
+      color: var(--text);
+      background: #292b33;
+      border: 0;
+      border-radius: 7px;
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+    label.row {
+      align-items: center;
+    }
+    .switch {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 0;
+      text-align: left;
+    }
+    .switch i {
+      width: 32px;
+      height: 18px;
+      border-radius: 9px;
+      background: #353842;
+      position: relative;
+      transition: background 0.15s;
+    }
+    .switch i::after {
+      content: "";
+      position: absolute;
+      inset: 3px auto 3px 3px;
+      width: 12px;
+      border-radius: 50%;
+      background: #f4f6f9;
+      transition: transform 0.15s;
+    }
+    .switch[aria-checked="true"] i {
+      background: var(--accent);
+    }
+    .switch[aria-checked="true"] i::after {
+      transform: translateX(14px);
+    }
+    ul {
+      list-style: none;
+      padding: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 5px;
+    }
+    li {
+      display: flex;
+      gap: 10px;
+    }
+    li time {
+      flex: none;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+    }
+    li span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted);
+    }
+    footer {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 8px;
+      border-top: 1px solid var(--line);
+    }
+    footer button {
+      padding: 6px 9px;
+      border-radius: 7px;
+      color: var(--muted);
+    }
+    footer button:hover {
+      background: var(--card);
+      color: var(--text);
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+      }
+    }
+  </style>
+  <div id="all">
+    <header>
+      <img alt="" src="data:image/png;base64,LOGO" /><b>Frogg Worker</b><small>vVERSION</small
+      ><button class="x" data-do="close" aria-label="Close">×</button>
+    </header>
+    <main id="home">
+      <div class="state">
+        <div class="dot"></div>
+        <div>
+          <h1 id="title"></h1>
+          <p id="detail"></p>
+        </div>
+        <button class="btn" id="act"></button>
+      </div>
+      <section class="card code" id="waiting">
+        <span>Check that Frogg shows the same code</span><strong id="code"></strong>
+      </section>
+      <section class="card" id="use">
+        <div>
+          <div class="row"><span>This PC</span><span id="cpu"></span></div>
+          <div class="bar"><i id="cpuBar"></i></div>
+        </div>
+        <div>
+          <div class="row"><span>Frogg jobs</span><span id="worker"></span></div>
+          <div class="bar w"><i id="workerBar"></i><u id="mark"></u></div>
+        </div>
+        <div class="row" id="browsers"><span>Browsers running</span><span id="jobs"></span></div>
+        <div class="row" id="ciJob"><span>CI job</span><span class="cut" id="ciLabel"></span></div>
+      </section>
+      <section class="card" id="log">
+        <h2>Recent activity</h2>
+        <ul id="activity"></ul>
+      </section>
+      <p class="hint" id="host"></p>
+    </main>
+    <main id="page" hidden>
+      <section class="card">
+        <h2>Most CPU Frogg may use</h2>
+        <label
+          ><span class="row"><span>While you use this PC</span><span></span></span
+          ><input type="range" data-set="inUseCpuPercent" data-unit="%" min="10" max="100" step="5"
+        /></label>
+        <label
+          ><span class="row"><span>While you're away</span><span></span></span
+          ><input type="range" data-set="idleCpuPercent" data-unit="%" min="10" max="100" step="5"
+        /></label>
+        <label
+          ><span class="row"><span>Counts as away after</span><span></span></span
+          ><input type="range" data-set="idleMinutes" data-unit=" min" min="1" max="60" step="1"
+        /></label>
+      </section>
+      <section class="card">
+        <h2>Jobs</h2>
+        <button class="switch" role="switch" id="builds" data-do="builds">
+          <span>Compile code for agents</span><i></i>
+        </button>
+        <p class="hint">
+          Agents on your Frogg host can send code from any project to compile here, in the sandbox.
+        </p>
+        <button class="switch" role="switch" id="ci" data-do="ci">
+          <span>Run CI jobs</span><i></i>
+        </button>
+        <p class="hint">
+          CI systems connected to your Frogg host can run jobs here. Each gets a fresh sandbox, with
+          internet through that host.
+        </p>
+        <label class="row"
+          ><span>Browsers while you use this PC</span
+          ><select data-set="inUseBrowsers" data-options="0 1 2 3 4 6 8"></select
+        ></label>
+        <label class="row"
+          ><span>Browsers while you're away</span
+          ><select data-set="idleBrowsers" data-options="0 1 2 3 4 6 8 12 16"></select
+        ></label>
+        <label class="row"
+          ><span>Sandbox memory</span
+          ><select
+            data-set="sandboxMemoryMb"
+            data-options="4096 6144 8192 12288 16384 24576 32768"
+          ></select
+        ></label>
+        <p class="hint" id="memory"></p>
+        <label class="row"
+          ><span>Disk space for tools</span
+          ><select data-set="packCacheMb" data-options="3000 6000 10000 20000"></select
+        ></label>
+      </section>
+      <section class="card">
+        <h2>Stay out of the way</h2>
+        <label
+          ><span class="row"><span>Pause when other apps use over</span><span></span></span
+          ><input
+            type="range"
+            data-set="busyCpuPercent"
+            data-unit="% CPU"
+            min="10"
+            max="100"
+            step="5"
+        /></label>
+        <label class="row"
+          ><span>Close the sandbox when unused for</span
+          ><select data-set="keepWarmMinutes" data-options="1 5 10 30 60"></select
+        ></label>
+        <button class="switch" role="switch" id="battery">
+          <span>Run on battery</span><i></i>
+        </button>
+        <button class="switch" role="switch" id="auto" data-do="autostart">
+          <span>Start with Windows</span><i></i>
+        </button>
+      </section>
+    </main>
+    <footer>
+      <button id="flip">Settings</button><button data-do="log">Job log</button
+      ><button data-do="pair">Pair…</button><button data-do="quit">Quit</button>
+    </footer>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const send = (m) => window.ipc?.postMessage(m);
+    const looks = { off: "--faint", attention: "--amber", ready: "--accent", working: "--green" };
+    let dragging = null,
+      tall = 0;
+    const text = (id, t) => {
+      if ($(id).textContent !== t) $(id).textContent = t;
+    };
+    const fields = [...document.querySelectorAll("[data-set]")];
+    const words = {
+      sandboxMemoryMb: (v) => `${v / 1024} GB`,
+      keepWarmMinutes: (v) => `${v} min`,
+      packCacheMb: (v) => `${v / 1000} GB`,
+    };
+    const fill = (el, v) => {
+      if (el.type === "range") {
+        el.style.setProperty("--v", `${((v - el.min) / (el.max - el.min)) * 100}%`);
+        el.previousElementSibling.lastElementChild.textContent = v + el.dataset.unit;
+        return;
+      }
+      // A value from before this page may not be one of its choices.
+      const all = [...new Set([...el.dataset.options.split(" ").map(Number), v])].sort(
+        (a, b) => a - b,
+      );
+      if (el.options.length !== all.length)
+        el.replaceChildren(...all.map((n) => new Option((words[el.dataset.set] ?? String)(n), n)));
+    };
+    $("flip").addEventListener("click", () => {
+      const open = $("page").hidden;
+      $("page").hidden = !open;
+      $("home").hidden = open;
+      text("flip", open ? "Back" : "Settings");
+      size();
+    });
+    $("battery").addEventListener("click", () => {
+      const on = $("battery").getAttribute("aria-checked") !== "true";
+      $("battery").setAttribute("aria-checked", on);
+      send(`set:runOnBattery:${+on}`);
+    });
+    function size() {
+      // Its full height, also while the window is too low for it.
+      const h = [...$("all").children].reduce(
+        (sum, e) =>
+          sum +
+          (e.hidden ? 0 : Math.max(e.offsetHeight, e.tagName === "MAIN" ? e.scrollHeight : 0)),
+        0,
+      );
+      if (h !== tall) send(`height:${(tall = h)}`);
+    }
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-do]");
+      if (b) send(b.dataset.do);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") send("close");
+    });
+    document.addEventListener("contextmenu", (e) => e.preventDefault());
+    for (const el of fields) {
+      el.addEventListener("input", () => {
+        dragging = el;
+        fill(el, +el.value);
+      });
+      el.addEventListener("change", () => {
+        send(`set:${el.dataset.set}:${el.value}`);
+        setTimeout(() => (dragging = null), 1500);
+      });
+    }
+    function render(s) {
+      document.documentElement.style.setProperty("--look", `var(${looks[s.look]})`);
+      text("title", s.title);
+      text("detail", s.detail);
+      const main = $("act");
+      main.dataset.do = !s.paired ? "pair" : s.turnOn ? "sandbox" : "pause";
+      text("act", !s.paired ? "Pair" : s.turnOn ? "Turn on" : s.paused ? "Resume" : "Pause");
+      main.classList.toggle("go", !s.paired || s.turnOn || s.paused);
+      $("waiting").hidden = !s.waiting;
+      text("code", s.code);
+      $("use").hidden = !s.paired || s.waiting;
+      text("cpu", `${s.cpu}%`);
+      $("cpuBar").style.width = `${s.cpu}%`;
+      text(
+        "worker",
+        s.worker == null
+          ? "None running"
+          : s.limit
+            ? `${s.worker}% of ${s.limit}%`
+            : `${s.worker}%`,
+      );
+      $("workerBar").style.width = `${s.worker ?? 0}%`;
+      $("mark").hidden = !s.limit;
+      $("mark").style.left = `calc(${s.limit}% - 1px)`;
+      $("ciJob").hidden = !s.ciJob;
+      $("browsers").hidden = !!s.ciJob;
+      text("ciLabel", s.ciJob ?? "");
+      $("ciLabel").title = s.ciJob ?? "";
+      text("jobs", s.jobs == null ? "Starting…" : s.most ? `${s.jobs} of ${s.most}` : `${s.jobs}`);
+      for (const el of fields) {
+        const v = s.settings[el.dataset.set];
+        // Not while it is being changed: a list would close, a slider would jump.
+        if (dragging === el || (el === document.activeElement && el.type !== "range")) continue;
+        fill(el, v);
+        el.value = v;
+      }
+      const more = s.settings.usedMemoryMb > s.settings.sandboxMemoryMb;
+      $("memory").hidden = !more;
+      text(
+        "memory",
+        `Uses ${Math.round(s.settings.usedMemoryMb / 1024)} GB while compiling or CI jobs are allowed.`,
+      );
+      $("battery").setAttribute("aria-checked", s.settings.runOnBattery);
+      $("auto").setAttribute("aria-checked", s.autostart);
+      $("builds").setAttribute("aria-checked", s.builds);
+      $("ci").setAttribute("aria-checked", s.ci);
+      $("log").hidden = !s.activity.length;
+      $("activity").replaceChildren(
+        ...s.activity.map(([at, what]) => {
+          const li = document.createElement("li"),
+            t = document.createElement("time"),
+            w = document.createElement("span");
+          t.textContent = new Date(at * 1000).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          w.textContent = w.title = what[0].toUpperCase() + what.slice(1);
+          li.append(t, w);
+          return li;
+        }),
+      );
+      $("host").hidden = !s.host;
+      text("host", `${s.name} is lent to ${s.host}`);
+      size();
+    }
+    send("ready");
+  </script>
+</html>

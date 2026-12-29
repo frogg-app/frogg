@@ -1,0 +1,138 @@
+name: Worker package
+
+# The Windows Frogg Worker (apps/compute-worker) as the desktop app installs it: one zip and its
+# signature, Frogg-Worker-<version>-windows-x64.zip{,.sig}. docs/plans/frogg-workers.md, "Installing
+# from Frogg". The app (apps/client/src-tauri/src/worker_install.rs) fetches them from the release of
+# its own version and refuses anything the updater key didn't sign under exactly that file name.
+#
+# frogg-next.yml calls this beside the client builds and release.yml attaches the artifact to the
+# release; release.yml calls it itself when it can't reuse that run.
+#
+# - programs: frogg-worker.exe and frogg-worker-guest.exe.
+# - package: adds the pinned Node runtime, playwright-core and Chromium, then signs. It never runs
+#   anything it fetches, and the key is only in the signing step. Pull requests stop before signing.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit or tag to build; empty uses the caller's commit"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "Version to sign it as; empty uses the tree's"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  programs:
+    name: programs windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/compute-worker
+          key: worker-windows-x64
+          save-if: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+      # From its own folder: cargo reads .cargo/config.toml (crt-static) only there.
+      - name: Build
+        working-directory: apps/compute-worker
+        shell: bash
+        run: |
+          cargo build --release --locked --bin frogg-worker --bin frogg-worker-guest
+          for exe in target/release/frogg-worker.exe target/release/frogg-worker-guest.exe; do
+            if grep -qai vcruntime140 "$exe"; then
+              echo "::error::$exe needs the Visual C++ runtime, which most PCs don't have"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frogg-worker-programs
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            apps/compute-worker/target/release/frogg-worker.exe
+            apps/compute-worker/target/release/frogg-worker-guest.exe
+
+  package:
+    name: package windows-x64
+    needs: programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Only release code is signed: frogg-next itself, or a release tag.
+      SIGN: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/frogg-next' || startsWith(github.ref, 'refs/tags/v')) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: frogg-worker-programs
+          path: ${{ runner.temp }}/programs
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version="${VERSION:-$(jq -r .version package.json)}"
+          file="Frogg-Worker-$version-windows-x64.zip"
+          bash .github/actions/package-worker/package.sh "$RUNNER_TEMP/programs" "worker-package/$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        if: env.SIGN == 'true'
+        with:
+          tool: tauri-cli@2.13.0
+      - name: Sign
+        if: env.SIGN == 'true'
+        working-directory: worker-package
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          FILE: ${{ steps.package.outputs.file }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::No TAURI_SIGNING_PRIVATE_KEY: the app refuses an unsigned worker."
+            exit 1
+          fi
+          cargo tauri signer sign "$FILE" > /dev/null
+      # The same check the app makes: its key, these bytes, this name.
+      - name: Check the signature as the app does
+        if: env.SIGN == 'true'
+        env:
+          FILE: ${{ steps.package.outputs.file }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          key="$(jq -r .plugins.updater.pubkey apps/client/src-tauri/tauri.conf.json | base64 -d | sed -n 2p)"
+          base64 -d "worker-package/$FILE.sig" > "$RUNNER_TEMP/worker.minisig"
+          comment="$(minisign -Vm "worker-package/$FILE" -x "$RUNNER_TEMP/worker.minisig" -P "$key" -Q)"
+          echo "$comment"
+          tr '\t' '\n' <<< "$comment" | grep -qxF "file:$FILE"
+      - uses: actions/upload-artifact@v7
+        if: env.SIGN == 'true'
+        with:
+          # release.yml attaches everything in it as it is.
+          name: frogg-worker-windows-x64
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          path: worker-package/*

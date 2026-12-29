@@ -216,3 +216,6 @@ Where the build bent the design above.
   when the plugin stops.
 - Encoded-audio input for `ctx.speech.transcribe`: `{ audio, mimeType }` with Ogg/Opus
   (Discord voice notes) or PCM16 WAV, decoded host-side (#198).
+- **Agents' environment** (`ctx.providers.setEnvironment`, capability `process.spawn`, host feature `agents.environment`):
+  variables for every agent whose process starts from then on, except those a plugin created. `NODE_OPTIONS` is added to;
+  for the rest, an agent's own variables win. They go when the plugin stops.

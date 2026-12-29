@@ -1,0 +1,110 @@
+// Runs the hub program (apps/compute-worker) and speaks its line-by-line JSON.
+import { spawn, type ChildProcess } from "node:child_process";
+import readline from "node:readline";
+import type { Ci, Computer } from "./view.ts";
+
+export interface HubOptions {
+  program: string;
+  env: Record<string, string>;
+  onReady(key: string): void;
+  onComputers(all: Computer[]): void;
+  onCi(ci: Ci): void;
+  onLog(message: string): void;
+  onError(message: string): void;
+}
+
+export type Command =
+  | "approve"
+  | "reject"
+  | "remove"
+  | "provider-allow"
+  | "provider-block"
+  | "provider-remove"
+  | "cancel-job"
+  | "ci-allow";
+
+const MAX_WAIT_MS = 60_000;
+
+export class Hub {
+  private child: ChildProcess | null = null;
+  private stopped = false;
+  private wait = 1000;
+  private next = 1;
+  private readonly pending = new Map<number, (error: string | null) => void>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly options: HubOptions;
+
+  constructor(options: HubOptions) {
+    this.options = options;
+  }
+
+  start(): void {
+    const o = this.options;
+    // It ends when its input closes, so it can't outlive this process.
+    const child = spawn(o.program, ["serve", "--json"], {
+      env: { ...process.env, ...o.env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.child = child;
+    let problem = "";
+    child.stderr.on("data", (d) => (problem = (problem + String(d)).slice(-500)));
+    child.stdin.on("error", () => {});
+    readline.createInterface({ input: child.stdout }).on("line", (line) => this.receive(line));
+    let ended = false;
+    const end = (why: string) => {
+      if (ended) return;
+      ended = true;
+      for (const done of this.pending.values()) done("Frogg Workers is restarting. Try again.");
+      this.pending.clear();
+      if (this.stopped) return;
+      o.onComputers([]);
+      o.onCi({ providers: [], jobs: [] });
+      o.onError(problem.trim() || why);
+      this.timer = setTimeout(() => this.start(), this.wait);
+      this.wait = Math.min(this.wait * 2, MAX_WAIT_MS);
+    };
+    child.on("error", (e) => end(e.message));
+    child.on("close", (code) => end(`it stopped with code ${code}`));
+  }
+
+  private receive(line: string): void {
+    let m: Record<string, unknown>;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (m.event === "ready") {
+      this.wait = 1000;
+      this.options.onReady(String(m.key));
+    } else if (m.event === "workers") {
+      this.options.onComputers(m.workers as Computer[]);
+    } else if (m.event === "ci") {
+      this.options.onCi(m as unknown as Ci);
+    } else if (m.event === "log") {
+      this.options.onLog(String(m.message));
+    } else if (m.event === "reply") {
+      this.pending.get(Number(m.id))?.((m.error as string | null) ?? null);
+      this.pending.delete(Number(m.id));
+    }
+  }
+
+  async send(cmd: Command, code: string): Promise<void> {
+    const child = this.child;
+    if (!child?.stdin?.writable) throw new Error("Frogg Workers isn't running on this host.");
+    const id = this.next++;
+    const error = await new Promise<string | null>((resolve) => {
+      this.pending.set(id, resolve);
+      child.stdin!.write(`${JSON.stringify({ id, cmd, code })}\n`);
+    });
+    if (error) throw new Error(error);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.child?.stdin?.end();
+    this.child?.kill();
+  }
+}

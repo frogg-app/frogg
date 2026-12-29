@@ -420,6 +420,8 @@ struct Agent {
     mode_before_plan: Option<String>,
     /// The provider holds a session (process) for this agent ([`lifecycle`]).
     process_live: bool,
+    /// What plugins added to the environment when that process started.
+    plugin_env: Vec<(String, String)>,
     /// The provider holding that session, when configuration has replaced it since.
     held_provider: Option<Arc<dyn Provider>>,
     /// When the session went live, and when its last turn ended (unix ms).
@@ -612,6 +614,8 @@ pub struct Hub {
     providers: std::sync::RwLock<Providers>,
     /// Those active plugins registered, by provider id.
     plugin_providers: std::sync::RwLock<BTreeMap<String, providers::PluginProvider>>,
+    /// What plugins add to every agent's environment, by registration token.
+    plugin_env: std::sync::RwLock<BTreeMap<String, providers::PluginEnv>>,
     /// Where providers report turns their sessions start by themselves.
     background: mpsc::UnboundedSender<provider::Background>,
     generation: String,
@@ -798,6 +802,7 @@ impl Hub {
             record_files: Mutex::new(record_files),
             providers: std::sync::RwLock::new(providers),
             plugin_providers: Default::default(),
+            plugin_env: Default::default(),
             background,
             generation: uuid::Uuid::new_v4().to_string(),
             node: std::sync::OnceLock::new(),
@@ -1050,7 +1055,7 @@ impl Hub {
                 agent.str("provider").unwrap_or(""),
                 &crate::daemon_config_store::get(&self.home)["cleanCut"],
             ),
-            env: agent.env.clone(),
+            env: providers::with_plugin_env(&agent.env, &agent.plugin_env),
             ..TurnInput::default()
         }
     }
@@ -1404,6 +1409,35 @@ impl Hub {
         }
         self.apply_provider_config();
         Ok(())
+    }
+
+    /// `environment.register` from a plugin: variables for agents whose process starts later.
+    pub fn register_plugin_env(&self, params: &Value) -> Result<(), String> {
+        let (token, new) = providers::env_from_plugin(params)?;
+        self.plugin_env.write().unwrap().insert(token, new);
+        Ok(())
+    }
+
+    /// Drops the environments whose token or plugin `gone` picks.
+    pub fn unregister_plugin_env(&self, gone: impl Fn(&str, &str) -> bool) {
+        self.plugin_env
+            .write()
+            .unwrap()
+            .retain(|token, e| !gone(token, &e.plugin_id));
+    }
+
+    /// None for an agent some plugin made: that plugin set it up, perhaps with guards of its own
+    /// that these variables could break.
+    fn plugin_env_for(&self, record: &Map<String, Value>) -> Vec<(String, String)> {
+        let labels = record.get("labels");
+        let by = labels.and_then(|l| l["frogg.createdBy"].as_str());
+        if by.is_some_and(|by| by.starts_with("plugin:")) {
+            return Vec::new();
+        }
+        let all = self.plugin_env.read().unwrap();
+        all.values().fold(Vec::new(), |env, e| {
+            providers::with_plugin_env(&env, &e.vars)
+        })
     }
 
     /// Drops the registrations `gone` picks.
@@ -4148,6 +4182,11 @@ impl Hub {
                     self.persist(agent);
                 }
                 let provider = self.provider_of(agent);
+                // Only a new process gets a change: Claude starts again when its environment
+                // differs, and would lose what still runs in the background.
+                if !agent.process_live {
+                    agent.plugin_env = self.plugin_env_for(&agent.record);
+                }
                 let input = TurnInput {
                     prompt,
                     images,
@@ -7354,6 +7393,7 @@ impl Agent {
             unconfirmed_mode: None,
             mode_before_plan: None,
             process_live: false,
+            plugin_env: Vec::new(),
             held_provider: None,
             process_since_ms: None,
             idle_since_ms: None,

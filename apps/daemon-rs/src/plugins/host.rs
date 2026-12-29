@@ -65,7 +65,7 @@ pub struct PluginHost {
     /// The host asked for agent frames (a plugin subscribed); off until then.
     watch_agents: std::sync::atomic::AtomicBool,
     watch_todos: std::sync::atomic::AtomicBool,
-    /// Tokens of the providers plugins in this host registered.
+    /// Tokens of the providers and environments plugins in this host registered.
     registered: Mutex<std::collections::BTreeSet<String>>,
     /// Host calls the owning service answers first (`plugins.claim`, `features.report`);
     /// `None` from it falls through to the bridge.
@@ -235,7 +235,7 @@ impl PluginHost {
                 self.watch_todos();
                 json!({ "result": {} })
             }
-            "providers.register" => {
+            "providers.register" | "environment.register" => {
                 if let Some(token) = params.get("token").and_then(Value::as_str) {
                     self.registered.lock().unwrap().insert(token.to_string());
                 }
@@ -320,6 +320,7 @@ impl PluginHost {
                         if let Some(hub) = me.services.get().and_then(|s| s.agents.clone()) {
                             let mine = std::mem::take(&mut *me.registered.lock().unwrap());
                             hub.unregister_plugin_providers(|p| mine.contains(&p.token));
+                            hub.unregister_plugin_env(|token, _| mine.contains(token));
                         }
                         let mut slot = me.slot.lock().await;
                         if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &current)) {

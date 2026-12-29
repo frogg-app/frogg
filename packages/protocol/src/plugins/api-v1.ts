@@ -506,7 +506,28 @@ export interface PluginRpcApi {
 
 export type PluginNotifyLevel = "info" | "success" | "warning" | "error";
 
+/** A button on a notice: calls the plugin's own RPC method. */
+export interface PluginNoticeAction {
+  label: string;
+  method: string;
+  params?: { [key: string]: PluginJsonValue };
+}
+
+/** Something that waits for an answer, unlike `notify`. */
+export interface PluginNotice {
+  title: string;
+  detail?: string;
+  level?: PluginNotifyLevel;
+  /** At most two; the first is the main one. */
+  actions?: PluginNoticeAction[];
+}
+
 export interface PluginUiApi {
+  /**
+   * v2, when `ctx.host.features` has "ui.notices". Shows a notice in every connected app, and in
+   * apps that connect later, until it is cleared with null. At most 5 per plugin.
+   */
+  setNotice(noticeId: string, notice: PluginNotice | null): void;
   /** Badge text on a declared contribution (panel/command/session action id); null clears. */
   setBadge(contributionId: string, text: string | null): void;
   /** Toast on connected clients. */
@@ -592,6 +613,13 @@ export interface PluginProviderDefinition {
 export interface PluginProvidersApi {
   /** Registering an id again replaces this plugin's earlier definition. */
   register(provider: PluginProviderDefinition): Promise<PluginDisposable>;
+  /**
+   * Present when `ctx.host.features` has "agents.environment". Adds variables to every agent
+   * whose process starts from now on; agents at work keep what they have. Replaces this plugin's
+   * earlier ones, and leaves out agents that a plugin created; null removes them, and so does stopping the plugin. An agent's own variables
+   * win, except that NODE_OPTIONS is added to.
+   */
+  setEnvironment(env: Record<string, string> | null): Promise<void>;
 }
 
 export interface PluginContext {

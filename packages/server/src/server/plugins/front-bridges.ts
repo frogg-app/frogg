@@ -417,6 +417,12 @@ export function createFrontProvidersBridge(link: FrontLink): PluginProvidersBrid
     unregister: async (input) => {
       await link.call("providers.unregister", input);
     },
+    registerEnvironment: async (input) => {
+      await link.call("environment.register", input);
+    },
+    unregisterEnvironment: async (input) => {
+      await link.call("environment.unregister", input);
+    },
   };
 }
 

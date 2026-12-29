@@ -3,6 +3,7 @@ import {
   PluginCommandContributionSchema,
   PluginComposerActionContributionSchema,
   PluginViewContributionSchema,
+  PluginNoticeSchema,
   PluginPanelContributionSchema,
   PluginSessionActionContributionSchema,
   PluginSettingFieldSchema,
@@ -155,6 +156,8 @@ export const PluginContributionSetSchema = z.object({
   themes: z.array(PluginThemeContributionSchema).optional(),
   /** ctx.ui.setBadge values keyed by contribution id (panel/command/sessionAction). */
   badges: z.record(z.string(), z.string()),
+  /** ctx.ui.setNotice values: what this plugin wants answered. */
+  notices: z.array(PluginNoticeSchema).optional(),
 });
 export type PluginContributionSet = z.infer<typeof PluginContributionSetSchema>;
 

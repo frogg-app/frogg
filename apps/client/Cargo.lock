@@ -1581,8 +1581,10 @@ name = "frogg-app"
 version = "1.8.0-next.48"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "frogg-plugin-frame",
  "log",
+ "minisign-verify",
  "objc2-app-kit",
  "objc2-foundation",
  "reqwest",
@@ -1608,9 +1610,12 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
  "tokio",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "wry",
+ "zip",
 ]
 
 [[package]]
@@ -7527,6 +7532,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3cec733c9820347a592f6375c3c0089b479ba0a0b1cbf3dd1958b02959b7c033"
 dependencies = [
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

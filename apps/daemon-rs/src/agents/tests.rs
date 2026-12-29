@@ -4838,6 +4838,56 @@ async fn plugin_providers_come_and_go() {
 }
 
 #[tokio::test]
+async fn a_plugins_environment_reaches_agents_whose_process_starts_later() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let set = |plugin: &str, token: &str, env: Value| {
+        hub.register_plugin_env(&json!({ "pluginId": plugin, "token": token, "env": env }))
+    };
+    for bad in [
+        json!({ "PATH": "/x" }),
+        json!({ "FROGG_AGENT_ID": "x" }),
+        json!({ "a b": "x" }),
+        json!({ "A": 1 }),
+        json!({ "A": "x\ny" }),
+        json!(null),
+    ] {
+        assert!(set("a.b", "0", bad.clone()).is_err(), "{bad}");
+    }
+    // As a turn does before it starts a process.
+    let env_of = |live: bool| {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.process_live = live;
+        if !live {
+            agent.plugin_env = hub.plugin_env_for(&agent.record);
+        }
+        let input = hub.launch_input(agent, &id);
+        let get = |k: &str| input.env.iter().find(|(n, _)| n == k).map(|e| e.1.clone());
+        (get("NODE_OPTIONS"), get("A"))
+    };
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(env_of(false), (None, None));
+    set("a.b", "1", json!({ "NODE_OPTIONS": "--one", "A": "1" })).unwrap();
+    assert_eq!(env_of(true), (None, None), "one at work keeps its own");
+    assert_eq!(env_of(false), (some("--one"), some("1")));
+    set("c.d", "2", json!({ "NODE_OPTIONS": "--two" })).unwrap();
+    assert_eq!(env_of(false), (some("--one --two"), some("1")));
+    let made = json!({ "labels": { "frogg.createdBy": "plugin:x.y" } });
+    assert!(hub.plugin_env_for(made.as_object().unwrap()).is_empty());
+    let given = vec![("NODE_OPTIONS", "--mine"), ("A", "mine")];
+    hub.state.lock().unwrap().agents.get_mut(&id).unwrap().env = given
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    assert_eq!(env_of(false), (some("--mine --one --two"), some("mine")));
+    hub.unregister_plugin_env(|token, _| token == "1");
+    hub.unregister_plugin_env(|_, plugin| plugin == "c.d");
+    assert_eq!(env_of(false), (some("--mine"), some("mine")));
+}
+
+#[tokio::test]
 async fn long_tool_output_is_previewed_and_fetched_by_call() {
     let home = temp_home();
     let hub = Hub::load(&home);

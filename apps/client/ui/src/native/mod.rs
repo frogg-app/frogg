@@ -54,6 +54,7 @@ pub mod save_image;
 pub mod scan;
 pub mod sniff;
 pub mod ssh;
+pub mod worker;
 
 pub use copy_image::copy_image;
 pub use save_image::{save_image, Saved};

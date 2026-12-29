@@ -1,0 +1,3 @@
+# Workers run on PCs without the Visual C++ runtime, so build it in.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

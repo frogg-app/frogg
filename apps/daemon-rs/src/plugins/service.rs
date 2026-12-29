@@ -32,7 +32,7 @@ use super::state::{InstalledRecord, StateStore};
 pub const MANIFEST_FILENAME: &str = "frogg-plugin.json";
 pub const API_VERSIONS: [u64; 2] = [1, 2];
 /// `PLUGIN_HOST_FEATURES` (host-features.ts).
-const HOST_FEATURES: [&str; 9] = [
+const HOST_FEATURES: [&str; 11] = [
     "timeline.cursor",
     "attention",
     "permissions",
@@ -42,6 +42,8 @@ const HOST_FEATURES: [&str; 9] = [
     "todos",
     "audit",
     "agent.tools",
+    "ui.notices",
+    "agents.environment",
 ];
 const AUTO_UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -211,6 +213,7 @@ struct Loaded {
     /// The engine cannot run it: the Node host does.
     node: bool,
     badges: Arc<Mutex<Value>>,
+    notices: Arc<Mutex<Value>>,
 }
 
 struct Running {
@@ -791,6 +794,7 @@ impl PluginService {
             // A plugin that did not stop in time leaves its providers behind.
             if let Some(hub) = self.services.get().and_then(|s| s.agents.as_ref()) {
                 hub.unregister_plugin_providers(|p| p.plugin_id == id);
+                hub.unregister_plugin_env(|_, plugin| plugin == id);
             }
             self.logs.append(id, "info", "stopped", &Value::Null);
         }
@@ -822,6 +826,7 @@ impl PluginService {
                     error: None,
                     node: false,
                     badges: Arc::new(Mutex::new(json!({}))),
+                    notices: Arc::new(Mutex::new(json!([]))),
                 }
             }
             Err((incompatible, message)) => {
@@ -847,6 +852,7 @@ impl PluginService {
                         error: Some(message),
                         node: false,
                         badges: Arc::new(Mutex::new(json!({}))),
+                        notices: Arc::new(Mutex::new(json!([]))),
                     },
                 );
                 return false;
@@ -866,6 +872,7 @@ impl PluginService {
         }
         p.node = false;
         *p.badges.lock().unwrap() = json!({});
+        *p.notices.lock().unwrap() = json!([]);
         let api = p
             .manifest
             .get("apiVersion")
@@ -950,7 +957,12 @@ impl PluginService {
             }
         };
         let watch_agents = Arc::new(AtomicBool::new(false));
-        self.serve_engine(&id, rx, p.badges.clone(), watch_agents.clone());
+        self.serve_engine(
+            &id,
+            rx,
+            (p.badges.clone(), p.notices.clone()),
+            watch_agents.clone(),
+        );
         // Settings changes reach the engine once it is registered.
         let _ = self.settings_for(&id);
         self.running.lock().unwrap().insert(
@@ -996,7 +1008,7 @@ impl PluginService {
         self: &Arc<Self>,
         id: &str,
         mut rx: tmpsc::UnboundedReceiver<Outbound>,
-        badges: Arc<Mutex<Value>>,
+        (badges, notices): (Arc<Mutex<Value>>, Arc<Mutex<Value>>),
         watch_agents: Arc<AtomicBool>,
     ) {
         let me = Arc::downgrade(self);
@@ -1025,6 +1037,10 @@ impl PluginService {
                     })),
                     Outbound::Badges(v) => {
                         *badges.lock().unwrap() = v;
+                        me.changed(Some(&id), "contributions");
+                    }
+                    Outbound::Notices(v) => {
+                        *notices.lock().unwrap() = v;
                         me.changed(Some(&id), "contributions");
                     }
                     Outbound::RefreshPanel(_) => me.changed(Some(&id), "contributions"),
@@ -1529,6 +1545,7 @@ impl PluginService {
                         "settings": list("settings"),
                         "themes": if has("ui.contribute") { list("themes") } else { json!([]) },
                         "badges": p.badges.lock().unwrap().clone(),
+                        "notices": p.notices.lock().unwrap().clone(),
                     }),
                 );
             }

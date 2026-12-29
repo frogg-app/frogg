@@ -1400,6 +1400,7 @@ export class PluginService {
         settings: c.settings ?? [],
         themes: granted.includes("ui.contribute") ? (c.themes ?? []) : [],
         badges: p.runtime?.badgeMap ?? {},
+        notices: p.runtime?.noticeList ?? [],
       });
     }
     return out.sort((a, b) => a.pluginId.localeCompare(b.pluginId));

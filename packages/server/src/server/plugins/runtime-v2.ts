@@ -251,7 +251,25 @@ export function buildProvidersV2(
   bridge: PluginProvidersBridge,
   signal: AbortSignal,
 ): PluginProvidersApi {
+  let environment: PluginDisposable | null = null;
   return {
+    setEnvironment: (env) =>
+      async(async () => {
+        gate(deps, "process.spawn", false);
+        const { pluginId } = deps;
+        const token = randomUUID();
+        const drop = () =>
+          void bridge.unregisterEnvironment({ pluginId, token }).catch(() => undefined);
+        // The new one first, so that no agent starts without either.
+        if (env) await bridge.registerEnvironment({ pluginId, token, env });
+        if (signal.aborted) {
+          if (env) drop();
+          throw new PluginServiceError("not_active", "The plugin has stopped");
+        }
+        const old = environment;
+        environment = env ? deps.track(drop) : null;
+        old?.dispose();
+      }),
     register: (provider) =>
       async(async () => {
         gate(deps, "process.spawn", false);

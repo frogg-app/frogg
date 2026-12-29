@@ -511,13 +511,37 @@ export const PluginPanelActionSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** A list item's button. */
+export const PluginPanelButtonSchema = PluginPanelActionSchema.extend({
+  label: z.string().min(1).max(40),
+  /** Asks this before running. */
+  confirm: z.string().max(300).optional(),
+});
+
+/** ctx.ui.setNotice: shown in the app until the plugin clears it. */
+export const PluginNoticeSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  detail: z.string().optional(),
+  /** "info" | "success" | "warning" | "error" */
+  level: z.string(),
+  actions: z.array(PluginPanelActionSchema.extend({ label: z.string() })),
+});
+export type PluginNoticeEntry = z.infer<typeof PluginNoticeSchema>;
+
 export const PluginPanelListItemSchema = z.object({
   id: z.string(),
   title: z.string(),
   subtitle: z.string().optional(),
   badge: z.string().optional(),
+  /** Colour of the badge: good, info, warn, bad or neutral. Apps ignore ones they don't know. */
+  tone: z.string().optional(),
   url: z.string().optional(),
   action: PluginPanelActionSchema.optional(),
+  /** Labelled buttons, instead of the single Open of `action`. Older apps ignore them. */
+  actions: z.array(PluginPanelButtonSchema).max(4).optional(),
+  /** Markdown shown, with the buttons, when the item is opened. */
+  detail: z.string().optional(),
 });
 
 export const PluginPanelContentSchema = z.discriminatedUnion("kind", [

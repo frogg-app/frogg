@@ -974,7 +974,23 @@ function buildWorkspacesV2(deps) {
 }
 
 function buildProvidersV2(deps) {
+  let environment = null;
   return {
+    setEnvironment: (env) =>
+      asyncCall(async () => {
+        gate(deps, "process.spawn", false);
+        const { pluginId } = deps;
+        // The new one first, so that no agent starts without either.
+        const token = env ? `${pluginId}:env:${Date.now()}:${Math.random()}` : null;
+        if (token) await call("environment.register", { pluginId, token, env });
+        const old = environment;
+        environment =
+          token &&
+          deps.track(() => {
+            call("environment.unregister", { pluginId, token }).catch(() => undefined);
+          });
+        old?.dispose();
+      }),
     register: (provider) =>
       asyncCall(async () => {
         gate(deps, "process.spawn", false);
@@ -1050,6 +1066,26 @@ const CAPABILITIES = new Set([
 ]);
 const MAX_EVENT_BYTES = 256 * 1024;
 const MAX_SYNTHESIZE_CHARS = 4000;
+const MAX_NOTICES = 5;
+
+/** Bounded copy of what a plugin passed to `setNotice`. Kept in step with runtime.ts. */
+function cleanNotice(id, n) {
+  const actions = Array.isArray(n.actions) ? n.actions : [];
+  return {
+    id,
+    title: String(n.title ?? "").slice(0, 120),
+    ...(n.detail ? { detail: String(n.detail).slice(0, 500) } : {}),
+    level: String(n.level ?? "info"),
+    actions: actions.slice(0, 2).map((a) => {
+      const action = {
+        label: String(a.label).slice(0, 40),
+        method: String(a.method).slice(0, 128),
+      };
+      if (a.params) action.params = a.params;
+      return action;
+    }),
+  };
+}
 
 // Globals a Node-only module touches at load time; a ReferenceError naming one means the plugin
 // needs Node, so the service falls back to the Node host.
@@ -1062,6 +1098,7 @@ class Runtime {
     this.id = spec.manifest.id;
     this.rpc = new Map();
     this.badges = new Map();
+    this.notices = new Map();
     this.cleanups = new Set();
     this.module = null;
     this.abort = new AbortController();
@@ -1254,6 +1291,17 @@ class Runtime {
           else this.badges.set(id, String(text).slice(0, 32));
           out("badges", Object.fromEntries(this.badges));
         },
+        setNotice: (id, notice) => {
+          const key = String(id).slice(0, 64);
+          if (notice === null) {
+            if (!this.notices.delete(key)) return;
+          } else {
+            if (!this.notices.has(key) && this.notices.size >= MAX_NOTICES)
+              throw new PluginServiceError("invalid_request", "too many notices");
+            this.notices.set(key, cleanNotice(key, notice));
+          }
+          out("notices", [...this.notices.values()]);
+        },
         notify: (message, level = "info") =>
           out("notify", { message: String(message).slice(0, 500), level }),
         refreshPanel: (panelId) => out("refresh_panel", { panelId }),
@@ -1352,6 +1400,7 @@ class Runtime {
       this.cleanups.clear();
       this.rpc.clear();
       this.badges.clear();
+      this.notices.clear();
       this.abort = new AbortController();
       if (this.status === "active") this.status = "inactive";
     }

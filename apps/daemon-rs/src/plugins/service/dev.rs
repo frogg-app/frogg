@@ -95,6 +95,7 @@ fn dev_loaded(dir: &Path, manifest: Value, node: bool) -> Loaded {
         error: None,
         node,
         badges: Arc::new(Mutex::new(json!({}))),
+        notices: Arc::new(Mutex::new(json!([]))),
     }
 }
 

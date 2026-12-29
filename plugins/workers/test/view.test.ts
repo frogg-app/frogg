@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  addGuide,
+  browserHelp,
+  buildHelp,
+  ciForm,
+  ciItems,
+  downloadItems,
+  notices,
+  panelItems,
+  providerNotices,
+  status,
+  type Ci,
+  type Computer,
+} from "../src/view.ts";
+
+const ci = (states: ("waiting" | "allowed" | "blocked")[], jobs: object[] = []): Ci => ({
+  providers: states.map((state, i) => ({ id: `p${i}`, name: `CI ${i}`, state })),
+  jobs: jobs as Ci["jobs"],
+});
+
+const pc = (over: Partial<Computer>): Computer => ({
+  code: "aaaaa-bbbbb",
+  name: "DESK",
+  os: "windows",
+  version: "0.1.0",
+  state: "approved",
+  connected: true,
+  slots: 2,
+  jobs: 0,
+  why: "PC is in use",
+  ...over,
+});
+
+test("a waiting computer comes first and can be approved or rejected", () => {
+  const items = panelItems([pc({}), pc({ code: "ccccc-ddddd", name: "", state: "waiting" })]);
+  assert.equal(items[0].id, "ccccc-ddddd");
+  assert.equal(items[0].title, "Unnamed computer");
+  assert.deepEqual(
+    items[0].actions.map((a) => a.label),
+    ["Approve", "Reject"],
+  );
+  assert.deepEqual(
+    items[1].actions.map((a) => a.label),
+    ["Remove"],
+  );
+});
+
+test("status says what the computer is doing", () => {
+  assert.equal(status(pc({})), "Ready");
+  assert.equal(status(pc({ slots: 0 })), "Paused");
+  assert.equal(status(pc({ connected: false, slots: 0 })), "Offline");
+  assert.equal(status(pc({ jobs: 1 })), "1 browser");
+});
+
+test("shows CPU use against the limit while working, when it is known", () => {
+  const line = (load: Computer["load"]) => panelItems([pc({ jobs: 1, load })])[0].subtitle;
+  assert.match(line([60, 43, 50]), /CPU 43% of 50% allowed/);
+  assert.doesNotMatch(line([60, 255, 50]), /CPU/);
+  assert.doesNotMatch(line(null), /CPU/);
+});
+
+test("asks only about waiting computers and never exceeds the host's limit", () => {
+  assert.equal(notices([pc({}), pc({ state: "rejected" })]).size, 0);
+  const many = Array.from({ length: 8 }, (_, i) => pc({ code: `c${i}`, state: "waiting" }));
+  const all = notices(many);
+  assert.equal(all.size, 5);
+  assert.match(all.get("more")!.title, /^4 more/);
+  assert.match(all.get("c0")!.detail!, /c0/);
+});
+
+test("the guide carries the link and the download row its address; the tool says when nothing is free", () => {
+  const files = [{ file: "frogg-worker-windows-x64.zip", bytes: 267_338_023 }];
+  const [row] = downloadItems("http://h:1", "0.2.0", files);
+  assert.equal(row.url, "http://h:1/download/frogg-worker-windows-x64.zip");
+  assert.equal(row.title, "Download for Windows");
+  assert.match(row.subtitle, /0\.2\.0 · 267 MB/);
+  const old = (v: string) => panelItems([pc({ version: v })], "0.2.0")[0].subtitle;
+  assert.match(old("0.1.0"), /update to 0\.2\.0/);
+  assert.doesNotMatch(old("0.2.0"), /update/);
+  assert.doesNotMatch(old("0.10.0"), /update/);
+  const md = addGuide("frogg-worker://h:1/k");
+  assert.match(md, /\nfrogg-worker:\/\/h:1\/k\n/);
+  assert.equal(browserHelp([pc({ slots: 1, jobs: 1 })], "ws://x", ["1"], "a").available, false);
+  assert.equal(browserHelp([pc({})], "ws://x", ["1"], "a").available, true);
+});
+
+test("builds: shown per computer, one at a time, and the tool says when none are taken", () => {
+  assert.equal(status(pc({ building: true })), "1 build");
+  assert.equal(status(pc({ jobs: 2, building: true })), "2 browsers, 1 build");
+  assert.match(panelItems([pc({ builds: true })])[0].subtitle, /takes builds/);
+  assert.doesNotMatch(panelItems([pc({})])[0].subtitle, /builds/);
+  assert.equal(buildHelp([pc({})], "hub", 6971).available, false);
+  assert.equal(buildHelp([pc({ builds: true, building: true })], "hub", 6971).available, false);
+  const help = buildHelp([pc({ builds: true })], "hub", 7000);
+  assert.equal(help.available, true);
+  assert.match(help.run, /^FROGG_WORKERS_CLIENT_PORT=7000 hub run /);
+});
+
+test("a CI system can be allowed by a notice, a button and a form", () => {
+  const all = ci(["allowed", "waiting", "blocked"]);
+  assert.deepEqual([...providerNotices(all, 0).keys()], ["ci:p1"]);
+  assert.equal(providerNotices(ci(Array(9).fill("waiting")), 3).size, 2, "the host shows five");
+  assert.equal(providerNotices(all, 5).size, 0);
+  const labels = ciItems(all).map((i) => i.actions.map((a) => a.label).join());
+  assert.deepEqual(labels, ["Block,Remove", "Allow,Block", "Allow,Remove"]);
+  const form = ciForm(all) as { kind: string; fields: { default: string; options: unknown[] }[] };
+  assert.equal(form.kind, "form");
+  assert.equal(form.fields[0].default, "p1", "the one waiting comes first");
+  assert.equal(form.fields[0].options.length, 3);
+  assert.equal(ciForm(ci([])).kind, "markdown");
+});
+
+test("CI jobs show what they are and why they ended", () => {
+  const job = {
+    id: "j",
+    provider: "p0",
+    label: "a/b: CI, build",
+    state: "running",
+    detail: "",
+    worker: "DESK",
+  };
+  const row = (over: object) => ciItems(ci(["allowed"], [{ ...job, ...over }]))[1];
+  assert.equal(row({}).badge, "Running");
+  assert.equal(row({}).actions[0].label, "Cancel");
+  assert.match(row({}).subtitle, /^CI 0 · DESK/);
+  const ended = { state: "ended", started: 0, ended: 1 };
+  assert.equal(row({ ...ended, reason: "exited", exitCode: 0 }).badge, "Done");
+  assert.equal(row({ ...ended, reason: "exited", exitCode: 3 }).badge, "Ended with 3");
+  assert.equal(row({ ...ended, reason: "time-limit" }).badge, "Over its time limit");
+  assert.deepEqual(row({ ...ended, reason: "exited" }).actions, []);
+  assert.equal(status(pc({ ciJob: true })), "1 CI job");
+  assert.match(panelItems([pc({ ci: true })])[0].subtitle, /takes CI jobs/);
+  assert.equal(buildHelp([pc({ builds: true, ciJob: true })], "hub", 6971).available, false);
+});

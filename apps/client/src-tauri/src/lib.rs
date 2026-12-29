@@ -25,6 +25,8 @@
 //! - `ssh_probe`, `ssh_tunnel_open`, `ssh_tunnel_close` (desktop only): SSH hosts, see ssh.rs
 //! - `ssh_config_hosts`, `ssh_keys`, `ssh_reach`, `ssh_pick_key`, `ssh_deploy_*` (desktop only):
 //!   Deploy to host, see ssh.rs and ssh_deploy.rs
+//! - `worker_install { link }`, `worker_install_state` (desktop only): Frogg Worker on this PC, from
+//!   its pairing link alone, see worker_install.rs
 //! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
@@ -58,6 +60,10 @@ mod traffic_lights;
 #[cfg(desktop)]
 mod updates;
 mod windows;
+#[cfg(desktop)]
+// Only Windows runs all of it; the checks are built and tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod worker_install;
 
 use windows::Shell;
 
@@ -561,6 +567,7 @@ pub fn run() {
                     .build(),
             )
             .manage(updates::Updates::default())
+            .manage(worker_install::WorkerInstall::default())
             .manage(desktop::Desktop::default());
     }
 
@@ -641,6 +648,10 @@ pub fn run() {
             ssh_deploy::ssh_deploy_run,
             #[cfg(desktop)]
             ssh_deploy::ssh_deploy_cancel,
+            #[cfg(desktop)]
+            worker_install::worker_install,
+            #[cfg(desktop)]
+            worker_install::worker_install_state,
             #[cfg(desktop)]
             desktop::desktop_settings,
             #[cfg(desktop)]

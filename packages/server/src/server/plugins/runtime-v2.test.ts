@@ -93,6 +93,8 @@ async function start(input: {
   const providers = {
     register: vi.fn(async () => undefined),
     unregister: vi.fn(async () => undefined),
+    registerEnvironment: vi.fn(async (_: { token: string }) => undefined),
+    unregisterEnvironment: vi.fn(async (_: { token: string }) => undefined),
   };
   const todos = fakeTodos();
   const audit: PluginAuditEntry[] = [];
@@ -147,6 +149,30 @@ describe("plugin API v2 runtime", () => {
 
     const without = await start({ apiVersion: 2, capabilities: ["rpc"], code });
     expect(await without.runtime.call("has", {}, {})).toBe(false);
+  });
+
+  it("replaces a plugin's environment for agents, and drops it when the plugin stops", async () => {
+    const { runtime, providers } = await start({
+      apiVersion: 2,
+      capabilities: ["rpc", "process.spawn"],
+      code: `export default (ctx) =>
+        ctx.rpc.handle("set", (env) => ctx.providers.setEnvironment(env));`,
+    });
+    const tokens = (f: typeof providers.registerEnvironment) => f.mock.calls.map(([c]) => c.token);
+    await runtime.call("set", { A: "1" }, {});
+    await runtime.call("set", { A: "2" }, {});
+    const [first, second] = tokens(providers.registerEnvironment);
+    expect(providers.registerEnvironment).toHaveBeenLastCalledWith({
+      pluginId: "fx.v2",
+      token: second,
+      env: { A: "2" },
+    });
+    expect(tokens(providers.unregisterEnvironment)).toEqual([first]);
+    await runtime.call("set", null, {});
+    expect(tokens(providers.unregisterEnvironment)).toEqual([first, second]);
+    await runtime.call("set", { A: "3" }, {});
+    await runtime.deactivate();
+    expect(providers.unregisterEnvironment).toHaveBeenCalledTimes(3);
   });
 
   it("keeps v2 members away from v1 plugins", async () => {

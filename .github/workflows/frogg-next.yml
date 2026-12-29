@@ -10,6 +10,8 @@ name: Frogg Next
 #   ci           Node checks and unit tests (ci.yml)
 #   rust-client  Rust client checks, WASM bundle, browser smoke, Tauri desktop bundles and APK
 #                (rust-client.yml), stamped with that version
+#   worker       the signed Windows Frogg Worker package the desktop app installs
+#                (worker-package.yml), in every scope. The cut doesn't wait for it.
 #   rust-daemon  generated protocol types and daemon-rs tests (rust-daemon.yml)
 #   daemon       daemon bundles for every target (daemon-bundles.yml), stamped likewise
 #   next         when all of those pass: cut X.Y.Z-next.N on main's version line, push it with its
@@ -67,6 +69,7 @@ jobs:
       client: ${{ steps.paths.outputs.client }}
       daemon: ${{ steps.paths.outputs.daemon }}
       protocol: ${{ steps.paths.outputs.protocol }}
+      worker: ${{ steps.paths.outputs.worker }}
       version: ${{ steps.version.outputs.version }}
       targets: ${{ steps.version.outputs.targets }}
     steps:
@@ -89,7 +92,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            for group in node client daemon protocol; do echo "$group=true" >> "$GITHUB_OUTPUT"; done
+            for group in node client daemon protocol worker; do echo "$group=true" >> "$GITHUB_OUTPUT"; done
             exit 0
           fi
           changed="$(git diff --name-only "$BASE...HEAD")"
@@ -102,8 +105,9 @@ jobs:
           client=$(any "$all|^apps/client/|^crates/|^packages/(protocol|client|server|highlight|relay)/|^\.github/workflows/rust-client\.yml")
           daemon=$(any "$all|^apps/(daemon-rs|cli|ui)/|^crates/|^packages/|^scripts/release/(build-daemon|daemon-bundle)|^scripts/ci/build-daemon-web-ui|^\.github/workflows/daemon-bundles\.yml")
           protocol=$(any "$all|^apps/daemon-rs/|^crates/|^packages/protocol/|^packages/branding/native/|^scripts/ci/check-generated-rust\.sh|^\.github/workflows/rust-daemon\.yml")
+          worker=$(any "$all|^apps/compute-worker/|^\.github/workflows/worker-package\.yml")
           [ "$(any "$all")" = true ] && node=true
-          printf 'node=%s\nclient=%s\ndaemon=%s\nprotocol=%s\n' "$node" "$client" "$daemon" "$protocol" | tee -a "$GITHUB_OUTPUT"
+          printf 'node=%s\nclient=%s\ndaemon=%s\nprotocol=%s\nworker=%s\n' "$node" "$client" "$daemon" "$protocol" "$worker" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         if: github.event_name != 'pull_request'
@@ -193,6 +197,17 @@ jobs:
       FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
       FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
       FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
+
+  worker:
+    name: worker
+    needs: plan
+    if: needs.plan.outputs.worker == 'true'
+    uses: ./.github/workflows/worker-package.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   rust-daemon:
     name: rust daemon

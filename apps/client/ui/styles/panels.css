@@ -1424,6 +1424,22 @@
   color: var(--mint);
   background: color-mix(in srgb, var(--mint) 12%, transparent);
 }
+.pn-pill-info {
+  color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+}
+.pn-pill-warn {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.pn-pill-bad {
+  color: var(--coral);
+  background: color-mix(in srgb, var(--coral) 12%, transparent);
+}
+.pn-pill-neutral {
+  color: var(--muted);
+  background: var(--wash3);
+}
 .pn-toggle {
   position: relative;
   width: 30px;

@@ -104,6 +104,9 @@ let stopped = false;
 export function activate(ctx) {
   ctx.log.info("hello", { n: 1 });
   ctx.ui.setBadge("b", "3");
+  ctx.ui.setNotice("gone", { title: "x" });
+  ctx.ui.setNotice("gone", null);
+  ctx.ui.setNotice("join", { title: "PC wants to join", actions: [{ label: "Approve", method: "ok", params: { code: "c" }, more: 1 }] });
   ctx.rpc.handle("greet", async (p) => ({ text: greet(p.name), v: ctx.host.version, api: ctx.apiVersion }));
   ctx.rpc.handle("agents", async () => (await ctx.agents.list()).map((a) => a.id));
   ctx.rpc.handle("ws", async () => (await ctx.workspaces.list()).map((w) => w.title));
@@ -187,13 +190,18 @@ export function activate(ctx) {
     // Event lands just before its reply), so wait for it instead of draining with try_recv.
     let mut all = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !["hello", "Badges", "ping"].iter().all(|k| all.contains(k)) {
+    let notice = r#"Notices(Array [Object {"id": String("join"), "title": String("PC wants to join"), "level": String("info"), "actions": Array [Object {"label": String("Approve"), "method": String("ok"), "params": Object {"code": String("c")}}]}])"#;
+    while !["hello", "Badges", notice, "ping"]
+        .iter()
+        .all(|k| all.contains(k))
+    {
         match tokio::time::timeout_at(deadline, seen.recv()).await {
             Ok(Some(o)) => all.push_str(&format!("{o:?}\n")),
             _ => break,
         }
     }
     assert!(all.contains("hello"), "{all}");
+    assert!(all.contains(notice), "{all}");
     assert!(all.contains("Badges"), "{all}");
     assert!(all.contains("ping"), "{all}");
 

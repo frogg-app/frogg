@@ -15,6 +15,7 @@ import type {
   PluginDisposable,
   PluginModule,
   PluginMessageView,
+  PluginNotice,
   PluginNotifyLevel,
   PluginRpcContext,
   PluginRpcHandler,
@@ -42,6 +43,7 @@ import {
   SUPPORTED_PLUGIN_API_VERSIONS,
   isPluginCapability,
   type PluginManifest,
+  type PluginNoticeEntry,
 } from "@frogg/protocol/plugins/manifest";
 import { isSupportedEncodedMime, SUPPORTED_ENCODED_MIME } from "./encoded-audio.js";
 import { PluginServiceError } from "./errors.js";
@@ -138,6 +140,12 @@ export interface PluginProvidersBridge {
     provider: PluginProviderDefinition;
   }): Promise<void>;
   unregister(input: { pluginId: string; token: string }): Promise<void>;
+  registerEnvironment(input: {
+    pluginId: string;
+    token: string;
+    env: Record<string, string>;
+  }): Promise<void>;
+  unregisterEnvironment(input: { pluginId: string; token: string }): Promise<void>;
 }
 
 /** One audited plugin action: who (the external identity the plugin names) did what to what. */
@@ -196,6 +204,26 @@ export interface PluginRuntimeOptions {
 let importNonce = 0;
 const MAX_EVENT_BYTES = 256 * 1024;
 const MAX_SYNTHESIZE_CHARS = 4000;
+const MAX_NOTICES = 5;
+
+/** Bounded copy of what a plugin passed to `setNotice`. Kept in step with engine/prelude.js. */
+function cleanNotice(id: string, n: PluginNotice): PluginNoticeEntry {
+  const actions = Array.isArray(n.actions) ? n.actions : [];
+  return {
+    id,
+    title: String(n.title ?? "").slice(0, 120),
+    ...(n.detail ? { detail: String(n.detail).slice(0, 500) } : {}),
+    level: String(n.level ?? "info"),
+    actions: actions.slice(0, 2).map((a) => {
+      const action: PluginNoticeEntry["actions"][number] = {
+        label: String(a.label).slice(0, 40),
+        method: String(a.method).slice(0, 128),
+      };
+      if (a.params) action.params = a.params;
+      return action;
+    }),
+  };
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -227,6 +255,7 @@ export class PluginRuntime {
   readonly id: string;
   private readonly rpc = new Map<string, PluginRpcHandler>();
   private readonly badges = new Map<string, string>();
+  private readonly notices = new Map<string, PluginNoticeEntry>();
   private readonly cleanups = new Set<() => void>();
   private module: PluginModule | null = null;
   private abort = new AbortController();
@@ -235,6 +264,10 @@ export class PluginRuntime {
 
   constructor(private readonly opts: PluginRuntimeOptions) {
     this.id = opts.manifest.id;
+  }
+
+  get noticeList(): PluginNoticeEntry[] {
+    return [...this.notices.values()];
   }
 
   get badgeMap(): Record<string, string> {
@@ -421,6 +454,17 @@ export class PluginRuntime {
           else this.badges.set(id, String(text).slice(0, 32));
           hooks.badgesChanged(manifest.id);
         },
+        setNotice: (id, notice) => {
+          const key = String(id).slice(0, 64);
+          if (notice === null) {
+            if (!this.notices.delete(key)) return;
+          } else {
+            if (!this.notices.has(key) && this.notices.size >= MAX_NOTICES)
+              throw new PluginServiceError("invalid_request", "too many notices");
+            this.notices.set(key, cleanNotice(key, notice));
+          }
+          hooks.badgesChanged(manifest.id);
+        },
         notify: (message, level = "info") =>
           hooks.notify(manifest.id, String(message).slice(0, 500), level),
         refreshPanel: (panelId) => hooks.refreshPanel(manifest.id, panelId),
@@ -549,6 +593,7 @@ export class PluginRuntime {
       this.cleanups.clear();
       this.rpc.clear();
       this.badges.clear();
+      this.notices.clear();
       this.abort = new AbortController();
       if (this.status === "active") this.status = "inactive";
     }

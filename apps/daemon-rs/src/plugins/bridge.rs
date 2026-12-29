@@ -83,6 +83,20 @@ pub async fn answer(svc: &Services, method: &str, params: &Value) -> Value {
             },
             None => err("not_active", "Agents are not available on this host"),
         },
+        "environment.register" => match svc.agents.as_ref() {
+            Some(hub) => match hub.register_plugin_env(params) {
+                Ok(()) => ok(json!({})),
+                Err(e) => err("invalid_request", e),
+            },
+            None => err("not_active", "Agents are not available on this host"),
+        },
+        "environment.unregister" => {
+            let token = params.get("token").and_then(Value::as_str);
+            if let (Some(hub), Some(token)) = (svc.agents.as_ref(), token) {
+                hub.unregister_plugin_env(|t, _| t == token);
+            }
+            ok(json!({}))
+        }
         "providers.unregister" => {
             let token = params.get("token").and_then(Value::as_str);
             if let (Some(hub), Some(token)) = (svc.agents.as_ref(), token) {

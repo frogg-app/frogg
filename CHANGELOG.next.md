@@ -4,6 +4,16 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Frogg Workers, a new plugin, lends a Windows PC to your agents for browser, compile and CI jobs.
+  Jobs run in Windows Sandbox and hold back while you use the PC. The Windows app can install it.
+- Items in a plugin's list can open to show details, links and their own buttons.
+- Labels in a plugin's list can have a colour, so installed, failed and needs-terms look different.
+- Plugins can ask a question with buttons. It stays up until someone answers, and an answer in one
+  app clears it in the others. The Plugins and Inbox icons count it, and the Inbox can answer it.
+  Their passing notifications now show too, and lists in plugin panels can have labelled buttons
+  and update by themselves.
+- Plugins can add environment variables to agents that start from then on. Frogg Workers uses it to
+  open the browsers of agents' scripts on a lent computer.
 - An archived chat opened from Search has an Unarchive button, which recreates its worktree when that
   was removed. It can also be read when its folder is gone.
 - Switching sessions no longer hangs. Opening a chat with thousands of messages held up every

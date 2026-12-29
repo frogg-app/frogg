@@ -1,0 +1,171 @@
+//! Owner settings. They live on this PC only; the daemon can't change them.
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    pub link: String,
+    /// CPU limit once nobody has touched the PC for `idle_minutes`.
+    pub idle_cpu_percent: u8,
+    /// CPU limit while someone is using it lightly.
+    pub in_use_cpu_percent: u8,
+    pub idle_minutes: u64,
+    /// Pause when everything else on the PC uses more than this much CPU.
+    pub busy_cpu_percent: u8,
+    pub idle_browsers: u8,
+    pub in_use_browsers: u8,
+    pub sandbox_memory_mb: u32,
+    /// Stop the sandbox after this long without work.
+    pub keep_warm_minutes: u64,
+    pub run_on_battery: bool,
+    /// Run build jobs, in the sandbox. Browsers alone are the default.
+    pub accept_builds: bool,
+    /// Run CI jobs, in a sandbox of their own that has internet through the Frogg host.
+    pub accept_ci: bool,
+    /// Most disk space for tools kept between builds and CI jobs.
+    pub pack_cache_mb: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            link: String::new(),
+            idle_cpu_percent: 80,
+            in_use_cpu_percent: 50,
+            idle_minutes: 10,
+            busy_cpu_percent: 50,
+            idle_browsers: 4,
+            in_use_browsers: 2,
+            sandbox_memory_mb: 6144,
+            keep_warm_minutes: 5,
+            run_on_battery: false,
+            accept_builds: false,
+            accept_ci: false,
+            pack_cache_mb: 6000,
+        }
+    }
+}
+
+/// What compiling a big project needs.
+const BUILD_MEMORY_MB: u32 = 12_288;
+
+impl Config {
+    /// One change from the settings page. False for a name it doesn't know.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set(&mut self, key: &str, value: u32) -> bool {
+        let within = |min: u32, max: u32| value.clamp(min, max);
+        match key {
+            "inUseCpuPercent" => self.in_use_cpu_percent = within(10, 100) as u8,
+            "idleCpuPercent" => self.idle_cpu_percent = within(10, 100) as u8,
+            "busyCpuPercent" => self.busy_cpu_percent = within(10, 100) as u8,
+            "idleMinutes" => self.idle_minutes = within(1, 120).into(),
+            "inUseBrowsers" => self.in_use_browsers = within(0, 16) as u8,
+            "idleBrowsers" => self.idle_browsers = within(0, 16) as u8,
+            "sandboxMemoryMb" => self.sandbox_memory_mb = within(2048, 131_072),
+            "packCacheMb" => self.pack_cache_mb = within(1000, 100_000).into(),
+            "keepWarmMinutes" => self.keep_warm_minutes = within(1, 120).into(),
+            "runOnBattery" => self.run_on_battery = value != 0,
+            _ => return false,
+        }
+        true
+    }
+
+    /// What the settings page shows, by the same names. Never the pairing link.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn shown(&self, pc_mb: u32) -> serde_json::Value {
+        let mut all = serde_json::to_value(self).unwrap_or_default();
+        if let Some(all) = all.as_object_mut() {
+            all.remove("link");
+            all.insert("pcMemoryMb".into(), pc_mb.into());
+            all.insert("usedMemoryMb".into(), self.sandbox_memory(pc_mb).into());
+        }
+        all
+    }
+
+    /// More than set when builds or CI jobs are on, but then at most a third of the PC's memory.
+    pub fn sandbox_memory(&self, pc_mb: u32) -> u32 {
+        let builds = if self.accept_builds || self.accept_ci {
+            BUILD_MEMORY_MB.min(pc_mb / 3)
+        } else {
+            0
+        };
+        self.sandbox_memory_mb.max(builds)
+    }
+}
+
+pub fn dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("FROGG_WORKER_DIR") {
+        return d.into();
+    }
+    let (var, name) = if cfg!(windows) {
+        ("LOCALAPPDATA", "FroggWorker")
+    } else {
+        ("HOME", ".frogg-worker")
+    };
+    PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(name)
+}
+
+pub fn load() -> io::Result<Config> {
+    match fs::read_to_string(dir().join("settings.json")) {
+        Ok(t) => {
+            serde_json::from_str(&t).map_err(|e| io::Error::other(format!("settings.json: {e}")))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn save(c: &Config) -> io::Result<()> {
+    fs::write(
+        dir().join("settings.json"),
+        serde_json::to_string_pretty(c)? + "\n",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_changes_only_what_it_shows() {
+        let mut c = Config {
+            link: "secret".into(),
+            ..Config::default()
+        };
+        let before = c.shown(65_536);
+        assert!(before.get("link").is_none());
+        assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
+        assert!(c.set("runOnBattery", 1) && c.run_on_battery);
+        for key in ["link", "acceptBuilds", "acceptCi", "nope"] {
+            assert!(!c.set(key, 1));
+        }
+        assert_eq!(c.link, "secret");
+        for key in [
+            "busyCpuPercent",
+            "idleMinutes",
+            "inUseBrowsers",
+            "idleBrowsers",
+        ] {
+            assert!(before.get(key).is_some() && c.set(key, 7));
+            assert_eq!(
+                c.shown(0)[key],
+                if key == "busyCpuPercent" { 10 } else { 7 }
+            );
+        }
+    }
+
+    #[test]
+    fn builds_get_more_memory_where_there_is_some() {
+        let mut c = Config::default();
+        assert_eq!(c.sandbox_memory(65_536), 6144);
+        c.accept_builds = true;
+        assert_eq!(c.sandbox_memory(65_536), 12_288);
+        assert_eq!(c.sandbox_memory(24_576), 8192);
+        assert_eq!(c.sandbox_memory(8192), 6144);
+        (c.accept_builds, c.accept_ci) = (false, true);
+        assert_eq!(c.sandbox_memory(65_536), 12_288);
+        c.sandbox_memory_mb = 20_000;
+        assert_eq!(c.sandbox_memory(65_536), 20_000);
+    }
+}

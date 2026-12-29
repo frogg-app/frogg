@@ -11,4 +11,6 @@ export const PLUGIN_HOST_FEATURES: readonly string[] = [
   "todos",
   "audit",
   "agent.tools",
+  "ui.notices",
+  "agents.environment",
 ];

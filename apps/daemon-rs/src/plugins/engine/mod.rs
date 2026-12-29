@@ -62,6 +62,7 @@ pub enum Outbound {
         data: Value,
     },
     Badges(Value),
+    Notices(Value),
     RefreshPanel(String),
     /// A line for the plugin's Logs tab; `plugin` is false for host lines about it.
     Log {
@@ -608,6 +609,9 @@ fn outbound(
         }
         "badges" => {
             let _ = out.send(Outbound::Badges(v));
+        }
+        "notices" => {
+            let _ = out.send(Outbound::Notices(v));
         }
         "refresh_panel" => {
             let _ = out.send(Outbound::RefreshPanel(s("panelId")));
