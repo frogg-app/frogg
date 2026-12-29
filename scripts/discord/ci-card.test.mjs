@@ -104,9 +104,10 @@ test("a cut is followed to its published release", async () => {
       return { workflow_runs: [run({ id: 3, created_at: at(90) }), release, run({ id: 4 })] };
     if (path.startsWith("releases"))
       return [
-        { draft: true, tag_name: "v9" },
+        ...Array.from({ length: 20 }, () => ({ draft: true, tag_name: "v9" })),
         { draft: false, published_at: at(9), tag_name: "v1.8.0-next.1" },
-      ];
+        { draft: false, published_at: at(-9), tag_name: "v1.8.0-next.0" },
+      ].slice(0, Number(/per_page=(\d+)/.exec(path)[1]));
     return { workflow_runs: [] };
   };
   const v = await tracker(gh, "1")();

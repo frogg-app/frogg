@@ -194,7 +194,8 @@ export function tracker(gh, runId) {
     const last = sections.at(-1).run;
     let release;
     if (last.path?.endsWith("/release.yml") && last.conclusion === "success")
-      release = (await gh("releases?per_page=5")).find(
+      // Old drafts list ahead of newer releases, so read a full page.
+      release = (await gh("releases?per_page=100")).find(
         (r) => !r.draft && ms(r.published_at) >= ms(last.created_at),
       )?.tag_name;
     const now = Date.now();
