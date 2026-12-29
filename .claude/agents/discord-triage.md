@@ -61,10 +61,13 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.
   - **Review**: run the `code-review` skill (medium) on the branch, fix what it confirms, push, then
     `triage done` with the findings and `--actions "Merge|Open PR"`.
-  - **Clean up**: run `scripts/discord/cleanup <branch> [worktree]` (removes the worktree, deletes the
-    branch locally and on origin only if merged into `frogg-next`/`main`, prunes merged local branches),
-    then `triage done --plain "Cleaned up"` with anything it kept, then `triage close` to archive the thread.
-    With no branch or worktree to remove, skip the script: `triage done --plain "Wrapped up"`, then `triage close`.
+  - **Clean up** is scripted: dispatch removes the thread's merged branches and clean worktrees, posts
+    "Cleaned up" and closes the thread without waking you. It only knows the `Branch` fields on your
+    cards, so always pass the topic branch you worked on, by its exact name (one `--field` each).
+    The click reaches you only when the script stopped (unmerged, uncommitted files, an agent still
+    working); the reason is in the answer. Sort that out, then run
+    `scripts/discord/cleanup <branch> [worktree]`, `triage done --plain "Cleaned up"` with anything it
+    kept, then `triage close`. With nothing to remove: `triage done --plain "Wrapped up"`, then `triage close`.
 
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request). Never answer or ask

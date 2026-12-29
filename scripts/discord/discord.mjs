@@ -54,6 +54,7 @@ import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
 import { mergedInto, mergedLabel } from "./merged.mjs";
+import { addRefs, isCleanup, planCleanup, runCleanup } from "./autoclean.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -787,6 +788,13 @@ async function reply(args) {
       };
     });
   }
+  // The thread's branches and commits, for a scripted Clean up. Threads with replies from before this
+  // was recorded stay untracked: their clicks go to the agent.
+  const kv = fields.map((f) => [f.slice(0, f.indexOf("=")), f.slice(f.indexOf("=") + 1)]);
+  mutate((st) => {
+    const e = st.ledger[msgId];
+    if (e?.refs || !e?.repliedAt) st.ledger[msgId] = { ...e, refs: addRefs(e?.refs, kv) };
+  });
   if (ask) {
     mutate((st) => {
       st.asks = {
@@ -1559,15 +1567,70 @@ async function migrateSent() {
 }
 
 // One read-route-deliver pass. Returns whether it found anything to deliver.
+// Clean up clicks run as a script, with no agent turn: remove the thread's merged branches and
+// worktrees, say so, close the thread. Returns the answers left for agents; one the script won't take
+// carries the reason in its label.
+async function autoClean(picked, replies, state) {
+  const left = [];
+  for (const a of picked) {
+    const e = state.ledger[a.rootId];
+    if (!isCleanup(a.label) || !e?.refs) {
+      left.push(a);
+      continue;
+    }
+    try {
+      // Something else was said or picked in the thread too: that is for the agent.
+      if (
+        replies.some(([r]) => r === a.rootId) ||
+        picked.some((b) => b !== a && b.rootId === a.rootId)
+      )
+        throw new Error("the thread has other new messages");
+      const all = (await agentList(await daemon())).filter((x) => !x.archivedAt);
+      const running = all.filter((x) => ["running", "initializing"].includes(x.status));
+      if (
+        family(all, e.agentId).some((x) => running.includes(x)) ||
+        busyParents(all).has(e.agentId)
+      )
+        throw new Error("the session is still working");
+      const plan = planCleanup(
+        e.refs,
+        REPO,
+        running.map((x) => x.cwd),
+      );
+      if (plan.why) throw new Error(plan.why);
+      runCleanup(plan.branches, REPO);
+      const what = plan.branches.map((b) => `\`${b}\``).join(", ");
+      await reply([
+        a.rootId,
+        "--plain",
+        "--done",
+        a.askId,
+        what ? `Cleaned up ${what}` : "Wrapped up",
+      ]);
+      mutate((s) => {
+        if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
+      });
+    } catch (err) {
+      console.error(`clean up ${a.rootId}: ${err.message}; handing it to the agent`);
+      left.push({ ...a, label: `${a.label} (script stopped: ${err.message})` });
+      continue;
+    }
+    await close(a.rootId).catch((err) => console.error(`close ${a.rootId}: ${err.message}`));
+    console.log(`cleaned up (thread:${a.rootId})`);
+  }
+  return left;
+}
+
 async function dispatchPass(dry, sweep) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  const [channel, replies, picked, reopened] = await Promise.all([
+  const [channel, replies, clicked, reopened] = await Promise.all([
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
     dry || !sweep ? 0 : sweepClosed(state).catch((e) => (console.error(`sweep: ${e.message}`), 0)),
   ]);
+  const picked = dry ? clicked : await autoClean(clicked, replies, state);
   // A post already handed to an agent (the cursor stopped before an earlier failure) is not sent twice.
   const human = channel.filter(
     (m) =>
