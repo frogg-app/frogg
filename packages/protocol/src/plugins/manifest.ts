@@ -529,6 +529,19 @@ export const PluginNoticeSchema = z.object({
 });
 export type PluginNoticeEntry = z.infer<typeof PluginNoticeSchema>;
 
+/** A small labelled bar in a list item. */
+export const PluginPanelMeterSchema = z.object({
+  label: z.string().min(1).max(40),
+  /** How full it is, 0 to 100. */
+  percent: z.number(),
+  /** The value in words, such as "12 GB of 32 GB". The percentage when missing. */
+  text: z.string().max(60).optional(),
+  /** Shown on hover. */
+  detail: z.string().max(200).optional(),
+  /** Colour, as for a badge. */
+  tone: z.string().optional(),
+});
+
 export const PluginPanelListItemSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -542,6 +555,8 @@ export const PluginPanelListItemSchema = z.object({
   actions: z.array(PluginPanelButtonSchema).max(4).optional(),
   /** Markdown shown, with the buttons, when the item is opened. */
   detail: z.string().optional(),
+  /** Bars below the item, such as a computer's CPU and memory. Older apps ignore them. */
+  meters: z.array(PluginPanelMeterSchema).max(6).optional(),
 });
 
 export const PluginPanelContentSchema = z.discriminatedUnion("kind", [

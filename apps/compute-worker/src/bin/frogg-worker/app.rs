@@ -8,7 +8,7 @@ use crate::{
     say,
 };
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, CI},
+    frame::{Frame, Kind, BUILDS, CI, USAGE},
     keys,
     link::{Link, Writer},
 };
@@ -72,6 +72,7 @@ pub struct App {
     /// The hub knows about builds. An older one would hang up on a message it doesn't know.
     hub_builds: AtomicBool,
     hub_ci: AtomicBool,
+    hub_usage: AtomicBool,
     /// The running CI job's label. Outside `job`, which is locked while a sandbox starts.
     pub ci: Mutex<Option<String>>,
     /// The sandbox runs a CI job now, so its connections may pass.
@@ -132,6 +133,7 @@ impl App {
             verdict: Mutex::new(Verdict::Pause("starting")),
             hub_builds: AtomicBool::new(false),
             hub_ci: AtomicBool::new(false),
+            hub_usage: AtomicBool::new(false),
             ci: Mutex::new(None),
             connects: AtomicBool::new(false),
             owner_paused: AtomicBool::new(false),
@@ -377,7 +379,7 @@ impl App {
         say!("connected to Frogg, waiting for approval");
         let hello = serde_json::json!({
             "name": pc_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-            "arch": std::env::consts::ARCH, "features": [CI],
+            "arch": std::env::consts::ARCH, "features": [CI, USAGE],
             "playwright": compute_worker::playwright::versions(&self.runtime)
                 .into_iter().map(|(v, _)| v).collect::<Vec<_>>(),
         });
@@ -393,6 +395,8 @@ impl App {
                     let knows = |what: &[u8]| f.data.split(|b| *b == b',').any(|w| w == what);
                     self.hub_builds.store(knows(BUILDS), Ordering::Relaxed);
                     self.hub_ci.store(knows(CI.as_bytes()), Ordering::Relaxed);
+                    self.hub_usage
+                        .store(knows(USAGE.as_bytes()), Ordering::Relaxed);
                     self.stage(Stage::Approved);
                     say!("approved, ready for work");
                     self.tell_state();
@@ -596,6 +600,22 @@ impl App {
         self.connects.store(false, Ordering::Relaxed);
         job.project = None;
         job.sandbox.take().map(|s| s.stop(&config::dir())).is_some()
+    }
+
+    /// Tells the hub how busy this PC is. Apart from `watch_pc`, which must not wait for Windows'
+    /// performance counters.
+    pub fn watch_usage(&self) {
+        let mut meter = crate::usage::Meter::default();
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            // Off until an approving hub asks for it, and again once the link is lost.
+            if self.link.lock().unwrap().is_none() || !self.hub_usage.load(Ordering::Relaxed) {
+                continue;
+            }
+            let cpu = self.now.lock().unwrap().cpu;
+            let now = serde_json::to_vec(&meter.read(cpu)).unwrap_or_default();
+            self.reply(&Frame::new(Kind::Usage, 0, now));
+        }
     }
 
     pub fn watch_pc(&self) {

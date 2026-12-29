@@ -1,6 +1,6 @@
 [package]
 name = "frogg-compute-worker"
-version = "0.5.0"
+version = "0.6.0"
 publish = false
 description = "Frogg Workers: lends a networked computer's idle CPU and GPU to a Frogg daemon"
 edition = "2021"
@@ -42,6 +42,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_JobObjects",
+  "Win32_System_Performance",
   "Win32_System_Power",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",

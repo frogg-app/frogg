@@ -133,7 +133,7 @@ user returns.
 
 ## What is built
 
-`plugins/workers` (`frogg.workers`): approval popups, the Computers panel, the download and pairing
+`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk), the download and pairing
 link, settings, and a `browser_worker` agent tool. It runs the hub below. The popups use `ctx.ui.setNotice`, added
 to the plugin API for this.
 
@@ -154,6 +154,8 @@ How it fits together:
   checksums. The PC refuses links in their place.
 - **Dev servers:** Playwright's `exposeNetwork: "<loopback>"` carries the page's requests over the
   same connection, so the sandbox needs no network.
+- **Usage bars:** the worker sends the PC's CPU, GPU, memory and disk use every 5 s, if both ends know `usage`. The plugin refreshes the
+  panel for them only while someone has it open.
 - **CPU:** a job object caps it inside the sandbox. The PC measures the sandbox from outside and stops
   it after 10 s over the limit.
 

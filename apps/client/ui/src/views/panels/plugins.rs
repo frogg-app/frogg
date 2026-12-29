@@ -1,7 +1,7 @@
 //! Plugins (ui-next `PluginsPanel.tsx`, `daemon/plugins.ts`): installed plugins with enable /
 //! update / uninstall, the catalog with a permission confirm before install, and plugin sources.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -367,6 +367,7 @@ fn PluginPanel(
     let name = StoredValue::new(title.clone());
     let busy = RwSignal::new(false);
     let content = RwSignal::new(None::<Value>);
+    let meters = RwSignal::new(HashMap::<String, Vec<Meter>>::new());
     let error = RwSignal::new(None::<String>);
     let ids = StoredValue::new((plugin_id, id));
     let load = move || {
@@ -379,7 +380,15 @@ fn PluginPanel(
                 return; // the tab closed meanwhile
             }
             match r {
-                Ok(v) if matches!(v["kind"].as_str(), Some("markdown" | "list" | "form")) => {
+                Ok(mut v) if matches!(v["kind"].as_str(), Some("markdown" | "list" | "form")) => {
+                    let _ = meters.try_set(take_meters(&mut v));
+                    // Bars move often. A list that is otherwise the same stays, with its focus and
+                    // a button waiting for its second press.
+                    if v["kind"] == "list"
+                        && content.try_with_untracked(|c| c.as_ref() == Some(&v)) == Some(true)
+                    {
+                        return;
+                    }
                     wants_wide.run(self::wants_wide(&v));
                     let _ = content.try_set(Some(v));
                 }
@@ -465,7 +474,7 @@ fn PluginPanel(
                         } else {
                             items
                                 .into_iter()
-                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item opened=opened reload=Callback::new(move |_| load()) /> })
+                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item meters=meters opened=opened reload=Callback::new(move |_| load()) /> })
                                 .collect_view()
                                 .into_any()
                         }
@@ -500,10 +509,96 @@ pub(crate) fn http_url(u: &str) -> bool {
     l.starts_with("http://") || l.starts_with("https://")
 }
 
+/// A small labelled bar in a list item.
+#[derive(Debug, Clone, PartialEq)]
+struct Meter {
+    label: String,
+    percent: f64,
+    text: String,
+    detail: Option<String>,
+    tone: &'static str,
+}
+
+/// Takes the bars out of a list, by item, so they can move without drawing the list again.
+fn take_meters(v: &mut Value) -> HashMap<String, Vec<Meter>> {
+    let mut out = HashMap::new();
+    for item in v["items"].as_array_mut().into_iter().flatten() {
+        let Some(Value::Array(all)) = item.as_object_mut().and_then(|i| i.remove("meters")) else {
+            continue;
+        };
+        let read = |m: &Value| {
+            let percent = m["percent"].as_f64()?.clamp(0.0, 100.0);
+            Some(Meter {
+                label: m["label"].as_str().filter(|l| !l.is_empty())?.to_owned(),
+                percent,
+                text: match m["text"].as_str() {
+                    Some(t) => t.to_owned(),
+                    None => format!("{percent:.0}%"),
+                },
+                detail: m["detail"].as_str().map(str::to_owned),
+                tone: match m["tone"].as_str() {
+                    Some("good") => "good",
+                    Some("warn") => "warn",
+                    Some("bad") => "bad",
+                    Some("neutral") => "neutral",
+                    _ => "info",
+                },
+            })
+        };
+        out.insert(s(item, "id"), all.iter().filter_map(read).take(6).collect());
+    }
+    out
+}
+
+#[component]
+fn ItemMeters(
+    id: StoredValue<String>,
+    all: RwSignal<HashMap<String, Vec<Meter>>>,
+) -> impl IntoView {
+    let mine = Memo::new(move |_| {
+        all.with(|a| id.with_value(|i| a.get(i).cloned()))
+            .unwrap_or_default()
+    });
+    let bar = move |label: String| {
+        let name = label.clone();
+        let m = Memo::new(move |_| mine.with(|a| a.iter().find(|m| m.label == label).cloned()));
+        let get = move |f: fn(Meter) -> String| move || m.get().map(f).unwrap_or_default();
+        view! {
+            <div class="pn-meter" data-tone=move || m.get().map(|m| m.tone) title=move || m.get().and_then(|m| m.detail)>
+                <span class="pn-meter-label">{name.clone()}</span>
+                <span class="pn-meter-text t-mono">{get(|m| m.text)}</span>
+                <span
+                    class="pn-meter-bar"
+                    role="meter"
+                    aria-label=name
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow=get(|m| format!("{:.0}", m.percent))
+                    aria-valuetext=get(|m| m.text)
+                >
+                    <i style:width=get(|m| format!("{}%", m.percent))></i>
+                </span>
+            </div>
+        }
+    };
+    view! {
+        <Show when=move || mine.with(|m| !m.is_empty())>
+            <div class="pn-meters">
+                <For
+                    each=move || mine.with(|a| a.iter().map(|m| m.label.clone()).collect::<Vec<_>>())
+                    key=String::clone
+                    children=bar
+                />
+            </div>
+        </Show>
+    }
+}
+
 #[component]
 fn PanelItem(
     plugin_id: String,
     item: Value,
+    meters: RwSignal<HashMap<String, Vec<Meter>>>,
     opened: RwSignal<HashSet<String>>,
     reload: Callback<()>,
 ) -> impl IntoView {
@@ -596,6 +691,7 @@ fn PanelItem(
                     on_press=Callback::new(run.clone())
                 />
             })}
+            <ItemMeters id=id all=meters />
             {detail.map(|md| {
                 let md = StoredValue::new(md);
                 let row_buttons = StoredValue::new_local(row_buttons);
@@ -1087,6 +1183,27 @@ mod tests {
             spans(&[false, true, false, false]),
             [true, true, false, false]
         );
+    }
+
+    #[test]
+    fn meters_leave_the_list() {
+        let mut v = json!({"kind": "list", "items": [
+            {"id": "a", "title": "A", "meters": [
+                {"label": "CPU", "percent": 140, "tone": "new"},
+                {"label": "RAM", "percent": 50, "text": "1 of 2", "tone": "warn"},
+                {"label": "", "percent": 1}, {"label": "x"}]},
+            {"id": "b", "title": "B"}]});
+        let all = take_meters(&mut v);
+        assert_eq!(v["items"][0], json!({"id": "a", "title": "A"}));
+        assert_eq!(all.len(), 1);
+        let a = &all["a"];
+        assert_eq!(a.len(), 2);
+        assert_eq!(
+            (a[0].percent, &*a[0].text, a[0].tone),
+            (100.0, "100%", "info")
+        );
+        assert_eq!((&*a[1].text, a[1].tone), ("1 of 2", "warn"));
+        assert!(take_meters(&mut json!({"kind": "markdown"})).is_empty());
     }
 
     #[test]

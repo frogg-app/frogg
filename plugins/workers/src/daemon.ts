@@ -24,6 +24,7 @@ import {
   notices,
   panelItems,
   providerNotices,
+  sameButUsage,
   summary,
   termsForm,
   toolForm,
@@ -36,6 +37,8 @@ import {
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
 const PLAYWRIGHT_VERSIONS = ["1.63", "1.66"];
 const REFRESH_MS = 1000;
+/** An open panel asks again after each refresh, so one that hasn't for this long is closed. */
+const WATCHED_MS = 30_000;
 /** The ID this plugin's own GitHub provider introduces itself with. */
 const GITHUB = "github";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -112,6 +115,14 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     update(computers);
   }
 
+  let drawn = 0;
+  function onComputers(all: Computer[]): void {
+    if (!sameButUsage(all, computers)) return update(all);
+    // Comes every few seconds. Every refresh reaches all connected apps, so only while someone looks.
+    computers = all;
+    if (Date.now() - drawn < WATCHED_MS) refreshSoon();
+  }
+
   function update(all: Computer[]): void {
     const known = new Set(computers.filter((c) => c.state === "waiting").map((c) => c.code));
     computers = all;
@@ -157,7 +168,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
         problem = null;
         ctx.log.info(`workers connect on port ${p}`);
       },
-      onComputers: update,
+      onComputers,
       onCi: updateCi,
       onLog: (message) => ctx.log.info(message),
       onError: (e) => {
@@ -178,7 +189,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     const can = ctx.host.features.includes("agents.environment") && ctx.providers;
     agentNote =
       on && !can
-        ? "Agents' browsers still open on this host. Using lent computers needs a Frogg Next release newer than next.48."
+        ? "Agents' browsers still open on this host. Using workers needs a Frogg Next release newer than next.48."
         : "";
     refreshSoon();
     if (!can) return;
@@ -190,7 +201,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
         )
       : null;
     await can.setEnvironment(env);
-    ctx.log.info(on ? "new agents' browsers use lent computers" : "agents' browsers stay here");
+    ctx.log.info(on ? "new agents' browsers use workers" : "agents' browsers stay here");
   };
   let changingAgents = Promise.resolve();
   const updateAgents = () =>
@@ -350,14 +361,17 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   ctx.rpc.handle("workers.status", () => ({
     message: problem ? `Not running: ${problem}` : summary(computers),
   }));
-  ctx.rpc.handle("panel.workers.render", () => ({
-    kind: "list",
-    items: [
-      ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-      ...panelItems(computers, ctx.plugin.version),
-    ],
-    emptyText: problem ? `Not running: ${problem}` : "No computers yet. See Install.",
-  }));
+  ctx.rpc.handle("panel.workers.render", () => {
+    drawn = Date.now();
+    return {
+      kind: "list",
+      items: [
+        ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
+        ...panelItems(computers, ctx.plugin.version),
+      ],
+      emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
+    };
+  });
   const address = async () => {
     const host = String((await ctx.settings.get("address")) || lanAddress());
     return `${host}:${await port("port", 6970)}`;

@@ -17,3 +17,4 @@ pub mod playwright;
 pub mod ring;
 pub mod runs;
 pub mod session;
+pub mod usage;

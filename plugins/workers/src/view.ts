@@ -26,6 +26,17 @@ export interface Computer {
   why: string;
   /** While working: CPU use of the whole PC, of the sandbox (255 when unknown) and the limit. */
   load?: [number, number, number] | null;
+  /** How busy the PC is. Missing from older workers. */
+  usage?: Usage | null;
+}
+
+export interface Usage {
+  /** Percent, like `gpu`, which is null without a card that can be measured. */
+  cpu: number;
+  gpu: number | null;
+  /** Used and all, in MB. */
+  memory: [number, number] | null;
+  disk: [number, number] | null;
 }
 
 /** A plugin, or this one, that brings jobs from a CI system. */
@@ -50,7 +61,7 @@ const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", li
 /** Leaves room under the host's limit of 5 for the "and more" notice. */
 const MAX_NOTICES = 4;
 
-export const label = (c: Computer): string => c.name || "Unnamed computer";
+export const label = (c: Computer): string => c.name || "Unnamed worker";
 const system = (c: Computer): string => SYSTEMS[c.os] ?? c.os;
 
 export function status(c: Computer): string {
@@ -64,6 +75,50 @@ export function status(c: Computer): string {
   ].filter(Boolean);
   if (work.length > 0) return work.join(", ");
   return c.slots > 0 ? "Ready" : "Paused";
+}
+
+const gb = (mb: number): string => {
+  const n = mb / 1024;
+  return n < 1000 ? `${Math.round(n)} GB` : `${(n / 1024).toFixed(1)} TB`;
+};
+
+/** A busy CPU is the point of a worker. Full memory or a full disk is a problem. */
+function fullness(percent: number): string {
+  if (percent >= 95) return "bad";
+  return percent >= 85 ? "warn" : "info";
+}
+
+/** A bar each for the CPU, graphics card, memory and disk, as far as they are known. */
+export function meters(c: Computer) {
+  const u = c.usage;
+  if (!u) return [];
+  const [, worker, limit] = c.load ?? [0, 255, 0];
+  const space = (name: string, [used, all]: [number, number]) => {
+    const percent = Math.round((100 * used) / all);
+    return { label: name, percent, tone: fullness(percent), text: `${gb(used)} of ${gb(all)}` };
+  };
+  const busy = (name: string, percent: number) => ({
+    label: name,
+    percent,
+    tone: "info",
+    text: `${percent}%`,
+  });
+  return [
+    {
+      ...busy("CPU", u.cpu),
+      ...(worker === 255 ? {} : { detail: `Jobs use ${worker}% of ${limit}% allowed` }),
+    },
+    ...(u.gpu === null ? [] : [busy("GPU", u.gpu)]),
+    ...(u.memory ? [space("RAM", u.memory)] : []),
+    ...(u.disk ? [space("Disk", u.disk)] : []),
+  ];
+}
+
+/** Whether two lists differ only in how busy the computers are. */
+export function sameButUsage(a: Computer[], b: Computer[]): boolean {
+  const rest = (all: Computer[]) =>
+    JSON.stringify(all, (key, value) => (key === "usage" || key === "load" ? undefined : value));
+  return rest(a) === rest(b);
 }
 
 const RANK = { waiting: 0, approved: 1, rejected: 2 };
@@ -96,7 +151,7 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
     const live = c.state === "approved" && c.connected;
     const detail = live && c.why ? c.why : null;
     const [, worker, limit] = c.load ?? [0, 255, 0];
-    const cpu = live && worker !== 255 ? `CPU ${worker}% of ${limit}% allowed` : null;
+    const cpu = live && !c.usage && worker !== 255 ? `CPU ${worker}% of ${limit}% allowed` : null;
     return {
       id: c.code,
       title: label(c),
@@ -113,6 +168,7 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
         .join(" · "),
       badge: status(c),
       actions,
+      meters: live && c.usage ? meters(c) : undefined,
     };
   });
 }
@@ -136,7 +192,7 @@ export function notices(all: Computer[]): Map<string, PluginNotice> {
   if (more > 0) {
     out.set("more", {
       title: `${more} more waiting to join as workers`,
-      detail: "See Plugins, Frogg Workers, Computers.",
+      detail: "See Plugins, Frogg Workers, Workers.",
     });
   }
   return out;
@@ -150,7 +206,7 @@ export function providerNotices(ci: Ci, others: number): Map<string, PluginNotic
     const params = { code: p.id };
     out.set(`ci:${p.id}`, {
       title: `${p.name} wants to run CI jobs`,
-      detail: `On the computers lent to this host, in a fresh sandbox each time. Its ID is ${p.id}.`,
+      detail: `On the workers lent to this host, in a fresh sandbox each time. Its ID is ${p.id}.`,
       actions: [
         { label: "Allow", method: "ci.allow", params },
         { label: "Block", method: "ci.block", params },
@@ -164,11 +220,11 @@ const REASONS: Record<string, string> = {
   cancelled: "Cancelled",
   "time-limit": "Over its time limit",
   "stopped-by-job": "Stopped",
-  "worker-stopped": "Stopped by the computer",
-  "worker-lost": "Computer disconnected",
+  "worker-stopped": "Stopped by the worker",
+  "worker-lost": "Worker disconnected",
   refused: "Turned down",
   failed: "Didn't start",
-  "no-worker": "No free computer",
+  "no-worker": "No free worker",
 };
 
 export function jobState(j: Job): string {
@@ -273,7 +329,7 @@ export function ciForm(ci: Ci) {
 
 export function summary(all: Computer[]): string {
   const approved = all.filter((c) => c.state === "approved");
-  if (approved.length === 0) return "No computers added yet.";
+  if (approved.length === 0) return "No workers added yet.";
   return approved.map((c) => `${label(c)}: ${status(c).toLowerCase()}`).join(", ");
 }
 

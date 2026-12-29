@@ -10,6 +10,7 @@ import {
   notices,
   panelItems,
   providerNotices,
+  sameButUsage,
   status,
   type Ci,
   type Computer,
@@ -36,7 +37,7 @@ const pc = (over: Partial<Computer>): Computer => ({
 test("a waiting computer comes first and can be approved or rejected", () => {
   const items = panelItems([pc({}), pc({ code: "ccccc-ddddd", name: "", state: "waiting" })]);
   assert.equal(items[0].id, "ccccc-ddddd");
-  assert.equal(items[0].title, "Unnamed computer");
+  assert.equal(items[0].title, "Unnamed worker");
   assert.deepEqual(
     items[0].actions.map((a) => a.label),
     ["Approve", "Reject"],
@@ -59,6 +60,35 @@ test("shows CPU use against the limit while working, when it is known", () => {
   assert.match(line([60, 43, 50]), /CPU 43% of 50% allowed/);
   assert.doesNotMatch(line([60, 255, 50]), /CPU/);
   assert.doesNotMatch(line(null), /CPU/);
+});
+
+test("a bar for each part of the PC that is known", () => {
+  const usage = { cpu: 82, gpu: 41, memory: [27_853, 32_768], disk: [1_000_000, 1_900_000] };
+  const row = (over: object) => panelItems([pc({ jobs: 1, load: [82, 70, 95], ...over })])[0];
+  const now = row({ usage });
+  assert.deepEqual(
+    now.meters?.map((m) => [m.label, m.percent, m.text, m.tone]),
+    [
+      ["CPU", 82, "82%", "info"],
+      ["GPU", 41, "41%", "info"],
+      ["RAM", 85, "27 GB of 32 GB", "warn"],
+      ["Disk", 53, "977 GB of 1.8 TB", "info"],
+    ],
+  );
+  assert.doesNotMatch(now.subtitle, /CPU/, "not said twice");
+  const few = row({ usage: { cpu: 1, gpu: null, memory: null, disk: null } });
+  assert.deepEqual(
+    few.meters?.map((m) => m.label),
+    ["CPU"],
+  );
+  assert.equal(row({ usage, connected: false }).meters, undefined);
+  assert.equal(row({}).meters, undefined, "an older worker");
+});
+
+test("tells how busy a PC is from other changes", () => {
+  const usage = { cpu: 1, gpu: null, memory: null, disk: null };
+  assert.equal(sameButUsage([pc({})], [pc({ usage, load: [1, 2, 3] })]), true);
+  assert.equal(sameButUsage([pc({})], [pc({ usage, jobs: 1 })]), false);
 });
 
 test("asks only about waiting computers and never exceeds the host's limit", () => {

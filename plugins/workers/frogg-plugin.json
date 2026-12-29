@@ -1,7 +1,7 @@
 {
   "id": "frogg.workers",
   "name": "Frogg Workers",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "apiVersion": 2,
   "scope": "daemon",
   "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits.",
@@ -11,7 +11,7 @@
   "contributes": {
     "commands": [{ "id": "workers.status", "title": "Frogg Workers: show status" }],
     "panels": [
-      { "id": "workers", "title": "Computers", "kind": "list" },
+      { "id": "workers", "title": "Workers", "kind": "list" },
       { "id": "ci", "title": "CI jobs", "kind": "list" },
       { "id": "ci-answer", "title": "Allow or block a CI system", "kind": "form" },
       { "id": "tools", "title": "Tools for sandboxes", "kind": "list" },
@@ -24,7 +24,7 @@
     "tabs": [
       {
         "id": "computers",
-        "title": "Computers",
+        "title": "Workers",
         "panels": ["workers"],
         "commands": ["workers.status"]
       },
@@ -55,7 +55,7 @@
         "title": "Use for all agents' browsers",
         "type": "boolean",
         "default": false,
-        "description": "Playwright scripts of agents started from now on open Chromium on a lent computer. Without a free one they use this host, as before. Their pages load through this host."
+        "description": "Playwright scripts of agents started from now on open Chromium on a worker. Without a free one they use this host, as before. Their pages load through this host."
       },
       {
         "key": "address",
@@ -68,7 +68,7 @@
         "title": "Port for workers",
         "type": "number",
         "default": 6970,
-        "description": "Workers connect here. Computers already added keep the old port until you pair them again."
+        "description": "Workers connect here. Those already added keep the old port until you pair them again."
       },
       {
         "key": "clientPort",
@@ -81,7 +81,7 @@
         "key": "githubRepos",
         "title": "GitHub repositories",
         "type": "string",
-        "description": "Their jobs with runs-on [self-hosted, windows, x64, frogg-worker] run on lent computers. Pull requests never do. Such as owner/app. A job gets a build tool by adding its name to runs-on; owner/app+node adds it to all jobs. Separate with spaces."
+        "description": "Their jobs with runs-on [self-hosted, windows, x64, frogg-worker] run on workers. Pull requests never do. Such as owner/app. A job gets a build tool by adding its name to runs-on; owner/app+node adds it to all jobs. Separate with spaces."
       },
       {
         "key": "githubToken",

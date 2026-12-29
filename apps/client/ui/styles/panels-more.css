@@ -437,6 +437,57 @@
   overflow-wrap: anywhere;
   animation: pn-enter calc(200ms * var(--motion)) var(--ease) both;
 }
+/* Bars of an item, such as a worker's CPU and memory: in a row, two by two on a phone. */
+.pn-meters {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px 16px;
+}
+.pn-meter {
+  --pn-meter-c: var(--cyan);
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: calc(11px * var(--text-scale));
+}
+.pn-meter[data-tone="good"] {
+  --pn-meter-c: var(--mint);
+}
+.pn-meter[data-tone="warn"] {
+  --pn-meter-c: var(--amber);
+}
+.pn-meter[data-tone="bad"] {
+  --pn-meter-c: var(--coral);
+}
+.pn-meter[data-tone="neutral"] {
+  --pn-meter-c: var(--muted);
+}
+.pn-meter-label {
+  color: var(--muted);
+}
+.pn-meter-text {
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pn-meter-bar {
+  grid-column: 1 / -1;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--wash);
+}
+.pn-meter-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--pn-meter-c);
+  transition: width calc(300ms * var(--motion)) var(--ease-std, ease-out);
+}
 .pn-plugin-item-actions {
   display: flex;
   flex-wrap: wrap;

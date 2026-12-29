@@ -15,10 +15,11 @@ mod toolchain;
 mod tools;
 
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA},
+    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, USAGE},
     keys,
     link::{Link, Writer},
     playwright,
+    usage::Usage,
 };
 use serde_json::{json, Value};
 use std::{
@@ -47,6 +48,9 @@ struct Peer {
     why: String,
     /// Whole PC, sandbox, limit; as `Kind::Load`.
     load: Option<[u8; 3]>,
+    /// How busy its PC is. Older workers don't say.
+    knows_usage: bool,
+    usage: Option<Usage>,
     streams: HashMap<u32, TcpStream>,
     /// Playwright versions whose browsers it has, such as `1.66`.
     playwright: Vec<String>,
@@ -333,6 +337,7 @@ impl Hub {
                 .filter(|_| !p.streams.is_empty() || p.build.is_some() || p.run.is_some())
                 .map(|l| l.to_vec())
                 .into();
+            v["usage"] = json!(p.usage);
             all.insert(code.clone(), v);
         }
         let list = Value::from_iter(all.into_values());
@@ -380,6 +385,8 @@ impl Hub {
                 slots: 0,
                 why: String::new(),
                 load: None,
+                knows_usage: store::knows(&data, USAGE),
+                usage: None,
                 streams: HashMap::new(),
                 playwright: store::playwright(&data),
                 builds: false,
@@ -420,9 +427,14 @@ impl Hub {
                 told = true;
                 // An older worker takes only the exact word it knows.
                 let all = self.peers.lock().unwrap();
-                let ci = all.get(code).is_some_and(|p| p.knows_ci);
+                let p = all.get(code);
+                let ci = p.is_some_and(|p| p.knows_ci);
+                let usage = p.is_some_and(|p| p.knows_usage);
                 drop(all);
-                let knows = if ci { BUILDS_AND_CI } else { BUILDS };
+                let mut knows = if ci { BUILDS_AND_CI } else { BUILDS }.to_vec();
+                if usage {
+                    knows.extend_from_slice(format!(",{USAGE}").as_bytes());
+                }
                 if writer.send(&Frame::new(Kind::Approved, 0, knows)).is_err() {
                     return;
                 }
@@ -442,7 +454,7 @@ impl Hub {
     fn read(&self, code: &str, conn: u32, link: &mut Link) -> io::Result<()> {
         loop {
             let f = link.reader.recv()?;
-            let gated = matches!(f.kind, Kind::State | Kind::Builds | Kind::Ci);
+            let gated = matches!(f.kind, Kind::State | Kind::Builds | Kind::Ci | Kind::Usage);
             let approved = !gated || self.store.approved().contains_key(code);
             let mut all = self.peers.lock().unwrap();
             let Some(p) = all.get_mut(code).filter(|p| p.conn == conn) else {
@@ -494,6 +506,11 @@ impl Hub {
                 }
                 Kind::Load => {
                     p.load = f.data[..].try_into().ok();
+                    drop(all);
+                    self.report();
+                }
+                Kind::Usage if approved => {
+                    p.usage = Usage::read(&f.data);
                     drop(all);
                     self.report();
                 }
@@ -663,12 +680,29 @@ mod tests {
         for (hello, word) in [
             (r#"{"version":"0.3.1"}"#, BUILDS),
             (r#"{"features":["ci"]}"#, BUILDS_AND_CI),
+            (r#"{"features":["ci","usage"]}"#, b"builds,ci,usage"),
         ] {
             let d = tempfile::tempdir().unwrap();
             let mut link = worker(&hub(d.path(), ""), d.path(), hello);
             let f = link.reader.recv().unwrap();
             assert_eq!((f.kind, &f.data[..]), (Kind::Approved, word));
         }
+    }
+
+    #[test]
+    fn a_worker_says_how_busy_its_pc_is() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let mut link = worker(&hub, d.path(), r#"{"features":["usage"]}"#);
+        assert_eq!(link.reader.recv().unwrap().kind, Kind::Approved);
+        let sent = r#"{"cpu":70,"gpu":null,"memory":[8000,32000],"disk":[9,10]}"#;
+        link.writer
+            .send(&Frame::new(Kind::Usage, 0, sent.as_bytes()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let shown = hub.printed.lock().unwrap().clone();
+        let sent: Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(shown[0]["usage"], sent, "{shown}");
     }
 
     #[test]

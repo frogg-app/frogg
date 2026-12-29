@@ -40,6 +40,9 @@ pub enum Kind {
     /// A CI job's connection to the internet, made by the hub: see `net`. The stream is the
     /// connection's own number.
     Net = 17,
+    /// How busy the worker's PC is: a `usage::Usage` as JSON. Only sent to a hub that put `USAGE` in
+    /// `Approved`, which it only does for a worker that listed it in `Hello`.
+    Usage = 18,
 }
 
 pub const BUILDS: &[u8] = b"builds";
@@ -47,6 +50,7 @@ pub const BUILDS: &[u8] = b"builds";
 pub const BUILDS_AND_CI: &[u8] = b"builds,ci";
 /// In `Hello`'s `features`.
 pub const CI: &str = "ci";
+pub const USAGE: &str = "usage";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -95,6 +99,7 @@ impl Frame {
             15 => Kind::Ci,
             16 => Kind::Run,
             17 => Kind::Net,
+            18 => Kind::Usage,
             _ => return Err(bad("unknown frame kind")),
         };
         let stream = u32::from_le_bytes(bytes[1..5].try_into().unwrap());

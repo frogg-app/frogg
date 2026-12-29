@@ -16,6 +16,7 @@ mod sandbox;
 #[cfg_attr(windows, path = "tray.rs")]
 #[cfg_attr(not(windows), path = "console.rs")]
 mod ui;
+mod usage;
 
 use app::App;
 use compute_worker::keys;
@@ -130,6 +131,8 @@ fn run() -> io::Result<()> {
     ctrlc::set_handler(move || a.quit()).map_err(io::Error::other)?;
     let a = app.clone();
     std::thread::spawn(move || a.watch_pc());
+    let a = app.clone();
+    std::thread::spawn(move || a.watch_usage());
     let a = app.clone();
     std::thread::spawn(move || a.run_network());
     let a = app.clone();
