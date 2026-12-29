@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-app"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 dependencies = [
  "base64 0.22.1",
  "frogg-plugin-frame",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-client-core"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-plugin-frame"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 
 [[package]]
 name = "frogg-protocol"
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-render"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 dependencies = [
  "leptos",
  "pulldown-cmark",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-render-demo"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 dependencies = [
  "console_error_panic_hook",
  "frogg-render",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "frogg-ui"
-version = "1.8.0-next.45"
+version = "1.8.0-next.46"
 dependencies = [
  "base64 0.22.1",
  "console_error_panic_hook",
