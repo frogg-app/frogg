@@ -209,6 +209,16 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
                     .hint("New session with this context"),
             );
         }
+        if has_feature("agentSideChat") {
+            let of = s.clone();
+            list.push(
+                MenuItem::new("Side chat", move || {
+                    crate::state::side_chats::store().open(&of, None)
+                })
+                .icon(Ico::MessageSquare)
+                .hint("Ask about it in a window that keeps nothing"),
+            );
+        }
         if can_rewind {
             let has_target = target.get().is_some();
             let enabled = has_target && !running;

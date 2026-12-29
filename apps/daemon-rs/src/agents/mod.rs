@@ -60,6 +60,7 @@ pub mod sender;
 mod sent_log;
 mod session_usage;
 mod shell_escape;
+pub mod side_chat;
 pub mod sidecar;
 mod snapshots;
 pub mod structured;
@@ -215,6 +216,7 @@ pub const CLAIMED: &[&str] = &[
     "agent.processes.list.request",
     "agent.processes.unload_idle.request",
     "agent.fork_context.request",
+    "agent.side_chat.open.request",
     "agent.config.apply.request",
     "agent.detach.request",
     "agent.timeline.list_prompts.request",
@@ -268,6 +270,8 @@ pub enum EventKind {
     Update,
     /// `agent_stream`: every client, or the viewers with selective delivery.
     Stream,
+    /// Clients viewing the agent: what a side chat does concerns no list.
+    Viewers,
     /// Everyone (permission prompts and resolutions).
     All,
     /// `providers_snapshot_update`, in the variant for clients with or without
@@ -311,6 +315,7 @@ impl Conn {
         match event.kind {
             EventKind::Update => self.subscribed,
             EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
+            EventKind::Viewers => self.viewed.contains(&event.agent_id),
             EventKind::All => true,
             EventKind::Providers {
                 custom_icons,
@@ -429,6 +434,8 @@ struct Agent {
     shell: shell_escape::Pending,
     /// [`Hub::setup_note`] of the live session; empty when no setup was running.
     setup_note: Option<String>,
+    /// The main session's chat as text, for a side chat's first prompt when it is not a fork.
+    side_context: Option<String>,
 }
 
 /// A prompt waiting for its turn.
@@ -1642,9 +1649,13 @@ impl Hub {
         let snapshot = self.snapshot(agent);
         let project = Self::placement(agent, &self.registry()).unwrap_or(Value::Null);
         state.sync_seq += 1;
+        let kind = match side_chat::parent_of(&agent.record) {
+            Some(_) => EventKind::Viewers,
+            None => EventKind::Update,
+        };
         self.emit(
             agent_id,
-            EventKind::Update,
+            kind,
             json!({ "type": "agent_update", "payload": {
                 "kind": "upsert", "agent": snapshot, "project": project,
                 "generation": self.generation, "seq": state.sync_seq,
@@ -1731,6 +1742,9 @@ impl Hub {
             .to_string();
         // Synchronous histories carry no subagents.
         let mut items = provider.history(&session);
+        if side_chat::parent_of(&agent.record).is_some() {
+            side_chat::own_history(&mut items);
+        }
         self.sent.restore(agent.str("id").unwrap_or(""), &mut items);
         Self::fill_history(agent, items);
     }
@@ -1821,6 +1835,9 @@ impl Hub {
             agent.timeline.epoch.clone(),
             !agent.timeline.rows.is_empty(),
         );
+        if side_chat::parent_of(&agent.record).is_some() {
+            side_chat::own_history(&mut items);
+        }
         self.sent.restore(id, &mut items);
         let subagents = Self::fill_history(agent, items);
         if late && agent.timeline.epoch != epoch {
@@ -2080,6 +2097,13 @@ impl Hub {
                     hub.handle_now(&message, &conn)
                 }));
             }
+        }
+        if kind == "agent.side_chat.open.request" {
+            let hub = self.clone();
+            let (message, conn) = (message.clone(), conn.clone());
+            return Dispatch::Later(Box::pin(async move {
+                vec![hub.open_side_chat(&message, &conn).await]
+            }));
         }
         if kind == "resume_agent_request" {
             let hub = self.clone();
@@ -3238,6 +3262,7 @@ impl Hub {
         let mut list: Vec<(pager::Position, &Agent)> = state
             .agents
             .values()
+            .filter(|a| a.record.get("internal") != Some(&json!(true)))
             .filter(|a| include_archived || a.record.get("archivedAt").map_or(true, Value::is_null))
             .filter(|a| statuses.as_ref().map_or(true, |s| s.contains(&a.status)))
             .filter(|a| {
@@ -3812,6 +3837,12 @@ impl Hub {
                 text.clone(),
             );
         }
+        let opens_side_chat = !beside
+            && side_chat::parent_of(&agent.record).is_some()
+            && agent
+                .record
+                .get("lastUserMessageAt")
+                .is_none_or(Value::is_null);
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows)
             .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
@@ -3898,6 +3929,11 @@ impl Hub {
                 &text,
                 message.get("attachments"),
             ));
+        let prompt = if opens_side_chat {
+            side_chat::first_prompt(&prompt, agent.side_context.take().as_deref())
+        } else {
+            prompt
+        };
         self.sent.record(&id, &prompt, &shown);
         if prompt != text {
             agent
@@ -6946,7 +6982,11 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
-        self.release(&agent);
+        if side_chat::parent_of(&agent.record).is_some() {
+            self.erase(&agent);
+        } else {
+            self.release(&agent);
+        }
         self.remove_files(&agent);
         self.text.remove(&id);
         self.sent.remove(&id);
@@ -6959,6 +6999,8 @@ impl Hub {
             }}),
         );
         self.forget_work(&mut state, &id, &agent);
+        drop(state);
+        self.close_side_chats(&id);
         Ok(id)
     }
 
@@ -7036,6 +7078,7 @@ impl Hub {
             Ok(())
         })?;
         self.release_todo_claims(&id);
+        self.close_side_chats(&id);
         Ok((id, at))
     }
 
@@ -7300,6 +7343,7 @@ impl Agent {
             native: Arc::default(),
             shell: Default::default(),
             setup_note: None,
+            side_context: None,
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),

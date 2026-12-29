@@ -23,7 +23,7 @@
 //! The process dies with the daemon (`procs::spawn`), and `close` (agent deleted, archived
 //! or idle-unloaded) stops it; the next turn resumes the session by id.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2004,6 +2004,49 @@ fn turn_anchors(transcript: &str) -> Vec<(String, Option<String>)> {
     anchors
 }
 
+/// The last entry of the main thread with no tool call open before it: a conversation copied in
+/// the middle of a turn goes on from there.
+fn last_settled(transcript: &str) -> Option<String> {
+    let mut open: HashSet<String> = HashSet::new();
+    let mut last = None;
+    for entry in transcript
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e.get("isSidechain") != Some(&Value::Bool(true)))
+    {
+        let kind = str_of(&entry, "type").unwrap_or("");
+        let Some(uuid) = str_of(&entry, "uuid") else {
+            continue;
+        };
+        if !matches!(kind, "user" | "assistant" | "attachment" | "system") {
+            continue;
+        }
+        let content = entry.pointer("/message/content").and_then(Value::as_array);
+        for block in content.into_iter().flatten() {
+            match str_of(block, "type") {
+                Some("tool_use") => open.extend(str_of(block, "id").map(str::to_owned)),
+                Some("tool_result") => {
+                    open.remove(str_of(block, "tool_use_id").unwrap_or(""));
+                }
+                // The user's words after a stop: what was open then never gets an answer.
+                Some("text") if kind == "user" => open.clear(),
+                _ => {}
+            }
+        }
+        if kind == "user"
+            && entry
+                .pointer("/message/content")
+                .is_some_and(Value::is_string)
+        {
+            open.clear();
+        }
+        if open.is_empty() {
+            last = Some(uuid.to_string());
+        }
+    }
+    last
+}
+
 /// The SDK's `forkSession(sessionId, { upToMessageId })`: the main-thread entries up to
 /// and including `up_to`, re-keyed to fresh uuids under a new session id. Returns the
 /// new session id and its JSONL.
@@ -2784,6 +2827,45 @@ impl Provider for ClaudeNativeProvider {
             }
             rewound.lock().unwrap().insert(session_id, next);
             Ok(())
+        })
+    }
+
+    fn fork(&self, agent: &TurnInput) -> BoxValue {
+        let dirs = transcript_dirs(&self.spec, &agent.provider_account_id);
+        let (cwd, session) = (agent.cwd.clone(), agent.resume_id().to_string());
+        let provider = self.spec.id.clone();
+        Box::pin(async move {
+            let copied = tokio::task::spawn_blocking(move || {
+                let path = super::claude_history::find_transcript(&dirs, &cwd, &session)
+                    .ok_or_else(|| format!("Claude session {session} has no transcript"))?;
+                let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let last = last_settled(&content)
+                    .ok_or_else(|| format!("Session {session} has no messages to fork"))?;
+                let (id, lines) = fork_transcript(&content, &session, &last)?;
+                let to = path.with_file_name(format!("{id}.jsonl"));
+                std::fs::write(to, lines).map_err(|e| e.to_string())?;
+                Ok(
+                    json!({ "provider": provider, "sessionId": id, "nativeHandle": id,
+                    "metadata": { "conversationId": id, "cwd": cwd } }),
+                )
+            });
+            copied.await.map_err(|e| e.to_string())?
+        })
+    }
+
+    fn forget(&self, persistence: Value) -> BoxResult {
+        let account = super::provider::handle_account(&persistence);
+        let dirs = transcript_dirs(&self.spec, &account);
+        let id = str_of(&persistence, "sessionId").unwrap_or("").to_string();
+        let cwd = persistence.pointer("/metadata/cwd").and_then(Value::as_str);
+        let path = super::claude_history::find_transcript(&dirs, cwd.unwrap_or(""), &id);
+        Box::pin(async move {
+            let Some(path) = path else {
+                return Ok(());
+            };
+            // Its sub-agents' transcripts are in a folder of the same name.
+            let _ = std::fs::remove_dir_all(path.with_extension(""));
+            std::fs::remove_file(path).map_err(|e| e.to_string())
         })
     }
 
@@ -4694,6 +4776,39 @@ mod tests {
         assert!(rewind_target(open, "u2")
             .unwrap_err()
             .contains("was not observed"));
+    }
+
+    #[tokio::test]
+    async fn a_fork_in_the_middle_of_a_turn_leaves_out_the_open_call_and_can_be_forgotten() {
+        let home = std::env::temp_dir().join(format!("frogg-side-{}", uuid::Uuid::new_v4()));
+        let provider = ClaudeNativeProvider::from_spec(&ProviderSpec {
+            id: "claude".into(),
+            extends: "claude".into(),
+            env: [("CLAUDE_CONFIG_DIR".to_string(), home.display().to_string())].into(),
+            ..Default::default()
+        });
+        let cwd = "/work/shop";
+        let dir = super::super::claude_history::project_dir(&home, cwd);
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = json!({ "type": "assistant", "uuid": "a3", "parentUuid": "a2", "sessionId": "s",
+            "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "t9" }] } });
+        let main = dir.join("s.jsonl");
+        std::fs::write(&main, format!("{}{open}\n", transcript("s"))).unwrap();
+        let input = TurnInput {
+            cwd: cwd.into(),
+            session_id: "s".into(),
+            provider_account_id: Some(None),
+            ..Default::default()
+        };
+        let handle = provider.fork(&input).await.unwrap();
+        let id = handle["sessionId"].as_str().unwrap();
+        let copy = dir.join(format!("{id}.jsonl"));
+        let text = std::fs::read_to_string(&copy).unwrap();
+        assert!(text.contains("second") && !text.contains("t9"), "{text}");
+        provider.forget(handle.clone()).await.unwrap();
+        assert!(!copy.exists() && main.exists());
+        provider.forget(handle).await.unwrap();
+        std::fs::remove_dir_all(home).ok();
     }
 
     #[test]

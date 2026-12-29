@@ -82,3 +82,15 @@ was chosen, what else was possible, and what a change would take. Newest last.
   the finger, as it would go on sending keys. Pinch zoom no longer starts on the terminal.
 - **Tried** in Chromium's phone mode, not on a real phone.
 - **To change:** small.
+
+## 10. Side chats (`/btw`): how they are kept and when they go
+
+- **Chosen:** a side chat is an agent of its own that no list has, forked the moment its window opens.
+  In the middle of a turn the fork ends before the tool call that is still running.
+- **The note:** the first message tells the agent that this is a side chat, that the main session owns
+  the task, and to change files only when asked. It keeps the session's model and permission mode.
+- **Closing deletes at once,** without asking. Archiving or deleting the session closes its side chats
+  too. Windows come back after a reload; one that no app comes back to is deleted after 7 days.
+- **Limits:** Claude and Codex make a real fork. Other providers get the conversation as text, and
+  what they store themselves about a side chat stays. So does Claude's with the Node sidecar on.
+- **To change:** small for the wording and the 7 days; medium per provider for a real fork.

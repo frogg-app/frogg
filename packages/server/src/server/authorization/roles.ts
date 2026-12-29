@@ -64,6 +64,7 @@ const INBOUND_ROLE = {
   "agent.provider_subagents.list.request": "viewer",
   "agent.provider_subagents.timeline.get.request": "viewer",
   "agent.rewind.request": "operator",
+  "agent.side_chat.open.request": "operator",
   "agent.timeline.list_prompts.request": "viewer",
   "agent.timeline.set_subscription.request": "viewer",
   agent_permission_response: "operator",

@@ -283,6 +283,7 @@ impl Agents {
     pub fn get(&self, host_id: &str, agent_id: &str) -> Option<Session> {
         self.by_host
             .with(|m| m.get(host_id).and_then(|s| s.get(agent_id)).cloned())
+            .or_else(|| super::side_chats::store().session(agent_id))
     }
 
     /// Whether a session list arrived for `host_id` on its current connection (untracked).
@@ -294,6 +295,7 @@ impl Agents {
     pub fn get_untracked(&self, host_id: &str, agent_id: &str) -> Option<Session> {
         self.by_host
             .with_untracked(|m| m.get(host_id).and_then(|s| s.get(agent_id)).cloned())
+            .or_else(|| super::side_chats::store().session_untracked(agent_id))
     }
 
     pub fn buckets(&self, host_id: Option<&str>) -> Buckets {
@@ -378,6 +380,17 @@ impl Agents {
     /// Applies an `agent_update` / `agent_deleted` push's payload. The store is current at once;
     /// what follows it hears of progress at most every [`PROGRESS_MS`], and of news right away.
     pub(crate) fn apply_push(&self, host_id: &str, kind: &str, payload: &Value) {
+        let agent = payload.get("agent").filter(|a| a.is_object());
+        if let Some(side) = agent.filter(|a| super::side_chats::is_side_chat(a)) {
+            // In no list: only its window shows it.
+            if let Some(s) = Session::from_entry(side, payload.get("project")) {
+                super::side_chats::store().put(s);
+            }
+            return;
+        }
+        if let (None, Some(id)) = (agent, payload.get("agentId").and_then(Value::as_str)) {
+            super::side_chats::store().gone(id);
+        }
         if self.store_push(host_id, kind, payload) {
             self.by_host.notify();
         } else {

@@ -642,6 +642,35 @@ impl DaemonClient {
         check_accepted(&f, "accepted", "cancelAgentAutoResume rejected")
     }
 
+    /// Opens a side chat: a throwaway fork of the agent's conversation, for its own window.
+    pub async fn open_side_chat(
+        &self,
+        agent_id: &str,
+    ) -> Result<outbound::AgentSideChatOpenResponsePayload> {
+        let f = self
+            .ns_frame(
+                "agent.side_chat.open.request",
+                json!({ "agentId": agent_id }),
+                Some(60_000),
+            )
+            .await?;
+        check_error(&f)?;
+        decode(&f)
+    }
+
+    /// Deletes an agent and what the host keeps of it.
+    pub async fn delete_agent(&self, agent_id: &str) -> Result<()> {
+        let f = self
+            .rpc_frame(
+                "delete_agent_request",
+                json!({ "agentId": agent_id }),
+                "agent_deleted",
+                None,
+            )
+            .await?;
+        check_error(&f)
+    }
+
     pub async fn cancel_agent(&self, agent_id: &str) -> Result<()> {
         let f = self
             .rpc_frame(

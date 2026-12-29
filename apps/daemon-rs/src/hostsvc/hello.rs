@@ -329,6 +329,7 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("agentThinkingUpdate", n.agents);
     on("agentForkContext", n.agents);
     on("agentForkContextCursor", n.agents);
+    on("agentSideChat", n.agents);
     on("providerSubagents", n.agents);
     // provider.account.* and provider.usage.list are native (agents/provider_rpc.rs,
     // agents/usage/); the client reads per-account usage only with both.

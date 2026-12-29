@@ -254,6 +254,8 @@ pub enum SessionMessage {
     AgentAttentionRequired(AgentAttentionRequired),
     #[serde(rename = "agent.fork_context.response")]
     AgentForkContextResponse(AgentForkContextResponse),
+    #[serde(rename = "agent.side_chat.open.response")]
+    AgentSideChatOpenResponse(AgentSideChatOpenResponse),
     #[serde(rename = "cancel_agent_response")]
     CancelAgentResponse(CancelAgentResponse),
     #[serde(rename = "clear_agent_attention_response")]
@@ -1067,8 +1069,6 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItem {
     #[serde(rename = "composerActions", skip_serializing_if = "Option::is_none")]
     pub composer_actions:
         Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemComposerActionsItem>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tabs: Option<Vec<serde_json::Value>>,
     pub settings: Vec<PluginsGetContributionsResponsePayloadContributionsItemSettingsItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub themes: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemThemesItem>>,
@@ -7746,6 +7746,23 @@ pub struct AgentForkContextResponsePayload {
     pub boundary_message_id: Option<String>,
     #[serde(rename = "boundaryCursor", skip_serializing_if = "Option::is_none")]
     pub boundary_cursor: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSideChatOpenResponse {
+    pub payload: AgentSideChatOpenResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSideChatOpenResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub agent: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 

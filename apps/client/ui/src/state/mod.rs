@@ -45,6 +45,7 @@ pub mod provider_install;
 pub mod scm;
 pub mod sessions;
 pub mod shell_words;
+pub mod side_chats;
 pub mod signin;
 pub mod storage;
 pub mod tasks;

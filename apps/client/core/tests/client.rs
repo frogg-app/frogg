@@ -681,6 +681,8 @@ fn every_request_matches_the_inbound_schema() {
         |c: DaemonClient| async move { c.detach_agent("a").await },
         |c: DaemonClient| async move { c.cancel_agent_auto_resume("a").await },
         |c: DaemonClient| async move { c.cancel_agent("a").await },
+        |c: DaemonClient| async move { c.open_side_chat("a").await.map(|_| ()) },
+        |c: DaemonClient| async move { c.delete_agent("a").await },
         |c: DaemonClient| async move { c.refresh_agent("a").await.map(|_| ()) },
         |c: DaemonClient| async move { c.update_agent("a", Some("n"), None).await },
         |c: DaemonClient| async move { c.set_agent_mode("a", "m").await.map(|_| ()) },

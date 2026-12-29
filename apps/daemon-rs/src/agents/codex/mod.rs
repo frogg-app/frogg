@@ -2612,6 +2612,25 @@ async fn rewind_thread(
         .to_string())
 }
 
+/// Deletes a thread's `sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`.
+fn remove_rollouts(home: &std::path::Path, thread: &str) -> Result<(), String> {
+    let mut dirs = vec![
+        (home.join("sessions"), 3),
+        (home.join("archived_sessions"), 0),
+    ];
+    let own = format!("-{thread}.jsonl");
+    while let Some((dir, depth)) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if depth > 0 {
+                dirs.push((entry.path(), depth - 1));
+            } else if entry.file_name().to_string_lossy().ends_with(&own) {
+                std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `thread/read` through a short-lived app-server, given up on when Codex does not answer.
 async fn read_history(
     launch: CodexLaunch,
@@ -2914,6 +2933,50 @@ impl Provider for CodexProvider {
             }
             rewound.lock().unwrap().insert(session_id, thread);
             Ok(())
+        })
+    }
+
+    fn fork(&self, agent: &TurnInput) -> BoxValue {
+        let launch = self.launch.clone();
+        let account = agent.provider_account_id.clone();
+        let (thread, cwd) = (agent.resume_id().to_string(), agent.cwd.clone());
+        let provider = self.launch.provider_id().to_string();
+        let params = json!({
+            "threadId": thread, "cwd": cwd, "model": agent.model,
+            "serviceTier": service_tier(agent),
+            "excludeTurns": true, "persistExtendedHistory": true,
+        });
+        Box::pin(async move {
+            let asked = scratch(&launch, &cwd, &account, move |s| {
+                Box::pin(async move {
+                    s.rpc
+                        .request("thread/fork", params, Some(REQUEST_TIMEOUT))
+                        .await
+                })
+            });
+            let forked = asked.await??;
+            let id = forked
+                .pointer("/thread/id")
+                .and_then(Value::as_str)
+                .ok_or("Codex thread/fork did not return a thread id")?;
+            Ok(
+                json!({ "provider": provider, "sessionId": id, "nativeHandle": id,
+                "metadata": { "conversationId": id, "cwd": cwd } }),
+            )
+        })
+    }
+
+    /// Codex can only archive a thread: its rollout files are deleted here.
+    fn forget(&self, persistence: Value) -> BoxResult {
+        let account = super::provider::handle_account(&persistence);
+        let home = commands::codex_home(&launch_env(&self.launch, &account));
+        let thread = persistence["sessionId"].as_str().unwrap_or("").to_owned();
+        Box::pin(async move {
+            if uuid::Uuid::parse_str(&thread).is_err() {
+                return Ok(());
+            }
+            let removed = tokio::task::spawn_blocking(move || remove_rollouts(&home, &thread));
+            removed.await.map_err(|e| e.to_string())?
         })
     }
 

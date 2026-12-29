@@ -137,6 +137,9 @@ fn activity(last: Option<&Entry>, waiting: bool) -> String {
 pub fn Chat(
     agent_id: String,
     #[prop(optional_no_strip)] on_back: Option<Callback<()>>,
+    /// In a side chat's window: only the conversation and the composer.
+    #[prop(optional)]
+    side: bool,
 ) -> impl IntoView {
     let app = crate::state::get();
     let host = app.hosts.active_id.get_untracked().unwrap_or_default();
@@ -181,8 +184,10 @@ pub fn Chat(
             app.ui.open_sub.set(None);
         }
     });
-    Effect::new(move |_| subwork::open_detail().set(work.detail.get()));
-    on_cleanup(|| subwork::open_detail().set(None));
+    if !side {
+        Effect::new(move |_| subwork::open_detail().set(work.detail.get()));
+        on_cleanup(|| subwork::open_detail().set(None));
+    }
     // Tool rows settle calls the timeline left "running" once the agent is no longer working.
     provide_context(subwork::TurnLive(Signal::derive(move || {
         session.with(|s| {
@@ -305,11 +310,12 @@ pub fn Chat(
             session,
             turns,
             idle: Signal::derive(move || {
-                session.with(|s| {
-                    s.as_ref().is_some_and(|s| {
-                        !matches!(s.agent.status.as_str(), "running" | "initializing")
+                !side
+                    && session.with(|s| {
+                        s.as_ref().is_some_and(|s| {
+                            !matches!(s.agent.status.as_str(), "running" | "initializing")
+                        })
                     })
-                })
             }),
         });
     }
@@ -395,9 +401,15 @@ pub fn Chat(
     let error = tl.error.clone();
     let failed = tl.error.clone();
     let empty_note = move || {
-        (loaded.get() && failed.with(Option::is_none) && rows.with(Vec::is_empty) && !running.get()).then(|| {
-            view! { <div class="tl-empty t-label">"no messages yet · say what to do below"</div> }
-        })
+        (loaded.get() && failed.with(Option::is_none) && rows.with(Vec::is_empty) && !running.get())
+            .then(|| {
+                let note = if side {
+                    "ask about the session · closing deletes this chat"
+                } else {
+                    "no messages yet · say what to do below"
+                };
+                view! { <div class="tl-empty t-label">{note}</div> }
+            })
     };
     let loaded = tl.loaded.clone();
     let loading = move || {
@@ -478,7 +490,7 @@ pub fn Chat(
     let strip_host = host.clone();
     view! {
         <div class="chat" class:phone=phone>
-            <ChatHead session=session on_back=on_back rows=all_rows work=work />
+            {(!side).then(|| view! { <ChatHead session=session on_back=on_back rows=all_rows work=work /> })}
             <div class="chat-sync" class:on=catching_up role="progressbar" aria-label="Updating the conversation" aria-hidden=move || (!catching_up.get()).to_string()></div>
             <sync_strip::SyncStrip host=strip_host tl=strip_tl agent_id=agent_id.clone() />
             {move || match work.detail.get() {
@@ -557,12 +569,16 @@ pub fn Chat(
                         <span>{move || crate::i18n::t(if unseen.get() { "chat.new_messages" } else { "chat.to_latest" })}</span>
                     </button>
                 </Show>
-                <item::SelectionChip session=session />
-                <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
+                {(!side).then(|| view! {
+                    <item::SelectionChip session=session />
+                    <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
+                })}
                 </div>
                 <div class="chat-composer">
-                    <Viewers agent_id=agent_id.clone() online=online typing=typing />
-                    <ComposerNotices session=session />
+                    {(!side).then(|| view! {
+                        <Viewers agent_id=agent_id.clone() online=online typing=typing />
+                        <ComposerNotices session=session />
+                    })}
                     <Composer
                         agent_id=agent_id.clone()
                         session=session
@@ -570,7 +586,8 @@ pub fn Chat(
                         typing=typing
                         online=online
                         provider=provider
-                        compact=phone
+                        compact=phone || side
+                        side=side
                     />
                 </div>
             </div>

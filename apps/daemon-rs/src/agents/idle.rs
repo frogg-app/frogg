@@ -151,11 +151,12 @@ impl Hub {
         tokio::spawn(async move {
             loop {
                 let Some(h) = hub.upgrade() else { return };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                h.sweep_side_chats(now);
                 if let Some(days) = configured_days(&home) {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
                     h.sweep_idle(days, now);
                 }
                 drop(h);

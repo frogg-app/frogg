@@ -1,0 +1,133 @@
+/* Side chats (shell/side_chats.rs): floating windows just over the shell (51), under dialogs. */
+.side-chats {
+  position: fixed;
+  inset: 0;
+  z-index: 52;
+  pointer-events: none;
+}
+.side-chat {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  background: var(--bg2);
+  border: var(--bw) solid var(--line2);
+  border-radius: 10px;
+  box-shadow: 0 16px 48px color-mix(in srgb, var(--shadow) 60%, transparent);
+  --tl-gutter: 14px;
+  animation: side-chat-in calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+/* No transform: menus inside are placed against the app's window. */
+@keyframes side-chat-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+.side-chat.dragging {
+  user-select: none;
+}
+.side-chat-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 8px 0 12px;
+  border-bottom: var(--bw) solid var(--line);
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.side-chat.dragging .side-chat-head {
+  cursor: grabbing;
+}
+.side-chat-title {
+  flex: none;
+  font-size: calc(12.5px * var(--text-scale));
+  color: var(--text);
+}
+.side-chat-of {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12px * var(--text-scale));
+}
+.side-chat-wait {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.side-chat > .chat {
+  background: none;
+}
+.side-chat .chat-composer {
+  padding: 8px 10px 10px;
+}
+.side-chat-edge {
+  position: absolute;
+  touch-action: none;
+}
+.side-chat-edge.n,
+.side-chat-edge.s {
+  left: 8px;
+  right: 8px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.side-chat-edge.e,
+.side-chat-edge.w {
+  top: 8px;
+  bottom: 8px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.side-chat-edge.n,
+.side-chat-edge.ne,
+.side-chat-edge.nw {
+  top: -5px;
+}
+.side-chat-edge.s,
+.side-chat-edge.se,
+.side-chat-edge.sw {
+  bottom: -5px;
+}
+.side-chat-edge.e,
+.side-chat-edge.ne,
+.side-chat-edge.se {
+  right: -5px;
+}
+.side-chat-edge.w,
+.side-chat-edge.nw,
+.side-chat-edge.sw {
+  left: -5px;
+}
+.side-chat-edge.ne,
+.side-chat-edge.nw,
+.side-chat-edge.se,
+.side-chat-edge.sw {
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+}
+.side-chat-edge.nw,
+.side-chat-edge.se {
+  cursor: nwse-resize;
+}
+.side-chat.phone {
+  inset: 12% 0 0;
+  border-width: var(--bw) 0 0;
+  border-radius: 14px 14px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.side-chat.phone .side-chat-head {
+  height: 46px;
+  cursor: default;
+}
+.side-chat.phone .side-chat-edge {
+  display: none;
+}

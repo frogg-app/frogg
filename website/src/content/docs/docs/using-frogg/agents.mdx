@@ -152,6 +152,23 @@ the agent keeps its history, and the app opens it and confirms with a toast. In 
 frogg agent detach <child-id>
 ```
 
+## Side chats
+
+*Frogg Next only.* To ask about a session without adding to its conversation, type `/btw` and your
+question in its composer, or choose **Side chat** in its ⋯ menu. This also works while the session
+is in the middle of a task, which goes on undisturbed.
+
+A side chat opens in a floating window on a fork of the conversation as it is at that moment. The
+agent is told that it is a side chat, for questions and very short tasks. Drag the window by its
+title bar, resize it at any edge, and open as many as you like.
+
+Side chats are not in the session list. Closing the window deletes the chat from the host, and so
+does archiving the session it belongs to. Windows left open come back when you reopen the app; a side
+chat unused for 7 days is deleted.
+
+Claude Code and Codex fork the conversation itself. Other providers get it as text, and may keep
+their own record of the side chat after you close it.
+
 ## Background work
 
 A session stays **Working** after its turn ends for as long as something it started still runs:

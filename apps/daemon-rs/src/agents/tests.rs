@@ -547,6 +547,8 @@ struct Probe {
     inputs: Mutex<Vec<TurnInput>>,
     closed: Mutex<Vec<String>>,
     chats: bool,
+    forks: bool,
+    forgot: Mutex<Vec<Value>>,
     /// Its id when not "probe".
     named: Option<&'static str>,
 }
@@ -560,6 +562,19 @@ impl Provider for Probe {
     }
     fn capabilities(&self) -> Value {
         json!({ "supportsChatProfile": self.chats })
+    }
+    fn fork(&self, agent: &TurnInput) -> provider::BoxValue {
+        let forked = format!("fork-of-{}", agent.resume_id());
+        let forks = self.forks;
+        Box::pin(async move {
+            forks
+                .then(|| json!({ "sessionId": forked, "nativeHandle": forked }))
+                .ok_or("no fork".into())
+        })
+    }
+    fn forget(&self, persistence: Value) -> provider::BoxResult {
+        self.forgot.lock().unwrap().push(persistence);
+        Box::pin(async { Ok(()) })
     }
     fn close(&self, agent_id: &str) -> provider::BoxResult {
         self.closed.lock().unwrap().push(agent_id.to_string());
@@ -5192,4 +5207,126 @@ async fn an_older_archive_shows_its_cut_when_nothing_before_it_is_sure() {
         assert_eq!(said, WHOLE_CHAIN[8..], "other chat: {other_chat}");
         std::fs::remove_dir_all(home).ok();
     }
+}
+
+async fn side_chat(hub: &Arc<Hub>, c: &ConnRef, of: &str) -> Value {
+    let open = json!({ "type": "agent.side_chat.open.request", "requestId": "o", "agentId": of });
+    call(hub, c, open).await["payload"].clone()
+}
+
+#[tokio::test]
+async fn a_side_chat_forks_the_session_unlisted_and_leaves_nothing_behind() {
+    let home = temp_home();
+    let probe = Arc::new(Probe {
+        forks: true,
+        ..Default::default()
+    });
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let main = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    run(&hub, &main, json!({ "text": "build it" })).await;
+    if let Some(agent) = hub.state.lock().unwrap().agents.get_mut(&main) {
+        agent.record["persistence"] = json!({ "sessionId": "s1", "nativeHandle": "s1" });
+    }
+
+    let mut events = hub.subscribe();
+    let c = conn();
+    let opened = side_chat(&hub, &c, &main).await;
+    assert_eq!(opened["error"], Value::Null, "{opened}");
+    let side = opened["agent"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        opened["agent"]["labels"][super::side_chat::LABEL],
+        main.as_str()
+    );
+    assert_eq!(opened["agent"]["model"], "big");
+    // It is told to who opened it, not to every session list.
+    let told = events.try_recv();
+    assert!(told.is_err(), "{told:?}");
+    assert!(c.lock().unwrap().viewed.contains(&side));
+
+    run(&hub, &side, json!({ "text": "why?" })).await;
+    let input = probe.inputs.lock().unwrap().last().unwrap().clone();
+    assert_eq!(input.session_id, "fork-of-s1");
+    assert!(input.prompt.starts_with("<side-chat>"), "{}", input.prompt);
+    assert!(input.prompt.ends_with("\n\nwhy?"), "{}", input.prompt);
+    run(&hub, &side, json!({ "text": "and?" })).await;
+    assert_eq!(probe.inputs.lock().unwrap().last().unwrap().prompt, "and?");
+    while let Ok(event) = events.try_recv() {
+        assert!(event.agent_id != side || event.kind != EventKind::Update);
+    }
+    {
+        let state = hub.state.lock().unwrap();
+        let rows = &state.agents[&side].timeline.rows;
+        assert_eq!(
+            rows[0].item["text"], "why?",
+            "the window shows what was typed"
+        );
+    }
+    for kind in ["fetch_agents_request", "fetch_agent_history_request"] {
+        let list = call(&hub, &c, json!({ "type": kind, "requestId": "l" })).await;
+        assert!(!list.to_string().contains(&side), "{list}");
+    }
+    let nested = side_chat(&hub, &c, &side).await;
+    assert_eq!(nested["error"], "This is a side chat already");
+
+    let files = || {
+        let mut found = Vec::new();
+        let mut dirs = vec![home.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                match entry.path().is_dir() {
+                    true => dirs.push(entry.path()),
+                    false => found.push(entry.path().display().to_string()),
+                }
+            }
+        }
+        found.retain(|f| f.contains(&side));
+        found
+    };
+    assert!(!files().is_empty());
+    let gone = json!({ "type": "delete_agent_request", "requestId": "d", "agentId": side });
+    assert_eq!(call(&hub, &c, gone).await["type"], "agent_deleted");
+    until(|| !probe.forgot.lock().unwrap().is_empty()).await;
+    assert_eq!(probe.forgot.lock().unwrap()[0]["sessionId"], "fork-of-s1");
+    assert!(probe.closed.lock().unwrap().contains(&side));
+    assert!(files().is_empty(), "{:?}", files());
+
+    // Archiving the session closes the ones still open.
+    let left = side_chat(&hub, &c, &main).await;
+    let left = left["agent"]["id"].as_str().unwrap().to_owned();
+    hub.archive(&main).unwrap();
+    assert!(hub.agent_snapshot(&left).is_none());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_side_chat_without_a_fork_takes_the_chat_as_text_and_old_ones_go() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let main = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    run(&hub, &main, json!({ "text": "build it" })).await;
+    let opened = side_chat(&hub, &conn(), &main).await;
+    let side = opened["agent"]["id"].as_str().unwrap().to_owned();
+    run(&hub, &side, json!({ "text": "why?" })).await;
+    let prompt = probe.inputs.lock().unwrap().last().unwrap().prompt.clone();
+    assert!(prompt.contains("[User] build it"), "{prompt}");
+    assert!(prompt.ends_with("\n\nwhy?"), "{prompt}");
+
+    let now = crate::push::time::parse_iso_ms(&now()).unwrap();
+    hub.sweep_side_chats(now);
+    assert!(hub.agent_snapshot(&side).is_some());
+    hub.sweep_side_chats(now + 8 * 24 * 60 * 60 * 1000);
+    assert!(hub.agent_snapshot(&side).is_none());
+    assert!(hub.agent_snapshot(&main).is_some());
+    std::fs::remove_dir_all(home).ok();
+}
+
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..250 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out");
 }

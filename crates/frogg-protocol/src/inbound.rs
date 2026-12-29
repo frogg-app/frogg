@@ -459,6 +459,8 @@ pub enum SessionMessage {
     AgentTimelineSetSubscriptionRequest(AgentTimelineSetSubscriptionRequest),
     #[serde(rename = "agent.fork_context.request")]
     AgentForkContextRequest(AgentForkContextRequest),
+    #[serde(rename = "agent.side_chat.open.request")]
+    AgentSideChatOpenRequest(AgentSideChatOpenRequest),
     #[serde(rename = "set_agent_mode_request")]
     SetAgentModeRequest(SetAgentModeRequest),
     #[serde(rename = "set_agent_model_request")]
@@ -3669,6 +3671,14 @@ pub struct AgentForkContextRequest {
 pub struct AgentForkContextRequestBoundaryCursor {
     pub epoch: String,
     pub seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSideChatOpenRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

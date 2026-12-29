@@ -7929,6 +7929,26 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "agent.side_chat.open.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "set_agent_mode_request"
                 },
                 "agentId": {

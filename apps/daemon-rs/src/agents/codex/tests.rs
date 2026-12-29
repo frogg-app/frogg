@@ -1336,3 +1336,28 @@ async fn archiving_a_chat_archives_its_thread() {
     let failed = provider.archive_native(nowhere, false).unwrap().await;
     assert!(failed.unwrap_err().contains("no archived rollout found"));
 }
+
+#[tokio::test]
+async fn a_side_chat_forks_the_whole_thread_and_deletes_its_rollout() {
+    let home = std::env::temp_dir().join(format!("fake-codex-home-{}", uuid::Uuid::new_v4()));
+    let (provider, log) = logged("codex", &[("CODEX_HOME", home.to_str().unwrap())]);
+    let mut agent = input("side", "rw-legacy", "", None);
+    agent.persistence = Some(json!({ "sessionId": "rw-legacy", "nativeHandle": "rw-legacy" }));
+    let handle = provider.fork(&agent).await.unwrap();
+    assert_eq!(handle["nativeHandle"], "fork-of-rw-legacy");
+    let all = frames(&log);
+    let fork = all.iter().find(|f| f["method"] == "thread/fork").unwrap();
+    assert_eq!(fork["params"]["threadId"], "rw-legacy");
+    assert!(all.iter().all(|f| f["method"] != "thread/rollback"));
+
+    let day = home.join("sessions/2026/12/29");
+    std::fs::create_dir_all(&day).unwrap();
+    let (own, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let file = |id: &uuid::Uuid| day.join(format!("rollout-2026-12-29T03-02-00-{id}.jsonl"));
+    std::fs::write(file(&own), "{}").unwrap();
+    std::fs::write(file(&other), "{}").unwrap();
+    let forget = provider.forget(json!({ "sessionId": own.to_string() }));
+    forget.await.unwrap();
+    assert!(!file(&own).exists() && file(&other).exists());
+    std::fs::remove_dir_all(home).ok();
+}

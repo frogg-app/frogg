@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use frogg_client_core::{FileUploadInput, SendMessageOptions};
+use frogg_client_core::{DaemonClient, FileUploadInput, SendMessageOptions};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
@@ -343,8 +343,24 @@ pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
 /// Sends a message with its attachments: images inline, uploaded files and fork context as
 /// `attachments[]`. Also the held-message send in `session_state`.
 pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(), String> {
+    let client = crate::state::get().conn.client();
+    send_on(
+        &client.ok_or("Not connected to a host")?,
+        agent_id,
+        text,
+        atts,
+    )
+    .await
+}
+
+/// [`send`] to an agent of `client`'s host.
+pub async fn send_on(
+    client: &DaemonClient,
+    agent_id: &str,
+    text: &str,
+    atts: &[Att],
+) -> Result<(), String> {
     let app = crate::state::get();
-    let client = app.conn.client().ok_or("Not connected to a host")?;
     // A send while a turn runs steers it unless the user chose Interrupt. Interrupting cancels the
     // turn and every background subagent it started; the daemon has no queue mode, so Queue steers.
     let busy = match app.prefs.get_untracked::<String>("busyEnter").as_str() {
@@ -431,6 +447,22 @@ impl Command {
     }
 }
 
+/// The app's own command: a side chat about this session.
+fn side_chat_command() -> Command {
+    Command {
+        name: "btw".into(),
+        description: "Ask in a side chat, deleted when you close it".into(),
+        argument_hint: Some("question".into()),
+        skill: false,
+    }
+}
+
+/// What `/btw …` asks; None for any other text.
+fn side_question(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/btw")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 /// Prefix matches first, then name or description matches; commands before skills; at most 40.
 pub fn match_commands(all: &[Command], q: &str) -> Vec<Command> {
     let q = q.to_lowercase();
@@ -481,8 +513,15 @@ pub fn Composer(
     /// Static chips shown in place of the agent chips (no-agent mode).
     #[prop(optional)]
     chips: Vec<String>,
+    /// In a side chat's window: no clean cut and no side chat of its own, and what other parts of
+    /// the app write into a composer goes to the session's.
+    #[prop(optional)]
+    side: bool,
 ) -> impl IntoView {
     let agentless = on_send.is_some();
+    let can_side = Memo::new(move |_| {
+        !agentless && !side && online.get() && session_state::has_feature("agentSideChat")
+    });
     let mut draft = DRAFTS.with(|d| d.borrow().get(&agent_id).cloned().unwrap_or_default());
     // A fork's context waits to ride along with the new session's first message.
     if let Some(f) = session_menu::take_fork_draft(&agent_id) {
@@ -498,7 +537,9 @@ pub fn Composer(
     }
     let text = RwSignal::new(draft.text);
     // Client plugins' ctx.composer.insertText writes into the latest composer (#184).
-    crate::plugins::runtime::register_composer(text);
+    if !side {
+        crate::plugins::runtime::register_composer(text);
+    }
     on_cleanup(move || crate::plugins::runtime::unregister_composer(text));
     let atts = RwSignal::new(draft.atts);
     let stash = RwSignal::new(draft.stash);
@@ -519,7 +560,9 @@ pub fn Composer(
     let hl = NodeRef::<leptos::html::Div>::new();
     let input = NodeRef::<leptos::html::Textarea>::new();
     let id = StoredValue::new(agent_id.clone());
-    QUOTE_TARGET.with(|c| c.set(Some((text, input))));
+    if !side {
+        QUOTE_TARGET.with(|c| c.set(Some((text, input))));
+    }
     on_cleanup(move || {
         QUOTE_TARGET.with(|c| {
             if c.get().is_some_and(|(t, _)| t == text) {
@@ -552,7 +595,7 @@ pub fn Composer(
     }
     // The scissors send: a clean cut first, then this message goes to the fresh conversation.
     let can_cut = Memo::new(move |_| {
-        !agentless && online.get() && session_state::has_feature("agentCleanCut")
+        !agentless && !side && online.get() && session_state::has_feature("agentCleanCut")
     });
     let cut_blocked = Memo::new(move |_| {
         if running.get() {
@@ -693,11 +736,13 @@ pub fn Composer(
         let Some(q) = slash_query.get() else {
             return Vec::new();
         };
-        commands.with(|c| {
-            c.as_deref()
-                .map(|c| match_commands(c, &q))
-                .unwrap_or_default()
-        })
+        let mut all = commands.with(|c| c.clone().unwrap_or_default());
+        if can_side.get() {
+            let own = side_chat_command();
+            all.retain(|c| c.name != own.name);
+            all.insert(0, own);
+        }
+        match_commands(&all, &q)
     });
     let pick = move |c: Command| {
         text.set(format!("/{} ", c.name));
@@ -842,6 +887,14 @@ pub fn Composer(
         if let Some(f) = on_send {
             restore();
             f.run(t);
+            return;
+        }
+        if let Some(q) = side_question(&t).filter(|_| can_side.get_untracked()) {
+            if let Some(s) = session.get_untracked() {
+                let ask = (!q.is_empty() || !list.is_empty()).then(|| (q.to_owned(), list));
+                restore();
+                crate::state::side_chats::store().open(&s, ask);
+            }
             return;
         }
         let agent = id.get_value();
@@ -1107,7 +1160,7 @@ pub fn Composer(
                 <div class="slash floating up m-pop-up">
                     {move || {
                         let m = matches.get();
-                        if commands.with(Option::is_none) {
+                        if m.is_empty() && commands.with(Option::is_none) {
                             return view! { <div class="slash-empty t-label">"loading commands…"</div> }.into_any();
                         }
                         if m.is_empty() {
@@ -1339,7 +1392,7 @@ pub fn Composer(
                         .into_any()
                     }}
                     <span class="spacer"></span>
-                    <PluginComposerActions session=session />
+                    {(!side).then(|| view! { <PluginComposerActions session=session /> })}
                     <super::dictation::Dictation text=text />
                     <button
                         class="icon-btn composer-expand"
@@ -1715,6 +1768,14 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn btw_asks_a_side_chat() {
+        assert_eq!(side_question("/btw why that way?"), Some("why that way?"));
+        assert_eq!(side_question("/btw"), Some(""));
+        assert_eq!(side_question("/btwx"), None);
+        assert_eq!(side_question("so /btw"), None);
+    }
+
     #[test]
     fn quotes_each_line() {
         assert_eq!(super::quote_markdown(" a\n\nb \n"), "> a\n>\n> b\n\n");

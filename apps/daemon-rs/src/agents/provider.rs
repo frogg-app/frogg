@@ -324,6 +324,16 @@ pub trait Provider: Send + Sync {
     fn session_after_rewind(&self, _session_id: &str) -> Option<String> {
         None
     }
+    /// A copy of the agent's conversation as it is now, also in the middle of a turn, as the
+    /// persistence handle of a new one. `agent` is as for [`Provider::rewind`].
+    fn fork(&self, _agent: &TurnInput) -> BoxValue {
+        Box::pin(async { Err("This provider cannot fork.".to_string()) })
+    }
+    /// Deletes a stored conversation for good. `persistence` names the chat's account
+    /// ([`with_account`]). Does nothing where the provider keeps none of its own or offers no way.
+    fn forget(&self, _persistence: Value) -> BoxResult {
+        Box::pin(async { Ok(()) })
+    }
     /// `AgentFeature[]` for an agent's snapshot (`features`), from its stored
     /// config; None when the provider has none.
     fn features(&self, _agent_id: &str, _config: &Value) -> Option<Value> {

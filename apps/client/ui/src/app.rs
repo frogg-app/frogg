@@ -59,6 +59,7 @@ pub fn App() -> impl IntoView {
     view! {
         <TitleBar />
         <Shell />
+        <crate::shell::side_chats::SideChats />
         <Palette />
         <flows::new_session::NewSession />
         <HostSheet />

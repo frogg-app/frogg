@@ -5,6 +5,10 @@
 - **Plugins choose their own tabs (Frogg Next).** A plugin can put its panels and commands on tabs it
   names, and set the order of every tab on its page, Frogg's own included, with `contributes.tabs`.
   **Panels & commands** holds only what is left, and goes away when that is nothing.
+- **Side chats (Frogg Next).** Type `/btw` and a question, or choose **Side chat** in a session's ⋯
+  menu, to ask about a session without adding to it, also while it works. It opens a floating window
+  on a fork of the conversation, which knows it is a side chat. Drag and resize the windows, and open
+  as many as you like. They are in no session list, and closing one deletes its chat from the host.
 - **Turn off notifications from plugin sessions (Frogg Next).** Settings › Notifications has a
   **Plugin sessions** row under **Deliver by type**. Off, sessions that plugins started, and the ones
   under them, raise no OS alerts on that device; mentions of you still do. It starts on. It replaces

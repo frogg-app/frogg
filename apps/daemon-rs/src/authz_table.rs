@@ -69,6 +69,11 @@ pub const INBOUND: &[(&str, Permission, Role)] = &[
         Role::Developer,
     ),
     (
+        "agent.side_chat.open.request",
+        Permission::WorkspaceWrite,
+        Role::Developer,
+    ),
+    (
         "agent.timeline.list_prompts.request",
         Permission::WorkspaceRead,
         Role::Viewer,
@@ -1468,6 +1473,10 @@ pub const OUTBOUND: &[(&str, Option<Permission>)] = &[
         Some(Permission::WorkspaceRead),
     ),
     ("agent.rewind.response", Some(Permission::WorkspaceWrite)),
+    (
+        "agent.side_chat.open.response",
+        Some(Permission::WorkspaceWrite),
+    ),
     (
         "agent.timeline.list_prompts.response",
         Some(Permission::WorkspaceRead),
