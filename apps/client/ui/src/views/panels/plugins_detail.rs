@@ -185,7 +185,7 @@ pub(super) fn Detail(
                     view! {
                         {crumb(name.clone(), Some(linked))}
                         <div class="pl-head">
-                            <PlIcon id=pid.clone() name=name.clone() big=true />
+                            <PlIcon id=pid.clone() name=name.clone() big=true working=Signal::derive(move || owned.with(|o| o.working > 0)) />
                             <div class="pl-card-titles">
                                 <span class="pl-title t-display">{name.clone()}</span>
                                 <span class="t-mono pl-ver">{meta}</span>
@@ -763,7 +763,7 @@ fn ClientDetail(
                 view! {
                     {crumb(name.clone(), None)}
                     <div class="pl-head">
-                        <PlIcon id=r.id.clone() name=name.clone() big=true />
+                        <PlIcon id=r.id.clone() name=name.clone() big=true working=Signal::derive(move || owned.with(|o| o.working > 0)) />
                         <div class="pl-card-titles">
                             <span class="pl-title t-display">{name.clone()}</span>
                             <span class="t-mono pl-ver">{format!("v{} · {}", r.version, t("plg.target.client"))}</span>
@@ -911,7 +911,7 @@ mod tests {
         let none = Tally::default();
         let some = Tally {
             sessions: 1,
-            attention: 0,
+            ..Tally::default()
         };
         assert!(has_sessions_tab(&caps(&["rpc", "agent.manage"]), none, ""));
         let others = caps(&[

@@ -728,7 +728,7 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
                 });
             hidden_by[at]
                 .tally
-                .add(r == i, wants_user(&pool[i].s.agent));
+                .add(r == i, wants_user(&pool[i].s.agent), b == Bucket::Working);
         } else {
             total += 1;
             *counts.entry(b).or_insert(0) += 1;

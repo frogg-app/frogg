@@ -205,7 +205,7 @@ await run(
     });
 
     await step("the Plugins icon has a ring only while a plugin session works", async () => {
-      const ringOn = page.locator(".work-ring.on");
+      const ringOn = page.locator('[aria-label="Plugins"] .work-ring.on');
       const long = "five-minute-stream";
       const mine = await onA.createAgent({
         provider: "mock",
@@ -222,9 +222,26 @@ await run(
       const id = await spawn(onA, acme, "Bot works", "hello", long);
       await ringOn.waitFor({ timeout: T });
       await shot(page, "ring-desktop");
+      // The cards say which plugin it is.
+      await openPlugins(page);
+      const busy = card(page, "Fixture fx.bot");
+      await busy.locator(".pl-ico .work-ring.on").waitFor({ timeout: T });
+      await says(busy.locator(".pl-chip.work"), "1 working");
+      const plain = card(page, "Fixture fx.plain");
+      check((await plain.locator(".work-ring.on, .pl-chip.work").count()) === 0, "fx.plain works");
+      await shot(page, "cards-working-desktop");
+      // The chip goes straight to the plugin's sessions.
+      await busy.locator(".pl-chip.work").click();
+      await says(tab(page).locator(".srow2"), "Bot works");
+      await page.locator(".pl-head .work-ring.on").waitFor({ timeout: T });
+      await shot(page, "detail-working-desktop");
+      await openPlugins(page);
       await onA.cancelAgent(id);
+      await busy.locator(".pl-chip.work").waitFor({ state: "detached", timeout: T });
+      check((await busy.locator(".work-ring.on").count()) === 0, "a ring left on the card");
       await ringOn.waitFor({ state: "detached", timeout: T });
       await onA.archiveAgent(id);
+      await sessionsTool(page);
     });
 
     let asks = "";

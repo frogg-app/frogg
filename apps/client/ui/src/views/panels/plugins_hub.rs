@@ -91,10 +91,14 @@ pub(super) fn PlIcon(
     #[prop(into)] id: String,
     #[prop(into)] name: String,
     #[prop(optional)] big: bool,
+    /// Turns the Plugins icon's ring around the letter while the plugin's sessions work.
+    #[prop(optional, into)]
+    working: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <span class="pl-ico t-display" class:big=big style=format!("--pl-tint: var(--{})", tint(&id))>
             {letter(&name)}
+            <span class="work-ring" class:on=move || working.get() aria-hidden="true"></span>
         </span>
     }
 }
@@ -130,6 +134,11 @@ pub(crate) fn sessions_text(n: usize) -> String {
         },
         &[("n", &n.to_string())],
     )
+}
+
+/// "{n} working".
+pub(crate) fn working_text(n: usize) -> String {
+    t_with("proj.state.working", &[("n", &n.to_string())])
 }
 
 /// "1 needs attention" / "{n} need attention".
@@ -533,7 +542,7 @@ fn Card(
             }
         >
             <div class="pl-card-head">
-                <PlIcon id=id.clone() name=name.clone() />
+                <PlIcon id=id.clone() name=name.clone() working=Signal::derive(move || owned.with(|o| o.working > 0)) />
                 <div class="pl-card-titles">
                     <span class="pl-card-name">{name}</span>
                     <span class="t-mono pl-ver">{meta}</span>
@@ -544,12 +553,13 @@ fn Card(
             <div class="pl-chips">
                 {chips.into_iter().map(|(c, k)| view! { <span class=format!("pl-chip t-mono {k}")>{c}</span> }).collect_view()}
                 {move || {
-                    let Tally { sessions, attention } = owned.get();
+                    let Tally { sessions, attention, working } = owned.get();
                     let chip = move |class: &'static str, text: String| view! {
                         <button class=class on:click=move |ev| { ev.stop_propagation(); to_sessions.run(()) }>{text}</button>
                     };
                     view! {
                         {(sessions > 0).then(|| chip("pl-chip pl-chip-go t-mono", sessions_text(sessions)))}
+                        {(working > 0).then(|| chip("pl-chip pl-chip-go t-mono work", working_text(working)))}
                         {(attention > 0).then(|| chip("pl-chip pl-chip-go t-mono warn", attention_text(attention)))}
                     }
                 }}

@@ -165,6 +165,7 @@ mod tests {
             tally: Tally {
                 sessions,
                 attention,
+                ..Tally::default()
             },
         };
         assert_eq!(totals(&[by("a", 30, 1), by("b", 2, 0)]), (32, 1));

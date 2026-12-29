@@ -34,12 +34,15 @@ pub struct Tally {
     pub sessions: usize,
     /// Waiting for an answer, or failed and not opened since; nested ones included.
     pub attention: usize,
+    /// Running now; nested ones included.
+    pub working: usize,
 }
 
 impl Tally {
-    pub fn add(&mut self, root: bool, waits: bool) {
+    pub fn add(&mut self, root: bool, waits: bool, works: bool) {
         self.sessions += usize::from(root);
         self.attention += usize::from(waits);
+        self.working += usize::from(works);
     }
 }
 
@@ -137,7 +140,8 @@ pub fn tally(plugin: &str) -> Tally {
             let Some(all) = m.get(&host) else { return };
             for (id, owner) in o.iter().filter(|(_, o)| o.plugin == plugin) {
                 if let Some(s) = all.get(id) {
-                    t.add(owner.root, wants_user(&s.agent));
+                    let works = bucket_of(&s.agent) == Bucket::Working;
+                    t.add(owner.root, wants_user(&s.agent), works);
                 }
             }
         });
@@ -234,12 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn the_tally_counts_roots_and_everything_that_waits() {
+    fn the_tally_counts_roots_and_everything_that_waits_or_works() {
         let mut t = Tally::default();
-        t.add(true, false);
-        t.add(true, true);
-        t.add(false, true);
-        t.add(false, false);
-        assert_eq!((t.sessions, t.attention), (2, 2));
+        t.add(true, false, true);
+        t.add(true, true, false);
+        t.add(false, true, false);
+        t.add(false, false, true);
+        assert_eq!((t.sessions, t.attention, t.working), (2, 2, 2));
     }
 }

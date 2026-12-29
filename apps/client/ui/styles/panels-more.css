@@ -1114,6 +1114,7 @@
   color: var(--faint);
 }
 .pl-ico {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
@@ -1128,6 +1129,11 @@
   width: 44px;
   height: 44px;
   font-size: calc(18px * var(--text-scale));
+}
+.pl-ico.big .work-ring {
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
 }
 .pl-desc {
   color: var(--muted);
@@ -1155,6 +1161,10 @@
 .pl-chip.ok {
   color: var(--mint);
   background: color-mix(in srgb, var(--mint) 12%, transparent);
+}
+.pl-chip.work {
+  color: var(--cyan2);
+  background: color-mix(in srgb, var(--cyan2) 12%, transparent);
 }
 .pl-chip.warn {
   color: var(--amber);
