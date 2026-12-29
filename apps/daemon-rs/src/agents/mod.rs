@@ -1720,16 +1720,16 @@ impl Hub {
             agent.hydrated = true;
             return;
         };
+        // Loaded by `ensure_history` before whatever needs it: the sessions before a clean cut,
+        // and a history that takes I/O. Nothing to load without a session.
+        if !workspace::cut_links(&agent.record).is_empty() {
+            return;
+        }
         if provider.async_history() {
-            // Loaded by `ensure_history` before whatever needs it; nothing to load without a
-            // session.
             agent.hydrated = !agent
                 .record
                 .get("persistence")
                 .is_some_and(Value::is_object);
-            if agent.hydrated {
-                Self::restore_cut_marker(agent);
-            }
             return;
         }
         agent.hydrated = true;
@@ -1772,7 +1772,6 @@ impl Hub {
                 next_seq: 1,
             };
         }
-        Self::restore_cut_marker(agent);
         for mut item in items {
             let seq = agent.timeline.next_seq;
             // A history item's own time (`_ts`, ISO 8601), when the provider kept one.
@@ -1793,32 +1792,6 @@ impl Hub {
         subagents
     }
 
-    /// Starts an empty timeline with the clean cut the session began with. The provider's
-    /// history knows nothing of it, but the next prompt may still have to carry its summary.
-    fn restore_cut_marker(agent: &mut Agent) {
-        if !agent.timeline.rows.is_empty() {
-            return;
-        }
-        let Some(mut marker) = last_cut(&agent.record).cloned() else {
-            return;
-        };
-        let at = marker.as_object_mut().and_then(|m| {
-            m.remove("previousHandle");
-            m.remove("at")
-        });
-        let seq = agent.timeline.next_seq;
-        agent.timeline.rows.push(timeline::Row {
-            seq,
-            timestamp: at
-                .and_then(|t| t.as_str().map(str::to_owned))
-                .unwrap_or_else(now),
-            item: clean_cut_item(marker),
-            turn_id: None,
-            provider_message_id: None,
-        });
-        agent.timeline.next_seq += 1;
-    }
-
     /// [`Hub::fill_history`] for a stored agent, restoring the history's
     /// sub-agents into the subagent store (`ProviderSubagentStore`) without
     /// broadcasting them: clients list them on demand.
@@ -1835,9 +1808,6 @@ impl Hub {
             agent.timeline.epoch.clone(),
             !agent.timeline.rows.is_empty(),
         );
-        if side_chat::parent_of(&agent.record).is_some() {
-            side_chat::own_history(&mut items);
-        }
         self.sent.restore(id, &mut items);
         let subagents = Self::fill_history(agent, items);
         if late && agent.timeline.epoch != epoch {
@@ -2408,8 +2378,12 @@ impl Hub {
         });
     }
 
-    /// An agent whose provider loads history asynchronously and has not yet.
-    fn pending_async_history(&self, message: &Value) -> Option<(String, Arc<dyn Provider>, Value)> {
+    /// An agent whose history [`Hub::ensure_history`] still has to load, and the handle of its
+    /// current session, if it has one.
+    fn pending_async_history(
+        &self,
+        message: &Value,
+    ) -> Option<(String, Arc<dyn Provider>, Option<Value>)> {
         let key = message.get("agentId").and_then(Value::as_str)?;
         let state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key).ok()?;
@@ -2418,10 +2392,13 @@ impl Hub {
             return None;
         }
         let provider = self.provider_of(agent)?;
-        let persistence = Self::history_handle(agent)?;
-        provider
-            .async_history()
-            .then_some((id, provider, persistence))
+        let persistence = Self::history_handle(agent);
+        let cut = !workspace::cut_links(&agent.record).is_empty();
+        (cut || (provider.async_history() && persistence.is_some())).then_some((
+            id,
+            provider,
+            persistence,
+        ))
     }
 
     /// The handle an agent's history is read by: the stored one, with the account it is under.
@@ -5034,11 +5011,21 @@ impl Hub {
         results
     }
 
-    /// Loads a stored agent's history when its provider does that asynchronously.
+    /// Loads a stored agent's history when that takes I/O, with the sessions its clean cuts
+    /// ended: the provider's current session knows nothing of them.
     async fn ensure_history(&self, id: &str) {
         let pending = self.pending_async_history(&json!({ "agentId": id }));
         if let Some((id, provider, persistence)) = pending {
-            match provider.load_history(persistence).await {
+            let current = match persistence {
+                Some(handle) if provider.async_history() => provider.load_history(handle).await,
+                Some(handle) => Ok(provider.history(handle["sessionId"].as_str().unwrap_or(""))),
+                None => Ok(Vec::new()),
+            };
+            let loaded = match current {
+                Ok(items) => Ok(self.join_cut_sessions(&id, items).await),
+                Err(error) => Err(error),
+            };
+            match loaded {
                 Ok(items) => self.fill_loaded(&mut self.state.lock().unwrap(), &id, items),
                 // Stays unloaded, so the next request that needs it tries again.
                 Err(error) => {

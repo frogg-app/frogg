@@ -5060,6 +5060,54 @@ fn write_archive(home: &std::path::Path, agents: Vec<Value>) {
     crate::workspaces::archive_bundle::write_bundle(home, &bundle).unwrap();
 }
 
+/// A chat's timeline as [`opened`] writes an archived one.
+async fn shown(hub: &Arc<Hub>, id: &str) -> Vec<String> {
+    hub.ensure_history(id).await;
+    let state = hub.state.lock().unwrap();
+    let rows = state.agents[id].timeline.rows.iter();
+    rows.map(|r| match r.item["type"].as_str().unwrap() {
+        "user_message" => format!("user:{}", r.item["text"].as_str().unwrap()),
+        "assistant_message" => format!("assistant:{}", r.item["text"].as_str().unwrap()),
+        _ => format!("cut:{}", r.item["cleanCut"]["summary"].as_str().unwrap()),
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn a_cut_chat_shows_its_earlier_conversations_after_a_restart() {
+    let home = temp_home();
+    let shelf = Arc::new(Shelf::default());
+    let (hub, id) = cut_three_times(&home, &shelf).await;
+    let restart = || Hub::load_with(&home, vec![shelf.clone()]);
+    assert_eq!(shown(&restart(), &id).await, WHOLE_CHAIN);
+
+    // Cut again, with nothing sent since: there is no session of its own yet.
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    let reply = call(&hub, &conn(), cut).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    let mut whole = WHOLE_CHAIN.to_vec();
+    whole.push("cut:## Goal");
+    let hub = restart();
+    assert_eq!(shown(&hub, &id).await, whole);
+    // The next prompt still takes the summary along.
+    run(&hub, &id, json!({ "text": "five" })).await;
+    let sent = {
+        let stored = shelf.stored.lock().unwrap();
+        stored.last().unwrap().1[0]["text"].clone()
+    };
+    assert!(sent.as_str().unwrap().starts_with("<clean_cut_summary>"));
+    whole.extend(["user:five", "assistant:ok"]);
+    assert_eq!(shown(&restart(), &id).await, whole);
+
+    // It starts after a conversation that is gone, and an archive knows some is missing.
+    shelf.stored.lock().unwrap()[1].1.clear();
+    let hub = restart();
+    assert_eq!(shown(&hub, &id).await, whole[5..]);
+    let (_, history) = hub.archive_history(&id).await.unwrap();
+    assert_eq!(history, workspace::History::Missing);
+    std::fs::remove_dir_all(home).ok();
+}
+
 #[tokio::test]
 async fn archiving_a_cut_chat_archives_every_conversation_before_it() {
     let home = temp_home();

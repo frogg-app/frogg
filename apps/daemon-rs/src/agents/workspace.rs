@@ -54,6 +54,17 @@ pub(crate) fn held_sessions(record: &Map<String, Value>) -> Vec<String> {
     ids.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
+/// Leaves the first prompt of a session a clean cut began as the user typed it.
+fn without_cut_summary(items: &mut [Value]) {
+    let Some(first) = items.iter_mut().find(|i| i["type"] == "user_message") else {
+        return;
+    };
+    let text = first["text"].as_str().and_then(split_clean_cut_prompt);
+    if let Some(prompt) = text.map(|(_, prompt)| prompt.to_owned()) {
+        first["text"] = json!(prompt);
+    }
+}
+
 /// How much of a chat an archive could read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum History {
@@ -167,10 +178,9 @@ impl Hub {
                     .record
                     .get("persistence")
                     .and_then(|p| p.get("sessionId")));
-            // A cut put back in front of an unreadable session is not its content; one that
-            // no prompt followed has none to miss.
-            let mut rows = agent.timeline.rows.iter();
-            let bare = rows.all(|r| is_cut(&r.item));
+            // Nothing after the latest cut: its session is unreadable, unless no prompt
+            // followed the cut and it has none to miss.
+            let bare = agent.timeline.rows.last().is_none_or(|r| is_cut(&r.item));
             let unsent = super::pending_clean_cut_summary(&agent.timeline.rows).is_some()
                 && super::cut_is_unsent(&agent.record);
             let history = if !agent.hydrated {
@@ -250,6 +260,59 @@ impl Hub {
             earlier.insert(session, items);
         }
         history
+    }
+
+    /// `current` (the items of an agent's session) behind what its clean cuts ended: each
+    /// earlier session's items and the cut's marker, oldest first.
+    pub(super) async fn join_cut_sessions(&self, id: &str, mut current: Vec<Value>) -> Vec<Value> {
+        let record = {
+            let state = self.state.lock().unwrap();
+            match state.agents.get(id) {
+                Some(agent) => agent.record.clone(),
+                None => return current,
+            }
+        };
+        let side_chat = super::side_chat::parent_of(&record).is_some();
+        let links = cut_links(&record);
+        if links.is_empty() {
+            if side_chat {
+                super::side_chat::own_history(&mut current);
+            }
+            return current;
+        }
+        let mut earlier = HashMap::new();
+        self.load_links(&record, links.len(), &mut earlier).await;
+        let mut out = Vec::new();
+        for (index, link) in links.iter().enumerate() {
+            // A session joins once, whatever the links say.
+            let session = link["previousSessionId"].as_str();
+            if let Some(mut items) = session.and_then(|s| earlier.remove(s)) {
+                // Starts after one that could not be read, so the timeline has no gap and
+                // begins with a marker: that is how `links_before` knows what is missing.
+                if items.is_empty() {
+                    out.clear();
+                }
+                if index > 0 {
+                    without_cut_summary(&mut items);
+                } else if side_chat {
+                    super::side_chat::own_history(&mut items);
+                }
+                out.append(&mut items);
+            }
+            let mut marker = link.clone();
+            let at = marker.as_object_mut().and_then(|m| {
+                m.remove("previousHandle");
+                m.remove("at")
+            });
+            let mut item = super::clean_cut_item(marker);
+            if let Some(at) = at {
+                item["_ts"] = at;
+            }
+            out.push(item);
+        }
+        without_cut_summary(&mut current);
+        out.append(&mut current);
+        out
     }
 
     /// A provider session's items, cut to what a timeline keeps.
