@@ -965,13 +965,13 @@ fn cache_key() -> Option<String> {
     Some(format!("frogg-next:storage-report:{host}"))
 }
 
-fn save_cached(report: &Value) {
+fn save_cached(key: Option<&str>, report: &Value) {
     if report.is_null() || store().mock {
         return;
     }
-    if let Some(key) = cache_key() {
+    if let Some(key) = key {
         super::storage::set_json(
-            &key,
+            key,
             &serde_json::json!({ "at": js_sys::Date::now(), "report": report }),
         );
     }
@@ -1088,6 +1088,8 @@ impl Storage {
         };
         let request_id = format!("storage-scan-{}", js_sys::Date::now() as u64);
         let rid = request_id.clone();
+        // The host scanned, even if another is active by the time the report arrives.
+        let key = cache_key();
         let sub = c.subscribe(move |ev| {
             let frogg_client_core::Event::Session(f) = ev else {
                 return;
@@ -1108,7 +1110,7 @@ impl Storage {
                 .storage_scan(&request_id, refresh, Some(SCAN_TIMEOUT_MS))
                 .await
                 .map_err(err_text)
-                .inspect(|v| save_cached(&v["report"]))
+                .inspect(|v| save_cached(key.as_deref(), &v["report"]))
                 .and_then(decode::<ScanResponse>);
             c.unsubscribe(sub);
             if SCAN_SEQ.with(|q| q.get()) != seq {
@@ -1145,9 +1147,10 @@ impl Storage {
         let Ok(r) = decode::<Report>(c["report"].clone()) else {
             return false;
         };
-        self.scanned_at.set(c["at"].as_f64());
         self.nodes.set(vec![]);
         self.finish(Ok(r));
+        // `finish` stamps now; this report is as old as its scan.
+        self.scanned_at.set(c["at"].as_f64());
         true
     }
 
@@ -1156,9 +1159,7 @@ impl Storage {
         self.current.try_set(None);
         match res {
             Ok(r) => {
-                if self.scanning.get_untracked() || self.scanned_at.get_untracked().is_none() {
-                    self.scanned_at.try_set(Some(js_sys::Date::now()));
-                }
+                self.scanned_at.try_set(Some(js_sys::Date::now()));
                 if self.nodes.with_untracked(|n| n.is_empty()) {
                     self.nodes.try_set(nodes_from_report(&r));
                 }
