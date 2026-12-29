@@ -1,0 +1,50 @@
+# Tries out Frogg Workers: runs in a throwaway sandbox on a lent computer. Only on this branch.
+name: Frogg Worker test
+on:
+  push:
+    branches: [frogg-worker-test]
+permissions:
+  contents: read
+jobs:
+  basics:
+    runs-on: [self-hosted, windows, x64, frogg-worker, node]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci
+      - name: Tools
+        run: git --version && node --version && npm --version
+      - name: The internet works
+        run: npm view playwright-core version
+      - name: The home network is blocked
+        run: |
+          for a in 10.0.0.1 192.168.0.1 169.254.169.254; do
+            if curl -sS -m 10 -f "http://$a/" >/dev/null 2>&1; then echo "$a answered"; exit 1; fi
+          done
+      - name: CPU speed
+        run: |
+          node -e '
+          const {createHash}=require("crypto"),b=Buffer.alloc(1<<20);let n=0;const t=Date.now();
+          while(Date.now()-t<10000){createHash("sha256").update(b).digest();n++}
+          console.log(require("os").cpus().length+" cores, "+Math.round(n/10)+" MB/s sha256 on one")'
+  android:
+    runs-on: [self-hosted, windows, x64, frogg-worker, android]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Tools
+        run: |
+          java -version
+          adb --version
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2.exe" version
+      - name: Compile for ARM64
+        run: |
+          echo 'int main(void){return 0;}' > a.c
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe" --target=aarch64-linux-android24 a.c -o a.out
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe" -h a.out | grep AArch64
