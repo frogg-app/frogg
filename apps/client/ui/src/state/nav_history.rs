@@ -4,6 +4,7 @@
 use leptos::prelude::*;
 
 use super::ui::{SessionsPane, Tool};
+use crate::views::panels::plugins_hub::{open_sig, Open};
 
 /// A back/forward stack. `push` drops any forward entries, like a browser opening a new page.
 #[derive(Debug, Clone)]
@@ -74,6 +75,7 @@ pub struct NavSnap {
     pub tool: Tool,
     pub selected: Option<String>,
     pub plugin_chat: Option<String>,
+    pub plugin_page: Option<Open>,
     pub terminal_id: Option<String>,
     pub sessions_pane: SessionsPane,
     pub project_view: Option<String>,
@@ -92,6 +94,7 @@ pub fn capture() -> NavSnap {
         tool: ui.tool.get(),
         selected: ui.selected.get(),
         plugin_chat: ui.plugin_chat.get(),
+        plugin_page: open_sig().get(),
         terminal_id: ui.terminal_id.get(),
         sessions_pane: ui.sessions_pane.get(),
         project_view: ui.project_view.get(),
@@ -113,6 +116,10 @@ fn apply(s: NavSnap) {
     ui.tool.set(s.tool);
     ui.selected.set(s.selected);
     ui.plugin_chat.set(s.plugin_chat);
+    // Setting it redraws the page, so only when it is another one.
+    if open_sig().with_untracked(|o| *o != s.plugin_page) {
+        open_sig().set(s.plugin_page);
+    }
     ui.terminal_id.set(s.terminal_id);
     ui.sessions_pane.set(s.sessions_pane);
     ui.project_view.set(s.project_view);

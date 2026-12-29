@@ -10,6 +10,7 @@ use super::status_bar::StatusBar;
 use super::tools::{badge, meta, shown_groups};
 use crate::components::{Ico, Icon};
 use crate::state::Tool;
+use crate::views::panels::plugins_hub::open_sig;
 
 /// The sidebar's collapse flag; a folded column opens as a drawer like a focus layout's.
 pub fn folded() -> RwSignal<bool> {
@@ -47,9 +48,12 @@ pub fn SideNav() -> impl IntoView {
                 aria-current=move || on.get().then_some("page")
                 on:click=move |_| {
                     // A second click on the open tool goes back to the sessions list; from a plugin's
-                    // open session, to the plugin's page first.
-                    let leave = on.get_untracked() && untrack(|| ui.in_plugin()).is_none();
-                    ui.set_tool(if leave { Tool::Sessions } else { id });
+                    // page or open session, to the list of plugins first.
+                    let in_plugin = id == Tool::Plugins
+                        && (untrack(|| ui.in_plugin()).is_some()
+                            || open_sig().with_untracked(Option::is_some));
+                    let leave = on.get_untracked() && !in_plugin;
+                    ui.pick_tool(if leave { Tool::Sessions } else { id });
                 }
             >
                 <span class="snav-ico">

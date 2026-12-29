@@ -330,10 +330,11 @@ await run(
     });
 
     await step("cards count; only plugins that can start agents have the tab", async () => {
+      // The nav opens the list even with a plugin's page up.
       await openPlugins(page);
-      await page.locator(".pl-crumb-back").click();
       await says(card(page, "Fixture fx.bot").locator(".pl-chip"), "5 sessions");
-      await says(card(page, "Fixture fx.bot").locator(".pl-chip"), "3 need attention");
+      // j opened the failed one, which counts no more.
+      await says(card(page, "Fixture fx.bot").locator(".pl-chip"), "2 need attention");
       check(!/session/i.test(await card(page, "Fixture fx.plain").innerText()), "fx.plain counts");
       await shot(page, "cards-desktop");
       await card(page, "Fixture fx.plain").click();
@@ -359,7 +360,8 @@ await run(
         .first()
         .click();
       await openPlugins(page);
-      await says(seg(page, "Sessions").locator(".seg-badge"), "2");
+      await card(page, "Fixture fx.bot").click();
+      await says(seg(page, "Sessions").locator(".seg-badge"), "1");
     });
 
     await step("sessions on another host open there", async () => {

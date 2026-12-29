@@ -124,7 +124,7 @@ fn items(q: &str) -> Vec<Item> {
             hint: None,
             kbd: None,
             glyph: None,
-            run: Callback::new(move |_| ui.set_tool(id)),
+            run: Callback::new(move |_| ui.pick_tool(id)),
         });
     }
     // Plugin commands (`contributes.commands`, #187): each calls its plugin RPC with `{}`.

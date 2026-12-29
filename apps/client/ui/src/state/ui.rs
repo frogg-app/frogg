@@ -167,6 +167,15 @@ impl Ui {
         self.list_open.set(true);
     }
 
+    /// Opens a tool picked from the navigation: Plugins starts on its list, not the plugin last
+    /// looked at.
+    pub fn pick_tool(&self, tool: Tool) {
+        if tool == Tool::Plugins {
+            crate::views::panels::plugins_hub::show_list();
+        }
+        self.set_tool(tool);
+    }
+
     /// The plugin whose sessions the Plugins tool shows beside a conversation (reactive).
     pub fn in_plugin(&self) -> Option<String> {
         (self.tool.get() == Tool::Plugins)

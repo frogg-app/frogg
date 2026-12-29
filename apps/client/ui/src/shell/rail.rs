@@ -166,7 +166,7 @@ pub fn Rail() -> impl IntoView {
     });
 
     let pick = move |id: Tool| {
-        app.ui.set_tool(id);
+        app.ui.pick_tool(id);
         ctl.picked.set_value(Some(id));
         if !app.prefs.rail_pinned() {
             ctl.fold();

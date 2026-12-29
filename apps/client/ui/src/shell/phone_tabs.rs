@@ -40,7 +40,7 @@ pub fn PhoneTabs() -> impl IntoView {
         None => more.update(|m| *m = !*m),
         Some(t) => {
             more.set(false);
-            app.ui.set_tool(t);
+            app.ui.pick_tool(t);
         }
     };
     view! {

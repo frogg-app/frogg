@@ -12,6 +12,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsValue;
 
 use crate::state::{AppState, Tool};
+use crate::views::panels::plugins_hub::{open_sig, show_list};
 
 thread_local! {
     /// Whether our guard entry is on top of the history stack.
@@ -123,6 +124,14 @@ fn go_back(app: AppState) -> bool {
     }
     if ui.tool.get_untracked() == Tool::Projects && ui.project_view.get_untracked().is_some() {
         ui.project_view.set(None);
+        return true;
+    }
+    // A plugin's page, unless one of its sessions is open over it.
+    if ui.tool.get_untracked() == Tool::Plugins
+        && untrack(|| ui.in_plugin()).is_none()
+        && open_sig().with_untracked(Option::is_some)
+    {
+        show_list();
         return true;
     }
     if !app.viewport.phone() {

@@ -15,8 +15,8 @@ use super::plugins_client::{
     ViewPage,
 };
 use super::plugins_hub::{
-    api_of, is_dev, open_sig, rc_allowed, remote_capable, update_plugin, Contrib, Open, PlIcon,
-    PlToggle,
+    api_of, is_dev, open_sig, rc_allowed, remote_capable, show_list, update_plugin, Contrib, Open,
+    PlIcon, PlToggle,
 };
 use super::util::Ask;
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg};
@@ -31,7 +31,10 @@ use crate::views::sessions::PluginSessions;
 fn crumb(name: String, linked: Option<Memo<Option<String>>>) -> impl IntoView {
     view! {
         <div class="pl-crumb t-mono" data-testid="plugin-crumb">
-            <button class="pl-crumb-back" on:click=move |_| open_sig().set(None)>{move || t("tool.plugins")}</button>
+            <button class="pl-crumb-back" on:click=move |_| show_list()>
+                <Icon ico=Ico::ArrowLeft size=15.0 />
+                <span>{move || t("tool.plugins")}</span>
+            </button>
             <span class="faint">" › "</span>
             <span class="pl-crumb-name">{name}</span>
             {move || linked.and_then(|l| l.get()).map(|host| view! {
@@ -80,7 +83,7 @@ fn TabBar(
 
 fn hooks(open_settings: Option<Callback<()>>) -> ViewHooks {
     ViewHooks {
-        close: Some(Callback::new(|_| open_sig().set(None))),
+        close: Some(Callback::new(|_| show_list())),
         open_settings,
     }
 }

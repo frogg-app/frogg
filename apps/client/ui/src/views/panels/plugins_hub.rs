@@ -21,7 +21,7 @@ use crate::state::{self};
 
 /// The plugin whose page is open: `(target, id, tab)`, target `host` or `client`. An empty `tab`
 /// opens the plugin's own first view, or Overview when it has none.
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Open {
     pub target: String,
     pub id: String,
@@ -29,7 +29,7 @@ pub struct Open {
 }
 
 /// Owned by the app root: the first caller is a panel, whose own signals go with it.
-pub(super) fn open_sig() -> RwSignal<Option<Open>> {
+pub fn open_sig() -> RwSignal<Option<Open>> {
     static OPEN: OnceLock<RwSignal<Option<Open>>> = OnceLock::new();
     *OPEN.get_or_init(|| {
         let owner = state::app_root();
@@ -52,6 +52,11 @@ pub fn set_open(target: &str, id: &str, tab: &str) {
         id: id.to_owned(),
         tab: tab.to_owned(),
     }));
+}
+
+/// Leaves a plugin's page for the list of plugins.
+pub fn show_list() {
+    open_sig().set(None);
 }
 
 /// Device pref: where new plugins install by default (`host`, `client` or `ask`).
