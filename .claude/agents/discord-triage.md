@@ -41,10 +41,14 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   that landed on the line, and push before you post.
 - `triage ask [--multi] "A|B|C" -`: posts as a `needs` card (`--multi` gives a dropdown taking several picks). A question with 2-9 options shown as buttons (first is the recommended one, blurple; prefix `!` for a destructive one, red; the rest grey); the click disables the row and marks the pick; marked needs-user. The
   click comes back as an `[answer ...]` message.
+- `triage ci <runId | workflow.yml>`: **run it straight after every CI job you start from Discord**
+  (`gh workflow run`, a release, a rerun). It posts a live card with progress bars, edited every 10 seconds, then
+  one line when the run ends. A Frogg Next cut is followed through to the published release. It runs on its
+  own: don't wait for it or post the result yourself, and close with `triage done --open`.
 - `triage skip [note]`: chatter or nothing to answer: marked skip, react cleared, no reply.
 - **Never end a turn on a `say`.** If a background job or recording still runs, wait for it in your turn (Monitor/until-loop) and then post the outcome. A turn that ends with work unfinished is woken after 2 minutes, and if it still hasn't replied 5 minutes later the watch posts "stopped" in the thread.
   The same goes for `done --card progress`: never close on "agent on it" or "not merged yet" unless that
-  work runs on in your turn; finish it, or close with what is left as the outcome.
+  work runs on in your turn (or a `triage ci` card is following it); finish it, or close with what is left as the outcome.
 - `triage hold [note]`: a to-do or agent holds it (in-progress). It posts **nothing**: the note is ledger-only,
   so send any update with `say`/`done` first. Text on stdin (`-`) is an error.
 - `triage read`: the thread so far, when you take over a thread you have not seen.

@@ -6,7 +6,7 @@
 //   discord.mjs pull [--all] [--limit N] [--start]  recovery view: open posts (by hand, posts after the cursor),
 //                                          then undelivered replies in tracked threads, as JSON lines (attachments downloaded; thread replies carry
 //                                          inThread); --start reacts 🤔 on every served item at once
-//   discord.mjs triage <phase|say|done|ask|skip|hold|read> [--item id]  agent-facing: acts on the caller's
+//   discord.mjs triage <phase|say|done|ask|skip|hold|ci|read> [--item id]  agent-facing: acts on the caller's
 //                                          current item (scripts/discord/triage wraps this)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
@@ -54,6 +54,7 @@ import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
 import { mergedInto, mergedLabel } from "./merged.mjs";
+import { findRun, github, tracker } from "./ci-card.mjs";
 import { addRefs, isCleanup, planCleanup, runCleanup } from "./autoclean.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
@@ -2234,6 +2235,52 @@ async function live(args) {
   }
 }
 
+// ci <rootId> <runId> [--repo owner/name]: a card in the thread that follows a GitHub Actions run, edited
+// every 10 seconds until the run (and the release it cuts) ends, then one plain line, since an edit
+// notifies nobody. Stops early if the card is deleted or the thread is closed.
+const CI_EVERY = 10_000;
+const CI_MAX = 6 * 3600_000;
+async function ci(args) {
+  const r = args.indexOf("--repo");
+  const repo = r >= 0 ? args.splice(r, 2)[1] : "frogg-app/frogg";
+  const [rootId, runId] = args;
+  const tid = await ensureThread(rootId);
+  const read = tracker(github(repo), runId);
+  const began = Date.now();
+  const run = { label: "Open run", url: `https://github.com/${repo}/actions/runs/${runId}` };
+  let id = null;
+  let shown = null;
+  while (Date.now() - began < CI_MAX) {
+    // Discord limits edits to messages over an hour old far more tightly, so slow down there.
+    const wait = Date.now() - began > 3600_000 ? 60_000 : CI_EVERY;
+    const at = Date.now();
+    try {
+      shown = await read();
+      const body = {
+        flags: 1 << 15,
+        components: [card(shown.kind, shown.body, [], null, [run])],
+        allowed_mentions: { parse: [] },
+      };
+      const path = `/channels/${tid}/messages`;
+      if (id) await api(`${path}/${id}`, { method: "PATCH", body });
+      else ({ id } = await api(path, { method: "POST", body }));
+      if (shown.over) {
+        const mark = shown.kind === "done" ? "✅" : "❌";
+        await api(path, {
+          method: "POST",
+          body: { content: `${mark} ${shown.head}`, allowed_mentions: { parse: [] } },
+        });
+        return;
+      }
+    } catch (e) {
+      // 10008: card deleted, 10003: thread gone, 50083: thread archived. Anything else is a blip.
+      if (/"code": ?(10008|10003|50083)\b/.test(e.message)) return;
+      console.error(`ci ${runId}: ${e.message}`);
+    }
+    await new Promise((res) => setTimeout(res, Math.max(1000, wait - (Date.now() - at))));
+  }
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 // The agent-facing command: `triage <verb>` acts on the agent's current item, so the agent passes no ids
 // and the script does the threading, reacts, typing and ledger. --item <id> picks another delivered message.
@@ -2381,12 +2428,46 @@ async function triage([verb, ...args]) {
       console.log(`live card started (pid ${child.pid})`);
       return;
     }
+    case "ci": {
+      // ci <runId | workflow.yml> [--repo owner/name]: a live CI card in this thread. It runs as its own
+      // user unit, so it outlives this session and a daemon restart; one per run and thread.
+      const r = args.indexOf("--repo");
+      const repo = r >= 0 ? args.splice(r, 2)[1] : "frogg-app/frogg";
+      if (!args[0]) throw new Error("triage ci <runId | workflow.yml> [--repo owner/name]");
+      const run = await findRun(github(repo), args[0]);
+      const env = { PATH: process.env.PATH, FROGG_HOME: needHome() };
+      if (process.env.FROGG_CLI_DIST) env.FROGG_CLI_DIST = process.env.FROGG_CLI_DIST;
+      if (process.env.FROGG_DISCORD_STATE_DIR)
+        env.FROGG_DISCORD_STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR;
+      const started = spawnSync(
+        "systemd-run",
+        [
+          "--user",
+          "--collect",
+          "--quiet",
+          `--unit=frogg-ci-card-${run}-${cur.root}`,
+          ...Object.entries(env).map(([k, v]) => `--setenv=${k}=${v}`),
+          process.execPath,
+          fileURLToPath(import.meta.url),
+          "ci",
+          cur.root,
+          run,
+          "--repo",
+          repo,
+        ],
+        { encoding: "utf8" },
+      );
+      if (started.status !== 0)
+        throw new Error(`triage ci: ${started.stderr?.trim() || started.error?.message}`);
+      console.log(`live CI card started for run ${run}`);
+      return;
+    }
     case "read": // the item's thread so far
       return thread(cur.root);
     case "close": // archive the item's thread (after the Clean up button's cleanup)
       return close(cur.root);
     default:
-      throw new Error("triage phase|say|done|ask|skip|hold|live|read|close [--item <id>]");
+      throw new Error("triage phase|say|done|ask|skip|hold|live|ci|read|close [--item <id>]");
   }
 }
 
@@ -2405,6 +2486,7 @@ const cmds = {
   link: () => console.log(sessionLink(rest[0] ?? ME)),
   dispatch: () => dispatch(rest),
   live: () => live(rest),
+  ci: () => ci(rest),
   watch,
 };
 if (!cmds[cmd]) {
