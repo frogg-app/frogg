@@ -71,6 +71,7 @@ pub enum Ico {
     Mail,
     Mic,
     Minimize2,
+    Minus,
     Monitor,
     MoreHorizontal,
     Palette,
@@ -292,6 +293,7 @@ impl Ico {
             Ico::Minimize2 => {
                 r#"<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>"#
             }
+            Ico::Minus => r#"<path d="M5 12h14"/>"#,
             Ico::Monitor => {
                 r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
             }

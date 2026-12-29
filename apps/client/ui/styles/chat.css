@@ -1818,10 +1818,16 @@
   max-width: 100%;
   max-height: calc(100% - 28px);
   object-fit: contain;
-  /* Pinch-zoom and pan are handled in lightbox.rs. */
+  /* Zoom and pan are handled in lightbox.rs. */
   touch-action: none;
   transform-origin: center;
   will-change: transform;
+}
+.lightbox-img.zoomed {
+  cursor: grab;
+}
+.lightbox-img.dragging {
+  cursor: grabbing;
 }
 .lightbox-alt {
   font-size: calc(11.5px * var(--text-scale));
