@@ -2308,6 +2308,56 @@
                               "additionalProperties": false
                             }
                           },
+                          "tabs": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "maxLength": 64,
+                                      "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+                                    },
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "panels": {
+                                      "maxItems": 70,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+                                      }
+                                    },
+                                    "commands": {
+                                      "maxItems": 70,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            }
+                          },
                           "settings": {
                             "type": "array",
                             "items": {
