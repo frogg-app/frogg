@@ -80,7 +80,12 @@ async function open(url: string, signal?: AbortSignal): Promise<Response> {
   }
 }
 
-async function get(part: Part, dir: string, o: MakeOptions): Promise<string> {
+/** Downloads into `dir`, or uses what is there, and refuses anything but the pinned file. */
+export async function get(
+  part: Pick<Part, "url" | "sha">,
+  dir: string,
+  o: Pick<MakeOptions, "signal" | "onBytes">,
+): Promise<string> {
   const file = path.join(dir, `${part.sha.slice(0, 12)}-${path.basename(part.url)}`);
   if (!(await stat(file).catch(() => null))) {
     const r = await open(part.url, o.signal);
@@ -121,7 +126,7 @@ async function place(file: string, part: Part, out: string, root: string, signal
 }
 
 /** The folders packs are made in. Beside the packs, which are too big for a small /tmp. */
-const MAKING = "making-";
+export const MAKING = "making-";
 
 export async function makePack(o: MakeOptions): Promise<void> {
   const { tool } = o;

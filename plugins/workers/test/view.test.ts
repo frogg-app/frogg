@@ -102,7 +102,13 @@ test("asks only about waiting computers and never exceeds the host's limit", () 
 
 test("the guide carries the link and the download row its address; the tool says when nothing is free", () => {
   const files = [{ file: "frogg-worker-windows-x64.zip", bytes: 267_338_023 }];
-  const [row] = downloadItems("http://h:1", "0.2.0", files);
+  const [row] = downloadItems("http://h:1", {
+    downloads: files,
+    version: "0.2.0",
+    missing: null,
+    getting: null,
+    problem: null,
+  });
   assert.equal(row.url, "http://h:1/download/frogg-worker-windows-x64.zip");
   assert.equal(row.title, "Download for Windows");
   assert.match(row.subtitle, /0\.2\.0 · 267 MB/);

@@ -1,6 +1,6 @@
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { access, chmod, readFile, readdir, stat } from "node:fs/promises";
+import { access, chmod, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,8 +28,8 @@ import {
   toolItems,
   type Ci,
   type Computer,
-  type Download,
 } from "./view.ts";
+import { Offer } from "./worker-app.ts";
 
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
 const PLAYWRIGHT_VERSIONS = ["1.63", "1.66"];
@@ -39,6 +39,8 @@ const WATCHED_MS = 30_000;
 /** The ID this plugin's own GitHub provider introduces itself with. */
 const GITHUB = "github";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** Where bin and client are. `frogg plugins pack` leaves out all folders but dist and assets. */
+const files = existsSync(path.join(root, "assets")) ? path.join(root, "assets") : root;
 
 /** This host's address on the local network, skipping container and VPN-style bridges. */
 function lanAddress(): string {
@@ -50,33 +52,30 @@ function lanAddress(): string {
   return "127.0.0.1";
 }
 
-async function findDownloads(dir: string): Promise<Download[]> {
-  const files = (await readdir(dir).catch(() => [])).filter((f) => /^[a-z0-9][\w.-]*$/i.test(f));
-  return Promise.all(
-    files.sort().map(async (file) => {
-      return { file, bytes: (await stat(path.join(dir, file))).size };
-    }),
-  );
-}
-
 export default async function activate(ctx: PluginContext): Promise<void> {
   const canAsk = ctx.host.features.includes("ui.notices");
-  const downloadDir = path.join(root, "downloads");
-  const downloads = findDownloads(downloadDir);
+  const system = `${process.platform}-${process.arch}`;
   const program = path.join(
-    root,
+    files,
     "bin",
-    `${process.platform}-${process.arch}`,
+    system,
     process.platform === "win32" ? "frogg-workers-hub.exe" : "frogg-workers-hub",
   );
+  let unsupported: string | null = null;
+  if (!existsSync(program))
+    unsupported =
+      system === "linux-x64"
+        ? "this build of the plugin has no hub program"
+        : `Frogg Workers needs a Linux x64 host, and this one is ${system}`;
   // Installing a plugin can drop the executable bit. Only touch the file then: on a dev-linked
   // plugin any change here reloads it, which would never end.
   await access(program, constants.X_OK).catch(() => chmod(program, 0o755).catch(() => {}));
+  if (unsupported) ctx.log.warn(unsupported);
 
   let computers: Computer[] = [];
   let ci: Ci = { providers: [], jobs: [] };
   let key = "";
-  let problem: string | null = "starting";
+  let problem: string | null = unsupported ?? "starting";
   let shown = new Set<string>();
   let hub: Hub | null = null;
 
@@ -92,6 +91,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       ctx.ui.refreshPanel("workers");
       ctx.ui.refreshPanel("ci");
       ctx.ui.refreshPanel("tools");
+      ctx.ui.refreshPanel("download");
     }, REFRESH_MS);
   };
   const toolbox = new Toolbox({
@@ -101,6 +101,14 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     log: (message) => ctx.log.info(message),
   });
   void toolbox.tidy().catch((e: Error) => ctx.log.warn(`old downloads: ${e.message}`));
+
+  const offer = await Offer.open({
+    bundled: path.join(root, "downloads"),
+    dataDir: ctx.plugin.dataDir,
+    pluginVersion: ctx.plugin.version,
+    onChange: refreshSoon,
+    log: (message) => ctx.log.info(message),
+  });
 
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
@@ -149,13 +157,13 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   const restart = async () => {
     hub?.stop();
     hub = null;
-    if (ctx.signal.aborted) return;
+    if (ctx.signal.aborted || unsupported) return;
     const [p, c] = [await port("port", 6970), await port("clientPort", 6971)];
     hub = new Hub({
       program,
       env: {
         FROGG_WORKERS_DIR: ctx.plugin.dataDir,
-        FROGG_WORKERS_DOWNLOADS: downloadDir,
+        FROGG_WORKERS_DOWNLOADS: offer.dir,
         FROGG_WORKERS_PORT: String(p),
         FROGG_WORKERS_CLIENT_PORT: String(c),
         FROGG_WORKERS_CI_ALLOW: String((await ctx.settings.get("ciAllow")) ?? ""),
@@ -182,7 +190,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
 
   let agentNote = "";
   const setAgentBrowsers = async () => {
-    const on = (await ctx.settings.get("agentBrowsers")) === true;
+    const on = !unsupported && (await ctx.settings.get("agentBrowsers")) === true;
     const can = ctx.host.features.includes("agents.environment") && ctx.providers;
     agentNote =
       on && !can
@@ -192,7 +200,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     if (!can) return;
     const env = on
       ? await agentEnvironment(
-          path.join(root, "client"),
+          path.join(files, "client"),
           ctx.plugin.dataDir,
           await port("clientPort", 6971),
         )
@@ -227,8 +235,8 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     githubStop = github = null;
     const { repos, bad } = parseRepos(String((await ctx.settings.get("githubRepos")) ?? ""));
     badRepos = bad.length > 0 ? `not a repository: ${bad.join(", ")}` : "";
-    if (repos.length === 0 || ctx.signal.aborted) return refreshSoon();
-    const script = (name: string) => readFile(path.join(root, "client", "github", name), "utf8");
+    if (repos.length === 0 || ctx.signal.aborted || unsupported) return refreshSoon();
+    const script = (name: string) => readFile(path.join(files, "client", "github", name), "utf8");
     const stop = (githubStop = new AbortController());
     github = new Github({
       repos,
@@ -268,6 +276,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     if (refresh) clearTimeout(refresh);
     githubStop?.abort();
     toolbox.stop();
+    offer.stop();
     hub?.stop();
   });
 
@@ -313,6 +322,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   });
   const change = async (action: unknown, name: unknown, context: PluginRpcContext) => {
     person(context);
+    if (unsupported) throw new Error(`Not running: ${unsupported}.`);
     if (action === "add") await toolbox.add(String(name ?? ""));
     else if (action === "remove") await toolbox.remove(String(name ?? ""));
     else throw new Error("Choose what to do.");
@@ -340,7 +350,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       kind: "list",
       items: [
         ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-        ...panelItems(computers, ctx.plugin.version),
+        ...panelItems(computers, offer.version),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };
@@ -351,11 +361,15 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   };
   ctx.rpc.handle("panel.download.render", async () => ({
     kind: "list",
-    items: problem
-      ? []
-      : downloadItems(`http://${await address()}`, ctx.plugin.version, await downloads),
-    emptyText: problem ? `Not running: ${problem}` : "This build has no downloads.",
+    items: problem ? [] : downloadItems(`http://${await address()}`, await offer.state()),
+    emptyText: `Not running: ${problem}`,
   }));
+  ctx.rpc.handle("worker.get", async (_, context: PluginRpcContext) => {
+    person(context);
+    if (unsupported) throw new Error(`Not running: ${unsupported}.`);
+    await offer.get();
+    return { ok: true };
+  });
   ctx.rpc.handle("panel.add.render", async () => ({
     kind: "markdown",
     markdown: key
@@ -367,7 +381,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       computers,
       `ws://127.0.0.1:${await port("clientPort", 6971)}/`,
       PLAYWRIGHT_VERSIONS,
-      path.join(root, "client", "browser.cjs"),
+      path.join(files, "client", "browser.cjs"),
     ),
   );
   ctx.rpc.handle("tool.build_worker", async () =>

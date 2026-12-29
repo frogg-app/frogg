@@ -4,7 +4,7 @@
   "version": "0.6.0",
   "apiVersion": 2,
   "scope": "daemon",
-  "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits.",
+  "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits. This host has to run Linux on x64.",
   "author": "Frogg",
   "entry": { "daemon": "dist/daemon.js" },
   "capabilities": ["rpc", "ui.contribute", "settings.store", "network", "process.spawn"],

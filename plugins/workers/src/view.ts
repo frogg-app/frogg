@@ -2,6 +2,7 @@
 import type { PluginNotice } from "@frogg/plugin-api";
 import type { Job } from "../client/runners.mjs";
 import type { ToolState } from "./toolbox.ts";
+import type { OfferState } from "./worker-app.ts";
 
 export interface Computer {
   code: string;
@@ -54,6 +55,7 @@ export interface Ci {
 export interface Download {
   file: string;
   bytes: number;
+  sha?: string;
 }
 
 const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
@@ -333,7 +335,32 @@ export function summary(all: Computer[]): string {
 }
 
 /** The download as a row with a button. */
-export function downloadItems(base: string, version: string, downloads: Download[]) {
+export function downloadItems(base: string, offer: OfferState) {
+  const { downloads, version, missing, getting, problem } = offer;
+  let mark = {};
+  if (getting !== null) mark = { badge: `Downloading, ${getting}%`, tone: "info" };
+  else if (problem) mark = { badge: "Failed", tone: "bad" };
+  if (missing)
+    return [
+      {
+        id: "get",
+        title: "Get Frogg Worker for Windows",
+        subtitle:
+          problem ??
+          `Version ${version} · ${size(Math.round(missing.bytes / 1e6))} · this host gets it once from Frogg's release and then offers it here`,
+        ...mark,
+        detail: [
+          problem && `**Could not get it:** ${problem}`,
+          `- From: ${missing.url}\n- SHA-256: \`${missing.sha}\``,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+        actions:
+          getting !== null
+            ? []
+            : [{ label: problem ? "Try again" : "Download to this host", method: "worker.get" }],
+      },
+    ];
   return downloads.map((d) => {
     const made = Object.entries(SYSTEMS).find(([k]) => d.file.includes(k))?.[1] ?? d.file;
     return {
@@ -341,6 +368,7 @@ export function downloadItems(base: string, version: string, downloads: Download
       title: `Download for ${made}`,
       subtitle: `Version ${version} · ${Math.round(d.bytes / 1e6)} MB zip`,
       url: `${base}/download/${d.file}`,
+      detail: d.sha && `SHA-256: \`${d.sha}\``,
     };
   });
 }
@@ -350,7 +378,7 @@ export function addGuide(link: string): string {
   return [
     "On the computer you want to lend, with Windows 11 Pro:",
     [
-      "1. Download Frogg Worker below, extract the zip to a folder you'll keep, and run **frogg-worker.exe**.",
+      "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**.",
       "2. Copy this link, then press **Pair** in Frogg Worker:",
     ].join("\n"),
     `\`\`\`\n${link}\n\`\`\``,

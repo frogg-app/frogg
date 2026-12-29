@@ -7,12 +7,26 @@ Lets other computers lend their idle CPU and GPU to this Frogg host. Design and 
 - `src/github.ts`: GitHub Actions runners, built on the CI API below. `client/github` is what it runs in the sandbox.
 - `client/`: for other programs on this host: `browser.mjs` and `runners.mjs`.
 - `src/hub.ts`: runs `frogg-workers-hub` from [apps/compute-worker](../../apps/compute-worker).
+- `src/worker-app.ts`: the Frogg Worker app for other computers, from a pinned Frogg release.
 - `src/view.ts`: all wording and layout.
 
-The packaged plugin also has two folders that are not in git:
+The host has to run Linux on x64. On others the plugin loads and says that it can't run there.
 
-- `bin/<platform>-<arch>/frogg-workers-hub`: the hub for this host.
-- `downloads/`: worker apps offered to other computers, named `frogg-worker-<os>-<arch>.zip`.
+## Packaging
+
+A folder linked in developer mode needs `bin/<platform>-<arch>/frogg-workers-hub`, the hub for this host. It isn't in
+git. `downloads/` is optional: a `frogg-worker-<os>-<arch>.zip` there is offered to other computers as it is.
+
+A published plugin has no `downloads/`, because hosts refuse plugins over 50 MB. Under **Install**, a person presses
+**Download to this host**. The plugin then gets the zip from Frogg's release (582 MB), checks its SHA-256 and keeps
+it in its data folder. Nothing is downloaded before that. A plugin that pins another worker removes the old zip.
+
+`scripts/package.sh <new folder>` lays out what is published: the hub built in a pinned Docker image, with `bin` and
+`client` under `assets/`. The frogg-plugins repository runs it from a pinned commit of this one.
+
+**A new worker version:** raise it in `apps/compute-worker/Cargo.toml`, let a Frogg Next release go out, run
+`node plugins/workers/scripts/pin-worker.mjs <release>`, which checks the signature, and put its values in
+`src/worker-app.ts`. Then raise the plugin's version and the pinned commit in frogg-plugins.
 
 ## Browsers of agents and scripts
 

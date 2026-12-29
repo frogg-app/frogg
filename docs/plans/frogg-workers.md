@@ -168,6 +168,14 @@ How it fits together:
 
 Test with `node apps/compute-worker/scripts/browser-test.mjs`, and `addon-test.mjs` there for unchanged scripts.
 
+## Publishing the plugin
+
+- **Source:** `plugins/workers` here. frogg-plugins holds a pinned commit and a copy of the manifest, which its build
+  compares, and runs `plugins/workers/scripts/package.sh`.
+- **The worker isn't in the package**, since hosts refuse plugins over 50 MB. The plugin pins the release's zip by SHA-256
+  and gets it when a person asks. The plugin's own signature covers that pin.
+- **Only Linux x64 hosts** can run it. The plugin index can't say so, so the description does, and the plugin's pages do.
+
 ## Installing from Frogg
 
 The desktop app on Windows has an **Install on this PC** button in the plugin's **Add a computer** panel.
@@ -344,7 +352,6 @@ SHA-256. The **Build tools** page adds them, and `scripts/make-tools.mjs` does t
 
 - An installer, signing and updates; status bar items for macOS and Linux.
 - Several hosts per PC, and CPU, GPU or both for each.
-- A build that packages the plugin with its hub and downloads. For now they are copied in by hand.
 - Approval popups show only for the host selected in the app.
 - Resetting the sandbox between projects. For now it is reset when idle, paused or over the limit.
 - Playwright versions other than 1.63 and 1.66.

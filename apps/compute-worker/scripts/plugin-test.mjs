@@ -1,9 +1,21 @@
-// Runs the built plugin with a stand-in for Frogg and a real hub: approvals by notice, form and button.
+// Runs the built plugin with a stand-in for Frogg and a real hub: approvals by notice, form and button,
+// getting Frogg Worker for other computers, and a host the hub isn't built for.
 // Build both first (see ci-test.mjs, and `npm run build` in plugins/workers). Never talks to GitHub: the
 // provider isn't allowed here, so it asks nothing.
-// Usage: node plugin-test.mjs
+// Usage: node plugin-test.mjs [folder made by plugins/workers/scripts/package.sh] [the pinned worker zip]
+// Without the zip, a wrong one is offered and has to be refused.
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  createReadStream,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,15 +24,35 @@ import { Runners } from "../../../plugins/workers/client/runners.mjs";
 const plugin = path.join(import.meta.dirname, "../../../plugins/workers");
 const root = mkdtempSync(path.join(os.tmpdir(), "frogg-plugin-test-"));
 const at = (...p) => path.join(root, ...p);
-const bin = `plugin/bin/${process.platform}-${process.arch}`;
+const [packaged, zip] = process.argv.slice(2);
+const bin = `plugin/${packaged ? "assets/" : ""}bin/${process.platform}-${process.arch}`;
 for (const d of [bin, "data/frogg.workers", "data/other"]) mkdirSync(at(d), { recursive: true });
-for (const d of ["dist", "client"])
-  cpSync(path.join(plugin, d), at("plugin", d), { recursive: true });
-copyFileSync(
-  path.join(import.meta.dirname, "../target/dev/release/frogg-workers-hub"),
-  at(bin, "frogg-workers-hub"),
-);
-chmodSync(at(bin, "frogg-workers-hub"), 0o755);
+if (packaged) cpSync(packaged, at("plugin"), { recursive: true });
+else {
+  for (const d of ["dist", "client"])
+    cpSync(path.join(plugin, d), at("plugin", d), { recursive: true });
+  copyFileSync(
+    path.join(import.meta.dirname, "../target/dev/release/frogg-workers-hub"),
+    at(bin, "frogg-workers-hub"),
+  );
+}
+// As after an install that dropped it.
+chmodSync(at(bin, "frogg-workers-hub"), 0o644);
+
+// Stands in for GitHub, which must not be asked before a person does.
+let asked = 0;
+const release = http.createServer((_, r) => {
+  if (zip) createReadStream(zip).pipe(r);
+  else r.end("not the worker");
+});
+await new Promise((r) => release.listen(0, "127.0.0.1", r));
+const realFetch = globalThis.fetch;
+globalThis.fetch = (url, options) => {
+  if (!String(url).startsWith("https://github.com/frogg-app/frogg/releases/"))
+    return realFetch(url, options);
+  asked++;
+  return realFetch(`http://127.0.0.1:${release.address().port}/`, options);
+};
 
 const settings = new Map([
   ["port", 7980],
@@ -35,8 +67,8 @@ const stop = new AbortController();
 const log = [];
 const say = (m) => log.push(m);
 const { default: activate } = await import(pathToFileURL(at("plugin/dist/daemon.js")));
-await activate({
-  plugin: { version: "0.4.0", dataDir: at("data/frogg.workers") },
+const contextFor = (dataDir) => ({
+  plugin: { version: "0.4.0", dataDir },
   host: { features: ["ui.notices"] },
   signal: stop.signal,
   log: { info: say, warn: say, error: say, debug: say },
@@ -49,6 +81,7 @@ await activate({
     notify: (m) => toasts.push(m),
   },
 });
+await activate(contextFor(at("data/frogg.workers")));
 const call = async (method, params, context = {}) => handlers.get(method)(params, context);
 const set = (k, v) => (settings.set(k, v), listeners.forEach((f) => f(k)));
 async function until(what, ok, ms = 10000) {
@@ -97,6 +130,36 @@ try {
   set("ciAllow", "jenkins.lan:8080 what");
   await until("the warning", () => toasts.some((t) => /Not usable: what/.test(t)));
   assert.ok(!log.join().includes("not-a-token"));
+
+  const worker = async () => (await call("panel.download.render")).items[0];
+  assert.equal((await worker()).actions[0].method, "worker.get");
+  await assert.rejects(async () => call("worker.get", {}, { agentId: "a" }), /Only a person/);
+  assert.equal(asked, 0);
+  await call("worker.get");
+  await until("the worker", async () => !/Downloading/.test((await worker()).badge), 120000);
+  const row = await worker();
+  if (zip) {
+    const { pathname } = new URL(row.url);
+    const served = await realFetch(`http://127.0.0.1:7980${pathname}`);
+    const sha = createHash("sha256");
+    for await (const chunk of served.body) sha.update(chunk);
+    assert.ok(row.detail.includes(sha.digest("hex")), "the hub serves the pinned file");
+  } else assert.match(row.subtitle, /not the file it should be/);
+  assert.equal(asked, 1);
+
+  // Without a hub for this system.
+  rmSync(at(bin, "frogg-workers-hub"));
+  const real = Object.getOwnPropertyDescriptor(process, "arch");
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  mkdirSync(at("data/arm"));
+  await activate(contextFor(at("data/arm")));
+  Object.defineProperty(process, "arch", real);
+  const why = /Frogg Workers needs a Linux x64 host, and this one is linux-arm64/;
+  for (const p of ["workers", "ci", "download"])
+    assert.match((await call(`panel.${p}.render`)).emptyText, why, p);
+  assert.match((await call("panel.add.render")).markdown, why);
+  assert.match((await call("workers.status")).message, why);
+  await assert.rejects(async () => call("tools.add", { name: "node" }), why);
   console.log("ok: the plugin asks, and only a person answers");
 } catch (e) {
   failed = true;
