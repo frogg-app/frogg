@@ -190,11 +190,14 @@ fn RenameDialog() -> impl IntoView {
     let err = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         if let Some(id) = agent.get() {
-            let t = app
-                .active_host()
-                .and_then(|h| app.agents.get(&h, &id))
-                .and_then(|s| s.agent.title)
-                .unwrap_or_default();
+            // Only opening the sheet fills the field: tracking the store here put the old title
+            // back over what was typed each time any session updated.
+            let t = untrack(|| {
+                app.active_host()
+                    .and_then(|h| app.agents.get(&h, &id))
+                    .and_then(|s| s.agent.title)
+                    .unwrap_or_default()
+            });
             name.set(t);
             err.set(None);
         }
