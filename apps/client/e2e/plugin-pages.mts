@@ -102,6 +102,21 @@ const panelsOnly: FixturePluginSpec = {
   contributes: { panels: PANELS, commands: pages("1").contributes!.commands },
   clientCode: undefined,
 };
+// Its panels and command on tabs of its own, and Settings before Overview.
+const tabbed: FixturePluginSpec = {
+  ...panelsOnly,
+  id: "fx.tabs",
+  capabilities: ["rpc", "ui.contribute", "settings.store"],
+  contributes: {
+    ...panelsOnly.contributes,
+    settings: pages("1").contributes!.settings,
+    tabs: [
+      { id: "relay", title: "Relay", panels: ["activity", "status"], commands: ["resync"] },
+      "settings",
+      { id: "people", title: "Team", panels: ["people"] },
+    ],
+  },
+};
 const clientOnly: FixturePluginSpec = {
   id: "fx.local",
   version: "1.0.0",
@@ -139,6 +154,11 @@ function watch(page: Page) {
       problems.push(`[${current}] ${m.text()}`);
   });
   page.on("pageerror", (e) => problems.push(`[${current}] ${e.message}`));
+  // A busy machine raises this one over the cards.
+  void page.addLocatorHandler(
+    page.locator(".toast-slot").filter({ hasText: "Host CPU" }),
+    async (toast) => toast.getByRole("button", { name: "Dismiss" }).click(),
+  );
 }
 
 const FRAME = 'iframe[data-frogg-plugin-view="main"]';
@@ -188,7 +208,7 @@ await run(
     dist: process.env.PAGES_DIST,
   },
   async ({ url, host, repo, context }) => {
-    await repo.publish([pages("1.0.0"), panelsOnly, clientOnly]);
+    await repo.publish([pages("1.0.0"), panelsOnly, tabbed, clientOnly]);
     const ctx = await context();
     await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
     const page = await ctx.newPage();
@@ -203,7 +223,7 @@ await run(
       await page.getByText("Fixture repo").first().waitFor({ timeout: T });
       await openPlugins(page);
       await seg(page, "Browse").click();
-      for (const id of ["fx.pages", "fx.panels"]) {
+      for (const id of ["fx.pages", "fx.panels", "fx.tabs"]) {
         await card(page, `Fixture ${id}`).getByRole("button", { name: "Install" }).click();
         await dialog(page).getByRole("button", { name: "Grant and install" }).click();
         await card(page, `Fixture ${id}`).getByText("Installed 1.0.0").waitFor({ timeout: T });
@@ -363,6 +383,25 @@ await run(
       await page.getByText("Synced 1").first().waitFor();
       await panel("Activity").getByRole("button", { name: "Refresh panel" }).click();
       await panel("Activity").getByText("Commands run: 1").waitFor();
+    });
+
+    await step("a plugin's own tabs, in its order", async () => {
+      await page.locator(".pl-crumb-back").click();
+      await card(page, "Fixture fx.tabs").click();
+      const panel = (title: string) => page.locator(`.pl-panel[aria-label="${title}"]`);
+      await panel("Activity").getByText("Ada joined").waitFor({ timeout: T });
+      check(!(await panel("People").count()), "a panel from another tab");
+      const tabs = (await page.locator(".pl-tabs .seg-opt").allInnerTexts()).join();
+      const want = "Relay,Settings,Team,Overview,Permissions,Panels & commands,Logs,Danger zone";
+      check(tabs === want, `tabs are ${tabs}`);
+      await page.locator(".pl-commands").getByRole("button", { name: "Run" }).click();
+      await page.getByText("Synced 1").first().waitFor();
+      await shot(page, "own-tabs");
+      await seg(page, "Team").click();
+      await panel("People").getByRole("button", { name: "Save roles" }).waitFor({ timeout: T });
+      await seg(page, "Panels & commands").click();
+      await panel("Setup").waitFor({ timeout: T });
+      check((await page.locator(".pl-panel").count()) === 1, "a placed panel shows twice");
     });
 
     const state = await ctx.storageState();

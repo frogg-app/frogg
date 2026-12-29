@@ -202,7 +202,6 @@ plg.update.unlisted = 新しい権限 (カタログに記載なし)
 plg.update.grant = 許可してアップデート
 plg.open_panels = パネルを開く
 plg.reload = 再読み込み
-plg.no_panels = このプラグインはパネルを追加しません。
 plg.review = 確認
 plg.d.overview = 概要
 plg.d.sessions = セッション

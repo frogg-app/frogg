@@ -107,6 +107,16 @@ const LISTS: &[(&str, usize, &str, Fields)] = &[
         ],
     ),
 ];
+/// Tabs of a plugin's page that `contributes.tabs` can place (`PLUGIN_BUILTIN_TABS`).
+const BUILTIN_TABS: [&str; 7] = [
+    "overview",
+    "sessions",
+    "settings",
+    "permissions",
+    "panels",
+    "logs",
+    "danger",
+];
 const THEME_VALUES: &str = "must map names to values without `;`, `{`, `}` or `<`";
 
 type Field = (&'static str, Test, &'static str);
@@ -327,6 +337,7 @@ pub fn issues(manifest: &Value) -> Vec<String> {
         }
     };
     let features = listed("features", 1);
+    let tabs = listed("tabs", 30);
     let lists: Vec<_> = LISTS
         .iter()
         .map(|(name, max, id, fields)| (*name, listed(name, *max), *id, *fields))
@@ -381,7 +392,65 @@ pub fn issues(manifest: &Value) -> Vec<String> {
             _ => {}
         }
     }
+    tab_issues(contributes, &tabs, &mut out);
     out
+}
+
+/// `contributes.tabs`: a built-in tab, `view:<id>`, or a tab of the plugin's own panels and
+/// commands.
+fn tab_issues(contributes: &Value, tabs: &[&Value], out: &mut Vec<String>) {
+    let declares = |list: &str, id: &str| {
+        let list = contributes[list].as_array();
+        list.is_some_and(|l| l.iter().any(|e| e["id"] == id))
+    };
+    let mut seen = HashSet::new();
+    for (i, tab) in tabs.iter().enumerate() {
+        let at = format!("contributes.tabs.{i}");
+        let id = match tab {
+            Value::String(name) => {
+                let known = match name.strip_prefix("view:") {
+                    Some(view) => declares("views", view),
+                    None => BUILTIN_TABS.contains(&name.as_str()),
+                };
+                if !known {
+                    out.push(format!("{at}: there is no tab {name}"));
+                }
+                name.clone()
+            }
+            Value::Object(o) => {
+                fields(&format!("{at}."), o, &[ID, TITLE], out);
+                let mut placed = 0;
+                for (key, lists) in [
+                    ("panels", &["panels"][..]),
+                    ("commands", &["commands", "sessionActions"][..]),
+                ] {
+                    let Some(ids) = o.get(key) else { continue };
+                    let Some(ids) = ids.as_array().filter(|a| a.len() <= 70) else {
+                        out.push(format!("{at}.{key}: must be a list of at most 70"));
+                        continue;
+                    };
+                    placed += ids.len();
+                    for id in ids {
+                        let name = id.as_str().unwrap_or("");
+                        if !lists.iter().any(|l| declares(l, name)) {
+                            out.push(format!("{at}.{key}: {id} is not declared"));
+                        }
+                    }
+                }
+                if placed == 0 {
+                    out.push(format!("{at}: needs panels or commands"));
+                }
+                format!("tab:{}", tab["id"].as_str().unwrap_or(""))
+            }
+            _ => {
+                out.push(format!("{at}: must be a tab name or an object"));
+                continue;
+            }
+        };
+        if !seen.insert(id) {
+            out.push(format!("{at}: this tab is listed twice"));
+        }
+    }
 }
 
 fn has_duplicates(values: &[&Value]) -> bool {
@@ -413,6 +482,8 @@ mod tests {
                 "settings": [{ "key": "Token", "title": "Token", "type": "secret", "default": null }],
                 "themes": [{ "id": "night", "label": "Night", "colors": { "accent": "#fff" } }],
                 "features": ["companion"],
+                "tabs": [{ "id": "p", "title": "P", "panels": ["p"],
+                    "commands": ["acme.jira-links.open"] }, "view:v", "settings"],
             },
         })
     }
@@ -465,6 +536,30 @@ mod tests {
                 json!(["other"]),
                 "contributes.features",
             ),
+            ("/contributes/tabs", json!({}), "contributes.tabs"),
+            ("/contributes/tabs/1", json!("view:x"), "contributes.tabs.1"),
+            ("/contributes/tabs/1", json!("about"), "contributes.tabs.1"),
+            (
+                "/contributes/tabs/1",
+                json!("settings"),
+                "contributes.tabs.2",
+            ),
+            ("/contributes/tabs/1", json!(1), "contributes.tabs.1"),
+            (
+                "/contributes/tabs/0/title",
+                json!(""),
+                "contributes.tabs.0.title",
+            ),
+            (
+                "/contributes/tabs/0/panels",
+                json!(["x"]),
+                "contributes.tabs.0.panels",
+            ),
+            (
+                "/contributes/tabs/0",
+                json!({ "id": "e", "title": "E" }),
+                "contributes.tabs.0",
+            ),
             ("/apiVersion", json!(1), "apiVersion"),
         ] {
             let mut manifest = valid();
@@ -474,6 +569,7 @@ mod tests {
             assert!(named, "{path}: {found:?}");
         }
         let mut twice = valid();
+        twice["contributes"]["tabs"] = json!([]);
         let list = twice.pointer_mut("/contributes/commands").unwrap();
         *list = json!([{ "id": "a", "title": "A" }, { "id": "a", "title": "B" }]);
         assert_eq!(

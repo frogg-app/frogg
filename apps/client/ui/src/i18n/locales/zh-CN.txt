@@ -202,7 +202,6 @@ plg.update.unlisted = 新权限（目录中未列出）
 plg.update.grant = 授权并更新
 plg.open_panels = 打开面板
 plg.reload = 重新加载
-plg.no_panels = 此插件没有添加面板。
 plg.review = 查看
 plg.d.overview = 概览
 plg.d.sessions = 会话

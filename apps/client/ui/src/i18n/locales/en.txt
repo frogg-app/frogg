@@ -201,7 +201,6 @@ plg.update.unlisted = New permissions (the catalog doesn't list them)
 plg.update.grant = Grant and update
 plg.open_panels = Open panels
 plg.reload = Reload
-plg.no_panels = This plugin adds no panels.
 plg.review = Review
 plg.d.overview = Overview
 plg.d.sessions = Sessions

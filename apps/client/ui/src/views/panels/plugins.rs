@@ -252,47 +252,8 @@ pub(crate) fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The plugin's declarative panels: each renders through `panel.<id>.render` as markdown, a
-/// list or a form (submitted to `panel.<id>.submit`) (ui-next `tools/PluginPanels.tsx`).
-#[component]
-pub(crate) fn PluginPanels(plugin_id: String) -> impl IntoView {
-    let panels = LocalResource::new({
-        let id = plugin_id.clone();
-        move || {
-            let id = id.clone();
-            async move {
-                let c = state::get().conn.client().ok_or("Host is not connected.")?;
-                let v = val(c.plugins_get_contributions().await)?;
-                Ok::<Vec<Value>, String>(
-                    v["contributions"]
-                        .as_array()
-                        .and_then(|a| a.iter().find(|c| c["pluginId"] == id.as_str()))
-                        .and_then(|c| c["panels"].as_array().cloned())
-                        .unwrap_or_default(),
-                )
-            }
-        }
-    });
-    let pid = StoredValue::new(plugin_id);
-    view! {
-        <div class="pn-plugin-panels">
-            {move || match panels.get() {
-                None => view! { <span class="faint">"Loading panels…"</span> }.into_any(),
-                Some(Err(e)) => view! { <span class="pn-error-inline t-mono">{e}</span> }.into_any(),
-                Some(Ok(list)) if list.is_empty() => view! {
-                    <span class="faint">"This plugin contributes no declarative panels."</span>
-                }
-                .into_any(),
-                Some(Ok(list)) => {
-                    let list = list.iter().map(|p| (s(p, "id"), s(p, "title"))).collect();
-                    view! { <PanelGrid plugin_id=pid.get_value() panels=list /> }.into_any()
-                }
-            }}
-        </div>
-    }
-}
-
-/// Panels as cards, two to a row where there is room. A form, a long text or a card with nothing
+/// Panels as cards, each rendered through `panel.<id>.render` as markdown, a list or a form
+/// (submitted to `panel.<id>.submit`): two to a row where there is room. A form, a long text or a card with nothing
 /// beside it takes the whole row.
 #[component]
 pub(crate) fn PanelGrid(plugin_id: String, panels: Vec<(String, String)>) -> impl IntoView {

@@ -1396,6 +1396,7 @@ export class PluginService {
         panels: c.panels ?? [],
         views: c.views ?? [],
         composerActions: c.composerActions ?? [],
+        tabs: c.tabs ?? [],
         settings: c.settings ?? [],
         themes: granted.includes("ui.contribute") ? (c.themes ?? []) : [],
         badges: p.runtime?.badgeMap ?? {},

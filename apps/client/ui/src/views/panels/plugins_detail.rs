@@ -1,14 +1,14 @@
 //! One plugin's page in the Plugins tool: a tab per view the plugin draws itself, then Overview /
 //! Settings / Permissions / Panels & commands / Logs / Danger zone, or those that apply to a
-//! client plugin.
+//! client plugin. The plugin can add tabs and change the order (`plugin_tabs`).
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
+use super::plugin_tabs::{Content, Declared, Tabs, OWN_TAB, PANELS_TAB, VIEW_TAB};
 use super::plugins::{
     describe_capability, group_of, is_remote_control, s, strings, val, Lists, PanelGrid,
-    PluginPanels,
 };
 use super::plugins_client::{
     client_updates, linked_from, status_pill, update_client, ClientCat, HostHalf, HybridClient,
@@ -39,28 +39,6 @@ fn crumb(name: String, linked: Option<Memo<Option<String>>>) -> impl IntoView {
             })}
         </div>
     }
-}
-
-/// A view's tab id. Prefixed, so a view can't take the place of a built-in tab.
-const VIEW_TAB: &str = "view:";
-
-type Tabs = Vec<(String, String)>;
-
-fn view_tabs(views: impl IntoIterator<Item = (String, String)>) -> Tabs {
-    views
-        .into_iter()
-        .map(|(id, title)| (format!("{VIEW_TAB}{id}"), title))
-        .collect()
-}
-
-/// The tab to show: the one asked for while it exists, else the first view, else Overview.
-fn pick_tab(asked: &str, tabs: &Tabs) -> String {
-    if tabs.iter().any(|(id, _)| id == asked) {
-        return asked.to_owned();
-    }
-    tabs.first()
-        .filter(|(id, _)| id.starts_with(VIEW_TAB))
-        .map_or_else(|| "overview".to_owned(), |(id, _)| id.clone())
 }
 
 const SESSIONS_TAB: &str = "sessions";
@@ -132,13 +110,9 @@ pub(super) fn Detail(
     // Plugins the build preinstalls can't be removed, so they have no danger zone.
     let removable =
         Memo::new(move |_| plugin.with(|p| p.as_ref().is_some_and(|p| p["preinstalled"] != true)));
-    let views = Memo::new({
+    let declared = Memo::new({
         let id = id.clone();
-        move |_| {
-            let list = contrib.of(&id)["views"].as_array().cloned();
-            let list = list.unwrap_or_default();
-            view_tabs(list.iter().map(|v| (s(v, "id"), s(v, "title"))))
-        }
+        move |_| Declared::of(&id, &contrib.of(&id))
     });
     let owned = Memo::new({
         let id = id.clone();
@@ -152,23 +126,26 @@ pub(super) fn Detail(
         })
     });
     let tabs = Memo::new(move |_| {
-        let mut tabs = views.get();
-        tabs.push(("overview".to_owned(), t("plg.d.overview").to_owned()));
+        let mut tabs = vec![("overview".to_owned(), t("plg.d.overview").to_owned())];
         if caps.with(|c| has_sessions_tab(c, owned.get(), &tab.get())) {
             tabs.push(sessions_tab(owned.get()));
         }
         tabs.extend([
             ("settings".to_owned(), t("plg.d.settings").to_owned()),
             ("permissions".to_owned(), t("plg.d.permissions").to_owned()),
-            ("panels".to_owned(), t("plg.d.panels").to_owned()),
-            ("logs".to_owned(), t("plg.d.logs").to_owned()),
         ]);
+        // A disabled plugin's contributions aren't known; the tab says to enable it.
+        let off = plugin.with(|p| p.as_ref().is_some_and(|p| p["enabled"] != true));
+        if off || declared.with(|d| !d.content(PANELS_TAB).is_empty()) {
+            tabs.push((PANELS_TAB.to_owned(), t("plg.d.panels").to_owned()));
+        }
+        tabs.push(("logs".to_owned(), t("plg.d.logs").to_owned()));
         if removable.get() {
             tabs.push(("danger".to_owned(), t("plg.danger").to_owned()));
         }
-        tabs
+        declared.with(|d| d.arrange(tabs))
     });
-    let shown = Memo::new(move |_| tabs.with(|tabs| pick_tab(&tab.get(), tabs)));
+    let shown = Memo::new(move |_| tabs.with(|tabs| declared.with(|d| d.pick(&tab.get(), tabs))));
     let on_view = Memo::new(move |_| shown.with(|t| t.starts_with(VIEW_TAB)));
     let linked = Memo::new({
         let id = id.clone();
@@ -210,11 +187,11 @@ pub(super) fn Detail(
                                 <span class="pl-title t-display">{name.clone()}</span>
                                 <span class="t-mono pl-ver">{meta}</span>
                             </div>
-                            {move || (views.with(Vec::is_empty) && shown.get() != "panels").then(|| view! {
+                            {move || offers_panels(declared, tabs, shown).then(|| view! {
                                 <Button
                                     label=Signal::derive(|| t("plg.open_panels").to_owned())
                                     disabled=!enabled
-                                    on_press=Callback::new(move |_| tab.set("panels".into()))
+                                    on_press=Callback::new(move |_| tab.set(PANELS_TAB.into()))
                                 />
                             })}
                             // A dev link runs until it is unlinked; the host refuses to disable it.
@@ -248,6 +225,10 @@ pub(super) fn Detail(
                                     <ViewPage id=s(&p, "id") view_id=view.to_owned() host=Some(HostHalf::of(&p)) hooks=hooks(Some(settings)) ask=ask />
                                 }.into_any();
                             }
+                            if shown == PANELS_TAB || shown.starts_with(OWN_TAB) {
+                                let content = Memo::new(move |_| declared.with(|d| d.content(&shown)));
+                                return view! { <PanelsTab id=s(&p, "id") live=enabled content=content /> }.into_any();
+                            }
                             match shown.as_str() {
                                 SESSIONS_TAB => view! { <PluginSessions plugin=s(&p, "id") /> }.into_any(),
                                 "settings" => view! {
@@ -257,7 +238,6 @@ pub(super) fn Detail(
                                 }.into_any(),
                                 "danger" => view! { <DangerTab l=l ask=ask p=p /> }.into_any(),
                                 "permissions" => view! { <PermissionsTab l=l p=p /> }.into_any(),
-                                "panels" => view! { <PanelsTab contrib=contrib p=p /> }.into_any(),
                                 "logs" => view! { <LogsTab p=p /> }.into_any(),
                                 _ => view! { <OverviewTab l=l ask=ask p=p /> }.into_any(),
                             }
@@ -479,41 +459,40 @@ fn PermissionsTab(l: Lists, p: Value) -> impl IntoView {
     }
 }
 
+/// Whether the page's header leads to Panels & commands: a plugin with no page of its own has
+/// panels there.
+fn offers_panels(declared: Memo<Declared>, tabs: Memo<Tabs>, shown: Memo<String>) -> bool {
+    let own = |(id, _): &(String, String)| id.starts_with(VIEW_TAB) || id.starts_with(OWN_TAB);
+    shown.with(|s| s != PANELS_TAB)
+        && !tabs.with(|tabs| tabs.iter().any(own))
+        && declared.with(|d| !d.content(PANELS_TAB).panels.is_empty())
+}
+
+/// Panels as cards, then commands: a tab the plugin declares, or what those leave over.
 #[component]
-fn PanelsTab(contrib: Contrib, p: Value) -> impl IntoView {
-    let id = s(&p, "id");
-    let enabled = p["enabled"] == true;
-    // Only the lists shown: a plugin's badges change often and must not redraw a form in use.
-    let lists = Memo::new({
-        let id = id.clone();
-        move |_| {
-            let c = contrib.of(&id);
-            (c["commands"].clone(), c["sessionActions"].clone())
-        }
-    });
-    let pid = StoredValue::new(id.clone());
-    view! {
-        {if enabled {
-            view! { <PluginPanels plugin_id=id /> }.into_any()
-        } else {
-            view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }.into_any()
-        }}
-        {move || {
-            let (commands, actions) = lists.get();
-            commands_card(&pid.get_value(), &commands, &actions)
-        }}
+fn PanelsTab(id: String, live: bool, content: Memo<Content>) -> impl IntoView {
+    if !live {
+        return view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }
+            .into_any();
     }
+    let panels = Memo::new(move |_| content.with(|c| c.panels.clone()));
+    let pid = StoredValue::new(id);
+    view! {
+        {move || {
+            let panels = panels.get();
+            (!panels.is_empty()).then(|| view! {
+                <div class="pn-plugin-panels">
+                    <PanelGrid plugin_id=pid.get_value() panels=panels />
+                </div>
+            })
+        }}
+        {move || content.with(|c| commands_card(c.commands.clone(), c.actions.clone()))}
+    }
+    .into_any()
 }
 
 /// The plugin's commands with a button to run each, and its session actions, which need a session.
-fn commands_card(plugin_id: &str, commands: &Value, actions: &Value) -> Option<impl IntoView> {
-    let list = |key: &str, v: &Value| {
-        crate::state::plugin_contrib::parse(
-            &json!({ "contributions": [{ "pluginId": plugin_id, key: v }] }),
-        )
-    };
-    let commands = list("commands", commands).commands;
-    let actions = list("sessionActions", actions).session_actions;
+fn commands_card(commands: Vec<Contribution>, actions: Vec<Contribution>) -> Option<impl IntoView> {
     let row = |c: Contribution, run: bool| {
         let hint = if run {
             c.description.clone()
@@ -729,7 +708,12 @@ fn ClientDetail(
             })
         })
     });
-    let views = Memo::new(move |_| rec.with(|r| view_tabs(r.iter().flat_map(|(r, _)| r.views()))));
+    let declared = Memo::new(move |_| {
+        rec.with(|r| {
+            let c = r.as_ref().map(|(r, _)| &r.manifest["contributes"]);
+            Declared::of(&pid.get_value(), c.unwrap_or(&Value::Null))
+        })
+    });
     let owned = Memo::new(move |_| plugin_sessions::tally(&pid.get_value()));
     let tabs = Memo::new(move |_| {
         let caps = rec.with(|r| {
@@ -737,22 +721,18 @@ fn ClientDetail(
                 .map(|(r, _)| r.granted_capabilities.clone())
                 .unwrap_or_default()
         });
-        let mut tabs = views.get();
-        tabs.push(("overview".to_owned(), t("plg.d.overview").to_owned()));
+        let mut tabs = vec![("overview".to_owned(), t("plg.d.overview").to_owned())];
         if has_sessions_tab(&caps, owned.get(), &tab.get()) {
             tabs.push(sessions_tab(owned.get()));
         }
-        tabs.extend(
-            [
-                ("permissions", "plg.d.permissions"),
-                ("panels", "plg.d.panels"),
-                ("danger", "plg.danger"),
-            ]
-            .map(|(k, key)| (k.to_owned(), t(key).to_owned())),
-        );
-        tabs
+        tabs.push(("permissions".to_owned(), t("plg.d.permissions").to_owned()));
+        if declared.with(|d| !d.content(PANELS_TAB).is_empty()) {
+            tabs.push((PANELS_TAB.to_owned(), t("plg.d.panels").to_owned()));
+        }
+        tabs.push(("danger".to_owned(), t("plg.danger").to_owned()));
+        declared.with(|d| d.arrange(tabs))
     });
-    let shown = Memo::new(move |_| tabs.with(|tabs| pick_tab(&tab.get(), tabs)));
+    let shown = Memo::new(move |_| tabs.with(|tabs| declared.with(|d| d.pick(&tab.get(), tabs))));
     let on_view = Memo::new(move |_| shown.with(|t| t.starts_with(VIEW_TAB)));
     view! {
         <div class="panel-scroll pl-body pl-detail" class:pl-on-view=on_view>
@@ -785,11 +765,11 @@ fn ClientDetail(
                             <span class="pl-title t-display">{name.clone()}</span>
                             <span class="t-mono pl-ver">{format!("v{} · {}", r.version, t("plg.target.client"))}</span>
                         </div>
-                        {move || (views.with(Vec::is_empty) && shown.get() != "panels").then(|| view! {
+                        {move || offers_panels(declared, tabs, shown).then(|| view! {
                             <Button
                                 label=Signal::derive(|| t("plg.open_panels").to_owned())
                                 disabled=!enabled
-                                on_press=Callback::new(move |_| tab.set("panels".into()))
+                                on_press=Callback::new(move |_| tab.set(PANELS_TAB.into()))
                             />
                         })}
                         <PlToggle on=enabled disabled=busy label=name on_toggle=toggle />
@@ -801,10 +781,13 @@ fn ClientDetail(
                         if let Some(view) = shown.strip_prefix(VIEW_TAB) {
                             return view! { <ViewPage id=r.id view_id=view.to_owned() host=None hooks=hooks(None) ask=ask /> }.into_any();
                         }
+                        if shown == PANELS_TAB || shown.starts_with(OWN_TAB) {
+                            let content = Memo::new(move |_| declared.with(|d| d.content(&shown)));
+                            return view! { <PanelsTab id=r.id live=running content=content /> }.into_any();
+                        }
                         match shown.as_str() {
                             SESSIONS_TAB => view! { <PluginSessions plugin=r.id /> }.into_any(),
                             "permissions" => client_permissions(&r).into_any(),
-                            "panels" => view! { <ClientPanels r=r running=running /> }.into_any(),
                             "danger" => client_danger(ask, error, r).into_any(),
                             _ => client_overview(cat, ask, r, st.clone()).into_any(),
                         }
@@ -882,24 +865,6 @@ fn client_permissions(r: &runtime::Record) -> impl IntoView {
     }
 }
 
-#[component]
-fn ClientPanels(r: runtime::Record, running: bool) -> impl IntoView {
-    if !running {
-        return view! { <span class="faint">{move || t("plg.enable_for_panels")}</span> }
-            .into_any();
-    }
-    let panels = r.panels();
-    if panels.is_empty() {
-        return view! { <span class="faint">{move || t("plg.no_panels")}</span> }.into_any();
-    }
-    view! {
-        <div class="pn-plugin-panels">
-            <PanelGrid plugin_id=r.id panels=panels />
-        </div>
-    }
-    .into_any()
-}
-
 fn client_danger(
     ask: RwSignal<Option<Ask>>,
     error: RwSignal<Option<String>>,
@@ -936,23 +901,6 @@ fn client_danger(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn opens_on_the_first_view() {
-        let own = || vec![("overview".to_owned(), "Overview".to_owned())];
-        let mut tabs = view_tabs([
-            ("main".to_owned(), "Main".to_owned()),
-            ("overview".to_owned(), "Second".to_owned()),
-        ]);
-        tabs.extend(own());
-        assert_eq!(pick_tab("", &tabs), "view:main");
-        assert_eq!(pick_tab("overview", &tabs), "overview");
-        assert_eq!(pick_tab("view:overview", &tabs), "view:overview");
-        // A tab that went away, and a plugin without views.
-        assert_eq!(pick_tab("view:gone", &tabs), "view:main");
-        assert_eq!(pick_tab("", &own()), "overview");
-        assert_eq!(pick_tab("view:main", &own()), "overview");
-    }
 
     #[test]
     fn sessions_tab_is_for_plugins_that_start_agents_or_own_sessions() {

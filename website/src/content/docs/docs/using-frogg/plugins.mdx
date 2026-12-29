@@ -112,7 +112,9 @@ logged to `plugins/audit.jsonl` in the host's Frogg home, with the outside ident
 
 Frogg Next's **Plugins** tool shows plugins as cards under **Installed**, **Browse** and
 **Updates**, with a filter for host and client plugins. Opening it checks your sources for updates;
-the refresh button checks again. Select a card to open the plugin's page:
+the refresh button checks again. Select a card to open the plugin's page. A plugin can add tabs of
+its own and choose the order of all of them, and then the first tab opens with it. It can't hide the
+tabs Frogg adds:
 
 - **The plugin's own pages**, when it has any: a tab each, first in the row, filling the window in
   your current theme. The first one opens with the plugin. They run in the app, so a plugin that
@@ -128,7 +130,9 @@ the refresh button checks again. Select a card to open the plugin's page:
 - **Settings**: the settings a host plugin declares.
 - **Permissions**: what you granted, grouped by risk, with the **Remote control** switch.
 - **Panels & commands**: the panels a plugin fills in, as cards you can refresh, and its commands
-  with a **Run** button. A form that edits existing values can be saved once you change something.
+  with a **Run** button. A plugin can put these on its own tabs instead; this one holds the rest and
+  is gone when nothing is left. A form that edits existing values can be saved once you change
+  something.
 - **Logs**: what a host plugin logs, as it happens, with its status and last error. Only host
   owners can read it. The host keeps the last 500 lines of each plugin until it restarts; the daemon
   log has the rest.

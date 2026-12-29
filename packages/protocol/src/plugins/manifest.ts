@@ -230,6 +230,34 @@ export const PLUGIN_BUILTIN_FEATURES = ["companion"] as const;
 export const PluginBuiltinFeatureSchema = z.enum(PLUGIN_BUILTIN_FEATURES);
 export type PluginBuiltinFeature = z.infer<typeof PluginBuiltinFeatureSchema>;
 
+/** Tabs Frogg adds to a plugin's page; "panels" holds the panels and commands on no other tab. */
+export const PLUGIN_BUILTIN_TABS = [
+  "overview",
+  "sessions",
+  "settings",
+  "permissions",
+  "panels",
+  "logs",
+  "danger",
+] as const;
+
+/**
+ * One tab of the plugin's page: a built-in tab by name, `view:<id>` for one of its views, or a
+ * new tab that shows the listed panels and commands (session actions count as commands). The
+ * list's order is the tab order and the first tab opens with the plugin. Tabs left out follow in
+ * the usual order.
+ */
+export const PluginTabSchema = z.union([
+  z.string().min(1).max(80),
+  z.object({
+    id: ContributionIdSchema,
+    title: TitleSchema,
+    panels: z.array(ContributionIdSchema).max(70).optional(),
+    commands: z.array(ContributionIdSchema).max(70).optional(),
+  }),
+]);
+export type PluginTab = z.infer<typeof PluginTabSchema>;
+
 export const PluginContributesSchema = z.object({
   commands: z.array(PluginCommandContributionSchema).max(50).optional(),
   sessionActions: z.array(PluginSessionActionContributionSchema).max(20).optional(),
@@ -241,6 +269,7 @@ export const PluginContributesSchema = z.object({
   settings: z.array(PluginSettingFieldSchema).max(100).optional(),
   features: z.array(PluginBuiltinFeatureSchema).max(PLUGIN_BUILTIN_FEATURES.length).optional(),
   themes: z.array(PluginThemeContributionSchema).max(10).optional(),
+  tabs: z.array(PluginTabSchema).max(30).optional(),
 });
 export type PluginContributes = z.infer<typeof PluginContributesSchema>;
 
@@ -350,6 +379,33 @@ function surfaceIssues(
   return issues;
 }
 
+function tabIssues(c: PluginContributes): ManifestIssue[] {
+  const issues: ManifestIssue[] = [];
+  const known = new Set<string>([
+    ...PLUGIN_BUILTIN_TABS,
+    ...(c.views ?? []).map((v) => `view:${v.id}`),
+  ]);
+  const panels = new Set((c.panels ?? []).map((p) => p.id));
+  const commands = new Set([...(c.commands ?? []), ...(c.sessionActions ?? [])].map((x) => x.id));
+  const seen = new Set<string>();
+  (c.tabs ?? []).forEach((tab, i) => {
+    const add = (message: string, ...at: string[]) =>
+      issues.push({ path: ["contributes", "tabs", i, ...at], message });
+    const id = typeof tab === "string" ? tab : `tab:${tab.id}`;
+    if (seen.has(id)) add("this tab is listed twice");
+    seen.add(id);
+    if (typeof tab === "string") {
+      if (!known.has(tab)) add(`there is no tab ${tab}`);
+      return;
+    }
+    if (!tab.panels?.length && !tab.commands?.length) add("needs panels or commands");
+    for (const p of tab.panels ?? []) if (!panels.has(p)) add(`"${p}" is not declared`, "panels");
+    for (const x of tab.commands ?? [])
+      if (!commands.has(x)) add(`"${x}" is not declared`, "commands");
+  });
+  return issues;
+}
+
 function contributionIssues(
   scope: PluginScope,
   capabilities: readonly string[],
@@ -369,7 +425,7 @@ function contributionIssues(
       message: 'commands, sessionActions, panels and composerActions require the "rpc" capability',
     });
   }
-  issues.push(...surfaceIssues(scope, capabilities, c));
+  issues.push(...surfaceIssues(scope, capabilities, c), ...tabIssues(c));
   const idLists: Record<string, string[]> = {
     commands: (c.commands ?? []).map((x) => x.id),
     sessionActions: (c.sessionActions ?? []).map((x) => x.id),

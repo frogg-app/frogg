@@ -6,6 +6,7 @@ import {
   PluginPanelContributionSchema,
   PluginSessionActionContributionSchema,
   PluginSettingFieldSchema,
+  PluginTabSchema,
   PluginThemeContributionSchema,
 } from "./manifest.js";
 
@@ -147,6 +148,8 @@ export const PluginContributionSetSchema = z.object({
   panels: z.array(PluginPanelContributionSchema),
   views: z.array(PluginViewContributionSchema).optional(),
   composerActions: z.array(PluginComposerActionContributionSchema).optional(),
+  /** Tabs of the plugin's page, in order; the client places the ones left out. */
+  tabs: z.array(PluginTabSchema).optional(),
   settings: z.array(PluginSettingFieldSchema),
   /** Themes for the Rust client; only from plugins granted "ui.contribute". */
   themes: z.array(PluginThemeContributionSchema).optional(),

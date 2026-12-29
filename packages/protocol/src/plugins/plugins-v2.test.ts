@@ -45,6 +45,28 @@ describe("plugin API v2 manifests", () => {
     ).toBe(true);
   });
 
+  it("takes tabs that exist, each once", () => {
+    const parse = (tabs: unknown) =>
+      PluginManifestSchema.safeParse({
+        ...base,
+        apiVersion: 2,
+        capabilities: ["rpc"],
+        contributes: {
+          panels: [{ id: "computers", title: "Computers", kind: "list" }],
+          commands: [{ id: "status", title: "Status" }],
+          tabs,
+        },
+      }).success;
+    const own = { id: "computers", title: "Computers", panels: ["computers"] };
+    expect(parse([own, "settings", { id: "c", title: "C", commands: ["status"] }])).toBe(true);
+    expect(parse(["about"])).toBe(false);
+    expect(parse(["view:main"])).toBe(false);
+    expect(parse(["settings", "settings"])).toBe(false);
+    expect(parse([own, own])).toBe(false);
+    expect(parse([{ ...own, panels: ["gone"] }])).toBe(false);
+    expect(parse([{ id: "e", title: "E" }])).toBe(false);
+  });
+
   it("accepts agent tools only with rpc and apiVersion 2", () => {
     const agentTools = [
       { id: "history", title: "History", description: "Read messages", inputSchema: {} },

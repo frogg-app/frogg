@@ -202,7 +202,6 @@ plg.update.unlisted = 새 권한 (카탈로그에 표시되지 않음)
 plg.update.grant = 허용하고 업데이트
 plg.open_panels = 패널 열기
 plg.reload = 새로 고침
-plg.no_panels = 이 플러그인은 패널을 추가하지 않습니다.
 plg.review = 검토
 plg.d.overview = 개요
 plg.d.sessions = 세션

@@ -202,7 +202,6 @@ plg.update.unlisted = Nuovi permessi (il catalogo non li elenca)
 plg.update.grant = Concedi e aggiorna
 plg.open_panels = Apri pannelli
 plg.reload = Ricarica
-plg.no_panels = Questo plugin non aggiunge pannelli.
 plg.review = Rivedi
 plg.d.overview = Panoramica
 plg.d.sessions = Sessioni

@@ -1067,6 +1067,8 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItem {
     #[serde(rename = "composerActions", skip_serializing_if = "Option::is_none")]
     pub composer_actions:
         Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemComposerActionsItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<serde_json::Value>>,
     pub settings: Vec<PluginsGetContributionsResponsePayloadContributionsItemSettingsItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub themes: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemThemesItem>>,

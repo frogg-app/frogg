@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Plugins choose their own tabs (Frogg Next).** A plugin can put its panels and commands on tabs it
+  names, and set the order of every tab on its page, Frogg's own included, with `contributes.tabs`.
+  **Panels & commands** holds only what is left, and goes away when that is nothing.
 - **Turn off notifications from plugin sessions (Frogg Next).** Settings › Notifications has a
   **Plugin sessions** row under **Deliver by type**. Off, sessions that plugins started, and the ones
   under them, raise no OS alerts on that device; mentions of you still do. It starts on. It replaces

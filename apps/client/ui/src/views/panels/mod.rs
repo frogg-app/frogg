@@ -9,6 +9,7 @@ pub mod file_view;
 pub mod files;
 pub mod hosts;
 pub mod inbox;
+mod plugin_tabs;
 pub mod plugins;
 pub mod plugins_client;
 pub mod plugins_detail;

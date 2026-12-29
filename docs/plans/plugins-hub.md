@@ -58,7 +58,7 @@ Opens from a card, keyed by `(target, id, tab)`. It has these tabs:
   has its own switch, explained, and is greyed out when the build or the owner forbids it. Note:
   everything else is granted at install, so uninstalling is the only way to revoke it.
 - **Panels & commands**: the panels, commands and session actions the plugin contributes (from
-  `plugins.get_contributions`), with "Enable the plugin to open its panels" when it is disabled.
+  `plugins.get_contributions`) that it has not put on tabs of its own (`contributes.tabs`), with "Enable the plugin to open its panels" when it is disabled.
 - **Logs**: status, the last error and the plugin's own output as it happens. Hosts too old to
   stream it get a note that output goes to the daemon log.
 - **Danger zone**: Uninstall (removes the plugin, its settings and its tokens) or Unlink for dev

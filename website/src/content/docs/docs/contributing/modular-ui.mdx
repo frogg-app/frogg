@@ -97,7 +97,9 @@ menu and popover goes through `MenuList`/`MenuRow`, both model pickers through `
 
 ![Plugin flow](/docs/modular-ui/plugin.svg)
 
-1. **Manifest**: `contributes.{themes, commands, sessionActions, composerActions, panels, views, settings}`.
+1. **Manifest**: `contributes.{themes, commands, sessionActions, composerActions, panels, views, tabs, settings}`.
+   `tabs` orders the plugin's page and groups its panels and commands into tabs
+   (`ui/src/views/panels/plugin_tabs.rs`; format in `packages/plugin-api/README.md`).
 2. **Daemon validation**: zod schemas in `packages/protocol/src/plugins/manifest.ts`
    (`PluginThemeContributionSchema`: keys `[A-Za-z0-9_.-]`, values without `;{}<`, CSS ≤ 65536,
    ≤ 10 themes, ≤ 8 layouts; `views` need `ui.view` and a client entry).
