@@ -8,7 +8,7 @@ sidebar:
 Custom providers live in `agents.providers` in `~/.frogg/config.json`. Use them to:
 
 - run a built-in provider against another endpoint (a proxy, a gateway, a compatible model),
-- add an [ACP](https://agentclientprotocol.com) agent such as Gemini CLI,
+- add an [ACP](https://agentclientprotocol.com) agent such as Google's Antigravity,
 - change a built-in's binary, environment or model list,
 - turn providers on or off.
 
@@ -113,11 +113,10 @@ ChatGPT login.
 {
   "agents": {
     "providers": {
-      "gemini": {
+      "antigravity": {
         "extends": "acp",
-        "label": "Gemini",
-        "command": ["gemini", "--acp"],
-        "params": { "supportsMcpServers": false }
+        "label": "Antigravity",
+        "command": ["agy", "acp"]
       }
     }
   }

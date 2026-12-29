@@ -21,7 +21,6 @@ pub const REASONING_PROVIDERS: &[&str] = &[
     "claude",
     "codex",
     "antigravity",
-    "gemini",
     "opencode",
     "copilot",
     "cursor",

@@ -68,6 +68,13 @@ pub fn catalog_provider_patch(p: &CatalogProvider) -> Value {
     } } })
 }
 
+/// The config patch that puts Antigravity in the place of a Gemini CLI added earlier.
+pub fn replace_gemini_patch() -> Value {
+    let mut patch = catalog_provider_patch(&PROVIDER_CATALOG[0]);
+    patch["removeProviders"] = json!(["gemini"]);
+    patch
+}
+
 // ----- accounts -------------------------------------------------------------------------------
 
 const SWATCH: [&str; 5] = ["cyan", "violet", "mint", "amber", "coral"];
@@ -879,6 +886,16 @@ mod catalog_tests {
         assert_eq!(addable_providers(&[]).len(), 2);
         assert!(addable_providers(&["antigravity".into(), "hermes".into()]).is_empty());
         assert_eq!(addable_providers(&["antigravity".into()])[0].id, "hermes");
+    }
+
+    #[test]
+    fn antigravity_takes_geminis_place() {
+        let p = replace_gemini_patch();
+        assert_eq!(p["removeProviders"], json!(["gemini"]));
+        assert_eq!(
+            p["providers"]["antigravity"]["command"],
+            json!(["agy", "acp"])
+        );
     }
 
     #[test]

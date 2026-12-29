@@ -50,9 +50,25 @@ pub const RECIPES: &[ProviderRecipe] = &[
         docs: "https://opencode.ai/docs",
     },
     ProviderRecipe {
-        id: "gemini",
-        recipe: InstallRecipe::Npm("@google/gemini-cli"),
-        docs: "https://github.com/google-gemini/gemini-cli",
+        id: "cursor",
+        recipe: InstallRecipe::Shell {
+            unix: "curl -fsSL https://cursor.com/install | bash",
+            windows: None,
+        },
+        docs: "https://cursor.com/docs/cli/overview",
+    },
+    ProviderRecipe {
+        id: "pi",
+        recipe: InstallRecipe::Npm("@earendil-works/pi-coding-agent"),
+        docs: "https://www.npmjs.com/package/@earendil-works/pi-coding-agent",
+    },
+    ProviderRecipe {
+        id: "omp",
+        recipe: InstallRecipe::Shell {
+            unix: "bun install -g @oh-my-pi/pi-coding-agent",
+            windows: Some("bun install -g @oh-my-pi/pi-coding-agent"),
+        },
+        docs: "https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent",
     },
     ProviderRecipe {
         id: "antigravity",
@@ -177,7 +193,9 @@ mod tests {
         for p in PROVIDER_CATALOG {
             assert!(recipe(p.id).is_some(), "{} has no install recipe", p.id);
         }
-        for id in ["claude", "codex", "copilot", "opencode"] {
+        for id in [
+            "claude", "codex", "copilot", "cursor", "opencode", "pi", "omp",
+        ] {
             assert!(recipe(id).is_some(), "{id}");
         }
     }
@@ -221,9 +239,9 @@ mod tests {
         // An older daemon without installCommand: the app's recipe.
         let old = json!({ "status": "not-installed", "updatable": true });
         assert_eq!(
-            plan_install("gemini", Some(&old)),
+            plan_install("opencode", Some(&old)),
             InstallPlan::Auto {
-                command: Some("npm install -g @google/gemini-cli@latest".into())
+                command: Some("npm install -g opencode-ai@latest".into())
             }
         );
     }

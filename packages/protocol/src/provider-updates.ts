@@ -92,6 +92,16 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     nativeBinDirs: [".opencode/bin", ".local/bin"],
   },
   {
+    provider: "cursor",
+    binaryNames: ["cursor-agent"],
+    versionArgs: NPM_VERSION_ARGS,
+    kind: "native",
+    selfUpdateArgs: ["update"],
+    manualInstallUrl: "https://cursor.com/docs/cli/overview",
+    nativeInstall: { unix: "curl -fsSL https://cursor.com/install | bash" },
+    nativeBinDirs: [".local/bin"],
+  },
+  {
     provider: "gemini",
     binaryNames: ["gemini"],
     versionArgs: NPM_VERSION_ARGS,

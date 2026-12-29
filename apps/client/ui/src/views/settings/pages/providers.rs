@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use super::agents::{addable_providers, catalog_provider_patch, CatalogProvider};
+use super::agents::{addable_providers, catalog_provider_patch, replace_gemini_patch};
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::state::config::{self, call, ns, provider_label, s};
 use crate::state::signin::{open_sign_in, SignInTarget};
@@ -34,6 +34,64 @@ fn entries(v: &Option<Value>) -> Vec<Value> {
 pub fn split_plugins(list: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     list.into_iter()
         .partition(|e| !e.get("plugin").is_some_and(Value::is_object))
+}
+
+/// Whether the page lists a provider, or offers it under "Add a provider": a built-in one that is
+/// off or whose CLI isn't on the host is only offered. One added to the config stays, so it can be
+/// turned on or uninstalled, except a Gemini CLI that is off: Antigravity has its place.
+pub fn in_use(entry: &Value) -> bool {
+    let on = entry
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if s(entry, "source") == "custom" {
+        return on || s(entry, "provider") != "gemini";
+    }
+    on && s(entry, "status") != "unavailable"
+}
+
+/// A row of "Add a provider".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// The config patch that adds it.
+    pub patch: Value,
+}
+
+/// What can be added: the built-in providers not in use, then the catalog's that the host lacks.
+pub fn offers(own: &[Value]) -> Vec<Offer> {
+    let ids: Vec<String> = own.iter().map(|e| s(e, "provider")).collect();
+    let builtin = own
+        .iter()
+        .filter(|e| !in_use(e) && s(e, "source") != "custom")
+        .map(|e| {
+            let id = s(e, "provider");
+            Offer {
+                title: Some(s(e, "label"))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| provider_label(&id)),
+                description: s(e, "description"),
+                patch: json!({ "providers": { id.clone(): { "enabled": true } } }),
+                id,
+            }
+        });
+    let catalog = addable_providers(&ids).into_iter().map(|p| Offer {
+        id: p.id.to_owned(),
+        title: p.title.to_owned(),
+        description: p.description.to_owned(),
+        patch: if p.id == "antigravity"
+            && own
+                .iter()
+                .any(|e| s(e, "provider") == "gemini" && !in_use(e))
+        {
+            replace_gemini_patch()
+        } else {
+            catalog_provider_patch(p)
+        },
+    });
+    builtin.chain(catalog).collect()
 }
 
 fn status_tint(st: &str) -> &'static str {
@@ -235,10 +293,12 @@ pub fn Providers() -> impl IntoView {
                 return view! { <span class="t-label">"loading…"</span> }.into_any();
             }
             let list = cfg.providers.with(entries);
-            let installed: Vec<String> = list.iter().map(|e| s(e, "provider")).collect();
             let (list, from_plugins) = split_plugins(list);
+            let offered = offers(&list);
+            let list: Vec<Value> = list.into_iter().filter(in_use).collect();
             view! {
                 <Section title="Installed providers">
+                    {list.is_empty().then(|| view! { <Item title="No providers yet" sub="Add one below to start agents on this host." /> })}
                     {list.into_iter().map(|e| view! { <ProviderRow entry=e open=open can_edit=owner versions=versions /> }).collect_view()}
                 </Section>
                 {(!from_plugins.is_empty()).then(|| view! {
@@ -247,7 +307,7 @@ pub fn Providers() -> impl IntoView {
                     </Section>
                     <Note>"These come and go with their plugin. Manage it under Plugins."</Note>
                 })}
-                {owner.then(|| view! { <AddProviders installed=installed /> })}
+                {owner.then(|| view! { <AddProviders offered=offered /> })}
             }
             .into_any()
         }}
@@ -268,7 +328,7 @@ pub fn Providers() -> impl IntoView {
         </Section>
         <Note>
             {if owner {
-                "A provider that is off stays installed but can't start new agents on this host."
+                "Turning a provider off moves it to Add a provider. It stays installed, but can't start new agents on this host."
             } else {
                 "Only the host's owner can change providers."
             }}
@@ -277,12 +337,11 @@ pub fn Providers() -> impl IntoView {
 }
 
 #[component]
-fn AddProviders(installed: Vec<String>) -> impl IntoView {
-    let addable = addable_providers(&installed);
-    (!addable.is_empty()).then(|| {
+fn AddProviders(offered: Vec<Offer>) -> impl IntoView {
+    (!offered.is_empty()).then(|| {
         view! {
             <Section title="Add a provider">
-                {addable.into_iter().map(|p| view! { <AddRow entry=p /> }).collect_view()}
+                {offered.into_iter().map(|o| view! { <AddRow offer=o /> }).collect_view()}
             </Section>
         }
     })
@@ -312,7 +371,13 @@ fn open_setup(provider: String) {
 }
 
 #[component]
-fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
+fn AddRow(offer: Offer) -> impl IntoView {
+    let Offer {
+        id,
+        title,
+        description,
+        patch,
+    } = offer;
     let cfg = config::get();
     let busy = RwSignal::new(false);
     let add = Callback::new(move |_| {
@@ -320,16 +385,17 @@ fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
             return;
         }
         busy.set(true);
-        cfg.patch(catalog_provider_patch(entry));
+        cfg.patch(patch.clone());
+        let id = id.clone();
         spawn_local(async move {
-            open_setup(entry.id.to_owned());
-            refresh_snapshot(entry.id.to_owned()).await;
+            open_setup(id.clone());
+            refresh_snapshot(id).await;
             cfg.load();
             busy.set(false);
         });
     });
     view! {
-        <Item title=entry.title sub=entry.description>
+        <Item title=title sub=description>
             <Button
                 label=Signal::derive(move || if busy.get() { "Adding…".to_owned() } else { "Add".to_owned() })
                 disabled=busy
@@ -465,6 +531,7 @@ fn ProviderRow(
                     <VersionLine provider=id_s.get_value() versions=versions can_edit=can_edit />
                     <Diagnostics provider=id_s.get_value() />
                     <Models provider=id_s.get_value() snapshot=snap.get_value() can_edit=can_edit />
+                    {(custom && can_edit && id_s.get_value() == "gemini").then(|| view! { <ReplaceGemini /> })}
                     {(custom && can_edit).then(|| view! { <RemoveProvider provider=id_s.get_value() label=label3.get_value() /> })}
                 </div>
             </Show>
@@ -734,6 +801,53 @@ fn ModelRow(m: Value) -> impl IntoView {
     }
 }
 
+/// Google ended personal sign-ins in Gemini CLI: puts Antigravity in its place and sets it up.
+#[component]
+fn ReplaceGemini() -> impl IntoView {
+    let pending = RwSignal::new(false);
+    let err = RwSignal::new(None::<String>);
+    let replace = Callback::new(move |_| {
+        let Ok(c) = config::need() else { return };
+        pending.set(true);
+        err.set(None);
+        spawn_local(async move {
+            let res = call(
+                &c,
+                "set_daemon_config_request",
+                json!({ "config": replace_gemini_patch() }),
+                "set_daemon_config_response",
+                None,
+            )
+            .await;
+            pending.set(false);
+            match res {
+                Ok(_) => {
+                    open_setup("antigravity".to_owned());
+                    refresh_snapshot("antigravity".to_owned()).await;
+                    config::get().load();
+                }
+                Err(e) => err.set(Some(e)),
+            }
+        });
+    });
+    view! {
+        <div class="prov-sect">
+            <div class="prov-line">
+                <span class="set-row-hint grow">
+                    "Google's Antigravity replaces Gemini CLI. Gemini's agents stay in history but can't continue, and you sign in again."
+                </span>
+                <Confirm
+                    label="Replace with Antigravity"
+                    confirm="Replace Gemini CLI"
+                    on_confirm=replace
+                    pending=pending
+                />
+            </div>
+            <ErrorLine text=err />
+        </div>
+    }
+}
+
 #[component]
 fn RemoveProvider(provider: String, label: String) -> impl IntoView {
     let pid = StoredValue::new(provider);
@@ -789,6 +903,33 @@ mod tests {
         assert_eq!(own[0]["provider"], "claude");
         assert_eq!((own.len(), plugins.len()), (1, 1));
         assert_eq!(plugins[0]["provider"], "x");
+    }
+
+    #[test]
+    fn only_providers_in_use_are_listed_and_the_rest_offered() {
+        let e = |id: &str, on: bool, status: &str, source: &str| json!({ "provider": id, "label": id, "enabled": on, "status": status, "source": source });
+        let own = [
+            e("claude", true, "ready", "builtin"),
+            e("codex", false, "unavailable", "builtin"),
+            e("cursor", true, "unavailable", "builtin"),
+            e("opencode", true, "error", "builtin"),
+            e("mine", false, "unavailable", "custom"),
+            e("gemini", false, "unavailable", "custom"),
+        ];
+        let listed: Vec<String> = own
+            .iter()
+            .filter(|e| in_use(e))
+            .map(|e| s(e, "provider"))
+            .collect();
+        assert_eq!(listed, ["claude", "opencode", "mine"]);
+        let offered = offers(&own);
+        let ids: Vec<&str> = offered.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "cursor", "antigravity", "hermes"]);
+        assert_eq!(offered[0].patch["providers"]["codex"]["enabled"], true);
+        // Antigravity clears away the Gemini CLI that is off; one in use is left alone.
+        assert_eq!(offered[2].patch, replace_gemini_patch());
+        let on = offers(&[e("gemini", true, "ready", "custom")]);
+        assert!(on[0].patch.get("removeProviders").is_none());
     }
 
     #[test]

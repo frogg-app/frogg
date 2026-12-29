@@ -441,6 +441,31 @@ fn derives_models_from_config_options() {
     );
 }
 
+/// As `agy acp` 1.6.5 answers `session/new`.
+#[test]
+fn antigravity_models_are_not_listed_once_per_level() {
+    let models = json!({ "currentModelId": "gemini-x-high", "availableModels": [
+        { "modelId": "gemini-x-high", "name": "Gemini X (High)" },
+        { "modelId": "gemini-x-low", "name": "Gemini X (Low)" },
+    ]});
+    let options = vec![
+        json!({ "id": "model", "type": "select", "category": "model", "currentValue": "gemini-x",
+                "options": [{ "value": "gemini-x", "name": "Gemini X" }] }),
+        json!({ "id": "thought_level", "type": "select", "category": "thought_level",
+                "currentValue": "high", "options": [{ "value": "low", "name": "Low" },
+                                                    { "value": "high", "name": "High" }] }),
+    ];
+    let listed = derive_models("antigravity", Some(&models), &options);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["id"], "gemini-x");
+    assert_eq!(listed[0]["defaultThinkingOptionId"], "high");
+    assert_eq!(listed[0]["thinkingOptions"].as_array().unwrap().len(), 2);
+    // Without the options its list is all there is, and other agents keep theirs.
+    let ids = |v: Value| v.as_array().unwrap().len();
+    assert_eq!(ids(derive_models("antigravity", Some(&models), &[])), 2);
+    assert_eq!(ids(derive_models("other", Some(&models), &options)), 2);
+}
+
 #[test]
 fn prompt_blocks_carry_images() {
     let input = TurnInput {
@@ -991,7 +1016,7 @@ mod fake_agent {
         assert_eq!(
             levels(other),
             expect(2, 2),
-            "only Kimi is asked model by model"
+            "only Kimi and Antigravity are asked model by model"
         );
 
         let trae = of("traecli").inner.cfg.clone();

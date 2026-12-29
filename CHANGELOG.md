@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Settings lists only the providers you use (Frogg Next).** Built-in providers that are off, or whose
+  CLI isn't on the host, are now under **Add a provider**, and each is installed only when you add it.
+  Cursor installs from the app too; for Pi and Oh My Pi the sheet shows the command to run.
+- **Swap Gemini CLI for Antigravity in one step (Frogg Next).** A host that still has Gemini CLI shows
+  **Replace with Antigravity** in that provider's settings, which removes it, adds Antigravity and
+  opens its sign-in. Frogg no longer offers to install Gemini CLI.
+- **Antigravity runs at the thinking level you choose (Frogg Next).** Its models were listed once for
+  each level, and the thinking picker's level then replaced the one in the model's name. Each model
+  is now listed once, with its own levels in the picker.
 - **Plugins choose their own tabs (Frogg Next).** A plugin can put its panels and commands on tabs it
   names, and set the order of every tab on its page, Frogg's own included, with `contributes.tabs`.
   **Panels & commands** holds only what is left, and goes away when that is nothing.

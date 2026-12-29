@@ -45,10 +45,13 @@ a `command` override.
 
 ### From the app
 
-In Frogg Next, **Settings → Providers & models → Add a provider** (or **Install** on a
+In Frogg Next, **Settings → Providers & models** lists the providers in use. The built-in ones
+that are off or not installed are under **Add a provider**, and nothing is installed until you add
+it. **Add** (or **Install** on a
 provider's **Version** line when its CLI is missing) opens a set-up sheet. It checks the host
 for the CLI and, if it is missing, offers one **Install** button. The host then runs the
-vendor's installer: npm for most providers, the vendor's install script for Hermes. When the
+vendor's installer: npm for most providers, the vendor's install script for Hermes, Cursor
+and Antigravity. When the
 CLI is in place, the same sheet moves on to sign-in. If the host cannot install it, the sheet
 shows the exact command with a **Copy** button and a link to the install guide. Run the
 command on the host, then choose **Check again**.
@@ -430,6 +433,10 @@ accounts are enabled, naming this behaviour.
 Google's Antigravity CLI (`agy`) replaces Gemini CLI for personal Google sign-ins. In Frogg Next,
 **Add a provider → Antigravity** installs it with Google's own installer (no Node needed) and
 signs in with a link and a code. It runs as `agy acp`.
+
+If the host still has Gemini CLI, open it under **Host settings → Providers** and choose **Replace
+with Antigravity**. That removes the Gemini entry, adds Antigravity and opens its sign-in. Gemini's
+agents stay in history but can't continue.
 
 More than one Google account works the way it does for Gemini, and is off until you turn on
 **Multiple accounts**: each account gets its own home, `~/.gemini/antigravity-cli-<name>`, with the

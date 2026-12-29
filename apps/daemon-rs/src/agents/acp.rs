@@ -194,7 +194,8 @@ pub struct AcpConfig {
     pub wait_for_commands: Option<Duration>,
     /// Kiro's `_kiro.dev/commands/available` extension carries the commands.
     pub kiro_commands: bool,
-    /// Kimi names only the chosen model's effort levels: the catalog chooses each in turn.
+    /// Kimi and Antigravity name only the chosen model's effort levels: the catalog chooses
+    /// each in turn.
     pub levels_per_model: bool,
     /// `configFeatureOptions`: what it offers beside Auto Accept.
     pub feature: Option<&'static ConfigFeature>,
@@ -298,7 +299,7 @@ impl AcpConfig {
         if spec.id == "traecli" && !cfg.copilot {
             cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
         }
-        cfg.levels_per_model = spec.id == "kimi" && !cfg.copilot;
+        cfg.levels_per_model = matches!(spec.id.as_str(), "kimi" | "antigravity") && !cfg.copilot;
         cfg.shared_process = spec.id == "hermes" && !cfg.copilot;
         if !cfg.copilot {
             cfg.apply_params(&spec.params);
@@ -482,10 +483,15 @@ pub fn derive_models(provider: &str, models: Option<&Value>, config_options: &[V
         }
         model
     };
+    // Antigravity's `models` has an entry for each level of a model ("gemini-x-low"), and the
+    // level set after it would win over the one chosen there. Its options keep the two apart.
+    let own_levels = provider == "antigravity"
+        && find_select_option(config_options, "model").is_some()
+        && !thinking.is_empty();
     let listed = models
         .and_then(|m| m.get("availableModels"))
         .and_then(Value::as_array)
-        .filter(|l| !l.is_empty());
+        .filter(|l| !l.is_empty() && !own_levels);
     if let Some(list) = listed {
         let current = models.and_then(|m| str_at(m, "currentModelId"));
         return Value::Array(
