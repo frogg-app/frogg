@@ -53,6 +53,7 @@ import {
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
+import { mergedInto, mergedLabel } from "./merged.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -497,12 +498,20 @@ function card(kind, body, fields, ask, sessions = []) {
     error: "Failed",
     stopped: "Stopped unexpectedly",
   }[kind];
+  const kv = fields.map((f) => {
+    const i = f.indexOf("=");
+    if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
+    return [f.slice(0, i), f.slice(i + 1)];
+  });
+  // Done cards say up top whether the work has landed: the Branch field alone names where it was
+  // written, not where it is.
+  const merged = kind === "done" ? mergedLabel(mergedInto(kv, REPO)) : "";
   const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
   const parts = [
     {
       type: 10,
       content:
-        `### ${c.icon} ${head.replace(/^[-*#\s]*/, "")}\n-# ${label} · <t:${Math.floor(Date.now() / 1000)}:R>`.slice(
+        `### ${c.icon} ${head.replace(/^[-*#\s]*/, "")}\n-# ${label} · <t:${Math.floor(Date.now() / 1000)}:R>${merged ? ` · **${merged}**` : ""}`.slice(
           0,
           1000,
         ),
@@ -518,11 +527,6 @@ function card(kind, body, fields, ask, sessions = []) {
   // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then URL links
   // and PRs; one row, five at most.
   const buttons = [...sessions];
-  const kv = fields.map((f) => {
-    const i = f.indexOf("=");
-    if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
-    return [f.slice(0, i), f.slice(i + 1)];
-  });
   // Commits and PRs are literal links in the footer; other URLs (pairing, releases) are plain
   // link buttons. No emoji on buttons.
   const href = ([k, v]) => {
