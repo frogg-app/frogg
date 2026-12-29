@@ -240,6 +240,7 @@ plg.v.dev_body = Das ist unsignierter Code von {host}, dort aus einem Ordner ver
 plg.v.dev_allow = Hier ausführen
 plg.d.commands = Befehle und Sitzungsaktionen
 plg.p.refresh = Panel aktualisieren
+plg.p.all = Alle Einträge
 plg.p.saved = Gespeichert.
 plg.p.run = Ausführen
 plg.p.in_session = Im Menü einer Sitzung

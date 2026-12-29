@@ -240,6 +240,7 @@ plg.v.dev_body = {host}이(가) 폴더에서 연결한 서명되지 않은 코�
 plg.v.dev_allow = 여기서 실행
 plg.d.commands = 명령 및 세션 작업
 plg.p.refresh = 패널 새로고침
+plg.p.all = 모든 항목
 plg.p.saved = 저장되었습니다.
 plg.p.run = 실행
 plg.p.in_session = 세션 메뉴에 있음

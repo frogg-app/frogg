@@ -1,8 +1,7 @@
 // What the panels, notices and agent tool say. Pure, so it is tested without a hub.
 import type { PluginNotice } from "@frogg/plugin-api";
 import type { Job } from "../client/runners.mjs";
-import type { Terms } from "./catalogue.ts";
-import type { Accepted, ToolState } from "./toolbox.ts";
+import type { ToolState } from "./toolbox.ts";
 
 export interface Computer {
   code: string;
@@ -422,11 +421,13 @@ function toolTone(t: ToolState) {
 }
 
 /** What a person should know before adding a tool: its size, licence and terms, with links. */
-function toolDetail({ tool, have, asks, problem }: ToolState): string {
+function toolDetail({ name, tool, have, asks, problem }: ToolState): string {
   const { licence, terms } = tool;
   return [
     problem && `**Could not add it:** ${problem}`,
+    tool.what,
     [
+      `- Name in a job: \`${name}\``,
       `- Version: ${tool.version}${have && have !== tool.version ? ` (${have} is here now)` : ""}`,
       `- Download: ${size(tool.mb)}, from its maker`,
       `- Licence: [${licence.name}](${licence.url})`,
@@ -460,19 +461,20 @@ function toolActions({ name, tool, have, asks, adding }: ToolState) {
   ];
 }
 
-/** What can be added for sandboxes, those already here first. Each opens to its details. */
+/** What can be added for sandboxes, those already here first, then those with terms to accept. Picking one shows its details. */
 export function toolItems(all: ToolState[]) {
-  const sorted = [...all].sort((a, b) => Number(b.have !== null) - Number(a.have !== null));
+  const rank = (t: ToolState) => {
+    if (t.have !== null) return 0;
+    return t.asks ? 1 : 2;
+  };
+  const sorted = [...all].sort((a, b) => rank(a) - rank(b));
   return sorted.map((t) => ({
     id: t.name,
     title: t.tool.title,
     subtitle: [
       t.name,
-      t.tool.what,
       size(t.tool.mb),
-      t.tool.licence.name,
-      t.problem,
-      t.asks && `accept ${t.tool.terms?.by}'s terms to add it`,
+      t.asks && `accept ${t.tool.terms?.by}'s terms to ${t.have ? "update" : "add"} it`,
     ]
       .filter(Boolean)
       .join(" · "),
@@ -481,66 +483,4 @@ export function toolItems(all: ToolState[]) {
     detail: toolDetail(t),
     actions: toolActions(t),
   }));
-}
-
-/** Adds or removes one tool, for apps that don't show buttons in a list. */
-export function toolForm(all: ToolState[]) {
-  const first = all.find((t) => !t.have && !t.asks) ?? all[0];
-  return {
-    kind: "form",
-    fields: [
-      {
-        key: "name",
-        title: "Tool",
-        type: "select",
-        default: first?.name,
-        options: all.map((t) => ({
-          value: t.name,
-          label: `${t.tool.title} (${size(t.tool.mb)}, ${toolBadge(t).toLowerCase()})`,
-        })),
-      },
-      {
-        key: "action",
-        title: "What to do",
-        type: "select",
-        default: "add",
-        options: [
-          { value: "add", label: "Add or update" },
-          { value: "remove", label: "Remove" },
-        ],
-      },
-    ],
-    submitLabel: "Go",
-  };
-}
-
-/** One switch for each set of terms, off until a person turns it on. */
-export function termsForm(all: { terms: Terms; tools: string[] }[], accepted: Accepted[]) {
-  const when = new Map(accepted.map((a) => [a.id, a.at.slice(0, 10)]));
-  return {
-    kind: "form",
-    fields: all.map(({ terms, tools }) => ({
-      key: terms.id,
-      title: `I have read and accept ${terms.by}'s terms for ${tools.join(" and ")}`,
-      type: "boolean",
-      default: false,
-      description: `${terms.title}: ${terms.url}${when.has(terms.id) ? ` (accepted ${when.get(terms.id)})` : ""}`,
-    })),
-    values: Object.fromEntries(all.map(({ terms }) => [terms.id, when.has(terms.id)])),
-    submitLabel: "Accept",
-  };
-}
-
-/** Every licence with its link, since a list can't show one. */
-export function licencesText(all: ToolState[]): string {
-  const row = ({ tool }: ToolState) => {
-    const { licence, terms } = tool;
-    const must = terms ? ` **You have to accept [${terms.by}'s terms](${terms.url}) first.**` : "";
-    return `- ${tool.title}: [${licence.name}](${licence.url}).${must}`;
-  };
-  return [
-    "This host downloads each tool from its maker and checks it. The packs stay on this host and the computers it uses. Each tool keeps its own licence:",
-    all.map(row).join("\n"),
-    "Visual Studio's compiler, the Windows SDK, CUDA, Unity, Unreal Engine, Xcode and Docker can't be added.",
-  ].join("\n\n");
 }

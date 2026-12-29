@@ -240,6 +240,7 @@ plg.v.dev_body = Ce code non signé vient de {host}, qui l'a lié depuis un doss
 plg.v.dev_allow = Exécuter ici
 plg.d.commands = Commandes et actions de session
 plg.p.refresh = Actualiser le panneau
+plg.p.all = Tous les éléments
 plg.p.saved = Enregistré.
 plg.p.run = Exécuter
 plg.p.in_session = Dans le menu d'une session

@@ -240,6 +240,7 @@ plg.v.dev_body = 这是来自 {host} 的未签名代码，由该主机从文件�
 plg.v.dev_allow = 在此运行
 plg.d.commands = 命令和会话操作
 plg.p.refresh = 刷新面板
+plg.p.all = 所有项目
 plg.p.saved = 已保存。
 plg.p.run = 运行
 plg.p.in_session = 在会话菜单中

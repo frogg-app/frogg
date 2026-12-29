@@ -401,41 +401,68 @@
   flex-direction: column;
   font-size: calc(13px * var(--text-scale));
 }
-.pn-plugin-item-head {
+/* A list whose items have details: rows, and the picked one beside them. */
+.pl-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.pl-split-list {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
-  margin: -8px -10px;
-  padding: 8px 10px;
+}
+.pl-split-row {
+  flex-wrap: nowrap;
+  width: 100%;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color calc(var(--dur-short, 120ms) * var(--motion))
-    var(--ease-std, ease-out);
+  box-shadow: inset 2px 0 0 transparent;
+  transition:
+    background-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out),
+    box-shadow calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
 }
-.pn-plugin-item-head:hover {
-  background: var(--wash);
+.pl-split-row:hover {
+  background: var(--wash2);
 }
-.pn-plugin-item-chev {
-  display: flex;
+.pl-split-row.attention {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.pl-split-row.on {
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  box-shadow: inset 2px 0 0 var(--cyan);
+}
+.pl-split-row > svg,
+.pl-split-row > .pn-pill {
   flex: none;
-  transition: transform calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
 }
-.pn-plugin-item-chev.open {
-  transform: rotate(90deg);
-}
-.pn-plugin-item-detail {
-  flex: 1 1 100%;
-  min-width: 0;
+.pl-split-detail {
+  position: sticky;
+  top: 0;
+  align-self: start;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 8px 0 2px;
+  gap: 12px;
+  min-width: 0;
+  padding: 2px 0 2px 14px;
+  border-left: var(--bw, 1px) solid var(--line);
   font-size: calc(12px * var(--text-scale));
   overflow-wrap: anywhere;
   animation: pn-enter calc(200ms * var(--motion)) var(--ease) both;
+}
+.pl-split-head,
+.pl-split-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pl-split-back {
+  display: none;
+  align-self: start;
+  min-height: 32px;
+  color: var(--muted);
 }
 /* Bars of an item, such as a worker's CPU and memory: in a row, two by two on a phone. */
 .pn-meters {
@@ -488,13 +515,29 @@
   background: var(--pn-meter-c);
   transition: width calc(300ms * var(--motion)) var(--ease-std, ease-out);
 }
-.pn-plugin-item-actions {
+.pl-split-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
-.pn-plugin-item-actions:empty {
+.pl-split-actions:empty {
   display: none;
+}
+@container (max-width: 639px) {
+  .pl-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pl-split:not(.picked) > .pl-split-detail,
+  .pl-split.picked > .pl-split-list {
+    display: none;
+  }
+  .pl-split-detail {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .pl-split-back {
+    display: flex;
+  }
 }
 .pn-plugin-form {
   display: flex;

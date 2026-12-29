@@ -240,6 +240,7 @@ plg.v.dev_body = Es código sin firmar de {host}, que lo tiene vinculado desde u
 plg.v.dev_allow = Ejecutar aquí
 plg.d.commands = Comandos y acciones de sesión
 plg.p.refresh = Actualizar panel
+plg.p.all = Todos los elementos
 plg.p.saved = Guardado.
 plg.p.run = Ejecutar
 plg.p.in_session = En el menú de una sesión

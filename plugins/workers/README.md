@@ -86,7 +86,7 @@ this plugin. This host downloads them from their makers, checks each against the
 | `rust`          |          | Rust for `windows-gnu` and WebAssembly; made by hand, see below          |
 
 **Terms:** nothing of `android` or `dotnet` is downloaded before a person has accepted its maker's terms on
-the tool itself or under **Terms to accept**. The answer and its date are kept in `licences.json` in the plugin's data folder. When a new version
+the tool itself, which is marked until then. The answer and its date are kept in `licences.json` in the plugin's data folder. When a new version
 comes with other terms, the catalogue gives them a new ID, and the question comes back. The packs are for your own use:
 don't publish them.
 

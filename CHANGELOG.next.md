@@ -8,7 +8,8 @@ Short notes for each Frogg Next release, newest first.
   Jobs run in Windows Sandbox and hold back while you use the PC. The Windows app can install it.
 - Frogg Workers shows bars for each worker's CPU, graphics card, memory and disk. Plugins can use such
   bars in their lists. Workers have to be updated to 0.6.0 to send them.
-- Items in a plugin's list can open to show details, links and their own buttons.
+- Items in a plugin's list can show details, links and their own buttons beside the list. Those that
+  need you, such as build tools with terms to accept, are marked.
 - Labels in a plugin's list can have a colour, so installed, failed and needs-terms look different.
 - Plugins can ask a question with buttons. It stays up until someone answers, and an answer in one
   app clears it in the others. The Plugins and Inbox icons count it, and the Inbox can answer it.

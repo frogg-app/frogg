@@ -239,6 +239,7 @@ plg.v.dev_body = This is unsigned code from {host}, which has it linked from a f
 plg.v.dev_allow = Run it here
 plg.d.commands = Commands and session actions
 plg.p.refresh = Refresh panel
+plg.p.all = All items
 plg.p.saved = Saved.
 plg.p.run = Run
 plg.p.in_session = In a session's menu

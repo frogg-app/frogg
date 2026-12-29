@@ -20,14 +20,11 @@ import {
   CI_EMPTY,
   ciForm,
   ciItems,
-  licencesText,
   notices,
   panelItems,
   providerNotices,
   sameButUsage,
   summary,
-  termsForm,
-  toolForm,
   toolItems,
   type Ci,
   type Computer,
@@ -334,30 +331,6 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     kind: "list",
     items: toolItems(await toolbox.list()),
   }));
-  ctx.rpc.handle("panel.tool-change.render", async () => toolForm(await toolbox.list()));
-  ctx.rpc.handle("panel.tool-change.submit", (params, context: PluginRpcContext) => {
-    const { name, action } =
-      (params as { values?: { name?: unknown; action?: unknown } } | null)?.values ?? {};
-    return change(action, name, context);
-  });
-  ctx.rpc.handle("panel.licences.render", async () => ({
-    kind: "markdown",
-    markdown: licencesText(await toolbox.list()),
-  }));
-  ctx.rpc.handle("panel.terms.render", async () =>
-    termsForm(toolbox.terms(), await toolbox.accepted()),
-  );
-  ctx.rpc.handle("panel.terms.submit", async (params, context: PluginRpcContext) => {
-    person(context);
-    const values = (params as { values?: Record<string, unknown> } | null)?.values ?? {};
-    const before = new Set((await toolbox.accepted()).map((a) => a.id));
-    for (const { terms, tools } of toolbox.terms()) {
-      if (values[terms.id] === true) await toolbox.accept(terms.id);
-      else if (values[terms.id] === false && before.has(terms.id))
-        throw new Error(`Already accepted. To stop using it, remove ${tools.join(" and ")}.`);
-    }
-    return { ok: true };
-  });
   ctx.rpc.handle("workers.status", () => ({
     message: problem ? `Not running: ${problem}` : summary(computers),
   }));

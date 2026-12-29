@@ -547,13 +547,13 @@ export const PluginPanelListItemSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   badge: z.string().optional(),
-  /** Colour of the badge: good, info, warn, bad or neutral. Apps ignore ones they don't know. */
+  /** Colour of the badge: good, info, warn, bad or neutral. With `detail`, warn also marks the row. Apps ignore ones they don't know. */
   tone: z.string().optional(),
   url: z.string().optional(),
   action: PluginPanelActionSchema.optional(),
   /** Labelled buttons, instead of the single Open of `action`. Older apps ignore them. */
   actions: z.array(PluginPanelButtonSchema).max(4).optional(),
-  /** Markdown shown, with the buttons, when the item is opened. */
+  /** Markdown shown beside the list, with the buttons, when the item is picked. */
   detail: z.string().optional(),
   /** Bars below the item, such as a computer's CPU and memory. Older apps ignore them. */
   meters: z.array(PluginPanelMeterSchema).max(6).optional(),

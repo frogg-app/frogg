@@ -15,9 +15,6 @@
       { "id": "ci", "title": "CI jobs", "kind": "list" },
       { "id": "ci-answer", "title": "Allow or block a CI system", "kind": "form" },
       { "id": "tools", "title": "Tools for sandboxes", "kind": "list" },
-      { "id": "terms", "title": "Terms to accept", "kind": "form" },
-      { "id": "tool-change", "title": "Add or remove a tool", "kind": "form" },
-      { "id": "licences", "title": "Licences", "kind": "markdown" },
       { "id": "download", "title": "Get Frogg Worker", "kind": "list" },
       { "id": "add", "title": "Set it up", "kind": "markdown" }
     ],
@@ -29,11 +26,7 @@
         "commands": ["workers.status"]
       },
       { "id": "ci", "title": "CI jobs", "panels": ["ci", "ci-answer"] },
-      {
-        "id": "tools",
-        "title": "Build tools",
-        "panels": ["tools", "terms", "tool-change", "licences"]
-      },
+      { "id": "tools", "title": "Build tools", "panels": ["tools"] },
       { "id": "install", "title": "Install", "panels": ["add", "download"] },
       "settings"
     ],

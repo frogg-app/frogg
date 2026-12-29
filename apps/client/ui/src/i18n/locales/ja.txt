@@ -240,6 +240,7 @@ plg.v.dev_body = これは {host} がフォルダーからリンクしている�
 plg.v.dev_allow = ここで実行
 plg.d.commands = コマンドとセッション操作
 plg.p.refresh = パネルを更新
+plg.p.all = すべての項目
 plg.p.saved = 保存しました。
 plg.p.run = 実行
 plg.p.in_session = セッションのメニューにあります

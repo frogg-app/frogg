@@ -17,7 +17,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { CATALOGUE, type Terms, type Tool } from "../src/catalogue.ts";
 import { Toolbox, type ToolState } from "../src/toolbox.ts";
-import { licencesText, termsForm, toolForm, toolItems } from "../src/view.ts";
+import { toolItems } from "../src/view.ts";
 
 test("every tool is pinned, from an https address, with a licence and names the hub accepts", () => {
   for (const [name, t] of Object.entries(CATALOGUE.windows)) {
@@ -144,7 +144,7 @@ test("refuses a file that isn't the pinned one and says so", async () => {
 test("the page never offers to add a tool whose terms are open", async () => {
   const r = await rig();
   const all = await r.box.list();
-  const [free, bound] = toolItems(all);
+  const [bound, free] = toolItems(all);
   assert.deepEqual(
     free.actions.map((a) => a.label),
     ["Install"],
@@ -152,12 +152,9 @@ test("the page never offers to add a tool whose terms are open", async () => {
   assert.deepEqual(bound.actions, [
     { label: "Accept Maker's terms", method: "tools.accept", params: { terms: "t-1" } },
   ]);
+  assert.equal(bound.tone, "warn");
   assert.ok(bound.subtitle.includes("accept Maker's terms"));
   assert.ok(bound.detail.includes(`[${TERMS.title}](${TERMS.url})`));
-  assert.equal(toolForm(all).fields[0].default, "free");
-  const open = termsForm(r.box.terms(), []);
-  assert.deepEqual(open.values, { "t-1": false });
-  assert.ok(open.fields[0].description.includes(TERMS.url));
   await r.box.accept("t-1");
   const labels = (t: ToolState) => toolItems([t])[0].actions.map((a) => a.label);
   const now = (await r.box.list())[1];
@@ -165,7 +162,5 @@ test("the page never offers to add a tool whose terms are open", async () => {
   assert.deepEqual(labels({ ...now, have: "1" }), ["Reinstall", "Remove"]);
   assert.deepEqual(labels({ ...now, have: "0" }), ["Update", "Remove"]);
   assert.deepEqual(labels({ ...now, adding: 5 }), []);
-  assert.deepEqual(termsForm(r.box.terms(), await r.box.accepted()).values, { "t-1": true });
-  assert.ok(licencesText(all).includes(`(${TERMS.url})`));
   r.end();
 });

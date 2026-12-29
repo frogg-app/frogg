@@ -1,7 +1,7 @@
 //! Plugins (ui-next `PluginsPanel.tsx`, `daemon/plugins.ts`): installed plugins with enable /
 //! update / uninstall, the catalog with a permission confirm before install, and plugin sources.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -303,6 +303,7 @@ fn row_spans(wants: &[bool]) -> Vec<bool> {
 fn wants_wide(v: &Value) -> bool {
     match v["kind"].as_str() {
         Some("form") => v["fields"].as_array().is_some_and(|f| f.len() > 3),
+        Some("list") => has_details(v),
         Some("markdown") => {
             let md = v["markdown"].as_str().unwrap_or_default();
             md.chars().count() > 600
@@ -312,6 +313,13 @@ fn wants_wide(v: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a list's items have details, so it shows as a list beside the picked item.
+fn has_details(v: &Value) -> bool {
+    v["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|i| i["detail"].is_string()))
 }
 
 /// `md` without a first heading that only repeats the panel's title.
@@ -404,8 +412,8 @@ fn PluginPanel(
         });
     };
     load();
-    // Kept here, so an item stays open when the list is drawn again.
-    let opened = RwSignal::new(HashSet::<String>::new());
+    // Kept here, so an item stays picked when the list is drawn again.
+    let picked = RwSignal::new(None::<String>);
     // `ctx.ui.refreshPanel` arrives as a change to the plugin's contributions. A form is left alone:
     // reloading would drop what is being typed.
     if let Some(c) = state::get().conn.client() {
@@ -471,10 +479,12 @@ fn PluginPanel(
                         if items.is_empty() {
                             let empty = v["emptyText"].as_str().unwrap_or("No items.").to_owned();
                             view! { <span class="faint">{empty}</span> }.into_any()
+                        } else if has_details(&v) {
+                            view! { <SplitList plugin_id=ids.get_value().0 items meters picked reload=Callback::new(move |_| load()) /> }.into_any()
                         } else {
                             items
                                 .into_iter()
-                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item meters=meters opened=opened reload=Callback::new(move |_| load()) /> })
+                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item meters reload=Callback::new(move |_| load()) /> })
                                 .collect_view()
                                 .into_any()
                         }
@@ -594,26 +604,150 @@ fn ItemMeters(
     }
 }
 
+/// A list whose items have details: rows to pick from, and the picked one beside them. Where there
+/// is no room for both, picking an item swaps the list for it.
+#[component]
+fn SplitList(
+    plugin_id: String,
+    items: Vec<Value>,
+    meters: RwSignal<HashMap<String, Vec<Meter>>>,
+    picked: RwSignal<Option<String>>,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let first = items.first().map(|i| s(i, "id")).unwrap_or_default();
+    let ids: Vec<String> = items.iter().map(|i| s(i, "id")).collect();
+    // The first one until a person picks, or when the picked one is gone.
+    let shown = Memo::new(move |_| {
+        picked
+            .get()
+            .filter(|p| ids.contains(p))
+            .unwrap_or_else(|| first.clone())
+    });
+    let rows = items
+        .iter()
+        .map(|item| {
+            let id = StoredValue::new(s(item, "id"));
+            let on = Memo::new(move |_| shown.with(|p| id.with_value(|i| i == p)));
+            let attention = item["tone"] == "warn";
+            view! {
+                <button
+                    type="button"
+                    class="pn-plugin-item pl-split-row"
+                    class:on=on
+                    class:attention=attention
+                    aria-current=move || on.get().then_some("true")
+                    on:click=move |_| picked.set(Some(id.get_value()))
+                >
+                    {attention.then(|| view! { <Icon ico=Ico::AlertTriangle size=14.0 class="amber" /> })}
+                    <ItemText item=item.clone() />
+                    <ItemBadge item=item.clone() />
+                </button>
+            }
+        })
+        .collect_view();
+    let items = StoredValue::new(items);
+    view! {
+        <div class="pl-split" class:picked=move || picked.with(Option::is_some)>
+            <div class="pl-split-list">{rows}</div>
+            {move || {
+                let item = items.with_value(|v| shown.with(|p| v.iter().find(|i| s(i, "id") == *p).cloned()))?;
+                let error = RwSignal::new(None::<String>);
+                let title = s(&item, "title");
+                let label = title.clone();
+                let id = StoredValue::new(s(&item, "id"));
+                Some(view! {
+                    <div class="pl-split-detail" role="region" aria-label=label>
+                        <button type="button" class="pl-split-back" on:click=move |_| picked.set(None)>
+                            <Icon ico=Ico::ArrowLeft size=14.0 />
+                            <span>{move || t("plg.p.all")}</span>
+                        </button>
+                        <div class="pl-split-head">
+                            <span class="pl-panel-title pn-grow">{title}</span>
+                            <ItemBadge item=item.clone() />
+                        </div>
+                        {item["detail"].as_str().map(|md| view! {
+                            <frogg_render::Markdown
+                                text=md.to_owned()
+                                on_link=Callback::new(|u: String| crate::native::open_external(&u))
+                            />
+                        })}
+                        <ItemMeters id all=meters />
+                        <div class="pl-split-actions">
+                            <ItemButtons plugin_id=plugin_id.clone() item=item.clone() reload error />
+                        </div>
+                        {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
+                    </div>
+                })
+            }}
+        </div>
+    }
+}
+
 #[component]
 fn PanelItem(
     plugin_id: String,
     item: Value,
     meters: RwSignal<HashMap<String, Vec<Meter>>>,
-    opened: RwSignal<HashSet<String>>,
     reload: Callback<()>,
 ) -> impl IntoView {
+    let id = StoredValue::new(s(&item, "id"));
     let error = RwSignal::new(None::<String>);
+    view! {
+        <div class="pn-plugin-item">
+            <ItemText item=item.clone() />
+            <ItemBadge item=item.clone() />
+            <ItemButtons plugin_id item reload error />
+            <ItemMeters id all=meters />
+            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
+        </div>
+    }
+}
+
+#[component]
+fn ItemText(item: Value) -> impl IntoView {
+    view! {
+        <span class="pn-plugin-item-text">
+            <span>{s(&item, "title")}</span>
+            {item["subtitle"].as_str().map(|t| view! { <span class="t-mono pn-small faint">{t.to_owned()}</span> })}
+        </span>
+    }
+}
+
+#[component]
+fn ItemBadge(item: Value) -> impl IntoView {
+    item["badge"].as_str().map(|b| {
+        view! {
+            <span class=format!("pn-pill t-mono {}", badge_class(item["tone"].as_str()))>{b.to_owned()}</span>
+        }
+    })
+}
+
+/// A list item's labelled buttons, or a single Open for its action or link.
+#[component]
+fn ItemButtons(
+    plugin_id: String,
+    item: Value,
+    reload: Callback<()>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
     let busy = RwSignal::new(false);
     let action = item["action"].clone();
     let url = item["url"]
         .as_str()
         .filter(|u| http_url(u))
         .map(str::to_owned);
-    // Labelled buttons take the place of the single Open.
     let buttons: Vec<Value> = item["actions"].as_array().cloned().unwrap_or_default();
-    let can = buttons.is_empty() && (!action.is_null() || url.is_some());
-    let owner = plugin_id.clone();
-    let run = move |_| {
+    if !buttons.is_empty() {
+        return buttons
+            .into_iter()
+            .map(|button| view! { <PanelButton plugin_id=plugin_id.clone() button reload error /> })
+            .collect_view()
+            .into_any();
+    }
+    if action.is_null() && url.is_none() {
+        return ().into_any();
+    }
+    let run = move |()| {
         if busy.get_untracked() {
             return;
         }
@@ -642,76 +776,14 @@ fn PanelItem(
             }
         });
     };
-    // With details, the row opens them and the buttons sit below, next to what they are about.
-    let detail = item["detail"].as_str().map(str::to_owned);
-    let id = StoredValue::new(s(&item, "id"));
-    let is_open = Memo::new(move |_| opened.with(|o| id.with_value(|i| o.contains(i))));
-    let row_buttons = move || {
-        buttons
-            .iter()
-            .map(|b| view! { <PanelButton plugin_id=owner.clone() button=b.clone() reload=reload error=error /> })
-            .collect_view()
-    };
-    let head = view! {
-        <span class="pn-plugin-item-text">
-            <span>{s(&item, "title")}</span>
-            {item["subtitle"].as_str().map(|t| view! { <span class="t-mono pn-small faint">{t.to_owned()}</span> })}
-        </span>
-        {item["badge"].as_str().map(|b| view! {
-            <span class=format!("pn-pill t-mono {}", badge_class(item["tone"].as_str()))>{b.to_owned()}</span>
-        })}
-    };
     view! {
-        <div class="pn-plugin-item">
-            {match detail.is_some() {
-                true => view! {
-                    <button
-                        type="button"
-                        class="pn-plugin-item-head"
-                        aria-expanded=move || is_open.get().to_string()
-                        on:click=move |_| opened.update(|o| {
-                            let id = id.get_value();
-                            if !o.remove(&id) {
-                                o.insert(id);
-                            }
-                        })
-                    >
-                        {head}
-                        <span class="pn-plugin-item-chev" class:open=is_open>
-                            <Icon ico=Ico::ChevronRight size=14.0 class="faint" />
-                        </span>
-                    </button>
-                }.into_any(),
-                false => view! { {head} {row_buttons()} }.into_any(),
-            }}
-            {can.then(|| view! {
-                <Button
-                    label=Signal::derive(move || if busy.get() { "Opening…".to_owned() } else { "Open".to_owned() })
-                    disabled=busy
-                    on_press=Callback::new(run.clone())
-                />
-            })}
-            <ItemMeters id=id all=meters />
-            {detail.map(|md| {
-                let md = StoredValue::new(md);
-                let row_buttons = StoredValue::new_local(row_buttons);
-                view! {
-                    <Show when=move || is_open.get()>
-                        <div class="pn-plugin-item-detail">
-                            <frogg_render::Markdown
-                                text=md.get_value()
-                                on_link=Callback::new(|u: String| crate::native::open_external(&u))
-                            />
-                            <div class="pn-plugin-item-actions">
-                                {row_buttons.with_value(|b| b())}
-                            </div>
-                        </div>
-                    </Show>
-                }
-            })}
-            {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
-        </div>
+        <Button
+            label=Signal::derive(move || if busy.get() { "Opening…".to_owned() } else { "Open".to_owned() })
+            disabled=busy
+            on_press=Callback::new(run)
+        />
     }
+    .into_any()
 }
 
 /// A list item's labelled button. One with `confirm` asks in place and runs on the second press.

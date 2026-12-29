@@ -1,5 +1,5 @@
 // Walks the Build tools list of Frogg Workers, with its real rows and a fixture behind the buttons:
-// open a tool, accept its terms, install it, remove it. Desktop and phone (see plugins-rig.mts).
+// pick a tool, accept its terms, install it, remove it. Desktop and phone (see plugins-rig.mts).
 //
 //   DETAILS_SHOTS=/tmp/shots node --import tsx apps/client/e2e/plugin-list-details.mts
 //
@@ -82,19 +82,24 @@ await run(
     await seg(page, "Panels & commands").click();
 
     const row = page.locator(".pn-plugin-item").filter({ hasText: ".NET 10" });
-    const act = (name: string) => row.getByRole("button", { name, exact: true });
+    const pane = page.locator(".pl-split-detail");
+    const act = (name: string) => pane.getByRole("button", { name, exact: true });
     const none = async (name: string) => {
       if (await act(name).count()) throw new Error(`${name} shows too early`);
     };
     await row.waitFor({ timeout: T });
-    await shot(page, "1-closed");
+    // The first one shows until another is picked.
+    await pane.getByText("Git for Windows").first().waitFor({ timeout: T });
+    if (!(await row.evaluate((e) => e.classList.contains("attention"))))
+      throw new Error("not marked");
+    await shot(page, "1-first");
     await none(`Accept ${TERMS.by}'s terms`);
-    await row.locator(".pn-plugin-item-head").click();
-    await row.getByText(TERMS.title).waitFor({ timeout: T });
+    await row.click();
+    await pane.getByText(TERMS.title).waitFor({ timeout: T });
     await none("Install");
     await shot(page, "2-terms");
     await act(`Accept ${TERMS.by}'s terms`).click();
-    // The list is drawn again, and the row stays open.
+    // The list is drawn again, and the row stays picked.
     await act("Install").waitFor({ timeout: T });
     await shot(page, "3-accepted");
     await act("Install").click();
@@ -104,8 +109,6 @@ await run(
     await act("Remove").click();
     await act("Press again to remove").click();
     await act("Install").waitFor({ timeout: T });
-    await row.locator(".pn-plugin-item-head").click();
-    await act("Install").waitFor({ state: "detached", timeout: T });
 
     const phone = await (await context(true, await desktop.storageState())).newPage();
     await phone.goto(url);
@@ -113,10 +116,17 @@ await run(
     await openPlugins(phone);
     await card(phone, "Fixture fx.tools").click();
     await seg(phone, "Panels & commands").click();
-    const git = phone.locator(".pn-plugin-item").filter({ hasText: "Git for Windows" });
-    await git.locator(".pn-plugin-item-head").click();
-    await git.getByRole("button", { name: "Remove" }).waitFor({ timeout: T });
-    await shot(phone, "5-phone");
+    const git = phone.locator(".pn-plugin-item").filter({ hasText: "git · 100 MB" });
+    await git.waitFor({ timeout: T });
+    await shot(phone, "5-phone-list");
+    await git.click();
+    await phone
+      .locator(".pl-split-detail")
+      .getByRole("button", { name: "Remove" })
+      .waitFor({ timeout: T });
+    await shot(phone, "6-phone-detail");
+    await phone.getByRole("button", { name: "All items" }).click();
+    await git.waitFor({ timeout: T });
     console.log("ok");
   },
 );
