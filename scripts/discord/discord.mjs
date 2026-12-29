@@ -2236,8 +2236,9 @@ async function live(args) {
 }
 
 // ci <rootId> <runId> [--repo owner/name]: a card in the thread that follows a GitHub Actions run, edited
-// every 10 seconds until the run (and the release it cuts) ends, then one plain line, since an edit
-// notifies nobody. Stops early if the card is deleted or the thread is closed.
+// every 10 seconds until the run (and the release it cuts) ends. An edit notifies nobody, so the
+// live card is deleted at the end and the outcome posted as a new one. Stops early if the card is
+// deleted or the thread is closed.
 const CI_EVERY = 10_000;
 const CI_MAX = 6 * 3600_000;
 async function ci(args) {
@@ -2262,16 +2263,14 @@ async function ci(args) {
         allowed_mentions: { parse: [] },
       };
       const path = `/channels/${tid}/messages`;
+      if (id && shown.over) {
+        // Delete before posting: if the post then fails, the next pass retries it without a duplicate.
+        await api(`${path}/${id}`, { method: "DELETE" });
+        id = null;
+      }
       if (id) await api(`${path}/${id}`, { method: "PATCH", body });
       else ({ id } = await api(path, { method: "POST", body }));
-      if (shown.over) {
-        const mark = shown.kind === "done" ? "✅" : "❌";
-        await api(path, {
-          method: "POST",
-          body: { content: `${mark} ${shown.head}`, allowed_mentions: { parse: [] } },
-        });
-        return;
-      }
+      if (shown.over) return;
     } catch (e) {
       // 10008: card deleted, 10003: thread gone, 50083: thread archived. Anything else is a blip.
       if (/"code": ?(10008|10003|50083)\b/.test(e.message)) return;
