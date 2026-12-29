@@ -20,8 +20,11 @@ pub const REPOSITORY: &str = "frogg-app/frogg";
 pub const FEED: &str = "frogg-next-latest.json";
 /// Event carrying every [`UpdateState`] change to the UI.
 pub const STATE_EVENT: &str = "frogg://update-state";
-/// Background check interval (ui-next: "on start and every few hours").
-const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// Background check interval. GitHub allows 60 anonymous requests an hour per address, shared
+/// by every client and daemon behind it.
+const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+/// A check that hangs would leave the state on "checking" and block every later one.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// First background check, once the window has settled.
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 
@@ -102,10 +105,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio_sleep(FIRST_CHECK).await;
         loop {
-            let s = check(&app).await;
-            if s.status == "available" && s.mode == "auto" {
-                let _ = download(&app).await;
-            }
+            check_quietly(&app).await;
             tokio_sleep(CHECK_EVERY).await;
         }
     });
@@ -161,6 +161,7 @@ async fn latest(current: &semver::Version) -> Result<Option<Selected>, String> {
     }
     let releases: Vec<Release> = reqwest::Client::builder()
         .user_agent("frogg-next-updater")
+        .timeout(CHECK_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?
         .get(format!(
@@ -178,8 +179,8 @@ async fn latest(current: &semver::Version) -> Result<Option<Selected>, String> {
     Ok(select(&releases, current))
 }
 
-/// Checks for an update and publishes the result. A download in flight or a ready update is
-/// left alone (its state is returned).
+/// Checks for an update, publishes the result and, in `auto` mode, starts downloading what it
+/// found. A download in flight or a ready update is left alone (its state is returned).
 pub async fn check<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
     let now = current(app);
     if matches!(now.status, "downloading" | "ready" | "checking") {
@@ -188,23 +189,56 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
     let mut checking = base_state(app);
     checking.status = "checking";
     publish(app, &checking);
-    let s = check_inner(app).await;
+    let (s, update) = check_inner(app).await;
+    settle(app, s, update)
+}
+
+/// The periodic check: no "checking" state, and a failure keeps an update already on offer, so
+/// its prompt doesn't come and go with every check.
+async fn check_quietly<R: Runtime>(app: &AppHandle<R>) {
+    if matches!(current(app).status, "downloading" | "ready" | "checking") {
+        return;
+    }
+    let (s, update) = check_inner(app).await;
+    if s.status == "error" && current(app).status == "available" {
+        return;
+    }
+    settle(app, s, update);
+}
+
+/// Publishes a finished check, unless a download started or finished while it ran.
+fn settle<R: Runtime>(app: &AppHandle<R>, s: UpdateState, update: Option<Update>) -> UpdateState {
+    let now = current(app);
+    if matches!(now.status, "downloading" | "ready") {
+        return now;
+    }
+    if let Some(update) = update {
+        let u = app.state::<Updates>();
+        *u.pending.lock().unwrap() = Some(update);
+        *u.bytes.lock().unwrap() = None;
+    }
     publish(app, &s);
+    if s.status == "available" && s.mode == "auto" {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = download(&app).await;
+        });
+    }
     s
 }
 
-async fn check_inner<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
+async fn check_inner<R: Runtime>(app: &AppHandle<R>) -> (UpdateState, Option<Update>) {
     let mut state = base_state(app);
     state.status = "up-to-date";
     let fail = |mut s: UpdateState, e: String| {
         s.status = "error";
         s.error = Some(e);
-        s
+        (s, None)
     };
     let current = app.package_info().version.clone();
     let selected = match latest(&current).await {
         Ok(Some(s)) => s,
-        Ok(None) => return state,
+        Ok(None) => return (state, None),
         Err(e) => return fail(state, e),
     };
     if let Some(url) = selected.release_url {
@@ -218,6 +252,7 @@ async fn check_inner<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
         .map_err(|e| e.to_string())
         .and_then(|u| {
             app.updater_builder()
+                .timeout(CHECK_TIMEOUT)
                 .endpoints(vec![u])
                 .and_then(|b| b.build())
                 .map_err(|e| e.to_string())
@@ -230,12 +265,9 @@ async fn check_inner<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
             state.status = "available";
             state.latest_version = Some(update.version.clone());
             state.notes = update.body.clone();
-            let u = app.state::<Updates>();
-            *u.pending.lock().unwrap() = Some(update);
-            *u.bytes.lock().unwrap() = None;
-            state
+            (state, Some(update))
         }
-        Ok(None) => state,
+        Ok(None) => (state, None),
         Err(e) => fail(state, e.to_string()),
     }
 }

@@ -8,7 +8,7 @@
 //! place. Installing hands it to the system installer through the app's FileProvider
 //! (`UpdaterPlugin.kt`), sending the user to "Install unknown apps" first when needed.
 //!
-//! Checks run on start and every few hours; downloads only when asked (mobile data).
+//! Checks run on start and every hour; downloads only when asked (mobile data).
 
 use crate::apk::{self, ApkUpdate, Verifier};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,9 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 pub const REPOSITORY: &str = "frogg-app/frogg";
 pub const STATE_EVENT: &str = "frogg://update-state";
 const MODE: &str = "apk";
-const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// A check that hangs would leave the state on "checking" and block every later one.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -101,7 +103,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
-            check(&app).await;
+            check_quietly(&app).await;
             tokio::time::sleep(CHECK_EVERY).await;
         }
     });
@@ -145,8 +147,31 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
     let mut checking = base_state(app);
     checking.status = "checking";
     publish(app, &checking);
+    let found = find(app).await;
+    settle(app, found)
+}
+
+/// The periodic check: no "checking" state, and a failure keeps an update already on offer, so
+/// its prompt doesn't come and go with every check.
+async fn check_quietly<R: Runtime>(app: &AppHandle<R>) {
+    if matches!(current(app).status, "downloading" | "ready" | "checking") {
+        return;
+    }
+    let found = find(app).await;
+    if found.is_err() && current(app).status == "available" {
+        return;
+    }
+    settle(app, found);
+}
+
+/// Publishes a finished check, unless a download started or finished while it ran.
+fn settle<R: Runtime>(app: &AppHandle<R>, found: Result<Option<ApkUpdate>, String>) -> UpdateState {
+    let now = current(app);
+    if matches!(now.status, "downloading" | "ready") {
+        return now;
+    }
     let mut s = base_state(app);
-    match find(app).await {
+    match found {
         Ok(Some(up)) => {
             s.status = "available";
             s.latest_version = Some(up.version.to_string());
@@ -173,6 +198,7 @@ async fn find<R: Runtime>(app: &AppHandle<R>) -> Result<Option<ApkUpdate>, Strin
         .get(format!(
             "https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
         ))
+        .timeout(CHECK_TIMEOUT)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await

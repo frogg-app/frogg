@@ -507,7 +507,7 @@ fn update_status(s: &native::UpdateState) -> String {
         "error" => "The last update check failed".to_owned(),
         "disabled" if native::is_tauri() => "Updates run in installed builds only".to_owned(),
         "disabled" => "Install a newer build from GitHub releases to update".to_owned(),
-        _ => "Checks for updates on start and every few hours".to_owned(),
+        _ => "Checks for updates on start and regularly while open".to_owned(),
     }
 }
 
@@ -553,7 +553,14 @@ pub fn ClientUpdates() -> impl IntoView {
     let check = move || {
         spawn_local(async move {
             let s = native::update_check().await;
-            state.set(Some(s));
+            // The shell starts the download itself; its events may land before this answer.
+            let moved_on = state.with_untracked(|now| {
+                now.as_ref()
+                    .is_some_and(|n| matches!(n.status.as_str(), "downloading" | "ready"))
+            });
+            if !moved_on {
+                state.set(Some(s));
+            }
         });
     };
     let status = move || state.get().map(|s| s.status).unwrap_or_default();

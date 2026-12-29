@@ -44,7 +44,7 @@ tauri-plugin-process = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-log = "2"
 # GitHub release discovery for the updater (same reqwest/rustls the updater plugin builds).
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Periodic update checks (tauri's runtime is tokio already).
 tokio = { version = "1", features = ["time"] }
@@ -63,7 +63,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 # Android APK updater (android_updates.rs): GitHub releases and the APK over rustls + Mozilla roots.
 [target.'cfg(target_os = "android")'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "gzip",
+  "json",
+  "rustls-no-provider",
+] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 tokio = { version = "1", features = ["time"] }
