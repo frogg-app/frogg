@@ -640,6 +640,26 @@ async fn repos_catalog_install_update_uninstall_natively() {
     .await;
     assert_eq!(call["result"]["p"], 1, "{call}");
 
+    // Back to 1.0.0 and kept there: no update is offered or applied, across a restart.
+    let back = one(
+        &svc,
+        "plugins.update.request",
+        json!({ "id": id, "version": "1.0.0", "pinned": true }),
+    )
+    .await;
+    assert_eq!(back["plugin"]["version"], "1.0.0", "{back}");
+    assert_eq!(back["plugin"]["pinned"], true);
+    assert_eq!(back["plugin"]["updateAvailable"], Value::Null);
+    assert_eq!(svc.state.get().installed[id].pinned, Some(true));
+    let open = one(
+        &svc,
+        "plugins.update.request",
+        json!({ "id": id, "version": "1.0.0", "pinned": false }),
+    )
+    .await;
+    assert_eq!(open["plugin"]["pinned"], false, "{open}");
+    assert_eq!(open["plugin"]["updateAvailable"], "2.0.0");
+
     // User repos: TOFU key, then remove.
     let user_url = format!("{base2}/user/index.json");
     let added = one(

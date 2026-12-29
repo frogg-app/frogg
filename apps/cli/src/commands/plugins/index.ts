@@ -70,7 +70,9 @@ export function createPluginsCommand(): Command {
       .description("Update a plugin, or list available updates")
       .argument("[id]", "Plugin id; omit to list updates, or use --all")
       .option("--all", "Update every plugin with an update available")
-      .option("--version <version>", "Target version or range")
+      .option("--version <version>", "Target version or range; an older one goes back to it")
+      .option("--pin", "Keep it on the version this leaves it at")
+      .option("--unpin", "Let it update again")
       .option("-y, --yes", "Grant capabilities an update adds without prompting"),
   ).action(withOutput(runUpdateCommand));
 

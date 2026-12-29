@@ -2902,11 +2902,12 @@ impl DaemonClient {
         &self,
         id: &str,
         version: Option<&str>,
+        pinned: Option<bool>,
         granted_capabilities: Option<&[String]>,
     ) -> Result<outbound::PluginsUpdateResponsePayload> {
         self.plugin(
             "plugins.update.request",
-            json!({ "id": id, "version": version, "grantedCapabilities": granted_capabilities }),
+            json!({ "id": id, "version": version, "pinned": pinned, "grantedCapabilities": granted_capabilities }),
             Some(120_000),
         )
         .await

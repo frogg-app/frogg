@@ -724,6 +724,8 @@ pub struct PluginsListResponsePayloadPluginsItem {
     pub granted_capabilities: Vec<String>,
     #[serde(rename = "updateAvailable")]
     pub update_available: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     pub preinstalled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,

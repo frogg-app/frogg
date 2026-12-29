@@ -16,6 +16,8 @@ const InstalledRecordSchema = z.object({
   enabled: z.boolean(),
   installedAt: z.string(),
   preinstalled: z.boolean().optional(),
+  /** The owner keeps it on this version. */
+  pinned: z.boolean().optional(),
 });
 export type InstalledPluginRecord = z.infer<typeof InstalledRecordSchema>;
 

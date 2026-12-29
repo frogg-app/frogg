@@ -1,20 +1,23 @@
 //! Pieces the panels share: a confirm dialog, browser downloads, dropped files, shell quoting.
 
+use std::sync::Arc;
+
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::{Button, ButtonKind, TextInput};
 
-/// What a confirm dialog asks.
+/// What a confirm dialog asks. It holds its closures itself: a `Callback` would go with whatever
+/// asked, such as a menu that closes.
 #[derive(Clone)]
 pub struct Ask {
     pub title: String,
     pub body: String,
     /// Extra content under the body (the grouped permissions of an install).
-    pub detail: Option<Callback<(), AnyView>>,
+    pub detail: Option<Arc<dyn Fn() -> AnyView + Send + Sync>>,
     pub action: String,
     pub danger: bool,
-    pub run: Callback<()>,
+    pub run: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Ask {
@@ -30,12 +33,12 @@ impl Ask {
             detail: None,
             action: action.into(),
             danger: false,
-            run: Callback::new(move |_| run()),
+            run: Arc::new(run),
         }
     }
 
     pub fn detail(mut self, f: impl Fn() -> AnyView + Send + Sync + 'static) -> Self {
-        self.detail = Some(Callback::new(move |_| f()));
+        self.detail = Some(Arc::new(f));
         self
     }
 
@@ -61,7 +64,7 @@ pub fn Confirm(ask: RwSignal<Option<Ask>>) -> impl IntoView {
                             <div class="pn-confirm">
                                 <span class="t-display pn-confirm-title">{a.title}</span>
                                 <span class="pn-confirm-body">{a.body}</span>
-                                {a.detail.map(|d| d.run(()))}
+                                {a.detail.map(|d| d())}
                                 <div class="pn-confirm-row">
                                     <Button label="Cancel" kind=ButtonKind::Ghost on_press=close />
                                     <Button
@@ -70,7 +73,7 @@ pub fn Confirm(ask: RwSignal<Option<Ask>>) -> impl IntoView {
                                         on_press=Callback::new(move |_| {
                                             // First, so `run` can ask again.
                                             ask.set(None);
-                                            run.run(());
+                                            run();
                                         })
                                     />
                                 </div>

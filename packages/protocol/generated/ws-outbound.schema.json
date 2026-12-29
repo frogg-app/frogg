@@ -149,6 +149,9 @@
                               "null"
                             ]
                           },
+                          "pinned": {
+                            "type": "boolean"
+                          },
                           "preinstalled": {
                             "type": "boolean"
                           },
@@ -931,6 +934,9 @@
                                 "null"
                               ]
                             },
+                            "pinned": {
+                              "type": "boolean"
+                            },
                             "preinstalled": {
                               "type": "boolean"
                             },
@@ -1178,6 +1184,9 @@
                                 "null"
                               ]
                             },
+                            "pinned": {
+                              "type": "boolean"
+                            },
                             "preinstalled": {
                               "type": "boolean"
                             },
@@ -1364,6 +1373,9 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "pinned": {
+                              "type": "boolean"
                             },
                             "preinstalled": {
                               "type": "boolean"
@@ -1649,6 +1661,9 @@
                                 "null"
                               ]
                             },
+                            "pinned": {
+                              "type": "boolean"
+                            },
                             "preinstalled": {
                               "type": "boolean"
                             },
@@ -1835,6 +1850,9 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "pinned": {
+                              "type": "boolean"
                             },
                             "preinstalled": {
                               "type": "boolean"

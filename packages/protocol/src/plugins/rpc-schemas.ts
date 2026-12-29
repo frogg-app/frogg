@@ -67,6 +67,9 @@ export const PluginInstalledSchema = z.object({
   grantedCapabilities: z.array(z.string()),
   /** Newest compatible version in its repo, when newer than `version`. */
   updateAvailable: z.string().nullable(),
+  /** Kept on `version`: no update is offered or applied until it is let go. Absent from daemons
+   * that can't keep one. */
+  pinned: z.boolean().optional(),
   /** Installed by brand `preinstalled`; cannot be uninstalled. */
   preinstalled: z.boolean(),
   /** Built-in features this plugin switches on (`contributes.features`) while enabled. */
@@ -223,7 +226,10 @@ export const PluginsPolicySetRequestSchema = req("plugins.policy.set.request", {
 });
 export const PluginsUpdateRequestSchema = req("plugins.update.request", {
   id: z.string(),
+  /** Exact version or range, older ones included; omit for newest compatible. */
   version: z.string().optional(),
+  /** Keeps the plugin on the version this leaves it at, or lets it update again. Omit to leave it. */
+  pinned: z.boolean().optional(),
   /** Required when the update adds capabilities; else fails with consent_required. */
   grantedCapabilities: z.array(z.string()).optional(),
 });

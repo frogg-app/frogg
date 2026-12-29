@@ -15,12 +15,13 @@ use super::plugins_client::{
     ViewPage,
 };
 use super::plugins_hub::{
-    api_of, is_dev, open_sig, rc_allowed, remote_capable, show_list, update_plugin, Contrib, Open,
-    PlIcon, PlToggle,
+    api_of, change_version, is_dev, open_sig, rc_allowed, remote_capable, show_list, update_plugin,
+    Contrib, Open, PlIcon, PlToggle,
 };
 use super::util::Ask;
-use crate::components::{Button, ButtonKind, Ico, Icon, Seg};
+use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption, Switch};
 use crate::i18n::{t, t_with};
+use crate::plugins::index::compare_versions;
 use crate::plugins::runtime::{self, RunState, ViewHooks};
 use crate::state::plugin_contrib::Contribution;
 use crate::state::plugin_sessions::{self, Tally};
@@ -283,6 +284,7 @@ fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView 
         .filter(|u| super::plugins::http_url(u))
         .map(str::to_owned);
     let p2 = p.clone();
+    let p3 = StoredValue::new(p.clone());
     view! {
         {p["description"].as_str().map(|d| view! { <p class="pl-lead">{d.to_owned()}</p> })}
         {update.filter(|_| !dev).map(|u| view! {
@@ -294,7 +296,11 @@ fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView 
         })}
         <div class="pl-grp t-label">{move || t("plg.d.about")}</div>
         <div class="pl-kvs">
-            {kv("plg.k.version", s(&p, "version"))}
+            {if dev {
+                kv("plg.k.version", s(&p, "version")).into_any()
+            } else {
+                view! { <VersionRows l=l ask=ask p=p3.get_value() /> }.into_any()
+            }}
             {kv("plg.k.source", source)}
             {kv("plg.k.status", s(&p, "status"))}
             {p["installedAt"].as_str().map(|a| kv("plg.k.installed", local_date(a)))}
@@ -314,6 +320,101 @@ fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView 
         {(p["scope"] == "hybrid").then(|| view! {
             <div class="pl-grp t-label">{move || t("plg.d.client_half")}</div>
             <HybridClient p=p.clone() ask=ask />
+        })}
+    }
+}
+
+/// The versions of `id` this host can run, newest first, always with the installed one.
+fn versions_of(catalog: Option<&[Value]>, id: &str, repo: &str, installed: &str) -> Vec<String> {
+    let mut all: Vec<String> = catalog
+        .unwrap_or_default()
+        .iter()
+        .find(|e| e["id"] == id && e["repoUrl"] == repo)
+        .and_then(|e| e["versions"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|v| v["compatible"] == true)
+        .map(|v| s(v, "version"))
+        .collect();
+    if !all.iter().any(|v| v == installed) {
+        all.push(installed.to_owned());
+    }
+    all.sort_by(|a, b| compare_versions(b, a));
+    all
+}
+
+/// The installed version, any other to move to, and whether it stays there.
+#[component]
+fn VersionRows(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView {
+    if l.catalog.with_untracked(Option::is_none) && !l.checking.get_untracked() {
+        l.load_catalog(false);
+    }
+    let (id, repo, now) = (s(&p, "id"), s(&p, "repoUrl"), s(&p, "version"));
+    // Hosts that can't keep a version don't say whether they do.
+    let pinned = p["pinned"].as_bool();
+    let busy_id = id.clone();
+    let busy = Signal::derive(move || l.busy.get().as_deref() == Some(busy_id.as_str()));
+    let (id2, now2) = (id.clone(), now.clone());
+    let all = Memo::new(move |_| {
+        l.catalog
+            .with(|c| versions_of(c.as_deref(), &id2, &repo, &now2))
+    });
+    let p = StoredValue::new(p);
+    let current = now.clone();
+    let pick = Callback::new(move |to: String| {
+        if to == current || busy.get_untracked() {
+            return;
+        }
+        // The newest one goes on updating. An older one would be updated away again.
+        let keep = pinned.map(|_| all.with_untracked(|a| a.first() != Some(&to)));
+        let p = p.get_value();
+        let name = s(&p, "name");
+        let args = [("name", name.as_str()), ("version", to.as_str())];
+        let body = if keep == Some(true) {
+            format!("{} {}", t("plg.version.body"), t("plg.version.keeps"))
+        } else {
+            t("plg.version.body").to_owned()
+        };
+        let next = to.clone();
+        ask.set(Some(Ask::new(
+            t_with("plg.version.title", &args),
+            body,
+            t("plg.version.go"),
+            move || change_version(l, ask, &p, Some(next.clone()), keep),
+        )));
+    });
+    let shown = now.clone();
+    view! {
+        <div class="pl-kv">
+            <span class="faint">{move || t("plg.k.version")}</span>
+            {move || {
+                let all = all.get();
+                let now = shown.clone();
+                if all.len() < 2 {
+                    return view! { <span class="t-mono">{now}</span> }.into_any();
+                }
+                let options = all.into_iter().map(|v| SelectOption::new(v.clone(), v)).collect();
+                view! {
+                    <Select options=options value=Signal::derive(move || now.clone()) on_change=pick mono=true chip=true />
+                }
+                .into_any()
+            }}
+        </div>
+        {pinned.map(|on| view! {
+            <div class="pl-kv">
+                <span class="faint">{move || t("plg.k.pinned")}</span>
+                <Switch
+                    value=Signal::derive(move || on)
+                    disabled=busy
+                    aria_label=t("plg.k.pinned").to_owned()
+                    on_change=Callback::new(move |on: bool| {
+                        let (id, now) = (id.clone(), now.clone());
+                        l.act(id.clone(), move |c| async move {
+                            val(c.plugins_update(&id, Some(&now), Some(on), None).await)
+                        })
+                    })
+                />
+            </div>
         })}
     }
 }
@@ -923,5 +1024,29 @@ mod tests {
         assert!(!has_sessions_tab(&others, none, ""));
         assert!(has_sessions_tab(&others, some, ""));
         assert!(has_sessions_tab(&others, none, SESSIONS_TAB));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_newest_first_and_keep_the_installed_one() {
+        let v = |n: &str, ok: bool| json!({ "version": n, "compatible": ok });
+        let cat = [
+            json!({ "id": "a.b", "repoUrl": "other", "versions": [v("9.0.0", true)] }),
+            json!({ "id": "a.b", "repoUrl": "r",
+                "versions": [v("1.9.0", true), v("2.0.0", false), v("1.10.0", true)] }),
+        ];
+        assert_eq!(
+            versions_of(Some(&cat), "a.b", "r", "1.9.0"),
+            ["1.10.0", "1.9.0"]
+        );
+        assert_eq!(
+            versions_of(Some(&cat), "a.b", "r", "1.0.0"),
+            ["1.10.0", "1.9.0", "1.0.0"]
+        );
+        assert_eq!(versions_of(None, "a.b", "r", "1.0.0"), ["1.0.0"]);
     }
 }

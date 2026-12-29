@@ -634,6 +634,7 @@ export class PluginService {
       capabilities: m.capabilities,
       grantedCapabilities: [...this.granted(p)],
       updateAvailable: p.dev || !p.record ? null : this.cachedUpdate(p.record),
+      pinned: p.record?.pinned === true,
       preinstalled: p.record?.preinstalled === true,
       features: [...(m.contributes?.features ?? [])],
       installedAt: p.record?.installedAt ?? null,
@@ -642,6 +643,7 @@ export class PluginService {
   }
 
   private cachedUpdate(record: InstalledPluginRecord): string | null {
+    if (record.pinned) return null;
     const index = this.indexes.get(this.findRepo(record.repoUrl)?.url ?? record.repoUrl)?.index;
     const entry = index?.plugins.find((e) => e.id === record.id);
     if (!entry) return null;
@@ -982,6 +984,7 @@ export class PluginService {
   async update(input: {
     id: string;
     version?: string;
+    pinned?: boolean;
     grantedCapabilities?: readonly string[];
   }): Promise<PluginInstalled> {
     this.requireEnabled();
@@ -990,6 +993,9 @@ export class PluginService {
       if (p.dev || !p.record)
         throw new PluginServiceError("invalid_request", `${input.id} is dev-linked`);
       const record = p.record;
+      const pinned = input.pinned ?? record.pinned === true;
+      // Keeping or letting go of the version it has needs nothing from the repository.
+      if (input.version === record.version) return this.setPinned(record, pinned);
       const repo = this.findRepo(record.repoUrl);
       if (!repo)
         throw new PluginServiceError(
@@ -1002,7 +1008,7 @@ export class PluginService {
         input.version ?? this.rangeFor(record),
         true,
       );
-      if (v.version === record.version) return this.view(p);
+      if (v.version === record.version) return this.setPinned(record, pinned);
       this.assertInstallable(v.scope);
       const added = addedCapabilities(record.grantedCapabilities, v.capabilities);
       const granted = new Set([
@@ -1024,6 +1030,7 @@ export class PluginService {
         ...record,
         version: v.version,
         grantedCapabilities: [...v.capabilities],
+        pinned: pinned || undefined,
       };
       await this.state.update((s) => {
         s.installed[record.id] = next;
@@ -1036,6 +1043,20 @@ export class PluginService {
       this.changed(record.id, "updated");
       return this.view(this.require(record.id));
     });
+  }
+
+  private async setPinned(
+    record: InstalledPluginRecord,
+    pinned: boolean,
+  ): Promise<PluginInstalled> {
+    if ((record.pinned === true) !== pinned) {
+      record.pinned = pinned || undefined;
+      await this.state.update((s) => {
+        s.installed[record.id] = { ...record };
+      });
+      this.changed(record.id, "status");
+    }
+    return this.view(this.require(record.id));
   }
 
   async uninstall(id: string): Promise<void> {
@@ -1129,7 +1150,7 @@ export class PluginService {
     const updated: string[] = [];
     for (const p of Array.from(this.plugins.values())) {
       const record = p.record;
-      if (p.dev || !record) continue;
+      if (p.dev || !record || record.pinned) continue;
       if (mode === "brand-repos" && record.tier !== "brand") continue;
       const repo = this.findRepo(record.repoUrl);
       if (!repo) continue;

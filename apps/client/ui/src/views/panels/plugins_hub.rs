@@ -760,15 +760,24 @@ fn Installed(
     }
 }
 
-/// Updates a host plugin; an update that asks for more than was granted goes back through
-/// consent with the new capabilities from the catalog's latest version.
+/// Updates a host plugin to the newest version.
 pub(super) fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
-    let (id, name, granted, version) = (
-        s(p, "id"),
-        s(p, "name"),
-        strings(&p["grantedCapabilities"]),
-        p["updateAvailable"].as_str().map(str::to_owned),
-    );
+    change_version(l, ask, p, None, None);
+}
+
+/// Moves a host plugin to `to`, or the newest version. One that asks for more than was granted
+/// goes back through consent with that version's new capabilities from the catalog.
+pub(super) fn change_version(
+    l: Lists,
+    ask: RwSignal<Option<Ask>>,
+    p: &Value,
+    to: Option<String>,
+    pinned: Option<bool>,
+) {
+    let (id, name, granted) = (s(p, "id"), s(p, "name"), strings(&p["grantedCapabilities"]));
+    let version = to
+        .clone()
+        .or_else(|| p["updateAvailable"].as_str().map(str::to_owned));
     let forbidden = !l.policy.with_untracked(rc_allowed);
     let Some(c) = state::get().conn.client() else {
         return;
@@ -776,7 +785,7 @@ pub(super) fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
     l.busy.set(Some(id.clone()));
     l.error.set(None);
     spawn_local(async move {
-        let r = c.plugins_update(&id, None, None).await;
+        let r = c.plugins_update(&id, to.as_deref(), pinned, None).await;
         let consent = matches!(&r, Err(frogg_client_core::Error::Rpc { code: Some(code), .. }) if code == "consent_required");
         if l.busy.try_set(None).is_some() {
             return; // the panel closed meanwhile
@@ -796,7 +805,13 @@ pub(super) fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
                     .iter()
                     .find(|x| x["id"] == id.as_str())
                     .map(|x| {
-                        let v = &x["latest"];
+                        let asked = to.as_deref().and_then(|to| {
+                            x["versions"]
+                                .as_array()?
+                                .iter()
+                                .find(|v| v["version"] == to)
+                        });
+                        let v = asked.unwrap_or(&x["latest"]);
                         (strings(&v["capabilities"]), api_of(v))
                     })
             })
@@ -825,9 +840,11 @@ pub(super) fn update_plugin(l: Lists, ask: RwSignal<Option<Ask>>, p: &Value) {
             body,
             t("plg.update.grant"),
             move || {
-                let (id, all) = (id.clone(), all.clone());
+                let (id, all, to) = (id.clone(), all.clone(), to.clone());
                 l.act(id.clone(), move |c| async move {
-                    val(c.plugins_update(&id, None, Some(&all)).await)
+                    val(c
+                        .plugins_update(&id, to.as_deref(), pinned, Some(&all))
+                        .await)
                 })
             },
         );

@@ -457,6 +457,24 @@ describe("PluginService brand policy", () => {
     expect(await service.runAutoUpdate()).toEqual([]);
   });
 
+  it("goes back to an older version and stays there while pinned", async () => {
+    const { official, service } = await setup({ policy: { autoUpdate: "all" } });
+    await official.publish([{ id: "fx.hello", version: "1.0.0" }]);
+    await official.publish([{ id: "fx.hello", version: "1.1.0" }]);
+    await service.start();
+    await service.install({
+      id: "fx.hello",
+      repoUrl: official.url,
+      grantedCapabilities: ["rpc", "ui.contribute"],
+    });
+    const back = await service.update({ id: "fx.hello", version: "1.0.0", pinned: true });
+    expect(back).toMatchObject({ version: "1.0.0", pinned: true, updateAvailable: null });
+    expect(await service.runAutoUpdate()).toEqual([]);
+    const open = await service.update({ id: "fx.hello", version: "1.0.0", pinned: false });
+    expect(open).toMatchObject({ version: "1.0.0", pinned: false, updateAvailable: "1.1.0" });
+    expect(await service.runAutoUpdate()).toEqual(["fx.hello"]);
+  });
+
   it("auto-updates everything in all mode but never adds capabilities silently", async () => {
     const { official, service } = await setup({ policy: { autoUpdate: "all" } });
     await official.publish([{ id: "fx.hello", version: "1.0.0" }]);

@@ -792,6 +792,8 @@ pub struct PluginsUpdateRequest {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     #[serde(
         rename = "grantedCapabilities",
         skip_serializing_if = "Option::is_none"

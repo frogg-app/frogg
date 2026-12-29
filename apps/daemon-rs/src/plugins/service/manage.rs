@@ -426,6 +426,7 @@ impl PluginService {
             enabled: true,
             installed_at: now_iso(),
             preinstalled: preinstalled.then_some(true),
+            pinned: None,
         };
         self.state
             .update(|st| {
@@ -469,16 +470,21 @@ impl PluginService {
                 format!("Repository {} is no longer configured", record.repo_url),
             )
         })?;
-        let range = m
-            .get("version")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| self.range_for(&record));
+        let pinned = match m.get("pinned").and_then(Value::as_bool) {
+            Some(pin) => pin.then_some(true),
+            None => record.pinned,
+        };
+        let asked = m.get("version").and_then(Value::as_str);
+        // Keeping or letting go of the version it has needs nothing from the repository.
+        if asked == Some(record.version.as_str()) {
+            return self.set_pinned(&id, pinned).await;
+        }
+        let range = asked.map(String::from).or_else(|| self.range_for(&record));
         let v = self
             .resolve_version(&repo, &id, range.as_deref(), true)
             .await?;
         if v.version == record.version {
-            return self.installed_view(&id).await;
+            return self.set_pinned(&id, pinned).await;
         }
         assert_installable(&v.scope)?;
         let added = added_capabilities(&record.granted_capabilities, &v.capabilities);
@@ -501,6 +507,7 @@ impl PluginService {
         let next = InstalledRecord {
             version: v.version.clone(),
             granted_capabilities: v.capabilities.clone(),
+            pinned,
             ..record
         };
         self.state
@@ -512,6 +519,25 @@ impl PluginService {
         let _ = tokio::fs::remove_dir_all(self.plugins_dir.join(&id).join(&old_version)).await;
         self.changed(Some(&id), "updated");
         self.installed_view(&id).await
+    }
+
+    async fn set_pinned(self: &Arc<Self>, id: &str, pinned: Option<bool>) -> Result<Value, Fail> {
+        let mut changed = false;
+        if let Some(p) = self.plugins.lock().await.get_mut(id) {
+            changed = p.record.pinned != pinned;
+            p.record.pinned = pinned;
+        }
+        if changed {
+            self.state
+                .update(|st| {
+                    if let Some(r) = st.installed.get_mut(id) {
+                        r.pinned = pinned;
+                    }
+                })
+                .map_err(|e| err("internal", e.to_string()))?;
+            self.changed(Some(id), "status");
+        }
+        self.installed_view(id).await
     }
 
     /// `uninstall`.
@@ -621,7 +647,7 @@ impl PluginService {
             .collect();
         let mut updated = Vec::new();
         for record in records {
-            if mode == "brand-repos" && record.tier != "brand" {
+            if record.pinned == Some(true) || (mode == "brand-repos" && record.tier != "brand") {
                 continue;
             }
             let Some(repo) = self.find_resolved(&record.repo_url) else {

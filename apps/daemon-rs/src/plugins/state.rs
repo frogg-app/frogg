@@ -21,6 +21,9 @@ pub struct InstalledRecord {
     pub installed_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preinstalled: Option<bool>,
+    /// The owner keeps it on this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

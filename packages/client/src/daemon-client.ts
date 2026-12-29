@@ -4812,6 +4812,7 @@ export class DaemonClient {
   async pluginsUpdate(input: {
     id: string;
     version?: string;
+    pinned?: boolean;
     grantedCapabilities?: string[];
   }): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
@@ -4820,6 +4821,7 @@ export class DaemonClient {
           type: "plugins.update.request",
           id: input.id,
           ...(input.version ? { version: input.version } : {}),
+          ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
           ...(input.grantedCapabilities ? { grantedCapabilities: input.grantedCapabilities } : {}),
         },
         timeout: 120_000,

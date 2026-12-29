@@ -937,7 +937,7 @@ fn every_request_matches_the_inbound_schema() {
         |c: DaemonClient| async move { c.plugins_uninstall("p").await.map(|_| ()) },
         |c: DaemonClient| async move { c.plugins_set_enabled("p", true).await.map(|_| ()) },
         |c: DaemonClient| async move { c.plugins_set_remote_control("p", false).await.map(|_| ()) },
-        |c: DaemonClient| async move { c.plugins_update("p", None, None).await.map(|_| ()) },
+        |c: DaemonClient| async move { c.plugins_update("p", None, None, None).await.map(|_| ()) },
         |c: DaemonClient| async move { c.plugins_dev_unlink("p").await.map(|_| ()) },
         |c: DaemonClient| async move { c.plugins_rpc_call("p", "m", None).await.map(|_| ()) },
         |c: DaemonClient| async move { c.plugins_get_contributions().await.map(|_| ()) },

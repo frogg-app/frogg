@@ -1341,6 +1341,9 @@ impl PluginService {
 
     /// `cachedUpdate`.
     fn cached_update(&self, record: &InstalledRecord) -> Option<String> {
+        if record.pinned == Some(true) {
+            return None;
+        }
         let url = self
             .find_repo(&record.repo_url)
             .map_or_else(|| record.repo_url.clone(), |(u, _)| u);
@@ -1443,6 +1446,7 @@ impl PluginService {
             "capabilities": m.get("capabilities").cloned().unwrap_or(json!([])),
             "grantedCapabilities": p.record.granted_capabilities,
             "updateAvailable": self.cached_update(&p.record),
+            "pinned": p.record.pinned == Some(true),
             "preinstalled": p.record.preinstalled == Some(true),
             "features": str_list(m.pointer("/contributes/features")),
             "installedAt": p.record.installed_at,
@@ -1496,7 +1500,7 @@ impl PluginService {
                     Some(nv) => {
                         // The host's cache may be fresher (it just fetched the catalog).
                         let mut v = self.view(p);
-                        if !nv["updateAvailable"].is_null() {
+                        if !nv["updateAvailable"].is_null() && p.record.pinned != Some(true) {
                             v["updateAvailable"] = nv["updateAvailable"].clone();
                         }
                         v

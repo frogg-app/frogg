@@ -81,6 +81,7 @@ fn dev_record(manifest: &Value) -> InstalledRecord {
         enabled: true,
         installed_at: String::new(),
         preinstalled: None,
+        pinned: None,
     }
 }
 

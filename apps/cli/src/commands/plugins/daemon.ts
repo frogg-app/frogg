@@ -94,7 +94,7 @@ function row(p: PluginInstalled): PluginRow {
     source: p.source,
     enabled: p.enabled ? "yes" : "no",
     remote: p.remoteControl ? "on" : "off",
-    update: p.updateAvailable ?? "-",
+    update: p.pinned ? "pinned" : (p.updateAvailable ?? "-"),
     name: p.name,
   };
 }
@@ -212,9 +212,19 @@ export async function runRemoteControlCommand(
 
 export async function runUpdateCommand(
   id: string | undefined,
-  options: CommandOptions & { version?: string; yes?: boolean; all?: boolean },
+  options: CommandOptions & {
+    version?: string;
+    yes?: boolean;
+    all?: boolean;
+    pin?: boolean;
+    unpin?: boolean;
+  },
   _command: Command,
 ): Promise<ListResult<PluginRow>> {
+  if (options.pin && options.unpin)
+    throw { code: "PLUGIN_ERROR", message: "Use --pin or --unpin, not both" };
+  if ((options.pin || options.unpin) && !id)
+    throw { code: "PLUGIN_ERROR", message: "--pin and --unpin need a plugin id" };
   return withPlugins(options, async (client) => {
     await client.pluginsGetCatalog({ refresh: true }).catch(() => undefined);
     const { plugins } = await client.pluginsList();
@@ -230,7 +240,16 @@ export async function runUpdateCommand(
       };
     const out: PluginRow[] = [];
     for (const target of targets) {
-      const req = { id: target.id, ...(options.version ? { version: options.version } : {}) };
+      const keeping = options.pin || options.unpin;
+      if (keeping && target.pinned === undefined)
+        throw { code: "PLUGIN_ERROR", message: "This host can't pin plugins; update it first" };
+      // On its own, --pin or --unpin leaves the version as it is.
+      const version = options.version ?? (keeping ? target.version : undefined);
+      const req = {
+        id: target.id,
+        ...(version ? { version } : {}),
+        ...(keeping ? { pinned: options.pin === true } : {}),
+      };
       try {
         const { plugin } = await client.pluginsUpdate(req);
         if (plugin) out.push(row(plugin));
