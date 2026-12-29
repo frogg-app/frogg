@@ -408,6 +408,11 @@
   background: var(--wash3);
   color: var(--text);
 }
+.snav-ico {
+  position: relative;
+  display: flex;
+  flex: none;
+}
 .snav-t {
   flex: 1;
   min-width: 0;

@@ -149,16 +149,41 @@ pub fn tally(plugin: &str) -> Tally {
     t
 }
 
+/// Whether any plugin's session is working on the active host, hidden from the list or not
+/// (reactive).
+pub fn any_working() -> bool {
+    let app = super::get();
+    let Some(host) = app.active_host() else {
+        return false;
+    };
+    owners().with(|o| {
+        let Some(o) = o.get(&host) else { return false };
+        app.agents.by_host.with(|m| {
+            m.get(&host).is_some_and(|all| {
+                o.keys()
+                    .filter_map(|id| all.get(id))
+                    .any(|s| bucket_of(&s.agent) == Bucket::Working)
+            })
+        })
+    })
+}
+
 /// Opens a plugin's Sessions tab on the host its sessions run on.
 pub fn open(host: &str, plugin: &str) {
     let app = super::get();
     if app.hosts.active_id.get_untracked().as_deref() != Some(host) {
         app.conn.activate(host);
     }
+    return_to(plugin);
+    app.ui.set_tool(super::Tool::Plugins);
+}
+
+/// Leaves the Plugins tool on a plugin's Sessions tab, for when it next shows its own page.
+pub fn return_to(plugin: &str) {
     let on_device = crate::plugins::runtime::store()
         .with_untracked(|s| s.record(plugin).is_some_and(|r| r.scope() == "client"));
     let target = if on_device { "client" } else { "host" };
-    crate::views::panels::plugins_hub::open_plugin(target, plugin, "sessions");
+    crate::views::panels::plugins_hub::set_open(target, plugin, "sessions");
 }
 
 #[cfg(test)]

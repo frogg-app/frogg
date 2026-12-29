@@ -73,6 +73,7 @@ impl<T: Clone + PartialEq> History<T> {
 pub struct NavSnap {
     pub tool: Tool,
     pub selected: Option<String>,
+    pub plugin_chat: Option<String>,
     pub terminal_id: Option<String>,
     pub sessions_pane: SessionsPane,
     pub project_view: Option<String>,
@@ -90,6 +91,7 @@ pub fn capture() -> NavSnap {
     NavSnap {
         tool: ui.tool.get(),
         selected: ui.selected.get(),
+        plugin_chat: ui.plugin_chat.get(),
         terminal_id: ui.terminal_id.get(),
         sessions_pane: ui.sessions_pane.get(),
         project_view: ui.project_view.get(),
@@ -110,6 +112,7 @@ fn apply(s: NavSnap) {
     }
     ui.tool.set(s.tool);
     ui.selected.set(s.selected);
+    ui.plugin_chat.set(s.plugin_chat);
     ui.terminal_id.set(s.terminal_id);
     ui.sessions_pane.set(s.sessions_pane);
     ui.project_view.set(s.project_view);

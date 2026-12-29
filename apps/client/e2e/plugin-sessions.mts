@@ -21,9 +21,9 @@ const daemonPort = Number(process.env.PAGES_DAEMON_PORT ?? 6885);
 const hostEnv = { FROGG_NODE_ENV: "development" };
 
 const BOT = `export default (ctx) => {
-  ctx.rpc.handle("spawn", async ({ cwd, title, prompt }) => {
+  ctx.rpc.handle("spawn", async ({ cwd, title, prompt, model }) => {
     const w = (await ctx.workspaces.list()).find((w) => w.cwd === cwd);
-    return ctx.agents.create({ workspaceId: w.id, provider: "mock", title, prompt, actor: "test:1" });
+    return ctx.agents.create({ workspaceId: w.id, provider: "mock", model, title, prompt, actor: "test:1" });
   });
 };`;
 
@@ -132,8 +132,14 @@ await run(
       const spec = { id, version: "1.0.0", apiVersion: 2, code, capabilities };
       await c.pluginsDevLink(await writeFixturePlugin(path.join(scratch, `dev-${id}`), spec));
     };
-    const spawn = async (c: typeof onA, cwd: string, title: string, prompt = "hello") => {
-      const params = { cwd, title, prompt };
+    const spawn = async (
+      c: typeof onA,
+      cwd: string,
+      title: string,
+      prompt = "hello",
+      model?: string,
+    ) => {
+      const params = { cwd, title, prompt, model };
       const r = await c.pluginsRpcCall({ pluginId: "fx.bot", method: "spawn", params });
       return (r.result as { id: string }).id;
     };
@@ -196,6 +202,29 @@ await run(
     await step("a project with only plugin sessions says so", async () => {
       const g = list(page).locator(".sgroup").filter({ hasText: "bots-only" });
       await says(g, "1 plugin session hidden");
+    });
+
+    await step("the Plugins icon has a ring only while a plugin session works", async () => {
+      const ringOn = page.locator(".work-ring.on");
+      const long = "five-minute-stream";
+      const mine = await onA.createAgent({
+        provider: "mock",
+        model: long,
+        cwd: acme,
+        title: "Mine",
+      });
+      await onA.sendAgentMessage(mine.id, "hello");
+      const row = list(page).locator('.srow2[data-st="working"]').filter({ hasText: "Mine" });
+      await row.waitFor({ timeout: T });
+      await page.locator(".work-ring").waitFor({ state: "attached", timeout: T });
+      check((await ringOn.count()) === 0, "a ring for the owner's own session");
+      await onA.archiveAgent(mine.id);
+      const id = await spawn(onA, acme, "Bot works", "hello", long);
+      await ringOn.waitFor({ timeout: T });
+      await shot(page, "ring-desktop");
+      await onA.cancelAgent(id);
+      await ringOn.waitFor({ state: "detached", timeout: T });
+      await onA.archiveAgent(id);
     });
 
     let asks = "";
@@ -270,13 +299,34 @@ await run(
       await shot(page, "plugin-tab-menu-desktop");
       await page.keyboard.press("Escape");
       await tab(page).locator(".srow2").filter({ hasText: "Bot asks" }).first().click();
-      await page.getByText("Permission needed").waitFor({ timeout: T });
+      await page.getByText("Waiting for you").waitFor({ timeout: T });
+      // Still in Plugins, beside a list of this plugin's sessions only.
+      const pane = page.getByTestId("plugin-sessions-pane");
+      await pane.waitFor({ timeout: T });
+      check(
+        (await page.locator(".slist-scope", { hasText: "All projects" }).count()) === 0,
+        "in Sessions",
+      );
+      await says(pane.locator(".srow2.on"), "Bot asks");
+      check(!(await titles(pane)).includes("My feature"), "the pane lists the owner's sessions");
       await shot(page, "session-open-desktop");
+      await pane.locator(".srow2").filter({ hasText: "Bot two" }).first().click();
+      await says(pane.locator(".srow2.on"), "Bot two");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("/");
+      await page.keyboard.type("asks");
+      await shows("filtered pane", pane, ["Bot asks", "Bot helper"]);
+      await page.keyboard.press("Escape");
+      // The head leads to the plugin's Sessions tab, and browser-style back returns.
+      await pane.locator(".slist-scope").click();
+      await seg(page, "Sessions").waitFor({ timeout: T });
+      await tab(page).locator(".srow2").filter({ hasText: "Bot asks" }).first().click();
+      await page.getByText("Waiting for you").waitFor({ timeout: T });
       // From one of its sessions, j walks the plugin's.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press("j");
-      await page.getByText("Permission needed").waitFor({ state: "detached", timeout: T });
-      check((await list(page).locator(".srow2.on").count()) === 0, "j left the plugin");
+      await page.getByText("Waiting for you").waitFor({ state: "detached", timeout: T });
+      await pane.locator(".srow2.on").first().waitFor({ timeout: T });
     });
 
     await step("cards count; only plugins that can start agents have the tab", async () => {
@@ -343,10 +393,18 @@ await run(
       const wide = await phone.evaluate(widerThanWindow, ".pl-sessions *");
       check(!wide, "the tab is wider than the phone");
       await shot(phone, "plugin-tab-phone");
+      // A phone pushes the session over the tab, and back uncovers it.
+      await tab(phone).locator(".srow2").filter({ hasText: "Bot two" }).first().click();
+      await phone.locator(".tab").first().waitFor({ state: "detached", timeout: T });
+      await shot(phone, "session-open-phone");
+      await phone.goBack();
+      await says(tab(phone), "Bot two");
       await phone.locator(".pl-crumb-back").click();
       await says(card(phone, "Fixture fx.bot").locator(".pl-chip"), "5 sessions");
       await shot(phone, "cards-phone");
+      await spawn(onA, acme, "Bot works", "hello", "five-minute-stream");
       await phone.locator(".tab").filter({ hasText: "More" }).click();
+      await phone.locator(".tm-row .work-ring.on").waitFor({ timeout: T });
       await says(phone.locator(".tm-row").filter({ hasText: "Plugins" }).locator(".badge"), /\d/);
       await shot(phone, "more-phone");
     });

@@ -7,7 +7,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::state::{bucket_of, plugin_sessions, Tool};
+use crate::state::{bucket_of, plugin_sessions};
 
 fn is_typing(ev: &web_sys::KeyboardEvent) -> bool {
     let Some(el) = ev
@@ -21,17 +21,17 @@ fn is_typing(ev: &web_sys::KeyboardEvent) -> bool {
 
 /// Session ids in the order j / k walks: by status bucket, then most recently updated. Sessions
 /// of a plugin that the list hides are skipped, unless one is open: then the walk stays in its
-/// plugin.
+/// plugin, as it does beside a plugin's list.
 fn ordered_session_ids() -> Vec<String> {
     let app = crate::state::get();
     let host = app.hosts.active_id.get_untracked();
     let mut list = app.agents.list(host.as_deref());
-    if let (Some(h), true) = (&host, plugin_sessions::hiding()) {
-        let open = app
-            .ui
-            .selected
-            .get_untracked()
-            .and_then(|id| plugin_sessions::owner(h, &id));
+    let beside = app.ui.in_plugin();
+    if let (Some(h), true) = (&host, beside.is_some() || plugin_sessions::hiding()) {
+        let open = beside.or_else(|| {
+            let id = app.ui.selected.get_untracked()?;
+            plugin_sessions::owner(h, &id)
+        });
         list.retain(|s| plugin_sessions::owner(h, &s.agent.id) == open);
     }
     list.sort_by(|a, b| {
@@ -57,7 +57,7 @@ fn move_selection(down: bool) {
         Some(i) => i.saturating_sub(1),
     };
     if let Some(id) = order.get(next) {
-        app.ui.set_tool(Tool::Sessions);
+        app.ui.show_sessions(untrack(|| app.ui.in_plugin()));
         app.ui.select(Some(id.clone()));
     }
 }

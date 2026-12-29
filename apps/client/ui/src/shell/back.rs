@@ -127,6 +127,10 @@ fn go_back(app: AppState) -> bool {
     }
     if !app.viewport.phone() {
         // Wide layouts: back leaves the tool, then closes the open session.
+        if untrack(|| ui.in_plugin()).is_some() {
+            ui.set_tool(Tool::Plugins);
+            return true;
+        }
         if ui.tool.get_untracked() != Tool::Sessions {
             ui.set_tool(Tool::Sessions);
             return true;
@@ -150,7 +154,7 @@ fn go_back(app: AppState) -> bool {
             }
             Tool::Settings if ui.settings_page.get_untracked().is_some() => ui.open_settings(None),
             Tool::Inbox if ui.inbox_id.get_untracked().is_some() => ui.open_inbox(None),
-            _ => ui.select(None),
+            _ => ui.close_chat(),
         }
         return true;
     }

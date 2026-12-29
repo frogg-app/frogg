@@ -94,6 +94,8 @@ pub struct Ui {
     pub tool: RwSignal<Tool>,
     /// The open session (agent id) on the active host.
     pub selected: RwSignal<Option<String>>,
+    /// The plugin whose session is open inside the Plugins tool, beside the list of its sessions.
+    pub plugin_chat: RwSignal<Option<String>>,
     /// Bumped when a session row is pressed, so the chat pane drops any sub-work details even when
     /// the session was already selected.
     pub reopened: RwSignal<u64>,
@@ -134,6 +136,7 @@ impl Ui {
         Self {
             tool: RwSignal::new(Tool::Sessions),
             selected: RwSignal::new(None),
+            plugin_chat: RwSignal::new(None),
             reopened: RwSignal::new(0),
             list_open: RwSignal::new(false),
             diff_path: RwSignal::new(None),
@@ -157,15 +160,49 @@ impl Ui {
         }
     }
 
+    /// Opens a tool on its own page: a plugin's open session gives way to the plugin's page.
     pub fn set_tool(&self, tool: Tool) {
+        self.plugin_chat.set(None);
         self.tool.set(tool);
         self.list_open.set(true);
+    }
+
+    /// The plugin whose sessions the Plugins tool shows beside a conversation (reactive).
+    pub fn in_plugin(&self) -> Option<String> {
+        (self.tool.get() == Tool::Plugins)
+            .then(|| self.plugin_chat.get())
+            .flatten()
+    }
+
+    /// Goes to where a session's conversation shows: the Plugins tool for one opened from
+    /// `plugin`'s own list, else Sessions. The caller selects the session.
+    pub fn show_sessions(&self, plugin: Option<String>) {
+        if plugin.is_some() {
+            self.plugin_chat.set(plugin);
+            self.tool.set(Tool::Plugins);
+        } else {
+            self.set_tool(Tool::Sessions);
+        }
+    }
+
+    /// Leaves the open conversation for the list it came from.
+    pub fn close_chat(&self) {
+        self.plugin_chat.set(None);
+        self.select(None);
     }
 
     /// Opens a session's own conversation from its row: selects it and clears sub-work details.
     pub fn open_chat(&self, id: String) {
         if !self.tool.get_untracked().is_chat_tool() {
-            self.tool.set(Tool::Sessions);
+            // Beside a plugin's list only for that plugin's sessions.
+            let stays = untrack(|| {
+                let host = super::get().active_host()?;
+                let plugin = self.in_plugin()?;
+                Some(super::plugin_sessions::owner(&host, &id)? == plugin)
+            });
+            if stays != Some(true) {
+                self.set_tool(Tool::Sessions);
+            }
         }
         self.select(Some(id));
         self.reopened.update(|n| *n += 1);
@@ -260,6 +297,7 @@ impl Ui {
     pub fn reset_for_host_switch(&self) {
         super::nav_history::forget_file_returns();
         self.selected.set(None);
+        self.plugin_chat.set(None);
         self.diff_path.set(None);
         self.aside_diff.set(None);
         self.terminal_id.set(None);

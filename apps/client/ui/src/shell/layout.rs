@@ -109,10 +109,11 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
         return Detail::Tasks;
     }
     // Nothing of the tool's own is open: the session's chat (chat tools only), else empty.
-    if tool != Tool::Sessions && phone {
+    let in_plugin = ui.in_plugin().is_some();
+    if tool != Tool::Sessions && !in_plugin && phone {
         return Detail::Nothing;
     }
-    if !tool.is_chat_tool() {
+    if !tool.is_chat_tool() && !(in_plugin && ui.selected.get().is_some()) {
         return Detail::ToolEmpty(tool);
     }
     // Only the open session's id: an agent_update must not remount the chat.
@@ -176,11 +177,11 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
         Detail::Host => view! { <p::hosts::HostDetail /> }.into_any(),
         Detail::Tasks => view! { <p::tasks::TodoBoard /> }.into_any(),
         Detail::Chat { id, .. } => {
-            let on_back = back(Box::new(move || ui.select(None)));
+            let on_back = back(Box::new(move || ui.close_chat()));
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
         }
         Detail::Missing { host, id } => {
-            let on_back = back(Box::new(move || ui.select(None)));
+            let on_back = back(Box::new(move || ui.close_chat()));
             view! { <MissingSession host=host id=id on_back=on_back /> }.into_any()
         }
         Detail::ToolEmpty(tool) => view! { <ToolEmpty tool=tool /> }.into_any(),
@@ -198,7 +199,8 @@ fn has_detail(app: AppState) -> bool {
     if ui.sessions_terminal().is_some() {
         return true;
     }
-    if tool.is_chat_tool() && ui.selected.get().is_some() && app.active_host().is_some() {
+    let chat = tool.is_chat_tool() || ui.in_plugin().is_some();
+    if chat && ui.selected.get().is_some() && app.active_host().is_some() {
         return true;
     }
     match tool {
@@ -321,10 +323,16 @@ pub fn Shell() -> impl IntoView {
     // were still queued; they then read disposed signals and panicked.
     let docked = app.viewport.docked;
     let tool = Memo::new(move |_| ui.tool.get());
-    let full = Memo::new(move |_| tool.get().is_full());
+    let in_plugin = Memo::new(move |_| ui.in_plugin());
+    let full = Memo::new(move |_| tool.get().is_full() && in_plugin.with(Option::is_none));
+    // A phone pushes the conversation over the plugin's page, which stays mounted.
+    let beside = Memo::new(move |_| in_plugin.get().filter(|_| ff.get() != FormFactor::Phone));
     // Keyed on the tool so switching replays a short enter.
     let side = move || {
-        view! { <div class="fill m-enter">{side_panel(tool.get())}</div> }
+        view! { <div class="fill m-enter">{match beside.get() {
+            Some(plugin) => view! { <views::sessions::PluginSessionsPane plugin=plugin /> }.into_any(),
+            None => side_panel(tool.get()),
+        }}</div> }
     };
     let shown = Memo::new(move |_| pick_detail(app, ff.get() == FormFactor::Phone));
     let detail = move || {

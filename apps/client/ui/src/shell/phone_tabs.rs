@@ -99,7 +99,10 @@ fn ToolMenu(on_pick: Callback<Tool>, on_close: Callback<()>) -> impl IntoView {
                                                 <ListRow
                                                     class="tm-row cut"
                                                     selected=Signal::derive(move || app.ui.tool.get() == id)
-                                                    lead=ViewFn::from(move || view! { <Icon ico=ico size=18.0 /> })
+                                                    lead=ViewFn::from(move || view! {
+                                                        <Icon ico=ico size=18.0 />
+                                                        {super::tools::work_ring(id)}
+                                                    })
                                                     lead_class="tm-icon cut"
                                                     title=ViewFn::from(move || name(id))
                                                     title_class="tm-label"

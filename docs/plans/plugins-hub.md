@@ -53,6 +53,8 @@ Opens from a card, keyed by `(target, id, tab)`. It has these tabs:
 - **Sessions**: the sessions labelled `frogg.createdBy = plugin:<id>` on that host, drawn by the
   session list's own rows. Shows when the plugin has `agent.manage` or already owns sessions, with a
   count of those that need approval or failed. The label is for display only, never a permission.
+  A session opens inside the Plugins tool, beside a list of only that plugin's sessions (on phones,
+  over the tab). The Plugins icon has a turning ring while any plugin's session works.
 - **Settings**: the plugin's own settings.
 - **Permissions**: groups for "Always granted", "Reads" and "Acts on your behalf". Remote control
   has its own switch, explained, and is greyed out when the build or the owner forbids it. Note:

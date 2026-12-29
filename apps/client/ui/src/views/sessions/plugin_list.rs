@@ -1,21 +1,31 @@
 //! Plugin sessions outside the main list: a plugin's own Sessions tab, and the note under the main
 //! list that says how many it hides. Both draw the main list's model and rows.
 
+use leptos::context::Provider;
+use leptos::html;
 use leptos::prelude::*;
 
 use super::menus::{At, Entry, PopMenu, SessionMenu};
-use super::{group_key, hidden_text, menus, model, GroupView, HiddenBy, Model};
+use super::{
+    focus_on_shortcut, group_key, hidden_text, menus, model, GroupView, HiddenBy, ListOf, Model,
+};
 use crate::components::{Ico, Icon};
 use crate::i18n::t;
 use crate::state::plugin_sessions;
 use crate::state::sessions as list;
+use crate::state::Tool;
 use crate::views::panels::plugins_hub::{attention_text, sessions_text};
 
-/// The sessions one plugin started on the active host.
+/// The sessions one plugin started on the active host. They open in the Plugins tool, beside a
+/// list of the same sessions ([`PluginSessionsPane`]).
 #[component]
-pub fn PluginSessions(#[prop(into)] plugin: String) -> impl IntoView {
+pub fn PluginSessions(
+    #[prop(into)] plugin: String,
+    #[prop(optional, into)] needle: Signal<String>,
+) -> impl IntoView {
     list::subwork::watch();
-    let m = Memo::new(move |_| model("", Some(&plugin)));
+    let of = ListOf(plugin.clone());
+    let m = Memo::new(move |_| model(&needle.get(), Some(&plugin)));
     let menu_at = RwSignal::new(None::<At>);
     let menu_agent = RwSignal::new(None::<String>);
     let on_menu = Callback::new(move |(id, at): (String, At)| {
@@ -24,18 +34,60 @@ pub fn PluginSessions(#[prop(into)] plugin: String) -> impl IntoView {
     });
     view! {
         <div class="slist pl-sessions" data-testid="plugin-sessions">
-            <For
-                each=move || m.get().groups
-                key=group_key
-                children=move |g| view! { <GroupView g=g sec=None m=m chat=false on_menu=on_menu /> }
-            />
-            <Show when=move || m.with(|m| m.groups.is_empty())>
+            <Provider value=of>
+                <For
+                    each=move || m.get().groups
+                    key=group_key
+                    children=move |g| view! { <GroupView g=g sec=None m=m chat=false on_menu=on_menu /> }
+                />
+            </Provider>
+            <Show when=move || m.with(|m| m.groups.is_empty()) && !needle.with(String::is_empty)>
+                <span class="slist-none">"Nothing matches."</span>
+            </Show>
+            <Show when=move || m.with(|m| m.groups.is_empty()) && needle.with(String::is_empty)>
                 <div class="pl-sessions-none">
                     <span>{move || t("plg.sessions.none")}</span>
                     <span class="faint pn-small">{move || t("plg.sessions.none_hint")}</span>
                 </div>
             </Show>
             <SessionMenu at=menu_at agent=menu_agent />
+        </div>
+    }
+}
+
+/// The column beside a plugin's open session: that plugin's sessions, and the way back to its page.
+#[component]
+pub fn PluginSessionsPane(plugin: String) -> impl IntoView {
+    let ui = crate::state::get().ui;
+    let q = RwSignal::new(String::new());
+    let needle = Memo::new(move |_| q.with(|q| q.trim().to_lowercase()));
+    let name = short(&plugin).to_owned();
+    plugin_sessions::return_to(&plugin);
+    let filter = NodeRef::<html::Input>::new();
+    focus_on_shortcut(filter);
+    view! {
+        <div class="panel slist" data-testid="plugin-sessions-pane">
+            <div class="slist-head">
+                <button class="slist-scope" title=move || t("tool.plugins") on:click=move |_| ui.set_tool(Tool::Plugins)>
+                    <Icon ico=Ico::ChevronLeft size=14.0 class="faint" />
+                    <Icon ico=Ico::Puzzle size=14.0 class="cyan2" />
+                    <span class="t-display slist-scope-t pl-pane-t">{name}</span>
+                </button>
+            </div>
+            <div class="slist-filter cut">
+                <input
+                    node_ref=filter
+                    class="slist-filter-in"
+                    placeholder="Filter sessions"
+                    spellcheck="false"
+                    prop:value=move || q.get()
+                    on:input=move |ev| q.set(event_target_value(&ev))
+                    on:keydown=move |ev| if ev.key() == "Escape" { q.set(String::new()) }
+                />
+            </div>
+            <div class="panel-scroll">
+                <PluginSessions plugin=plugin needle=needle />
+            </div>
         </div>
     }
 }

@@ -206,6 +206,7 @@ pub fn Rail() -> impl IntoView {
                     >
                         <span class="ri-icon">
                             <Icon ico=t.icon size=18.0 />
+                            {super::tools::work_ring(id)}
                             {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
                             {move || archive_tick(&app, id).then(|| view! { <span class="ri-tick"></span> })}
                         </span>

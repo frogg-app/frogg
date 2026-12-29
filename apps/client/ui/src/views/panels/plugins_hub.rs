@@ -41,12 +41,17 @@ pub(super) fn open_sig() -> RwSignal<Option<Open>> {
 
 /// Opens a plugin's page in the Plugins tool, on `tab`.
 pub fn open_plugin(target: &str, id: &str, tab: &str) {
+    set_open(target, id, tab);
+    state::get().ui.set_tool(state::Tool::Plugins);
+}
+
+/// The page the Plugins tool shows, without going there.
+pub fn set_open(target: &str, id: &str, tab: &str) {
     open_sig().set(Some(Open {
         target: target.to_owned(),
         id: id.to_owned(),
         tab: tab.to_owned(),
     }));
-    state::get().ui.set_tool(state::Tool::Plugins);
 }
 
 /// Device pref: where new plugins install by default (`host`, `client` or `ask`).

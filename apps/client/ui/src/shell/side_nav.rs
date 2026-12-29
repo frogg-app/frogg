@@ -46,11 +46,16 @@ pub fn SideNav() -> impl IntoView {
                 class:on=move || on.get()
                 aria-current=move || on.get().then_some("page")
                 on:click=move |_| {
-                    // A second click on the open tool goes back to the sessions list.
-                    ui.set_tool(if on.get_untracked() { Tool::Sessions } else { id });
+                    // A second click on the open tool goes back to the sessions list; from a plugin's
+                    // open session, to the plugin's page first.
+                    let leave = on.get_untracked() && untrack(|| ui.in_plugin()).is_none();
+                    ui.set_tool(if leave { Tool::Sessions } else { id });
                 }
             >
-                <Icon ico=m.icon size=16.0 />
+                <span class="snav-ico">
+                    <Icon ico=m.icon size=16.0 />
+                    {super::tools::work_ring(id)}
+                </span>
                 <span class="snav-t">{move || super::tools::name(id)}</span>
                 {move || badge(&app, id).map(|n| view! { <span class="snav-badge t-mono">{n}</span> })}
             </button>

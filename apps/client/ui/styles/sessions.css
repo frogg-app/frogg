@@ -2053,6 +2053,9 @@ button.phome-card:hover {
 .slist.pl-sessions {
   background: none;
 }
+.pl-pane-t {
+  text-transform: capitalize;
+}
 .pl-sessions-none {
   display: flex;
   flex-direction: column;

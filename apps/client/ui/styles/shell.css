@@ -192,6 +192,26 @@
   align-items: center;
   justify-content: center;
 }
+/* Around the Plugins icon while a plugin's session works. */
+.work-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, var(--cyan2) 18%, transparent);
+  border-top-color: var(--cyan2);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.work-ring.on {
+  opacity: 1;
+  animation: spin calc(0.9s * var(--motion)) linear infinite;
+}
 .ri-label {
   flex: 1;
   margin: 0 10px 0 4px;
@@ -402,6 +422,7 @@ button.sb-seg:hover {
 }
 .tm-icon {
   --cut-bg: var(--wash2);
+  position: relative;
   width: 34px;
   height: 34px;
   display: flex;

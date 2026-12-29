@@ -1,5 +1,7 @@
 //! The tool list the rail, phone tabs and palette share (ui-next `Rail.tsx` `TOOLS`).
 
+use leptos::prelude::*;
+
 use crate::components::Ico;
 use crate::state::{AppState, Tool};
 
@@ -261,6 +263,15 @@ pub fn badge(app: &AppState, tool: Tool) -> Option<usize> {
         }
     };
     (n > 0).then_some(n)
+}
+
+/// The ring turning around the Plugins icon while a plugin's session works; nothing on other
+/// tools. Goes in a positioned box centred on the icon.
+pub fn work_ring(tool: Tool) -> Option<impl IntoView> {
+    (tool == Tool::Plugins).then(|| {
+        let on = Memo::new(|_| crate::state::plugin_sessions::any_working());
+        view! { <span class="work-ring" class:on=move || on.get() aria-hidden="true"></span> }
+    })
 }
 
 #[cfg(test)]

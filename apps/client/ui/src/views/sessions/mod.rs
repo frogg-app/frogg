@@ -19,7 +19,7 @@ pub mod summary;
 use crate::state::hosts::{HostAppearance, HostBadge};
 use std::collections::{HashMap, HashSet};
 
-pub use plugin_list::PluginSessions;
+pub use plugin_list::{PluginSessions, PluginSessionsPane};
 
 use leptos::html;
 use leptos::prelude::*;
@@ -1029,6 +1029,30 @@ fn model(needle: &str, plugin: Option<&str>) -> Model {
     }
 }
 
+/// The filter-sessions shortcut ("/" by default) focuses this filter while it is mounted.
+fn focus_on_shortcut(filter: NodeRef<html::Input>) {
+    let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        use crate::state::keymap;
+        if !keymap::matches_event(keymap::Action::FilterSessions, &ev) {
+            return;
+        }
+        let typing = ev
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok())
+            .map(|e| {
+                matches!(e.tag_name().as_str(), "INPUT" | "TEXTAREA") || e.is_content_editable()
+            })
+            .unwrap_or(false);
+        if !typing {
+            if let Some(el) = filter.get_untracked() {
+                ev.prevent_default();
+                let _ = el.focus();
+            }
+        }
+    });
+    on_cleanup(move || handle.remove());
+}
+
 #[component]
 pub fn SessionList() -> impl IntoView {
     let app = crate::state::get();
@@ -1063,27 +1087,7 @@ pub fn SessionList() -> impl IntoView {
     let menu_at = RwSignal::new(None::<At>);
     let menu_agent = RwSignal::new(None::<String>);
     let filter = NodeRef::<html::Input>::new();
-    // The filter-sessions shortcut ("/" by default) focuses the filter.
-    let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        use crate::state::keymap;
-        if !keymap::matches_event(keymap::Action::FilterSessions, &ev) {
-            return;
-        }
-        let typing = ev
-            .target()
-            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok())
-            .map(|e| {
-                matches!(e.tag_name().as_str(), "INPUT" | "TEXTAREA") || e.is_content_editable()
-            })
-            .unwrap_or(false);
-        if !typing {
-            if let Some(el) = filter.get_untracked() {
-                ev.prevent_default();
-                let _ = el.focus();
-            }
-        }
-    });
-    on_cleanup(move || handle.remove());
+    focus_on_shortcut(filter);
     let scope = move || l.scope.get();
     let name = move || scope_name(&l.scope.get(), &d);
     let chats = move || l.scope.get() == "chats";
@@ -1662,8 +1666,13 @@ fn Empty(name: String, chats: bool, all: bool) -> impl IntoView {
     }
 }
 
-/// Makes the session's host active (when it is another), then opens the session.
-fn open_on_its_host(host: Option<String>, id: String) {
+/// Set around the rows of a plugin's own list: its sessions open beside that list.
+#[derive(Clone)]
+struct ListOf(String);
+
+/// Makes the session's host active (when it is another), then opens the session, in the Plugins
+/// tool when the row is in `plugin`'s own list.
+fn open_on_its_host(host: Option<String>, id: String, plugin: Option<String>) {
     let app = crate::state::get();
     // Only switch when the row's host isn't already active: `activate` on the active host
     // reconnects it and drops its sessions, so the opened session vanishes and the main pane
@@ -1674,8 +1683,9 @@ fn open_on_its_host(host: Option<String>, id: String) {
     {
         app.conn.activate(&h);
     }
-    app.ui.set_tool(crate::state::Tool::Sessions);
-    app.ui.open_chat(id);
+    app.ui.show_sessions(plugin);
+    app.ui.select(Some(id));
+    app.ui.reopened.update(|n| *n += 1);
 }
 
 #[component]
@@ -1713,7 +1723,8 @@ fn Row(
     });
     let ws = move || d.workspace(it().s.workspace_id().as_deref());
     let hidden = move || l.hidden.with(|h| h.contains(&id.get_value()));
-    let open = move || open_on_its_host(host(), id.get_value());
+    let list_of = StoredValue::new(use_context::<ListOf>().map(|p| p.0));
+    let open = move || open_on_its_host(host(), id.get_value(), list_of.get_value());
     let menu_at = move |at: At| {
         // The menu acts on the active host's stores, so a row from another host makes its host
         // active first (as a click would), then gets its menu like any other row.
@@ -2011,6 +2022,7 @@ fn Row(
 fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
     let app = crate::state::get();
     let parent = StoredValue::new(parent);
+    let list_of = StoredValue::new(use_context::<ListOf>().map(|p| p.0));
     // Highlighted while its detail is open in the parent's chat pane.
     let selected = Signal::derive(move || {
         app.ui.selected.get().as_deref() == Some(parent.get_value().as_str())
@@ -2020,7 +2032,7 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
     let open = move || {
         let p = parent.get_value();
         let id = sub.with_untracked(|s| s.id.clone());
-        app.ui.set_tool(crate::state::Tool::Sessions);
+        app.ui.show_sessions(list_of.get_value());
         app.ui.select(Some(p.clone()));
         app.ui.open_sub.set(Some((p, id)));
     };
