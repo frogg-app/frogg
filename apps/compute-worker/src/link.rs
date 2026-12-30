@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-/// Both sides send something every 10 s, so silence this long means the other end is gone.
+/// Both sides send something at least every 10 s, so silence this long means the other end is gone.
 const SILENCE: Duration = Duration::from_secs(35);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 

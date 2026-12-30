@@ -457,7 +457,8 @@ impl Hub {
                 let _ = writer.send(&Frame::new(Kind::Rejected, 0, []));
                 return writer.close();
             }
-            if tick % 10 == 0 && writer.send(&Frame::new(Kind::Ping, 0, [])).is_err() {
+            // Workers before 0.8.2 on Windows drop a tunnel that is quiet for 10 s.
+            if tick % 4 == 0 && writer.send(&Frame::new(Kind::Ping, 0, [])).is_err() {
                 return;
             }
             tick += 1;

@@ -397,6 +397,13 @@ Windows Sandbox never failed. Our helper inside it quit with code 1, and `wsb ex
 
 `apps/compute-worker/scripts/stress-test.mjs` fails on 0.7.0.
 
+### Why connections ended (2026-12-30, fixed in worker and hub 0.8.2)
+
+Through a web tunnel, a Windows worker's connection ended after 10 s in which Frogg sent nothing, with every job on it. The
+read limit for the first messages was cleared on one copy of the socket and stayed on the copy it reads from: on
+Windows each copy has its own. The tests in `ws.rs` keep a connection quiet for longer than the limit, but only fail on
+Windows, where CI doesn't run them. The hub pings every 4 s, so older workers stay connected too.
+
 ### Offering a worker for CI
 
 `plugins/workers/src/ci-offer.ts`: when a worker that takes CI jobs is connected, Frogg asks whether to use it for the GitHub
