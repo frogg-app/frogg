@@ -346,7 +346,22 @@ SHA-256. The **Build tools** page adds them, and `scripts/make-tools.mjs` does t
   program. Unpacking `android` and starting took 67 s there.
 - 129 MB through the proxy in 1.2 s, all on the VM.
 
-**Not checked:** anything in the real Windows Sandbox, a real GitHub job, a whole Gradle build, and the example for Jenkins.
+**First real GitHub job (2026-12-30, Windows Sandbox, 8 CPUs, 12 GB):** Frogg Next's Android APK, all four ABIs, debug-signed, with
+nothing cached. 15 min 50 s for the job, 15 min 13 s of it the build; `ubuntu-latest` with its caches took 15 min 17 s that day. Workflow:
+branch `ci/android-worker-trial`. What it took:
+
+- Windows looks up certificate revocation without the proxy, so Git and Cargo fail by default: `http.sslBackend openssl` with Git's
+  own CA bundle, and `CARGO_HTTP_CHECK_REVOKE=false`. The worker should set these itself.
+- Git has no `unzip`; Windows' `tar.exe` unpacks zips.
+- The Rust pack linked programs that crashed at start. Fixed in `make-toolchain.mjs`; packs made before need making again.
+
+**Not checked:** the example for Jenkins, and the offer below with a real worker.
+
+### Offering a worker for CI
+
+`plugins/workers/src/ci-offer.ts`: when a worker that takes CI jobs is connected, Frogg asks whether to use it for the GitHub
+repositories of the host's projects. Only those with workflows whose runners the token may manage. One press adds the
+repository and allows GitHub.
 
 ## Not done yet
 

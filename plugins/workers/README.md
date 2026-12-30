@@ -119,7 +119,11 @@ There is no Visual Studio compiler or Windows SDK, and no Docker or Android emul
 
 ### GitHub
 
-List repositories in the settings, such as `owner/app owner/site+node`. Jobs that should run on a lent computer say so,
+When a worker that takes CI jobs is connected, Frogg offers to use it for the GitHub repositories of this host's
+projects that have workflows and whose runners the token may manage. **Use for CI** adds the repository and allows GitHub.
+**Not now** ends the question; the repository stays under **CI jobs**.
+
+Or list repositories in the settings, such as `owner/app owner/site+node`. Jobs that should run on a lent computer say so,
 and name the tool packs they need:
 
 ```yaml

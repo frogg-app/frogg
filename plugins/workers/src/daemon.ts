@@ -9,6 +9,7 @@ import type { PluginContext, PluginRpcContext } from "@frogg/plugin-api";
 import { Runners } from "../client/runners.mjs";
 import { agentEnvironment } from "./agents.ts";
 import { CATALOGUE } from "./catalogue.ts";
+import { CiOffers, fresh, offerItems, offerNotice, takers } from "./ci-offer.ts";
 import { Github, parseRepos } from "./github.ts";
 import { Hub, type Command } from "./hub.ts";
 import { Toolbox } from "./toolbox.ts";
@@ -36,6 +37,10 @@ const PLAYWRIGHT_VERSIONS = ["1.63", "1.66"];
 const REFRESH_MS = 1000;
 /** An open panel asks again after each refresh, so one that hasn't for this long is closed. */
 const WATCHED_MS = 30_000;
+/** How often projects are looked through for repositories to offer CI for. */
+const OFFERS_MS = 10 * 60_000;
+/** The host shows five notices. */
+const MAX_NOTICES = 5;
 /** The ID this plugin's own GitHub provider introduces itself with. */
 const GITHUB = "github";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,6 +83,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   let problem: string | null = unsupported ?? "starting";
   let shown = new Set<string>();
   let hub: Hub | null = null;
+  let offers: CiOffers | null = null;
+  let listed: string[] = [];
+  /** A person just chose GitHub for a repository, which answers whether it may run jobs too. */
+  let allowGithub = false;
 
   const port = async (name: string, fallback: number) => {
     const n = Number((await ctx.settings.get(name)) ?? fallback);
@@ -113,6 +122,12 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
     ci = now;
+    if (allowGithub && now.providers.some((p) => p.id === GITHUB && p.state === "waiting")) {
+      allowGithub = false;
+      hub
+        ?.send("provider-allow", GITHUB)
+        .catch((e: Error) => ctx.log.warn(`could not allow GitHub: ${e.message}`));
+    }
     if (!canAsk)
       for (const p of now.providers)
         if (p.state === "waiting" && !known.has(p.id))
@@ -138,6 +153,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     if (canAsk) {
       const now = notices(all);
       for (const [id, notice] of providerNotices(ci, now.size)) now.set(id, notice);
+      const able = takers(all);
+      const [repo] = fresh(offers?.found ?? [], [...listed, ...(offers?.declined ?? [])]);
+      if (repo && able.length > 0 && now.size < MAX_NOTICES)
+        now.set(`repo:${repo}`, offerNotice(repo, able));
       // Clear first: the host allows only a few at once.
       for (const id of shown) if (!now.has(id)) ctx.ui.setNotice(id, null);
       for (const [id, notice] of now)
@@ -233,7 +252,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   const startGithub = async () => {
     githubStop?.abort();
     githubStop = github = null;
+    listed = [];
     const { repos, bad } = parseRepos(String((await ctx.settings.get("githubRepos")) ?? ""));
+    listed = repos.map((r) => r.name);
+    update(computers);
     badRepos = bad.length > 0 ? `not a repository: ${bad.join(", ")}` : "";
     if (repos.length === 0 || ctx.signal.aborted || unsupported) return refreshSoon();
     const script = (name: string) => readFile(path.join(files, "client", "github", name), "utf8");
@@ -259,6 +281,24 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   const restartGithub = () =>
     (changing = changing.then(startGithub).catch((e) => ctx.log.warn(`GitHub: ${e}`)));
   await restartGithub();
+
+  const { workspaces } = ctx;
+  if (workspaces && !unsupported) {
+    const found = (offers = new CiOffers({
+      projects: () => workspaces.listProjects(),
+      token: githubToken,
+      file: path.join(ctx.plugin.dataDir, "ci-declined.json"),
+    }));
+    await found.load();
+    const look = () =>
+      found.look().then(
+        () => update(computers),
+        (e: Error) => ctx.log.info(`no repositories to offer: ${e.message}`),
+      );
+    void look();
+    const timer = setInterval(look, OFFERS_MS);
+    ctx.signal.addEventListener("abort", () => clearInterval(timer));
+  }
 
   ctx.settings.onChange((k) => {
     if (k === "port" || k === "clientPort") void start();
@@ -302,6 +342,30 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     ctx.rpc.handle(method, (params, context: PluginRpcContext) =>
       decide(cmd, (params as { code?: unknown } | null)?.code, context),
     );
+  const offered = (params: unknown): string => {
+    const repo = (params as { repo?: unknown } | null)?.repo;
+    const known = offers?.found.find((r) => r === repo);
+    if (!known) throw new Error("That repository isn't one of this host's projects.");
+    return known;
+  };
+  ctx.rpc.handle("ci.repo-add", async (params, context: PluginRpcContext) => {
+    person(context);
+    const repo = offered(params);
+    if (fresh([repo], listed).length === 0) return { ok: true };
+    const now = String((await ctx.settings.get("githubRepos")) ?? "").trim();
+    // Not yet known: allowed when it introduces itself. Blocked stays blocked.
+    const state = ci.providers.find((p) => p.id === GITHUB)?.state;
+    allowGithub = !state;
+    await ctx.settings.set("githubRepos", `${now} ${repo}`.trim());
+    if (state === "waiting") await hub?.send("provider-allow", GITHUB);
+    return { ok: true };
+  });
+  ctx.rpc.handle("ci.repo-decline", async (params, context: PluginRpcContext) => {
+    person(context);
+    await offers?.decline(offered(params));
+    update(computers);
+    return { ok: true };
+  });
   const githubNote = () => {
     // Until then its badge says it.
     const allowed = ci.providers.some((p) => p.id === GITHUB && p.state === "allowed");
@@ -309,7 +373,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   };
   ctx.rpc.handle("panel.ci.render", () => ({
     kind: "list",
-    items: ciItems(ci, { [GITHUB]: githubNote() }),
+    items: [
+      ...ciItems(ci, { [GITHUB]: githubNote() }),
+      ...offerItems(fresh(offers?.found ?? [], listed)),
+    ],
     emptyText: problem ? `Not running: ${problem}` : badRepos || CI_EMPTY,
   }));
   ctx.rpc.handle("panel.ci-answer.render", () => ciForm(ci));
