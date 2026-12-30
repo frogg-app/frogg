@@ -1,5 +1,5 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { ClaudeBackgroundTasks } from "./background-tasks.js";
 
@@ -56,5 +56,34 @@ describe("ClaudeBackgroundTasks", () => {
     expect(counts).toEqual([1, 2, 1]);
     tasks.reset();
     expect(counts).toEqual([1, 2, 1, 0]);
+  });
+
+  test("says when the oldest one still running started", () => {
+    vi.useFakeTimers();
+    try {
+      const reports: Array<[number, number | null]> = [];
+      const tasks = new ClaudeBackgroundTasks((count, since) => reports.push([count, since]));
+      const list = (at: number, ...ids: string[]) => {
+        vi.setSystemTime(at);
+        tasks.observe({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash" })),
+        } as unknown as SDKMessage);
+      };
+      list(1000, "b1");
+      list(2000, "b1", "b2");
+      list(3000, "b2");
+      list(4000, "b2");
+      list(5000);
+      expect(reports).toEqual([
+        [1, 1000],
+        [2, 1000],
+        [1, 2000],
+        [0, null],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

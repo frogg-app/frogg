@@ -23,6 +23,7 @@ pub mod explain;
 pub mod files;
 pub mod fleet;
 pub mod forgotten;
+pub mod gist;
 pub mod guest;
 pub mod guest_gone;
 pub mod hosts;
@@ -65,7 +66,9 @@ use crate::shell::toast::Toasts;
 use crate::theme::layout::Viewport;
 use crate::theme::ThemeStore;
 
-pub use agents::{background_work, bucket_of, turn_bucket, Agent, Agents, Bucket, Session};
+pub use agents::{
+    background_work, bucket_of, turn_bucket, waiting_on, Agent, Agents, Bucket, Session,
+};
 pub use connection::{Conn, Connections, Link};
 pub use hosts::{Host, Hosts};
 pub use prefs::Prefs;

@@ -2840,6 +2840,8 @@ pub struct HubExecutionAgentUpdatePayloadAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5425,6 +5427,8 @@ pub struct AgentStatusPayloadInfoBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6074,6 +6078,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6822,6 +6828,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8430,6 +8438,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

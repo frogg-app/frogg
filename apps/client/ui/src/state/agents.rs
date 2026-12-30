@@ -172,6 +172,36 @@ pub fn background_work(a: &Agent) -> BackgroundWork {
     })
 }
 
+/// A session whose turn is over and that only waits for its background commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub commands: u64,
+    /// When the oldest started; None from an older daemon.
+    pub since: Option<String>,
+}
+
+impl Waiting {
+    pub fn text(&self) -> String {
+        match self.commands {
+            1 => "Waiting on a command".into(),
+            n => format!("Waiting on {n} commands"),
+        }
+    }
+}
+
+pub fn waiting_on(a: &Agent) -> Option<Waiting> {
+    let work = background_work(a);
+    let only_commands = work.tasks > 0 && work.subagents == 0 && work.agents == 0;
+    (only_commands && matches!(turn_bucket(a), Bucket::Review | Bucket::Idle)).then(|| Waiting {
+        commands: work.tasks,
+        since: a
+            .raw
+            .pointer("/backgroundWork/tasksSince")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 /// The group a session is shown in, everywhere. One whose turn is over but that still has
 /// subagents, background commands or sessions of its own running is Working, never idle.
 pub fn bucket_of(a: &Agent) -> Bucket {
@@ -519,6 +549,28 @@ mod tests {
         v["pendingPermissions"] = json!([{"id":"p"}]);
         v["requiresAttention"] = json!(false);
         assert!(wants_user(&Agent::from_value(&v).unwrap()));
+    }
+
+    #[test]
+    fn only_commands_left_is_waiting() {
+        let at = "2026-12-30T16:58:00.000Z";
+        let waiting = |status: &str, s: u64, t: u64, a: u64| {
+            let mut v = agent(status);
+            v["backgroundWork"] =
+                json!({"subagents": s, "tasks": t, "agents": a, "tasksSince": at});
+            waiting_on(&Agent::from_value(&v).unwrap())
+        };
+        let one = waiting("idle", 0, 1, 0).unwrap();
+        assert_eq!(one.text(), "Waiting on a command");
+        assert_eq!(one.since.as_deref(), Some(at));
+        let two = waiting("idle", 0, 2, 0).unwrap();
+        assert_eq!(two.text(), "Waiting on 2 commands");
+        // In a turn, done, or with something else at work too.
+        assert_eq!(waiting("running", 0, 1, 0), None);
+        assert_eq!(waiting("idle", 0, 0, 0), None);
+        assert_eq!(waiting("idle", 1, 1, 0), None);
+        assert_eq!(waiting("idle", 0, 1, 1), None);
+        assert_eq!(waiting("error", 0, 1, 0), None);
     }
 
     #[test]

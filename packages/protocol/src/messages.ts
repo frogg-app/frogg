@@ -1306,6 +1306,9 @@ export const AgentSnapshotPayloadSchema = z.object({
       subagents: z.number(),
       tasks: z.number(),
       agents: z.number(),
+      // COMPAT(backgroundTasksSince): added in v1.8.0, remove after 2027-12-30.
+      // When the oldest of `tasks` started. Absent without any, and from older daemons.
+      tasksSince: z.string().optional(),
     })
     .optional(),
   // COMPAT(cleanCutRunning): added in v1.8.0, remove after 2027-12-26.

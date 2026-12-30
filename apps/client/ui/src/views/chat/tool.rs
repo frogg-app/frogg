@@ -12,7 +12,7 @@ use super::subwork::model::tool_status;
 use super::subwork::{SpawnedElapsed, SpawnedLink, SubWork, TurnLive};
 use crate::components::{Ico, Icon, StatusGlyph};
 use crate::state::timeline::{self, Entry, Timeline};
-use crate::state::Bucket;
+use crate::state::{gist, Bucket};
 
 /// Expanded output taller than this (px) is clamped behind "Show more".
 const BODY_CAP: u32 = 320;
@@ -48,9 +48,13 @@ pub fn summary(name: &str, d: &Value) -> Summary {
         meta,
     };
     match s(d, "type").unwrap_or("") {
+        // Named in plain words where a rule knows it; the command itself follows.
         "shell" => sum(
             Ico::SquareTerminal,
-            "Run",
+            s(d, "command")
+                .and_then(gist::row)
+                .as_deref()
+                .unwrap_or("Run"),
             {
                 let c = s(d, "command").unwrap_or("");
                 super::cwd::split_cd(c).map_or_else(|| c.to_owned(), |(_, rest)| rest)
@@ -144,7 +148,9 @@ pub fn summary(name: &str, d: &Value) -> Summary {
             } else {
                 Ico::Wrench
             };
-            sum(ico, "Background", arg, notice.outcome)
+            let named = notice.command.then(|| gist::row(&arg)).flatten();
+            let verb = named.map_or_else(|| "Background".into(), |n| format!("Background · {n}"));
+            sum(ico, &verb, arg, notice.outcome)
         }
         "plain_text" => Summary {
             ico: Ico::Wrench,

@@ -43,7 +43,7 @@ use serde_json::Value;
 use crate::components::{Ico, Icon, StatusGlyph};
 use crate::shell::toast::{Toast, ToastKind};
 use crate::state::timeline::{self, Entry};
-use crate::state::{bucket_of, Bucket, Conn};
+use crate::state::{bucket_of, waiting_on, Bucket, Conn};
 
 pub use composer::Composer;
 // For the composer's agent controls (slice 7b places them).
@@ -608,6 +608,28 @@ fn ChatHead(
         session.with(|s| s.as_ref().is_some_and(|s| s.agent.status != "running"))
             && work.items.with(|l| subwork::model::only_builds(l))
     });
+    let waiting =
+        Memo::new(move |_| session.with(|s| s.as_ref().and_then(|s| waiting_on(&s.agent))));
+    // How long the oldest of them has run; from the timeline when the daemon does not say.
+    let waited = move || {
+        let since = waiting
+            .get()?
+            .since
+            .as_deref()
+            .and_then(subwork::model::iso_ms);
+        let since = since.or_else(|| {
+            work.items.with(|l| {
+                l.iter()
+                    .filter(|i| {
+                        i.kind == subwork::model::Kind::BackgroundTask
+                            && i.status == subwork::model::Status::Running
+                    })
+                    .filter_map(|i| i.started_at)
+                    .min_by(f64::total_cmp)
+            })
+        })?;
+        Some(subwork::model::elapsed(since, work.now.get()))
+    };
     // The whole first prompt line when the title is the daemon's cut-off prefix of it.
     let first_prompt = Memo::new(move |_| {
         rows.with(|r| {
@@ -688,9 +710,10 @@ fn ChatHead(
             <div class="chat-sub">
                 <StatusGlyph bucket=bucket size=7.0 />
                 <span class=move || format!("chat-bucket b-{}", bucket.get().id())>{move || match bucket.get() {
-                    Bucket::Working if awaits_build.get() => "Waiting for build",
-                    b => bucket_text(b),
+                    Bucket::Working if awaits_build.get() => "Waiting for build".to_owned(),
+                    b => waiting.get().map_or_else(|| bucket_text(b).to_owned(), |w| w.text()),
                 }}</span>
+                {move || waited().map(|t| view! { <span class="chat-sub-t t-mono">{t}</span> })}
                 <span class="faint">"·"</span>
                 <span class="chat-sub-t">{move || session.get().map(|s| provider_label(&s.agent.provider))}</span>
                 {move || session.get().map(|s| s.agent.model_label()).filter(|m| m != "default").map(|m| view! {

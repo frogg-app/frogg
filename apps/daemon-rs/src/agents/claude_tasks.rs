@@ -14,6 +14,7 @@ use super::claude_history::{
     declared, observed_model, status_event, subagent_subtitle, subtitle_event, timeline_event,
     workflow_output, LiveConverter,
 };
+use super::lifecycle::now_ms;
 
 /// `MAX_SUB_AGENT_LOG_ENTRIES`, `MAX_SUB_AGENT_SUMMARY_CHARS`.
 const MAX_ACTIONS: usize = 200;
@@ -123,12 +124,13 @@ pub struct Tasks {
     claimed_runs: HashSet<String>,
     /// Background shells and monitors, by task id: from `background_tasks_changed`, which lists
     /// them all, else (older CLIs) from the frames about each.
-    background: HashSet<String>,
+    /// With when each was first seen running (ms).
+    background: HashMap<String, i64>,
     lists_background: bool,
     /// Housekeeping tasks, which are nobody's work.
     ambient: HashSet<String>,
-    /// How many were last reported.
-    reported: usize,
+    /// How many were last reported, and since when.
+    reported: (usize, Option<i64>),
 }
 
 fn wrap(event: Value) -> Value {
@@ -151,12 +153,17 @@ impl Tasks {
         if subtype == Some("background_tasks_changed") {
             self.lists_background = true;
             let tasks = frame.get("tasks").and_then(Value::as_array);
+            let before = std::mem::take(&mut self.background);
             self.background = tasks
                 .into_iter()
                 .flatten()
                 .filter(|t| t.get("ambient") != Some(&json!(true)))
                 .filter(|t| !text(t, "task_type").is_some_and(|k| is_subagent_task(&k)))
                 .filter_map(|t| text(t, "task_id"))
+                .map(|id| {
+                    let since = before.get(&id).copied().unwrap_or_else(now_ms);
+                    (id, since)
+                })
                 .collect();
             return;
         }
@@ -178,14 +185,14 @@ impl Tasks {
                 if frame.get("is_backgrounded") == Some(&json!(true))
                     && !text(frame, "task_type").is_some_and(|k| is_subagent_task(&k)) =>
             {
-                self.background.insert(task);
+                self.background.entry(task).or_insert_with(now_ms);
             }
             Some("task_updated") if ended(patch) => {
                 self.background.remove(&task);
             }
             Some("task_updated") => match patch.get("is_backgrounded").and_then(Value::as_bool) {
                 Some(true) => {
-                    self.background.insert(task);
+                    self.background.entry(task).or_insert_with(now_ms);
                 }
                 Some(false) => {
                     self.background.remove(&task);
@@ -199,13 +206,20 @@ impl Tasks {
         }
     }
 
-    /// `background_tasks`, when the number of them changed.
+    /// `background_tasks`, when the number of them or the start of the oldest changed.
     fn background_event(&mut self) -> Option<Value> {
-        let count = self.background.difference(&self.ambient).count();
-        if std::mem::replace(&mut self.reported, count) == count {
+        let starts = self.background.iter();
+        let starts = starts.filter(|(id, _)| !self.ambient.contains(*id));
+        let (count, since) =
+            starts.fold((0, None), |(n, oldest): (usize, Option<i64>), (_, &at)| {
+                (n + 1, Some(oldest.map_or(at, |o| o.min(at))))
+            });
+        if std::mem::replace(&mut self.reported, (count, since)) == (count, since) {
             return None;
         }
-        Some(json!({ "type": "background_tasks", "provider": "claude", "count": count }))
+        Some(
+            json!({ "type": "background_tasks", "provider": "claude", "count": count, "since": since }),
+        )
     }
 
     fn sub_agent_events(&mut self, frame: &Value) -> Vec<Value> {
@@ -672,6 +686,23 @@ mod tests {
         assert_eq!(counts(&tasks.observe(&ambient)), [1]);
         // An end that was never announced cannot leave one behind.
         assert_eq!(counts(&tasks.observe(&list(json!([])))), [0]);
+    }
+
+    #[test]
+    fn background_shells_keep_their_start() {
+        let mut tasks = Tasks::default();
+        tasks.background = HashMap::from([("b1".into(), 1_000), ("b2".into(), 2_000)]);
+        let list = |ids: &[&str]| {
+            let all: Vec<Value> = ids.iter().map(|id| json!({ "task_id": id })).collect();
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": all })
+        };
+        let since = |events: &[Value]| events[0]["since"].as_i64();
+        assert_eq!(since(&tasks.observe(&list(&["b1", "b2"]))), Some(1_000));
+        assert_eq!(since(&tasks.observe(&list(&["b2"]))), Some(2_000));
+        // The same number of them, but another one.
+        let now = since(&tasks.observe(&list(&["b3"])));
+        assert!(now.unwrap() > 2_000);
+        assert_eq!(since(&tasks.observe(&list(&[]))), None);
     }
 
     #[test]

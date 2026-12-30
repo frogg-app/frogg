@@ -6281,6 +6281,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -7678,6 +7681,9 @@
                             },
                             "agents": {
                               "type": "number"
+                            },
+                            "tasksSince": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -14185,6 +14191,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -20044,6 +20053,9 @@
                             },
                             "agents": {
                               "type": "number"
+                            },
+                            "tasksSince": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -21226,6 +21238,9 @@
                                   },
                                   "agents": {
                                     "type": "number"
+                                  },
+                                  "tasksSince": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -22623,6 +22638,9 @@
                                   },
                                   "agents": {
                                     "type": "number"
+                                  },
+                                  "tasksSince": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -25884,6 +25902,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -27108,6 +27129,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -36623,6 +36647,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -37848,6 +37875,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -39045,6 +39075,9 @@
                               },
                               "agents": {
                                 "type": "number"
+                              },
+                              "tasksSince": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -48474,6 +48507,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
