@@ -14,7 +14,8 @@ use std::{
 /// Addresses with this port are reached over HTTPS; all others over plain TCP.
 pub const HTTPS: &str = "443";
 pub const PATH: &str = "/worker";
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// For the first messages only: after them, `Link` watches for silence.
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 const STALLED: Duration = Duration::from_secs(35);
 const MAX_HEAD: usize = 8192;
 const CHUNK: usize = 32 * 1024;
@@ -437,11 +438,16 @@ mod tests {
             let mut s = l.accept().unwrap().0;
             let head = read_head(&mut s);
             assert!(wants(&head));
-            let mut link = exchange(Link::accept(accept(s, &head).unwrap(), &hub).unwrap());
+            let link = exchange(Link::accept(accept(s, &head).unwrap(), &hub).unwrap());
+            // A quiet connection stays.
+            std::thread::sleep(TIMEOUT * 3 / 2);
+            let mut link = exchange(link);
             // The worker going away is noticed here.
             assert!(link.reader.recv().is_err());
         });
         let link = exchange(Link::connect(join(at), &worker, &public).unwrap());
+        std::thread::sleep(TIMEOUT * 3 / 2);
+        let link = exchange(link);
         link.writer.close();
         far.join().unwrap();
     }
