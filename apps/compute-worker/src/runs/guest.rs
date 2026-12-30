@@ -7,6 +7,7 @@ use crate::{
     },
     frame::{Frame, Kind},
     net::Table,
+    outbox::Outbox,
     pack,
     session::{In, Msg, Out},
 };
@@ -16,7 +17,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
-    sync::{mpsc::SyncSender, Arc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -130,7 +131,7 @@ pub struct Around<'a> {
     pub work: &'a Path,
     pub packs: &'a Path,
     pub limit: &'a Limit,
-    pub log: &'a SyncSender<Frame>,
+    pub log: &'a Outbox,
     pub net: &'a Arc<Table>,
     /// Compilers to run at once.
     pub parallel: usize,

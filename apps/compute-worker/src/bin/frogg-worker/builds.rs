@@ -141,7 +141,7 @@ impl App {
         job.project = project;
         job.build.as_mut().unwrap().inbox = None;
         self.connects.store(project.is_none(), Ordering::Relaxed);
-        job.sandbox.as_mut().unwrap().send(&first)
+        job.sandbox.as_ref().unwrap().push(first)
     }
 }
 

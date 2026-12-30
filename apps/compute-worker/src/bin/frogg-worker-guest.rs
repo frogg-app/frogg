@@ -5,25 +5,31 @@ use compute_worker::{
     builds::{self, guest::Builds},
     frame::{Frame, Kind, MAX_DATA},
     net::Table,
+    outbox::{Drain, Outbox},
     playwright, ring,
 };
 use std::{
-    collections::HashMap,
-    io::{self, BufRead, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    collections::{HashMap, HashSet},
+    io::{self, BufRead, Read},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU8, Ordering},
-        mpsc, Arc, Mutex,
+        atomic::{AtomicU16, AtomicU8, Ordering},
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
 
-/// The worker reads the reason from this process's output, since the channel may be what broke.
+static CHANNEL: OnceLock<PathBuf> = OnceLock::new();
+
+/// The worker reads the reason from a file, since the channel may be what broke.
 fn fail(why: &str) -> ! {
-    println!("{why}{}", memory());
-    let _ = io::stdout().flush();
+    let why = format!("{why}{}", memory());
+    if let Some(c) = CHANNEL.get() {
+        ring::leave_word(c, &why);
+    }
+    eprintln!("{why}");
     std::process::exit(1);
 }
 
@@ -49,49 +55,105 @@ fn memory() -> String {
     String::new()
 }
 
-type Streams = Arc<Mutex<HashMap<u32, TcpStream>>>;
+type Streams = Arc<Mutex<HashMap<u32, Drain>>>;
 
-/// Playwright's own server, for clients of its version.
+/// For a browser server that reads slower than its client sends.
+const UNREAD: usize = 64 << 20;
+
+/// Playwright's own server, for clients of its version. Started again when it ends: that costs its
+/// clients their browsers, but not the other server's, and not a CI job or build beside it.
 struct Server {
     version: String,
-    port: u16,
-    child: Child,
+    folder: PathBuf,
+    runtime: PathBuf,
+    /// 0 while it isn't running. Windows takes 2 s to refuse a connection to a closed port.
+    port: AtomicU16,
 }
 
+/// A server that can't stay up this many times in a row won't.
+const TRIES: u32 = 5;
+const STARTING: Duration = Duration::from_secs(60);
+/// How long a new browser waits for a server that is being started again.
+const RESTART: Duration = Duration::from_secs(20);
+
 impl Server {
-    fn start(runtime: &Path, version: String, folder: &Path) -> io::Result<Self> {
+    fn spawn(&self, log: &Outbox, limit: &cpu::Limit) -> io::Result<Child> {
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        let node = runtime.join(if cfg!(windows) { "node.exe" } else { "node" });
+        let node = self
+            .runtime
+            .join(if cfg!(windows) { "node.exe" } else { "node" });
         // `--unsafe` lets the client pick browser flags (GPU choice). The sandbox is the boundary.
-        let child = Command::new(node)
-            .arg(folder.join("cli.js"))
+        let mut child = Command::new(node)
+            .arg(self.folder.join("cli.js"))
             .args(["run-server", "--unsafe", "--host", "127.0.0.1", "--port"])
             .arg(port.to_string())
-            .env("PLAYWRIGHT_BROWSERS_PATH", runtime.join("browsers"))
+            .env("PLAYWRIGHT_BROWSERS_PATH", self.runtime.join("browsers"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        Ok(Self {
-            version,
-            port,
-            child,
-        })
+        let _ = limit.add(&child);
+        let out = child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>);
+        let err = child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>);
+        for pipe in [out, err].into_iter().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                for line in io::BufReader::new(pipe).lines().map_while(Result::ok) {
+                    let mut b = line.into_bytes();
+                    b.truncate(2000);
+                    let _ = log.send(Frame::new(Kind::Log, 0, b));
+                }
+            });
+        }
+        let t = Instant::now();
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if child.try_wait()?.is_some() || t.elapsed() > STARTING {
+                let _ = child.kill();
+                let why = format!("the Playwright {} server did not start", self.version);
+                return Err(io::Error::other(why));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.port.store(port, Ordering::SeqCst);
+        Ok(child)
+    }
+
+    /// Never returns while the server can be kept up.
+    fn keep(&self, mut child: Child, log: &Outbox, limit: &cpu::Limit) -> String {
+        let mut short = 0;
+        loop {
+            let t = Instant::now();
+            let how = child
+                .wait()
+                .map_or_else(|e| e.to_string(), |s| s.to_string());
+            self.port.store(0, Ordering::SeqCst);
+            short = if t.elapsed() < STARTING { short + 1 } else { 1 };
+            if short >= TRIES {
+                return format!("the browser server keeps stopping ({how})");
+            }
+            let text = format!("the browser server stopped ({how}), starting it again");
+            let _ = log.push(Frame::new(Kind::Log, 0, text));
+            child = match self.spawn(log, limit) {
+                Ok(c) => c,
+                Err(e) => return e.to_string(),
+            };
+        }
     }
 }
 
 /// Connects a stream to a browser server and passes on what the client sent so far.
-fn connect(
-    id: u32,
-    port: u16,
-    head: &[u8],
-    tx: &mpsc::SyncSender<Frame>,
-    streams: &Streams,
-) -> io::Result<()> {
+fn connect(id: u32, port: u16, head: &[u8], tx: &Outbox, streams: &Streams) -> io::Result<()> {
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_nodelay(true)?;
-    s.write_all(head)?;
-    streams.lock().unwrap().insert(id, s.try_clone()?);
+    let to = Drain::new(s.try_clone()?, UNREAD);
+    to.push(head);
+    streams.lock().unwrap().insert(id, to);
     let (tx, streams) = (tx.clone(), streams.clone());
     std::thread::spawn(move || {
         let mut b = vec![0; MAX_DATA];
@@ -100,13 +162,15 @@ fn connect(
                 break;
             }
         }
-        streams.lock().unwrap().remove(&id);
-        let _ = tx.send(Frame::new(Kind::Close, id, []));
+        if let Some(d) = streams.lock().unwrap().remove(&id) {
+            d.cut();
+        }
+        let _ = tx.push(Frame::new(Kind::Close, id, []));
     });
     Ok(())
 }
 
-fn main() -> io::Result<()> {
+fn main() {
     if builds::helper().is_some() {
         std::process::exit(1);
     }
@@ -117,61 +181,57 @@ fn main() -> io::Result<()> {
         eprintln!("usage: frogg-worker-guest <runtime> <channel> <work> <packs>");
         std::process::exit(2);
     };
+    let _ = CHANNEL.set(channel.clone());
+    let shown = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        ring::leave_word(
+            CHANNEL.get().unwrap(),
+            &format!("a fault in the helper: {p}"),
+        );
+        shown(p);
+    }));
+    if let Err(e) = serve(runtime, channel, work, packs) {
+        fail(&e.to_string());
+    }
+}
+
+fn serve(runtime: PathBuf, channel: PathBuf, work: PathBuf, packs: PathBuf) -> io::Result<()> {
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1)
     };
     let started = Instant::now();
+    let limit = Arc::new(cpu::Limit::new());
+    let percent = Arc::new(AtomicU8::new(50));
+    // Only the threads that bring data may wait for room in it; this one, which reads what the PC
+    // sends, never does.
+    let tx = Outbox::default();
     let mut servers = Vec::new();
     for (version, folder) in playwright::versions(&runtime) {
-        servers.push(Server::start(&runtime, version, &folder)?);
+        let server = Arc::new(Server {
+            version,
+            folder,
+            runtime: runtime.clone(),
+            port: AtomicU16::new(0),
+        });
+        let (s, log, l) = (server.clone(), tx.clone(), limit.clone());
+        servers.push((server, std::thread::spawn(move || s.spawn(&log, &l))));
     }
     if servers.is_empty() {
         return Err(io::Error::other("the runtime folder has no Playwright"));
     }
-    let limit = Arc::new(cpu::Limit::new());
-    for s in &servers {
-        // Before a limit is set, nothing runs in it that would need one.
-        let _ = limit.add(&s.child);
-    }
-    let percent = Arc::new(AtomicU8::new(50));
-
-    let (tx, rx) = mpsc::sync_channel::<Frame>(16);
-    for s in &mut servers {
-        let out = s
-            .child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>);
-        let err = s
-            .child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>);
-        for pipe in [out, err].into_iter().flatten() {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                for line in io::BufReader::new(pipe).lines().map_while(Result::ok) {
-                    let mut b = line.into_bytes();
-                    b.truncate(2000);
-                    let _ = tx.send(Frame::new(Kind::Log, 0, b));
-                }
-            });
-        }
-    }
-    for s in &mut servers {
-        while TcpStream::connect(("127.0.0.1", s.port)).is_err() {
-            if s.child.try_wait()?.is_some() || started.elapsed() > Duration::from_secs(60) {
-                let why = format!("the Playwright {} server did not start", s.version);
-                return Err(io::Error::other(why));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    let mut ports = Vec::new();
+    for (server, started) in servers {
+        let child = started.join().map_err(|_| io::Error::other("a fault"))??;
+        ports.push(server.clone());
+        let (log, l) = (tx.clone(), limit.clone());
+        std::thread::spawn(move || fail(&server.keep(child, &log, &l)));
     }
 
     let (mut to_host, mut from_host) = ring::create(&channel)?;
+    let rx = tx.clone();
     std::thread::spawn(move || {
-        for f in rx {
+        while let Some(f) = rx.recv() {
             let before = to_host.rescued;
             if let Err(e) = to_host.send(&f) {
                 fail(&format!("{e}"));
@@ -190,25 +250,9 @@ fn main() -> io::Result<()> {
             started.elapsed().as_millis()
         ),
     ));
-    let mut ports = Vec::new();
-    for mut s in servers {
-        ports.push((s.version.clone(), s.port));
-        std::thread::spawn(move || {
-            let how = s
-                .child
-                .wait()
-                .map_or_else(|e| e.to_string(), |s| s.to_string());
-            fail(&format!("the browser server stopped ({how})"));
-        });
-    }
-
     let l = limit.clone();
-    let to_hub = Mutex::new(tx.clone());
-    let net = Table::new(move |f| {
-        let tx = to_hub.lock().unwrap().clone();
-        tx.send(f)
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
-    });
+    let to_hub = tx.clone();
+    let net = Table::new(move |f| to_hub.send(f));
     let mut builds = Builds::new(
         work,
         packs,
@@ -218,6 +262,7 @@ fn main() -> io::Result<()> {
         net.clone(),
     );
     let streams: Streams = Arc::default();
+    let opening: Arc<Mutex<HashSet<u32>>> = Arc::default();
     // Streams whose request hasn't come in full, so that it isn't known which server they need.
     let mut heads: HashMap<u32, Vec<u8>> = HashMap::new();
     loop {
@@ -243,36 +288,56 @@ fn main() -> io::Result<()> {
                 let head = heads.remove(&f.stream).unwrap();
                 // One it doesn't have gets the newest, which tells the client so.
                 let asked = playwright::asked(&head);
-                let same = ports.iter().find(|(v, _)| Some(v) == asked.as_ref());
-                let port = same.or(ports.last()).unwrap().1;
-                if connect(f.stream, port, &head, &tx, &streams).is_err() {
-                    let _ = tx.send(Frame::new(Kind::Close, f.stream, []));
-                }
+                let same = ports.iter().find(|s| Some(&s.version) == asked.as_ref());
+                let server = same.or(ports.last()).unwrap().clone();
+                opening.lock().unwrap().insert(f.stream);
+                let (id, tx) = (f.stream, tx.clone());
+                let (streams, opening) = (streams.clone(), opening.clone());
+                // Nothing more comes for it before the server has answered.
+                std::thread::spawn(move || {
+                    let until = Instant::now() + RESTART;
+                    loop {
+                        // Held until it is among the streams, so that a `Close` finds it in one place.
+                        let mut opening = opening.lock().unwrap();
+                        if !opening.contains(&id) {
+                            return;
+                        }
+                        let port = server.port.load(Ordering::SeqCst);
+                        let done = match port {
+                            0 => Err(io::ErrorKind::ConnectionRefused.into()),
+                            _ => connect(id, port, &head, &tx, &streams),
+                        };
+                        if done.is_ok() || Instant::now() > until {
+                            opening.remove(&id);
+                            if done.is_err() {
+                                let _ = tx.push(Frame::new(Kind::Close, id, []));
+                            }
+                            return;
+                        }
+                        drop(opening);
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                });
             }
             Kind::Data => {
-                let s = streams
-                    .lock()
-                    .unwrap()
-                    .get(&f.stream)
-                    .and_then(|s| s.try_clone().ok());
-                if let Some(mut s) = s {
-                    if s.write_all(&f.data).is_err() {
-                        let _ = s.shutdown(Shutdown::Both);
-                    }
+                if let Some(s) = streams.lock().unwrap().get(&f.stream) {
+                    s.push(&f.data);
                 }
             }
             Kind::Close => {
                 heads.remove(&f.stream);
+                opening.lock().unwrap().remove(&f.stream);
                 if let Some(s) = streams.lock().unwrap().remove(&f.stream) {
-                    let _ = s.shutdown(Shutdown::Both);
+                    s.cut();
                 }
             }
             Kind::Reset => {
                 builds.reset();
                 net.close_all();
                 heads.clear();
+                opening.lock().unwrap().clear();
                 for (_, s) in streams.lock().unwrap().drain() {
-                    let _ = s.shutdown(Shutdown::Both);
+                    s.cut();
                 }
             }
             Kind::Cpu => {
@@ -282,7 +347,7 @@ fn main() -> io::Result<()> {
                     Ok(()) => format!("CPU limit now {to}%"),
                     Err(e) => format!("could not set the CPU limit: {e}"),
                 };
-                let _ = tx.send(Frame::new(Kind::Log, 0, text));
+                let _ = tx.push(Frame::new(Kind::Log, 0, text));
             }
             _ => {}
         }

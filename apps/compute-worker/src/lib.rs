@@ -12,6 +12,7 @@ pub mod frame;
 pub mod keys;
 pub mod link;
 pub mod net;
+pub mod outbox;
 pub mod pack;
 pub mod playwright;
 pub mod ring;

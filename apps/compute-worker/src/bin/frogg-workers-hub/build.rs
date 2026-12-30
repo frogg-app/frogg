@@ -38,22 +38,20 @@ impl Request {
 #[derive(Clone)]
 pub struct Client {
     pub id: u32,
-    socket: Arc<TcpStream>,
+    socket: Drain,
 }
 
 impl Client {
-    /// Its window keeps this from waiting on a slow reader. The socket's own limit is the backstop.
+    /// Never waits. Its window keeps a slow reader far from the limit.
     pub fn pass(&self, data: &[u8]) {
-        if (&*self.socket).write_all(data).is_err() {
-            let _ = self.socket.shutdown(Shutdown::Both);
-        }
+        self.socket.push(data);
     }
 
     pub fn end(&self, why: &str) {
         if !why.is_empty() {
             self.pass(&session::encode(Msg::Refused, why.as_bytes()));
         }
-        let _ = self.socket.shutdown(Shutdown::Both);
+        self.socket.finish();
     }
 }
 
@@ -80,13 +78,12 @@ fn request(s: &mut TcpStream) -> io::Result<Request> {
 
 impl Hub {
     pub fn build(&self, mut s: TcpStream) {
-        let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let Ok(r) = request(&mut s) else { return };
         let _ = s.set_read_timeout(None);
         let client = Client {
             id: self.next.fetch_add(1, Ordering::SeqCst),
-            socket: Arc::new(s),
+            socket: Drain::new(s, UNREAD),
         };
         let Some(header) = r.header() else {
             return client.end("unreadable build request");
@@ -106,7 +103,7 @@ impl Hub {
             .is_ok();
         let mut b = vec![0; MAX_DATA];
         while ok {
-            match (&*client.socket).read(&mut b) {
+            match client.socket.socket().read(&mut b) {
                 Ok(n @ 1..) => ok = writer.send(&Frame::new(Kind::Data, id, &b[..n])).is_ok(),
                 _ => break,
             }

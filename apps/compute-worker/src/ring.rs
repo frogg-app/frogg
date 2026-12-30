@@ -22,14 +22,19 @@ const PAGE: usize = 4096;
 const SLOT: usize = MAX_DATA + PAGE;
 const SLOTS: u64 = 64;
 const HEAD: usize = 16;
-/// The other side has hung if it reads nothing for this long.
-const STALL: Duration = Duration::from_secs(30);
+/// The other side has hung if it reads nothing for this long. Neither side waits for anything but the
+/// channel (see `outbox`), so only a frozen sandbox or PC gets here. Longer than a PC under load,
+/// which has been seen to hold everything up for 20 s.
+const STALL: Duration = Duration::from_secs(120);
+/// While idle, look for a stale copy this long after the last message.
+const WATCH: Duration = Duration::from_secs(60);
 /// Windows can keep showing one side an old copy of the other's file. Opening it again helps, so do
 /// that when nothing new has shown up for this long.
 const REOPEN: Duration = Duration::from_secs(1);
 pub const TO_GUEST: &str = "to-guest";
 pub const TO_HOST: &str = "to-host";
 pub const READY: &str = "ready";
+const WORD: &str = "why";
 
 fn read_at(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> {
     #[cfg(unix)]
@@ -101,6 +106,21 @@ impl Theirs {
     }
 }
 
+/// Windows' shared folders are much slower than files here. For tests: a wait per message, in ms.
+#[cfg(feature = "dev-no-sandbox")]
+fn slow() {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        let v = std::env::var("FROGG_DEV_CHANNEL_MS");
+        v.ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    });
+    if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+#[cfg(not(feature = "dev-no-sandbox"))]
+fn slow() {}
+
 fn stalled(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, what.to_string())
 }
@@ -109,8 +129,30 @@ fn gone() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "sandbox channel closed")
 }
 
+/// The files are in a folder shared with the sandbox, where an access can fail for a moment. Gives up
+/// only when that lasts.
+#[derive(Default)]
+struct Patience(Option<Instant>);
+impl Patience {
+    /// The result, or `None` to try again.
+    fn hold<T>(&mut self, r: io::Result<T>) -> io::Result<Option<T>> {
+        match r {
+            Ok(v) => {
+                self.0 = None;
+                Ok(Some(v))
+            }
+            Err(e) if self.0.get_or_insert_with(Instant::now).elapsed() > STALL => Err(e),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(None)
+            }
+        }
+    }
+}
+
 pub struct Sender {
     mine: Arc<File>,
+    patience: Patience,
     theirs: Theirs,
     seq: u64,
     acked: u64,
@@ -121,6 +163,7 @@ pub struct Sender {
 
 pub struct Receiver {
     mine: Arc<File>,
+    patience: Patience,
     theirs: Theirs,
     seq: u64,
     acked: u64,
@@ -143,11 +186,17 @@ impl Sender {
                     "the other side of the sandbox channel stopped reading",
                 ));
             }
-            if wait.0.elapsed() > REOPEN {
-                reopened |= self.theirs.refresh()?;
-            }
             let mut b = [0; HEAD];
-            read_at(&self.theirs.file, &mut b, 0)?;
+            let read = if wait.0.elapsed() > REOPEN {
+                self.theirs.refresh()
+            } else {
+                Ok(false)
+            };
+            let read = read.and_then(|r| read_at(&self.theirs.file, &mut b, 0).map(|_| r));
+            let Some(again) = self.patience.hold(read)? else {
+                continue;
+            };
+            reopened |= again;
             let ack = u64::from_le_bytes(b[..8].try_into().unwrap());
             let ok = u32::from_le_bytes(b[8..12].try_into().unwrap()) == sum(ack, &[]);
             if ok && ack > self.acked && ack <= self.seq {
@@ -160,13 +209,23 @@ impl Sender {
                 wait.wait();
             }
         }
+        slow();
         self.seq += 1;
         let mut slot = Vec::with_capacity(HEAD + body.len());
         slot.extend_from_slice(&self.seq.to_le_bytes());
         slot.extend_from_slice(&(body.len() as u32).to_le_bytes());
         slot.extend_from_slice(&sum(self.seq, &body).to_le_bytes());
         slot.extend_from_slice(&body);
-        write_at(&self.mine, &slot, at(self.seq))
+        loop {
+            // Writing it again does no harm: it is the same.
+            let done = write_at(&self.mine, &slot, at(self.seq));
+            if self.patience.hold(done)?.is_some() {
+                return Ok(());
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(gone());
+            }
+        }
     }
 }
 
@@ -211,17 +270,29 @@ impl Receiver {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(gone());
             }
-            if let Some(f) = self.poll()? {
+            // A few are left unconfirmed while they come fast.
+            let due = self.seq - self.acked >= SLOTS / 4;
+            if due {
+                let done = self.ack();
+                if self.patience.hold(done)?.is_none() {
+                    continue;
+                }
+            }
+            let got = self.poll();
+            let Some(got) = self.patience.hold(got)? else {
+                continue;
+            };
+            if let Some(f) = got {
                 self.seq += 1;
                 self.last = Instant::now();
-                if self.seq - self.acked >= SLOTS / 4 {
-                    self.ack()?;
-                }
                 return Ok(f);
             }
             // Not when idle for long: it would be opened forever for nothing.
-            if (REOPEN..STALL * 2).contains(&self.last.elapsed()) {
-                self.theirs.refresh()?;
+            if (REOPEN..WATCH).contains(&self.last.elapsed()) {
+                let done = self.theirs.refresh();
+                if self.patience.hold(done)?.is_none() {
+                    continue;
+                }
             }
             Backoff(self.last).wait();
         }
@@ -233,6 +304,7 @@ fn pair(mine: File, theirs: Open, stop: Arc<AtomicBool>) -> io::Result<(Sender, 
     Ok((
         Sender {
             mine: mine.clone(),
+            patience: Patience::default(),
             theirs: Theirs::new(theirs.clone())?,
             seq: 0,
             acked: 0,
@@ -241,6 +313,7 @@ fn pair(mine: File, theirs: Open, stop: Arc<AtomicBool>) -> io::Result<(Sender, 
         },
         Receiver {
             mine,
+            patience: Patience::default(),
             theirs: Theirs::new(theirs)?,
             seq: 0,
             acked: 0,
@@ -273,41 +346,54 @@ pub fn create(dir: &Path) -> io::Result<(Sender, Receiver)> {
     Ok(both)
 }
 
-/// Host side. The sandbox controls this folder, so refuse links that could point elsewhere.
+/// Opens a file the sandbox made. It controls this folder, so refuse links that could point elsewhere.
+fn plain_file(path: &Path, write: bool) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.read(true).write(write);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut o,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    let f = o.open(path)?;
+    let m = f.metadata()?;
+    #[cfg(windows)]
+    let link = std::os::windows::fs::MetadataExt::file_attributes(&m)
+        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+        != 0;
+    #[cfg(unix)]
+    let link = false;
+    if link || !m.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sandbox channel is not a plain file",
+        ));
+    }
+    Ok(f)
+}
+
+/// Host side.
 pub fn open(dir: &Path, stop: Arc<AtomicBool>) -> io::Result<(Sender, Receiver)> {
-    let dir = dir.to_path_buf();
-    let get = move |name, write| -> io::Result<File> {
-        let mut o = OpenOptions::new();
-        o.read(true).write(write);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
-        #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::custom_flags(
-            &mut o,
-            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-        );
-        let f = o.open(dir.join(name))?;
-        let m = f.metadata()?;
-        #[cfg(windows)]
-        let link = std::os::windows::fs::MetadataExt::file_attributes(&m)
-            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-            != 0;
-        #[cfg(unix)]
-        let link = false;
-        if link || !m.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "sandbox channel is not a plain file",
-            ));
-        }
-        Ok(f)
-    };
+    let mine = plain_file(&dir.join(TO_GUEST), true)?;
     // Checked again each time it is reopened.
-    pair(
-        get(TO_GUEST, true)?,
-        Arc::new(move || get(TO_HOST, false)),
-        stop,
-    )
+    let theirs = dir.join(TO_HOST);
+    pair(mine, Arc::new(move || plain_file(&theirs, false)), stop)
+}
+
+/// Guest side: why it ends. `wsb exec` passes on nothing a program prints, only its exit code.
+pub fn leave_word(dir: &Path, why: &str) {
+    let _ = std::fs::write(dir.join(WORD), why);
+}
+
+/// Host side: what the guest left, short and plain.
+pub fn last_word(dir: &Path) -> Option<String> {
+    let mut b = [0; 1000];
+    let n = read_at(&plain_file(&dir.join(WORD), false).ok()?, &mut b, 0).ok()?;
+    let text = String::from_utf8_lossy(&b[..n]);
+    let text: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -338,6 +424,32 @@ mod tests {
         }
         send.join().unwrap();
         echo.join().unwrap();
+    }
+
+    #[test]
+    fn trouble_that_passes_is_waited_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_gs, mut gr) = create(dir.path()).unwrap();
+        let (mut hs, _hr) = open(dir.path(), Arc::default()).unwrap();
+        // As when the shared folder is away for a moment: opening again fails.
+        let (to, away) = (dir.path().join(TO_GUEST), dir.path().join("away"));
+        std::fs::rename(&to, &away).unwrap();
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1600));
+            std::fs::rename(&away, &to).unwrap();
+            hs.send(&Frame::new(Kind::Ping, 5, [])).unwrap();
+        });
+        assert_eq!(gr.recv().unwrap().stream, 5);
+        back.join().unwrap();
+    }
+
+    #[test]
+    fn the_guest_says_why_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(last_word(dir.path()), None);
+        leave_word(dir.path(), &format!("a\nb{}", "c".repeat(5000)));
+        let word = last_word(dir.path()).unwrap();
+        assert!(word.starts_with("abcc") && word.len() == 300);
     }
 
     #[cfg(unix)]

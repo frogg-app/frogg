@@ -1,6 +1,6 @@
 [package]
 name = "frogg-compute-worker"
-version = "0.7.0"
+version = "0.8.0"
 publish = false
 description = "Frogg Workers: lends a networked computer's idle CPU and GPU to a Frogg daemon"
 edition = "2021"

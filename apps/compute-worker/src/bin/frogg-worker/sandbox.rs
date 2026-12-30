@@ -1,7 +1,8 @@
 //! Starts and stops the sandbox, and opens the channel into it.
 use compute_worker::{
     frame::Frame,
-    ring::{self, Receiver, Sender},
+    outbox::Outbox,
+    ring::{self, Receiver},
 };
 use std::{
     fs, io,
@@ -9,7 +10,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -19,7 +20,9 @@ const START_LIMIT: Duration = Duration::from_secs(90);
 pub struct Sandbox {
     id: String,
     guest: Child,
-    sender: Sender,
+    outbox: Outbox,
+    /// Why nothing can be sent any more.
+    broken: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     channel: PathBuf,
 }
@@ -51,10 +54,8 @@ pub fn start(
         } else if abort.load(Ordering::Relaxed) {
             break Some("paused while starting".to_string());
         } else if let Some(s) = guest.try_wait()? {
-            break Some(format!(
-                "the helper inside the sandbox stopped ({s}){}",
-                os::output(&mut guest)
-            ));
+            let said = ring::last_word(&channel).unwrap_or_else(|| s.to_string());
+            break Some(format!("the helper inside the sandbox stopped: {said}"));
         } else if t.elapsed() > START_LIMIT {
             break Some("the sandbox took too long to start".into());
         }
@@ -66,13 +67,24 @@ pub fn start(
         None => ring::open(&channel, stop.clone()),
     };
     match opened {
-        Ok((sender, receiver)) => {
+        Ok((mut sender, receiver)) => {
+            let (outbox, broken) = (Outbox::default(), Arc::<Mutex<Option<String>>>::default());
+            let (o, b) = (outbox.clone(), broken.clone());
+            std::thread::spawn(move || {
+                while let Some(f) = o.recv() {
+                    if let Err(e) = sender.send(&f) {
+                        *b.lock().unwrap() = Some(e.to_string());
+                        o.close();
+                    }
+                }
+            });
             crate::say!("sandbox ready in {:.1} s", t.elapsed().as_secs_f32());
             Ok((
                 Sandbox {
                     id,
                     guest,
-                    sender,
+                    outbox,
+                    broken,
                     stop,
                     channel,
                 },
@@ -89,8 +101,15 @@ pub fn start(
 }
 
 impl Sandbox {
-    pub fn send(&mut self, f: &Frame) -> io::Result<()> {
-        self.sender.send(f)
+    /// Never waits, so that it can be used with the job locked.
+    pub fn push(&self, f: Frame) -> io::Result<()> {
+        self.outbox.push(f)
+    }
+
+    /// For data, which waits for room: only without the job locked. The thread that takes what the
+    /// sandbox sends needs that lock, and the sandbox may be waiting for it.
+    pub fn outbox(&self) -> Outbox {
+        self.outbox.clone()
     }
 
     /// Setting this ends any send or receive that is waiting on the sandbox.
@@ -98,18 +117,25 @@ impl Sandbox {
         self.stop.clone()
     }
 
-    /// What the helper inside said when it stopped; `None` while it runs.
+    /// Why it can't go on; `None` while it can.
     pub fn ended(&mut self) -> Option<String> {
-        if matches!(self.guest.try_wait(), Ok(None)) {
-            return None;
-        }
-        // From inside the sandbox, so keep it short and plain.
-        let said = os::output(&mut self.guest);
-        Some(said.chars().filter(|c| !c.is_control()).take(300).collect())
+        let broken = self.broken.lock().unwrap().clone();
+        let status = match self.guest.try_wait() {
+            Ok(None) if broken.is_none() => return None,
+            Ok(s) => s,
+            Err(_) => None,
+        };
+        // The helper's own words say more than that the channel broke.
+        let said = ring::last_word(&self.channel).or(broken);
+        Some(said.unwrap_or_else(|| {
+            let how = status.map_or("no status".into(), |s| s.to_string());
+            format!("it gave no reason ({how}){}", os::output(&mut self.guest))
+        }))
     }
 
     pub fn stop(mut self, dir: &Path) {
         self.stop.store(true, Ordering::Relaxed);
+        self.outbox.close();
         os::stop(&self.id, dir);
         let _ = self.guest.kill();
         let _ = self.guest.wait();

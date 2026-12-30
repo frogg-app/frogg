@@ -4,6 +4,7 @@ use super::{hex, process::Running, Header, Job, Sha, Source};
 use crate::{
     frame::{Frame, Kind},
     net::Table,
+    outbox::Outbox,
     pack, runs,
     session::{self, BulkIn, In, Msg, Out},
 };
@@ -49,7 +50,7 @@ impl Builds {
     pub fn new(
         work: PathBuf,
         packs: PathBuf,
-        frames: SyncSender<Frame>,
+        frames: Outbox,
         percent: Arc<AtomicU8>,
         limit: Limit,
         net: Arc<Table>,
@@ -73,7 +74,6 @@ impl Builds {
                     move |m| {
                         let f = Frame::new(Kind::Data, stream, m);
                         tx.send(f)
-                            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
                     },
                 );
                 let done = match &s.what {
@@ -220,13 +220,7 @@ impl Place {
         parallel(self.percent.load(Ordering::Relaxed), memory_gb())
     }
 
-    fn run(
-        &mut self,
-        header: &Header,
-        out: &Out,
-        mut input: In,
-        log: &SyncSender<Frame>,
-    ) -> io::Result<()> {
+    fn run(&mut self, header: &Header, out: &Out, mut input: In, log: &Outbox) -> io::Result<()> {
         // The PC resets the sandbox between projects. Check it here too.
         if *self.project.get_or_insert(header.project) != header.project {
             return Err(refuse("this sandbox belongs to another project"));

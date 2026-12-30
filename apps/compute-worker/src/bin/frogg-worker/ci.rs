@@ -84,17 +84,15 @@ impl App {
         if !self.may_connect() {
             return;
         }
-        let mut job = self.job.lock().unwrap();
+        let job = self.job.lock().unwrap();
         if !job.build.as_ref().is_some_and(|b| b.until.is_some()) {
             return;
         }
-        let Some(s) = &mut job.sandbox else { return };
-        let sent = s.send(f);
+        let Some(to) = job.sandbox.as_ref().map(|s| s.outbox()) else {
+            return;
+        };
         drop(job);
-        if let Err(e) = sent {
-            say!("stopping the sandbox: {e}");
-            self.stop_sandbox(&e.to_string());
-        }
+        Self::hand_over(&to, f);
     }
 
     /// For when the owner turned something off. While the job is busy, the next second will do.
@@ -113,7 +111,7 @@ impl App {
         }
         let b = self.finish(&mut job).unwrap();
         if let Some(s) = &mut job.sandbox {
-            let _ = s.send(&Frame::new(Kind::Close, b.stream, []));
+            let _ = s.push(Frame::new(Kind::Close, b.stream, []));
         }
         drop(job);
         say!("stopping the job: {why}");

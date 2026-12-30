@@ -223,12 +223,15 @@ impl Egress {
             return;
         };
         let Some(conn) = self.table.add(f.stream) else {
-            let op = compute_worker::net::Op::Close;
-            let _ = self.table.send(f.stream, op, b"too many connections");
+            let (table, id) = (self.table.clone(), f.stream);
+            std::thread::spawn(move || {
+                let op = compute_worker::net::Op::Close;
+                table.send(id, op, b"too many connections")
+            });
             return;
         };
         let Some(rules) = self.rules.clone() else {
-            conn.refuse("this job has no network");
+            std::thread::spawn(move || conn.refuse("this job has no network"));
             return;
         };
         std::thread::spawn(move || Self::serve(&rules, conn, &to));
