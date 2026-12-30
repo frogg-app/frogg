@@ -1106,6 +1106,9 @@
   padding: 16px;
   min-width: 0;
 }
+.hd-card .set-row {
+  padding: 4px 0;
+}
 .hd-card-t {
   font-weight: 600;
 }

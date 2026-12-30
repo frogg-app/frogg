@@ -32,7 +32,7 @@ Official Frogg continues to use `FROGG_*`.
 | `FROGG_ALLOW_PAIRING_HOSTNAME` | `true`               | Accept the pairing host as a `Host` without listing it in `FROGG_HOSTNAMES` |
 | `FROGG_CORS_ORIGINS`      |                           | Comma-separated extra origins, or `*` |
 | `FROGG_TRUSTED_PROXIES`   | `loopback`                | Comma-separated proxy IPs, `true`, or `false` |
-| `FROGG_WEB_UI_ENABLED`    | `false`                   | Start the web client with the daemon, unless `features.webUi.enabled` says otherwise. Installed services set it to `true` |
+| `FROGG_WEB_UI_ENABLED`    | `false`                   | Start the web client with the daemon, unless `features.webUi.enabled` says otherwise. Docker sets it to `true` |
 | `FROGG_WEB_UI_HOST`       | `127.0.0.1`               | Interface the web client listens on |
 | `FROGG_WEB_UI_PORT`       | `9998`                    | Web client port                      |
 | `FROGG_WEB_UI_DIST_DIR`   | bundled                   | Serve another web build |
@@ -137,6 +137,7 @@ that agent's process. The daemon and every other provider keep the real `HOME`.
 | `FROGG_BUNDLE_URL`      |                             | Exact bundle URL (plus its `.sha256`) |
 | `FROGG_BUNDLE_FILE`     |                             | Install from a local bundle |
 | `FROGG_NO_SERVICE`      |                             | `1` skips the systemd/launchd service |
+| `FROGG_WEB_UI`          | off                         | `1` starts the web client with the service, `0` stops an existing install doing so |
 | `FROGG_NO_MODIFY_PATH`  |                             | `1` leaves shell startup files alone |
 | `FROGG_LISTEN`          | brand bind on the brand port (`0.0.0.0:9999` for `frogg`) | Service listen address |
 | `FROGG_HOME`            | `~/.frogg`                    | Service state directory |

@@ -69875,6 +69875,9 @@
                         "additionalProperties": false
                       }
                     },
+                    "passwordSet": {
+                      "type": "boolean"
+                    },
                     "lastError": {
                       "type": [
                         "string",
@@ -69958,6 +69961,9 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "passwordSet": {
+                      "type": "boolean"
                     },
                     "lastError": {
                       "type": [
@@ -70043,6 +70049,9 @@
                         "additionalProperties": false
                       }
                     },
+                    "passwordSet": {
+                      "type": "boolean"
+                    },
                     "lastError": {
                       "type": [
                         "string",
@@ -70126,6 +70135,9 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "passwordSet": {
+                      "type": "boolean"
                     },
                     "lastError": {
                       "type": [

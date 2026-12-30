@@ -30,7 +30,7 @@ pub fn pairing_error_text(raw: &str, role: Option<&str>) -> String {
 /// How this device is registered on the daemon, when it is not a regular pairing.
 pub fn registered_via(paired_via: Option<&str>) -> Option<&'static str> {
     match paired_via {
-        Some("password") => Some("signed in with the daemon password"),
+        Some("password") => Some("signed in with a password"),
         Some("local") => Some("local to the host"),
         _ => None,
     }

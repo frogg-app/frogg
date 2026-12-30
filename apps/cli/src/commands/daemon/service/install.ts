@@ -2,7 +2,7 @@ import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { loadConfig, resolveFroggHome } from "@frogg/server";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_SERVICE_LISTEN,
   LINGER_HINT,
+  brandEnvKey,
   resolveServicePlan,
   type ServiceCommand,
   type ServicePlanInput,
@@ -147,8 +148,20 @@ function describeCommand(input: ServicePlanInput): string {
   return [input.command.program, ...input.command.args].join(" ");
 }
 
+/** Whether the service file already there starts the web client with the daemon. */
+function startsWebClient(file: string | undefined): boolean {
+  if (!file || !existsSync(file)) return false;
+  const key = brandEnvKey("WEB_UI_ENABLED");
+  const contents = readFileSync(file, "utf8");
+  return (
+    contents.includes(`Environment=${key}=true`) ||
+    contents.includes(`<key>${key}</key><string>true</string>`)
+  );
+}
+
 export function installLoginService(options: ServiceActionOptions = {}): ServiceActionResult {
-  const input = buildPlanInput(options, "install");
+  const planned = buildPlanInput(options, "install");
+  const input = { ...planned, webUi: startsWebClient(resolveServicePlan(planned).file?.path) };
   const plan = resolveServicePlan(input);
   const run = options.run ?? runCommand;
   const warnings: string[] = [];

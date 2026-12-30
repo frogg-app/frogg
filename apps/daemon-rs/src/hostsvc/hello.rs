@@ -393,6 +393,8 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // COMPAT(webUiControl): added in v1.6.7, remove after 2027-09-29.
     if n.web_ui {
         f.insert("webUiControl".into(), json!(true));
+        // COMPAT(webUiPassword): added in v1.8.0-next.51, remove after 2027-12-31.
+        f.insert("webUiPassword".into(), json!(n.devices));
     }
     f.insert("daemonUpdateProgressBytes".into(), json!(runs));
     f

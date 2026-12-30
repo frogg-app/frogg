@@ -108,65 +108,257 @@ pub fn HostConnections() -> impl IntoView {
     }
 }
 
+/// Adapters made for containers and virtual machines: no other device opens the page there.
+fn is_virtual_adapter(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vethernet",
+        "cni",
+        "flannel",
+        "lxc",
+        "podman",
+    ]
+    .iter()
+    .any(|p| n.starts_with(p))
+}
+
+/// Who can open the web client when it listens on this address, in plain words.
+fn web_access_label(address: &str, name: &str) -> String {
+    let n = name.to_lowercase();
+    let kind = match address {
+        "127.0.0.1" => return "This computer only".to_owned(),
+        "0.0.0.0" => return "Any device on my network".to_owned(),
+        _ if n.starts_with("tailscale") => "Tailscale",
+        _ if n.starts_with("wl") || n.starts_with("wi-fi") => "Wi-Fi",
+        _ if n.starts_with("wg") || n.starts_with("tun") || n.starts_with("utun") => "VPN",
+        _ => return format!("{address} only ({name})"),
+    };
+    format!("{kind} only ({address})")
+}
+
+/// The interfaces a status reports, as (address, name).
+fn web_interfaces(status: &Value) -> Vec<(String, String)> {
+    status["interfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| (s(i, "address"), s(i, "name")))
+        .collect()
+}
+
+/// The choices for "Who can open it": this computer, the network, then each real adapter.
+fn web_access_options(status: &Value) -> Vec<SelectOption> {
+    let current = s(status, "host");
+    let mut all: Vec<_> = web_interfaces(status)
+        .into_iter()
+        .filter(|(address, name)| !is_virtual_adapter(name) || *address == current)
+        .collect();
+    all.sort_by_key(|(address, _)| match address.as_str() {
+        "127.0.0.1" => 0,
+        "0.0.0.0" => 1,
+        _ => 2,
+    });
+    all.into_iter()
+        .map(|(address, name)| {
+            let label = web_access_label(&address, &name);
+            SelectOption::new(address, label)
+        })
+        .collect()
+}
+
+/// The addresses to type into a browser for what the web client listens on.
+fn web_addresses(status: &Value) -> Vec<String> {
+    let port = status["port"].as_u64().unwrap_or_default();
+    match s(status, "host").as_str() {
+        "127.0.0.1" => vec![format!("http://localhost:{port}")],
+        "0.0.0.0" => web_interfaces(status)
+            .into_iter()
+            .filter(|(address, name)| {
+                address != "127.0.0.1" && address != "0.0.0.0" && !is_virtual_adapter(name)
+            })
+            .map(|(address, _)| format!("http://{address}:{port}"))
+            .collect(),
+        host => vec![format!("http://{host}:{port}")],
+    }
+}
+
+/// Runs a web client request, then reloads the card.
+type WebRun = Callback<(&'static str, Vec<(&'static str, Value)>)>;
+
+/// Whether the active host runs a web client this device may manage.
+pub fn web_client_supported() -> bool {
+    config::feature_untracked("webUiControl") == Some(true) && config::is_owner()
+}
+
 #[component]
 fn WebClient() -> impl IntoView {
-    let supported = config::feature_untracked("webUiControl") == Some(true);
-    if !supported {
-        return ().into_any();
-    }
+    web_client_supported().then(|| {
+        view! {
+            <Section title="Web client">
+                <WebClientRows />
+            </Section>
+        }
+    })
+}
+
+/// Browser access: one switch, who can open it, its password and its addresses. Shown in the
+/// settings and on the host's page.
+#[component]
+pub fn WebClientRows() -> impl IntoView {
+    let has_password = config::feature_untracked("webUiPassword") == Some(true);
     let web = config::use_rpc(
         |c: DaemonClient| async move { ns(&c, "daemon.web_ui.get_status.request", json!({})).await },
         Signal::derive(|| true),
         None,
     );
     let act = Action::new();
-    let run = move |key: &'static str, req: &'static str, fields: Value| {
+    let run: WebRun = Callback::new(move |(key, steps): (&'static str, Vec<_>)| {
         act.run(
             key,
-            async move { ns(&need()?, req, fields).await },
+            async move {
+                let client = need()?;
+                let mut last = Value::Null;
+                for (request, fields) in steps {
+                    last = ns(&client, request, fields).await?;
+                }
+                Ok(last)
+            },
             move |_| web.reload(),
         );
-    };
+    });
+    let busy = Signal::derive(move || act.busy());
     view! {
-        <Section title="Web client">
             <RpcStatus rpc=web what="web client">
                 {move || web.data.get().map(|w| {
-                    let running = w.get("running") == Some(&Value::Bool(true));
-                    let hint = if running {
-                        format!("Running on {}:{}", s(&w, "host"), w.get("port").map(|p| p.to_string()).unwrap_or_default())
+                    let running = w["running"] == true;
+                    let available = w["available"] != false;
+                    let pinned = w["startOnLaunchPinned"] == true;
+                    let host = s(&w, "host");
+                    let protected = w["passwordSet"] == true;
+                    let hint = if !available {
+                        "This host has no web client to run".to_owned()
+                    } else if running && crate::state::connection::served_by_active_host() {
+                        "You’re using it now. Turning it off closes this page".to_owned()
                     } else {
-                        w.get("lastError").and_then(Value::as_str).unwrap_or("Stopped").to_owned()
+                        w["lastError"].as_str().unwrap_or("Use Frogg from a browser, with nothing to install").to_owned()
                     };
-                    let available = w.get("available") != Some(&Value::Bool(false));
-                    let pinned = w.get("startOnLaunchPinned") == Some(&Value::Bool(true));
-                    let launch = w.get("startOnLaunch") == Some(&Value::Bool(true));
-                    let iface = if s(&w, "host") == "0.0.0.0" { "0.0.0.0" } else { "127.0.0.1" };
+                    let addresses = web_addresses(&w);
+                    let options = web_access_options(&w);
+                    let bad = !running && w["lastError"].is_string();
+                    let switch = Callback::new(move |on: bool| {
+                        let mut steps = vec![(
+                            if on { "daemon.web_ui.start.request" } else { "daemon.web_ui.stop.request" },
+                            json!({}),
+                        )];
+                        // It also comes back, or stays off, when the host restarts. Saved first
+                        // when turning off: stopping may cut this very page's server.
+                        if !pinned {
+                            let save = ("daemon.web_ui.update.request", json!({ "startOnLaunch": on }));
+                            if on { steps.push(save) } else { steps.insert(0, save) }
+                        }
+                        run.run(("switch", steps));
+                    });
                     view! {
-                        <Row label="Status" hint=hint>
-                            <Pill text=if running { "running" } else { "stopped" } tint=if running { "mint" } else { "faint" } />
-                            {if running {
-                                view! { <Button label="Stop" disabled=Signal::derive(move || act.busy()) on_press=Callback::new(move |_| run("stop", "daemon.web_ui.stop.request", json!({}))) /> }.into_any()
-                            } else {
-                                view! { <Button label="Start" disabled=Signal::derive(move || act.busy() || !available) on_press=Callback::new(move |_| run("start", "daemon.web_ui.start.request", json!({}))) /> }.into_any()
-                            }}
-                        </Row>
-                        <Row label="Start with the daemon" hint=if pinned { "Set by the daemon’s environment" } else { "" }>
-                            <Toggle value=launch disabled=pinned on_change=Callback::new(move |v: bool| run("launch", "daemon.web_ui.update.request", json!({ "startOnLaunch": v }))) />
-                        </Row>
-                        <Row label="Interface">
-                            <Seg
-                                options=opts(&[("127.0.0.1", "This machine only"), ("0.0.0.0", "All interfaces")])
-                                value=iface.to_owned()
-                                on_change=Callback::new(move |v: String| run("iface", "daemon.web_ui.update.request", json!({ "host": v })))
+                        <Row label="Open Frogg in a browser" hint=hint bad=bad>
+                            <Toggle
+                                value=running
+                                disabled=Signal::derive(move || busy.get() || !available)
+                                on_change=switch
+                                label="Open Frogg in a browser"
                             />
                         </Row>
+                        <Row label="Who can open it">
+                            <Select
+                                options=options
+                                value=host.clone()
+                                chip=true
+                                on_change=Callback::new(move |v: String| {
+                                    run.run(("host", vec![("daemon.web_ui.update.request", json!({ "host": v }))]))
+                                })
+                            />
+                        </Row>
+                        {has_password.then(|| view! { <WebPassword set=protected run=run busy=busy /> })}
+                        {running.then(|| {
+                            view! {
+                                <Row label="Address" hint="Type this into a browser">
+                                    <div class="set-fields">
+                                        {addresses.into_iter().map(|url| {
+                                            let open = url.clone();
+                                            view! { <Button label=url on_press=Callback::new(move |_| crate::native::open_external(&open)) /> }
+                                        }).collect_view()}
+                                    </div>
+                                </Row>
+                            }
+                        })}
                     }
                 })}
             </RpcStatus>
             <ErrorLine text=act.error />
-        </Section>
     }
-    .into_any()
+}
+
+/// The web client's own password, apart from the daemon's.
+#[component]
+fn WebPassword(set: bool, run: WebRun, busy: Signal<bool>) -> impl IntoView {
+    let editing = RwSignal::new(false);
+    let pw = RwSignal::new(String::new());
+    let short = move || pw.with(|p| p.chars().count() < 8);
+    let send = move |password: Value| {
+        run.run((
+            "password",
+            vec![(
+                "daemon.web_ui.update.request",
+                json!({ "password": password }),
+            )],
+        ));
+    };
+    let save = Callback::new(move |_: ()| {
+        if !short() && !busy.get_untracked() {
+            send(json!(pw.get_untracked()));
+        }
+    });
+    let hint = Signal::derive(move || {
+        if editing.get() {
+            "At least 8 characters"
+        } else if set {
+            "Browsers sign in with it"
+        } else {
+            "None set, so each browser has to be paired first"
+        }
+        .to_owned()
+    });
+    view! {
+        <Row label="Password" hint=hint>
+            {move || if editing.get() {
+                view! {
+                    <div class="set-fields">
+                        <Input value=pw placeholder="New password" password=true autofocus=true on_enter=save />
+                        <Button
+                            kind=ButtonKind::Primary
+                            label="Save"
+                            disabled=Signal::derive(move || short() || busy.get())
+                            on_press=save
+                        />
+                        <Button label="Cancel" on_press=Callback::new(move |_| { pw.set(String::new()); editing.set(false); }) />
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="set-fields">
+                        <Button label=if set { "Change" } else { "Add a password" } disabled=busy on_press=Callback::new(move |_| editing.set(true)) />
+                        {set.then(|| view! {
+                            <Confirm label="Remove…" confirm="Remove password" disabled=busy on_confirm=Callback::new(move |_| send(Value::Null)) />
+                        })}
+                    </div>
+                }.into_any()
+            }}
+        </Row>
+    }
 }
 
 // ----- devices --------------------------------------------------------------------------------
@@ -1614,5 +1806,55 @@ mod device_tests {
         assert_eq!(format_code("AB"), "AB");
         assert!(owner_code_warning("owner").is_some());
         assert!(owner_code_warning("operator").is_none());
+    }
+}
+
+#[cfg(test)]
+mod web_client_tests {
+    use super::*;
+
+    fn status(host: &str) -> Value {
+        json!({ "host": host, "port": 9998, "interfaces": [
+            { "address": "127.0.0.1", "name": "loopback" },
+            { "address": "192.168.1.5", "name": "wlan0" },
+            { "address": "172.17.0.1", "name": "docker0" },
+            { "address": "100.64.0.9", "name": "tailscale0" },
+            { "address": "0.0.0.0", "name": "all" },
+        ]})
+    }
+
+    #[test]
+    fn access_choices_are_in_plain_words() {
+        let labels: Vec<_> = web_access_options(&status("127.0.0.1"))
+            .into_iter()
+            .map(|o| o.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "This computer only",
+                "Any device on my network",
+                "Wi-Fi only (192.168.1.5)",
+                "Tailscale only (100.64.0.9)"
+            ]
+        );
+        // One in use is listed whatever it is.
+        assert_eq!(web_access_options(&status("172.17.0.1")).len(), 5);
+    }
+
+    #[test]
+    fn addresses_are_ones_a_browser_can_open() {
+        assert_eq!(
+            web_addresses(&status("127.0.0.1")),
+            ["http://localhost:9998"]
+        );
+        assert_eq!(
+            web_addresses(&status("0.0.0.0")),
+            ["http://192.168.1.5:9998", "http://100.64.0.9:9998"]
+        );
+        assert_eq!(
+            web_addresses(&status("192.168.1.5")),
+            ["http://192.168.1.5:9998"]
+        );
     }
 }

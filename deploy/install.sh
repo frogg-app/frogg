@@ -34,6 +34,8 @@
 #                     host and port; 0.0.0.0:9999 for stock Frogg, loopback for
 #                     other brands unless their brand.json sets daemon.bind)
 #   FROGG_HOME          daemon state directory for the service (default: ~/.frogg)
+#   FROGG_WEB_UI=1      start the web client with the daemon (off by default; an install that
+#                     already starts it keeps doing so, and FROGG_WEB_UI=0 stops that)
 #   FROGG_HEALTH_TIMEOUT seconds to verify the running version (default: 30)
 set -euo pipefail
 
@@ -65,7 +67,7 @@ BRAND_COMMANDS=(frogg frogg)
 # Environment names inside this script remain implementation details. Only the
 # selected product's public overrides are imported for a custom distribution.
 if [ "${BRAND_LEGACY}" != "true" ]; then
-  for suffix in INSTALL_DIR BIN_DIR RELEASE_BASE LISTEN VERSION CHANNEL BUNDLE_FILE BUNDLE_URL NO_SERVICE NO_MODIFY_PATH HOME PURGE IMAGE PORT BIND WORKSPACE PASSWORD CONTAINER NO_PULL UPDATE HEALTH_TIMEOUT; do
+  for suffix in INSTALL_DIR BIN_DIR RELEASE_BASE LISTEN VERSION CHANNEL BUNDLE_FILE BUNDLE_URL NO_SERVICE NO_MODIFY_PATH HOME PURGE IMAGE PORT BIND WORKSPACE PASSWORD CONTAINER NO_PULL UPDATE HEALTH_TIMEOUT WEB_UI; do
     key="${BRAND_ENV_PREFIX}_${suffix}"
     printf -v "FROGG_${suffix}" '%s' "${!key-}"
   done
@@ -356,6 +358,24 @@ prune_old_versions() {
 
 systemd_quote() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g')"; }
 xml() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+# Whether the service starts the web client: asked for, or what the installed service does.
+resolve_web_ui() {
+  web_ui=
+  case "${FROGG_WEB_UI:-}" in
+    1 | true) web_ui=1 ;;
+    0 | false) ;;
+    *)
+      local file key
+      key="${BRAND_ENV_PREFIX}_WEB_UI_ENABLED"
+      for file in "${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user/${SERVICE_NAME}.service" \
+        "${HOME}/Library/LaunchAgents/${LAUNCHD_LABEL}.plist"; do
+        [ -f "${file}" ] || continue
+        if grep -Fq -e "Environment=${key}=true" -e "<key>${key}</key><string>true</string>" "${file}"; then web_ui=1; fi
+      done
+      ;;
+  esac
+}
+
 write_systemd_unit() {
   local unit_dir unit kill_mode execution_env stop_command
   kill_mode=mixed
@@ -380,7 +400,7 @@ Wants=network-online.target
 Type=simple
 ExecStart=$(systemd_quote "${FROGG_INSTALL_DIR}/current/bin/${BRAND_CLI}") daemon start --foreground
 Environment=${BRAND_ENV_PREFIX}_LISTEN=${FROGG_LISTEN}
-Environment=${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true
+${web_ui:+Environment=${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true}
 Environment=$(systemd_quote "PATH=${FROGG_BIN_DIR}:${PATH}")
 Environment=$(systemd_quote "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}")
 ${FROGG_HOME:+Environment=$(systemd_quote "${BRAND_ENV_PREFIX}_HOME=${FROGG_HOME}")}
@@ -473,10 +493,10 @@ start_detached_daemon() {
   log_dir="${FROGG_INSTALL_DIR}/logs"
   mkdir -p "${log_dir}"
   if [ -n "${FROGG_HOME}" ]; then
-    nohup env "${BRAND_ENV_PREFIX}_LISTEN=${FROGG_LISTEN}" "${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true" "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}" "${BRAND_ENV_PREFIX}_HOME=${FROGG_HOME}" \
+    nohup env "${BRAND_ENV_PREFIX}_LISTEN=${FROGG_LISTEN}" ${web_ui:+"${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true"} "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}" "${BRAND_ENV_PREFIX}_HOME=${FROGG_HOME}" \
       "${FROGG_INSTALL_DIR}/current/bin/${BRAND_CLI}" daemon start --foreground >> "${log_dir}/fallback-daemon.log" 2>&1 < /dev/null &
   else
-    nohup env "${BRAND_ENV_PREFIX}_LISTEN=${FROGG_LISTEN}" "${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true" "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}" \
+    nohup env "${BRAND_ENV_PREFIX}_LISTEN=${FROGG_LISTEN}" ${web_ui:+"${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true"} "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}" \
       "${FROGG_INSTALL_DIR}/current/bin/${BRAND_CLI}" daemon start --foreground >> "${log_dir}/fallback-daemon.log" 2>&1 < /dev/null &
   fi
   log "started the daemon for this login; its fallback log is ${log_dir}/fallback-daemon.log"
@@ -503,7 +523,7 @@ write_launchd_plist() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>${BRAND_ENV_PREFIX}_LISTEN</key><string>${FROGG_LISTEN}</string>
-    <key>${BRAND_ENV_PREFIX}_WEB_UI_ENABLED</key><string>true</string>
+${web_ui:+    <key>${BRAND_ENV_PREFIX}_WEB_UI_ENABLED</key><string>true</string>}
     <key>PATH</key><string>$(xml "${FROGG_BIN_DIR}:${PATH}")</string>
     <key>${BRAND_ENV_PREFIX}_INSTALL_DIR</key><string>$(xml "${FROGG_INSTALL_DIR}")</string>
 ${FROGG_HOME:+    <key>${BRAND_ENV_PREFIX}_HOME</key><string>$(xml "${FROGG_HOME}")</string>}
@@ -636,7 +656,7 @@ configure_shell_path() {
 }
 
 # Use the bundled runtime so this also works on macOS without hostname -I.
-web_ui_urls() {
+daemon_addresses() {
   "${FROGG_INSTALL_DIR}/current/node/bin/node" - "${FROGG_LISTEN}" <<'JS'
 const { networkInterfaces } = require('node:os');
 const listen = process.argv[2].replace(/^tcp:\/\//, '');
@@ -653,7 +673,7 @@ if (host === '0.0.0.0' || host === '::') {
 }
 for (const address of new Set(addresses)) {
   const authority = address.includes(':') ? `[${address}]` : address;
-  process.stdout.write(`http://${authority}:${port}/\n`);
+  process.stdout.write(`${authority}:${port}\n`);
 }
 JS
 }
@@ -666,23 +686,28 @@ print_next_steps() {
   echo
   log "${BRAND_NAME} daemon ${BUNDLE_VERSION} installed."
   if [ "${FROGG_NO_SERVICE}" = "1" ]; then
-    log "no service installed; start the daemon with: ${BRAND_CLI} start --listen ${FROGG_LISTEN} --web-ui"
+    log "no service installed; start the daemon with: ${BRAND_CLI} start --listen ${FROGG_LISTEN}"
   else
-    urls="$(web_ui_urls)"
+    urls="$(daemon_addresses)"
     if [ -n "${urls}" ]; then
       while IFS= read -r url; do
-        log "web UI: ${url}"
+        log "daemon address: ${url}"
       done <<< "${urls}"
     elif [[ "${listen}" = /* ]]; then
-      log "web UI: listening on Unix socket ${listen}; use a proxy or TCP listener for browser access"
+      log "daemon address: Unix socket ${listen}"
     else
-      log "web UI: no network address detected; check the host's network configuration"
+      log "daemon address: no network address detected; check the host's network configuration"
     fi
     if [ "${host}" = "127.0.0.1" ] || [ "${host}" = "localhost" ] || [ "${host}" = "[::1]" ] || [ "${host}" = "::1" ]; then
       log "the daemon listens on loopback; reach it through an SSH tunnel or re-run with FROGG_LISTEN=0.0.0.0:${port}"
     elif [[ "${listen}" != /* ]]; then
       log "the daemon is network-reachable; set a password with: ${BRAND_CLI} auth set-password"
     fi
+  fi
+  if [ "${FROGG_NO_SERVICE}" != "1" ] && [ -n "${web_ui}" ]; then
+    log "web client:        on, port ${BRAND_WEB_PORT}; choose who can open it in the app, under Access & network"
+  else
+    log "web client:        off; turn it on in the app, under the host's Access & network settings"
   fi
   log "pair a client:     ${BRAND_CLI} auth pair"
   log "check status:      ${BRAND_CLI} status"
@@ -716,6 +741,7 @@ main() {
   prune_old_versions
   configure_shell_path
 
+  resolve_web_ui
   if [ "${FROGG_NO_SERVICE}" != "1" ]; then
     case "${PLATFORM}" in
       linux) install_systemd_service ;;

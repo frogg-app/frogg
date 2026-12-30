@@ -4,6 +4,11 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- The web client is off by default on new installs. The host's page has a Web client card to turn it
+  on, choose who can open it and give it a password. Hosts that already start it keep doing so.
+- With that password set, browsers get a sign-in page and need no pairing.
+- Frogg opened over https connects to its host over TLS by itself, instead of failing with
+  "Transport error" until you turned TLS on.
 - A plugin's page lets you pick its version, older ones included, and keep it there. From a terminal:
   `frogg plugins update <id> --version <version>`, with `--pin` or `--unpin`.
 - Frogg Workers, a new plugin, lends a Windows PC to your agents for browser, compile and CI jobs.

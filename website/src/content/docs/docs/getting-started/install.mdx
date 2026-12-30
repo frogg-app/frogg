@@ -33,7 +33,7 @@ The script:
   your platform from GitHub releases and verifies its SHA-256,
 - installs it to `~/.local/share/frogg/versions/<version>` and links `frogg` into `~/.local/bin`,
 - registers a **systemd user service** `frogg-daemon` (Linux) or **launchd agent**
-  `app.frogg.frogg-daemon` (macOS) listening on `0.0.0.0:9999` with the web app enabled,
+  `app.frogg.frogg-daemon` (macOS) listening on `0.0.0.0:9999` with the web client off,
 - waits until the new daemon reports healthy.
 
 Re-running it upgrades in place. The service always restarts: on Linux it restarts on any

@@ -18,20 +18,35 @@ connects to the daemon's port for everything it does.
 
 ## Turn it on
 
-From another client (the desktop or mobile app), open the host's settings: **Web client**
-starts and stops it, sets whether it starts with the daemon, and picks the interface it
-listens on. While it runs, the card links to it. The browser app itself does not show the
-card, so a page cannot switch off the server it came from.
+The web client is off until you turn it on. In another client (the desktop or mobile app), open
+**Hosts**, pick the host and find the **Web client** card. The same controls are in the host's
+settings, under **Connections**. Only owners see them.
 
-The web client listens on `127.0.0.1` (this machine only) unless you pick another interface.
-The card lists the host's interfaces: loopback, each network address, and `0.0.0.0` for all
-of them. Choose a network address, or `0.0.0.0`, to open it from other devices.
+- **Open Frogg in a browser** starts it, and keeps it on when the host restarts.
+- **Who can open it** picks **This computer only** (the default), **Any device on my network**, or
+  a single network such as your Wi-Fi or Tailscale.
+- **Password** makes browsers sign in first. See [Password](#password).
+- **Address** lists what to type into the browser.
 
-Daemons installed with `install.sh`, Nix or `frogg install-service` start it with the daemon
-by default; Docker also binds it to `0.0.0.0` inside the container and publishes port 9998.
-For a daemon you start by hand, `frogg start --web-ui` starts it for that run.
+Services installed before this was off by default keep their web client on when they update.
+`FROGG_WEB_UI=1` with `install.sh` starts it with a new install, and `FROGG_WEB_UI=0` stops an
+existing one doing so. Docker always starts it, binds it to `0.0.0.0` inside the container and
+publishes port 9998. For a daemon you start by hand, `frogg start --web-ui` starts it for that run.
 
-Then open `http://<host>:9998/`.
+## Password
+
+The web client has a password of its own, apart from the
+[daemon password](/docs/self-hosting/security/). With one set, nothing of the app loads until the
+browser signs in. Signing in adds the browser to the host's devices as an owner, so it does not
+need pairing.
+
+- A browser stays signed in for 30 days.
+- Removing the browser under **Devices & access** signs it out.
+- Changing the password asks every browser to sign in again. Browsers that signed in with the old
+  one stay in the device list, and keep access to the daemon, until you remove them.
+- Ten wrong tries in five minutes block that address for five minutes.
+
+Without a password, each browser has to be paired.
 
 ### Configuration
 
@@ -40,23 +55,21 @@ Then open `http://<host>:9998/`.
 | `features.webUi.enabled`       | `FROGG_WEB_UI_ENABLED`   | `false`          |
 | `features.webUi.host`          | `FROGG_WEB_UI_HOST`      | `127.0.0.1`      |
 | `features.webUi.port`          | `FROGG_WEB_UI_PORT`      | the brand's web port |
+| `features.webUi.passwordHash`  |                          | none; set it from the app |
 
-The app writes `features.webUi.enabled` and `features.webUi.host`. `FROGG_WEB_UI_ENABLED`
+The app writes `features.webUi.enabled`, `features.webUi.host` and `features.webUi.passwordHash`. `FROGG_WEB_UI_ENABLED`
 is only the default for `enabled`, so what you choose in the app holds across restarts;
 `--web-ui` / `--no-web-ui` on `frogg start` fix it for that run and grey the switch out.
 
 ## Access
 
-The page itself loads without credentials; everything it does goes through the normal
-[access rules](/docs/getting-started/connect-and-pair/#who-can-connect):
-
-- From loopback or a private network with LAN trust on, the app opens directly.
-- From a public address, the browser sees a pairing page until the daemon is claimed or
-  you pair.
-- With a password set, the app asks for it.
+Without a web client password the page itself loads without credentials, and everything it does
+goes through the normal [access rules](/docs/getting-started/connect-and-pair/#who-can-connect).
+Until the daemon is claimed, the browser sees a pairing page.
 
 The daemon speaks plain HTTP. For HTTPS, put a reverse proxy in front of it and add its
 hostname to `daemon.hostnames`; see [security](/docs/self-hosting/security/#tls-and-reverse-proxies).
+A page opened over HTTPS connects back to the daemon over TLS by itself.
 
 ## Differences from the desktop app
 

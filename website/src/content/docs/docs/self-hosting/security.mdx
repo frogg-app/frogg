@@ -37,7 +37,8 @@ Unauthenticated routes: `/api/identity` (version and brand, used by LAN scans),
 `/api/health`, and the device-access routes that are how a device gets its first
 credential (`/api/identity/proof`, `/api/setup/claim`, `/api/setup/request`,
 `/api/setup/offer`, `/api/auth/login`). All of them are rate-limited per client address.
-The web app's static files load without credentials; its API calls do not.
+The web app's static files load without credentials unless the web client has a
+[password](/docs/desktop-mobile-cli/web/#password); its API calls always need one.
 
 A bearer that is presented is always checked, even where the table allows the client
 without one. A revoked device credential, a wrong password or any unrecognised token is
