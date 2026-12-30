@@ -16,6 +16,8 @@ const REASONING_DEFAULTS_V: u64 = 1;
 const UNATTENDED_DEFAULTS_V: u64 = 1;
 /// Bumped when new sessions started in Auto by default: drops the old saved `edits`.
 const MODE_DEFAULTS_V: u64 = 1;
+/// Bumped when chat times went to the 12-hour clock by default: drops the old saved `24`.
+const TIME_DEFAULTS_V: u64 = 1;
 /// Providers with a per-provider reasoning override in Settings.
 pub const REASONING_PROVIDERS: &[&str] = &[
     "claude",
@@ -48,7 +50,7 @@ pub fn defaults() -> Map<String, Value> {
         "reasoningByProvider": {},
         "senderInSolo": true,
         "chatTimes": "hover",
-        "timeFormat": "24",
+        "timeFormat": "12",
         "serviceUrls": "ask",
         "prLinks": "tool",
         "hiddenFolders": false,
@@ -161,6 +163,14 @@ fn load() -> Map<String, Value> {
     {
         saved.remove("defaultMode");
     }
+    if saved
+        .get("timeDefaultsV")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        < TIME_DEFAULTS_V
+    {
+        saved.remove("timeFormat");
+    }
     if let (Some(Value::Object(d)), Some(Value::Object(s))) =
         (prefs.get("deliver").cloned(), saved.remove("deliver"))
     {
@@ -186,6 +196,7 @@ impl Prefs {
             out.insert("reasoningDefaultsV".into(), json!(REASONING_DEFAULTS_V));
             out.insert("unattendedDefaultsV".into(), json!(UNATTENDED_DEFAULTS_V));
             out.insert("modeDefaultsV".into(), json!(MODE_DEFAULTS_V));
+            out.insert("timeDefaultsV".into(), json!(TIME_DEFAULTS_V));
             storage::set_json(KEY, &out);
         });
         Self { all }

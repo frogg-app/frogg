@@ -452,7 +452,7 @@ pub fn ChatComposer() -> impl IntoView {
             <Row label="Times" hint="When each message was sent. Steps are the tool calls, thinking and replies inside a turn">
                 <PrefSeg key="chatTimes" options=&[("off", "Off"), ("messages", "Messages"), ("hover", "Steps on hover"), ("always", "Always")] />
             </Row>
-            <Row label="Time format"><PrefSeg key="timeFormat" options=&[("24", "14:30"), ("12", "2:30 PM")] /></Row>
+            <Row label="Time format"><PrefSeg key="timeFormat" options=&[("12", "2:30 PM"), ("24", "14:30")] /></Row>
         </Section>
         <Section title="Links and files from chat">
             <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("external", "Browser")] /></Row>
