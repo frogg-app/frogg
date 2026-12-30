@@ -303,9 +303,10 @@ jobs:
             ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz.sig
 
   # A lent PC (Frogg Workers, docs/plans/frogg-workers.md) when one is free, else GitHub's machine.
+  # Chosen first: `vars` keeps the value from the start of the run, and that one soon runs out.
   android-runner:
     name: android runner
-    needs: [check, ui]
+    if: inputs.ci-run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
