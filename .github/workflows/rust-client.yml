@@ -321,7 +321,8 @@ jobs:
       - id: pick
         uses: ./.github/actions/frogg-worker-or
         with:
-          state: ${{ vars.FROGG_WORKERS }}
+          # The repo variable FROGG_NEXT_ANDROID_RUNNER=hosted keeps it on GitHub's machine.
+          state: ${{ vars.FROGG_NEXT_ANDROID_RUNNER != 'hosted' && vars.FROGG_WORKERS || '' }}
           tools: node rust android
 
   # The PC can stop at any time, so a failure here only means that `android` builds it instead.

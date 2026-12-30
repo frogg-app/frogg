@@ -370,9 +370,12 @@ minutes, so a host that is gone counts as no worker. Anything unreadable does to
 choosing job comes first, without `needs`.
 
 `rust-client.yml` builds Frogg Next's APK this way, signing included, through `android-apk.yml`: `android-worker` on the PC, and
-`android` on GitHub's machine when none was free or the first didn't deliver. It has to be able to fail. On 2026-12-30 the
-sandbox ended by itself in two of four such builds, after 8 and 6 minutes ("ExitCode 1"). The cause isn't known; in a build that
-passed, about 6 of its 12 GB were free in every sample. GitHub notices about 5 minutes later, and the release takes the APK
+`android` on GitHub's machine when none was free or the first didn't deliver. The repository
+variable `FROGG_NEXT_ANDROID_RUNNER=hosted` turns the PC off for it.
+
+It has to be able to fail. On 2026-12-30 the sandbox on the one PC ended by itself ("ExitCode 1") in three of five such builds,
+after 6 to 8 minutes, and three times in three minutes with no CI job. The cause isn't known; in a build that passed, about 6
+of its 12 GB were free in every sample. GitHub notices about 5 minutes later, and the release takes the APK
 whenever it comes, for up to 3 hours.
 
 Left open: a computer that goes away between the choice and the start leaves the job waiting, and two jobs can choose the same one.
