@@ -197,6 +197,12 @@ const mock = http.createServer(async (q, r) => {
       });
     if (/^\/runs\/\d+\/jobs$/.test(to))
       return send(200, { jobs: gh.runs.find((x) => x.id === +to.split("/")[2]).jobs });
+    if (to.startsWith("/variables")) {
+      const { name, value } = JSON.parse(body);
+      if (q.method === "PATCH" && !gh.variables?.has(name)) return send(404, {});
+      (gh.variables ??= new Map()).set(name, JSON.parse(value));
+      return send(q.method === "PATCH" ? 204 : 201);
+    }
     if (to === "/runners/generate-jitconfig") {
       const { name, labels, work_folder } = JSON.parse(body);
       assert.deepEqual(labels, LABELS);

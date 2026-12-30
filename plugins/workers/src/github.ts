@@ -126,6 +126,17 @@ const RETRY_MINUTES = [1, 5, 15, 60];
 /** Keeps many repositories within GitHub's hourly limit. */
 const PER_REPO_MS = 3000;
 const TIDY_MS = 10 * 60_000;
+/** The repository variable that tells workflows whether a worker is free. */
+export const FREE_VARIABLE = "FROGG_WORKERS";
+/** It runs out by itself, so workflows use GitHub's machines when this host is gone too. */
+const FREE_MS = 10 * 60_000;
+
+/** What workflows read; ../../../.github/actions/frogg-worker-or decides by it. */
+export function freeState(free: Worker[], now: number): { until: number; tools: string[] } {
+  if (free.length === 0) return { until: 0, tools: [] };
+  const tools = [...new Set(free.flatMap((w) => w.tools.map((t) => t.name)))].toSorted();
+  return { until: Math.floor((now + FREE_MS) / 1000), tools };
+}
 
 export class Github {
   /** What the page says; empty when all is well. */
@@ -135,6 +146,8 @@ export class Github {
   private readonly live = new Map<string, Live>();
   /** Queued jobs a runner was made for: how often, and when one may be made again. */
   private readonly tried = new Map<number, { times: number; after: number }>();
+  /** What each repository was told last, and when to tell it again. */
+  private readonly told = new Map<string, { what: string; again: number; problem: string }>();
   private pausedUntil = 0;
   private tidied = 0;
 
@@ -224,6 +237,10 @@ export class Github {
 
     const all = await this.o.runners.workers();
     const free = all.filter((w) => w.state === "free" && w.os === this.o.os && w.arch === "x64");
+    for (const repo of this.o.repos) {
+      const problem = await this.tell(repo.name, free);
+      if (problem) problems.push(problem);
+    }
     // Those made but not started yet will take one each.
     const jobs = await this.o.runners.jobs();
     const coming = jobs.filter((j) => j.state === "queued" || j.state === "starting").length;
@@ -251,6 +268,28 @@ export class Github {
       }
     }
     return [...new Set(problems)].join("; ");
+  }
+
+  /** Says in a repository whether a worker is free: at once when that changes, or before it runs out. */
+  private async tell(repo: string, free: Worker[]): Promise<string> {
+    const state = freeState(free, Date.now());
+    const what = state.until ? state.tools.join() : "none";
+    const last = this.told.get(repo);
+    if (last?.what === what && Date.now() < last.again) return last.problem;
+    const body = { name: FREE_VARIABLE, value: JSON.stringify(state) };
+    const all = `/repos/${repo}/actions/variables`;
+    let problem = "";
+    try {
+      await this.call("PATCH", `${all}/${FREE_VARIABLE}`, body).catch((e: GithubError) => {
+        if (e.status !== 404) throw e;
+        return this.call("POST", all, body);
+      });
+    } catch (e) {
+      // Jobs still run on workers. Only the choice in workflows then falls to GitHub's machines.
+      problem = `can't tell workflows whether a worker is free: ${(e as Error).message}`;
+    }
+    this.told.set(repo, { what, again: Date.now() + FREE_MS / 2, problem });
+    return problem;
   }
 
   private toolsFor(names: string[], free: Worker[]): string[] | string {

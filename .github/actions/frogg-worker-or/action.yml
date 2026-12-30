@@ -1,0 +1,35 @@
+name: Frogg Worker or another runner
+description: >-
+  Chooses where a job runs: on a computer lent through Frogg Workers when one is free and has the
+  build tools, or else on another runner. The plugin (plugins/workers) keeps the state in the
+  repository variable FROGG_WORKERS, with a time after which it no longer counts.
+
+inputs:
+  state:
+    description: "The variable: vars.FROGG_WORKERS"
+    required: true
+  tools:
+    description: "Build tools the job needs, apart by spaces: node android"
+    default: ""
+  otherwise:
+    description: "The runner when no worker is free"
+    default: ubuntu-latest
+
+outputs:
+  runner:
+    description: "For runs-on, through fromJSON"
+    value: ${{ steps.pick.outputs.runner }}
+  worker:
+    description: "'true' when a Frogg Worker was chosen"
+    value: ${{ steps.pick.outputs.worker }}
+
+runs:
+  using: composite
+  steps:
+    - id: pick
+      shell: bash
+      env:
+        STATE: ${{ inputs.state }}
+        TOOLS: ${{ inputs.tools }}
+        OTHERWISE: ${{ inputs.otherwise }}
+      run: bash "$GITHUB_ACTION_PATH/pick.sh" >> "$GITHUB_OUTPUT"

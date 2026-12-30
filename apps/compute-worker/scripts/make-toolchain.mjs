@@ -6,6 +6,8 @@
 // Windows gets the `windows-gnu` toolchain: with rust-mingw it brings its own linker, so proc macros
 // and build scripts link without Visual Studio. Its `dlltool`, which crates such as windows-sys need,
 // lacks an assembler. LLVM's needs none: it is `llvm-ar` under another name, from Rust's llvm-tools.
+// GNU's `ld` mixes up the import tables of the libraries that one makes, and programs then crash
+// before `main`. So `ld` is LLVM's linker here, `rust-lld` under another name.
 // Crates that compile C need more than this has.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -94,6 +96,7 @@ try {
   if (options.os === "windows") {
     const bin = path.join(root, "lib", "rustlib", host, "bin");
     renameSync(path.join(bin, "llvm-ar.exe"), path.join(bin, "self-contained", "dlltool.exe"));
+    cpSync(path.join(bin, "rust-lld.exe"), path.join(bin, "self-contained", "ld.exe"));
     for (const f of readdirSync(bin))
       if (/^(llvm-.*|llc|opt)\.exe$/.test(f)) rmSync(path.join(bin, f));
   }

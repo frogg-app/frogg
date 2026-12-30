@@ -219,6 +219,7 @@ async function github() {
         { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.now() / 1000 + 60) },
       );
     const at = url.pathname.replace("/repos/a/b/actions", "");
+    if (at.startsWith("/variables")) return send(204);
     if (at === "/runs")
       return send(200, {
         workflow_runs: state.runs.filter((x) => x.status === url.searchParams.get("status")),
@@ -419,7 +420,10 @@ test("asks GitHub nothing until it is allowed, needed and able", async () => {
   assert.match(await t.round(), /add github-runner under Build tools/);
   t.f.worker = "busy";
   assert.equal(await t.round(), "");
-  assert.equal(t.gh.state.calls.length, 0);
+  assert.ok(
+    t.gh.state.calls.every((c) => c.includes("/variables/FROGG_WORKERS")),
+    "only says that nothing is free",
+  );
   t.end();
   const u = await setup();
   u.gh.state.limited = true;
