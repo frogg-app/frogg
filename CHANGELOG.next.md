@@ -4,6 +4,8 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Files plays video (MP4, MOV, WebM, MKV) and sound (MP3, M4A, WAV, FLAC, OGG), and shows PDFs, fonts
+  and more pictures: HEIC, TIFF, AVIF, BMP and ICO. Video and sound can be up to 200 MB.
 - The web client is off by default on new installs. The host's page has a Web client card to turn it
   on, choose who can open it and give it a password. Hosts that already start it keep doing so.
 - With that password set, browsers get a sign-in page and need no pairing.

@@ -316,3 +316,4 @@ files.edit = Bearbeiten
 files.loading_links = Verknüpfte Dateien werden geladen: {n} von {total}
 files.links_missing = Nicht angezeigte verknüpfte Dateien: {n}
 files.view_limits = Skripte und Online-Stile sind in der Ansicht aus
+files.cant_show = Diese Datei kann hier nicht angezeigt werden. Lade sie herunter, um sie in einer anderen App zu öffnen.

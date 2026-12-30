@@ -316,3 +316,4 @@ files.edit = 편집
 files.loading_links = 연결된 파일 불러오는 중: {n}/{total}
 files.links_missing = 표시되지 않은 연결 파일: {n}
 files.view_limits = 보기에서는 스크립트와 온라인 스타일이 꺼져 있습니다
+files.cant_show = 이 파일은 여기에서 표시할 수 없습니다. 다운로드하여 다른 앱에서 여세요.

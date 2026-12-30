@@ -316,3 +316,4 @@ files.edit = Modifica
 files.loading_links = Caricamento dei file collegati: {n} di {total}
 files.links_missing = File collegati non mostrati: {n}
 files.view_limits = Script e stili online sono disattivati nella vista
+files.cant_show = Questo file non può essere mostrato qui. Scaricalo per aprirlo in un'altra app.

@@ -75,6 +75,7 @@ those frames on the desktop; its `FROGG.md` says why and how to update it.
 `apps/client/e2e/plugin-sessions.mts` walks the sessions plugins start: hidden, found and counted.
 `apps/client/e2e/plugin-alerts.mts` checks that their OS notifications can be switched off.
 `apps/client/e2e/side-chats.mts` walks side chats, with the mock provider or a real Claude.
+`apps/client/e2e/file-viewers.mts` opens a folder of media, PDFs and fonts in the Files viewer.
 
 The UI runs no animations on a page driven by a script (`navigator.webdriver`): on a machine
 without a GPU they cost a large part of a core for as long as the browser is open. To capture

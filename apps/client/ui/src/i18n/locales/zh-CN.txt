@@ -316,3 +316,4 @@ files.edit = 编辑
 files.loading_links = 正在加载链接的文件：{n}/{total}
 files.links_missing = 未显示的链接文件：{n}
 files.view_limits = 查看模式下脚本和在线样式已停用
+files.cant_show = 无法在此显示该文件。请下载后用其他应用打开。

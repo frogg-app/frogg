@@ -315,3 +315,4 @@ files.edit = Edit
 files.loading_links = Loading linked files: {n} of {total}
 files.links_missing = Linked files not shown: {n}
 files.view_limits = Scripts and online styles are off in View
+files.cant_show = This file can't be shown here. Download it to open it in another app.

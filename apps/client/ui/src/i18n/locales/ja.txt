@@ -316,3 +316,4 @@ files.edit = 編集
 files.loading_links = リンクされたファイルを読み込み中: {n}/{total}
 files.links_missing = 表示できないリンクファイル: {n}
 files.view_limits = 表示ではスクリプトとオンラインのスタイルは無効です
+files.cant_show = このファイルはここでは表示できません。ダウンロードして別のアプリで開いてください。

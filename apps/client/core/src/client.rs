@@ -955,8 +955,12 @@ impl DaemonClient {
             };
             match frame {
                 FileFrame::Begin { metadata, .. } => {
-                    read.begin = Some(metadata);
                     read.chunks.clear();
+                    // One allocation: growing by doubling would hold a large file twice.
+                    if read.max_bytes.is_some_and(|m| metadata.size <= m) {
+                        read.chunks.reserve_exact(metadata.size as usize);
+                    }
+                    read.begin = Some(metadata);
                     None
                 }
                 FileFrame::Chunk { payload, .. } => {

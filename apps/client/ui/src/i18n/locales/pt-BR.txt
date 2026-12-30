@@ -316,3 +316,4 @@ files.edit = Editar
 files.loading_links = Carregando arquivos vinculados: {n} de {total}
 files.links_missing = Arquivos vinculados não exibidos: {n}
 files.view_limits = Scripts e estilos online ficam desativados em Visualizar
+files.cant_show = Este arquivo não pode ser exibido aqui. Baixe-o para abrir em outro aplicativo.

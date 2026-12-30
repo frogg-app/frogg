@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::file_view::{self, ViewNotes};
+use super::media_view::MediaView;
 use super::util::{download_bytes, human_size, Ask, Confirm, Prompt, PromptSpec};
 use crate::components::{
     Brackets, Button, ButtonKind, Ico, Icon, Menu, MenuItem, Seg, SkeletonRows,
@@ -1301,6 +1302,10 @@ fn render_doc(path: &str, d: Doc) -> impl IntoView {
     if let Some(text) = d.text {
         let lang = path.to_owned();
         return view! { <Code code=text lang=lang line_numbers=true /> }.into_any();
+    }
+    if let Some((kind, blob)) = d.media {
+        return view! { <MediaView path=path.to_owned() kind=kind mime=d.mime blob=blob /> }
+            .into_any();
     }
     if d.kind == "image" {
         return image_view(path, &d.bytes, &d.mime);

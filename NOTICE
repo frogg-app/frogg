@@ -10,3 +10,7 @@ originate from Paseo and retain their original license and copyright. The
 desktop shell was rewritten for this fork.
 
 See LICENSE for the full license text.
+
+The Frogg Next client bundles PDF.js (Apache-2.0), libheif (LGPL-3.0), UTIF.js
+(MIT) and pako (MIT and Zlib), unmodified, for its file viewers. Their sources
+and licenses are listed in apps/client/ui/assets/viewers/README.md.

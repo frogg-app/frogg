@@ -19,6 +19,9 @@ use crate::{DaemonClient, Error, FileReadResult, Result, SessionFrame};
 
 const CLEAN_CUT_TIMEOUT_MS: u64 = 5 * 60_000;
 const DAEMON_CONTROL_TIMEOUT_MS: u64 = 90_000;
+/// A file read past this size may take longer than the default request timeout on a slow link.
+const SMALL_FILE_BYTES: u64 = 1_000_000;
+const LARGE_FILE_TIMEOUT_MS: u64 = 10 * 60_000;
 
 /// Drops top-level `null`s, as TS spreads drop `undefined`.
 fn obj(mut v: Value) -> Value {
@@ -1586,7 +1589,8 @@ impl DaemonClient {
                 "maxBytes": max_bytes,
             }),
             "file_explorer_response",
-            None,
+            (mode == "file" && max_bytes.is_none_or(|m| m > SMALL_FILE_BYTES))
+                .then_some(LARGE_FILE_TIMEOUT_MS),
         )
         .await
     }

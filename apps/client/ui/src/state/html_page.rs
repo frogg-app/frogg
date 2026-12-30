@@ -29,7 +29,7 @@ pub enum ViewKind {
     Svg,
 }
 
-fn ext_of(path: &str) -> String {
+pub(crate) fn ext_of(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     name.rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())

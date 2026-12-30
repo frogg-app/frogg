@@ -29,6 +29,7 @@ pub mod html_page;
 pub mod kbd;
 pub mod keymap;
 pub mod look;
+pub mod media;
 pub mod merge_offer;
 pub mod modes;
 pub mod nav_history;

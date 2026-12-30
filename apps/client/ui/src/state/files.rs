@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::checkout::{detached, err_text};
 use super::get;
+use super::media::{media_kind, BlobUrl, MediaKind};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,21 +39,10 @@ pub enum Listing {
 
 /// Largest text file the viewer shows: every line becomes a row.
 const MAX_TEXT_BYTES: u64 = 1_000_000;
-/// Largest picture it shows. Screenshots are often over a megabyte.
-const MAX_PICTURE_BYTES: u64 = 50_000_000;
 
-/// The read limit for viewing `path`. Pictures go by the daemon's own list (`image_mime`); an SVG
-/// counts as text, since it has a Source tab.
+/// The read limit for viewing `path`. An SVG counts as text, since it has a Source tab.
 fn view_limit(path: &str) -> u64 {
-    let lower = path.to_ascii_lowercase();
-    if [".png", ".jpg", ".jpeg", ".gif", ".webp"]
-        .iter()
-        .any(|e| lower.ends_with(e))
-    {
-        MAX_PICTURE_BYTES
-    } else {
-        MAX_TEXT_BYTES
-    }
+    media_kind(path).map_or(MAX_TEXT_BYTES, |(kind, _)| kind.limit())
 }
 
 #[cfg(test)]
@@ -60,9 +50,10 @@ mod limit_tests {
     use super::*;
 
     #[test]
-    fn pictures_may_be_larger_than_text() {
-        assert_eq!(view_limit("plans/b-1440p.png"), MAX_PICTURE_BYTES);
-        assert_eq!(view_limit("Photo.JPG"), MAX_PICTURE_BYTES);
+    fn media_may_be_larger_than_text() {
+        assert_eq!(view_limit("plans/b-1440p.png"), 50_000_000);
+        assert_eq!(view_limit("Photo.JPG"), 50_000_000);
+        assert_eq!(view_limit("build/play/sound-minute.mp4"), 200_000_000);
         assert_eq!(view_limit("logo.svg"), MAX_TEXT_BYTES);
         assert_eq!(view_limit("png"), MAX_TEXT_BYTES);
     }
@@ -283,6 +274,8 @@ pub struct Doc {
     pub mime: String,
     pub size: u64,
     pub bytes: Vec<u8>,
+    /// A media file, held by the WebView instead of `bytes`.
+    pub media: Option<(MediaKind, BlobUrl)>,
     /// For conflict-checked writes.
     pub modified_at: Option<String>,
     pub revision: Option<String>,
@@ -428,6 +421,22 @@ impl Files {
             .read_file(&root, &path, Some(view_limit(&path)))
             .await
             .map_err(err_text)?;
+        // A PDF can be plain ASCII. Other media that reads as text isn't media (a Git LFS pointer).
+        if let Some((kind, mime)) =
+            media_kind(&path).filter(|_| res.kind != "text" || res.bytes.starts_with(b"%PDF"))
+        {
+            let blob = BlobUrl::new(&res.bytes, mime).ok_or("not enough memory to show this")?;
+            return Ok(Doc {
+                text: None,
+                kind: res.kind,
+                mime: mime.to_owned(),
+                size: res.size,
+                bytes: Vec::new(),
+                media: Some((kind, blob)),
+                modified_at: res.modified_at,
+                revision: res.revision,
+            });
+        }
         // An SVG is a picture with a source.
         let has_text = res.kind == "text" || res.mime == "image/svg+xml";
         let text = (has_text && res.bytes.len() as u64 >= res.size)
@@ -438,6 +447,7 @@ impl Files {
             mime: res.mime,
             size: res.size,
             bytes: res.bytes,
+            media: None,
             modified_at: res.modified_at,
             revision: res.revision,
         })

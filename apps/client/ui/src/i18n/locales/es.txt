@@ -316,3 +316,4 @@ files.edit = Editar
 files.loading_links = Cargando archivos enlazados: {n} de {total}
 files.links_missing = Archivos enlazados sin mostrar: {n}
 files.view_limits = Los scripts y estilos en línea están desactivados en Vista
+files.cant_show = Este archivo no se puede mostrar aquí. Descárgalo para abrirlo en otra aplicación.

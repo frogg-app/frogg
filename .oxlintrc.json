@@ -6,6 +6,9 @@
   "ignorePatterns": [
     ".claude/skills/feedback-loop/**",
     ".dev/**",
+    "apps/client/ui/assets/viewers/pdfjs/**",
+    "apps/client/ui/assets/viewers/libheif/**",
+    "apps/client/ui/assets/viewers/utif/**",
     "packages/protocol/src/generated/**",
     "website/**",
     "design-exploration/**"
