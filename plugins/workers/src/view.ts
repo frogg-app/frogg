@@ -373,8 +373,21 @@ export function downloadItems(base: string, offer: OfferState) {
   });
 }
 
+/** Where other computers reach this host: for the pairing link, and for downloads. */
+export function reach(setting: string, port: number, found: string) {
+  const text = setting.trim();
+  const web = /^https:\/\/([a-z0-9.-]+)(?::443)?\/?$/i.exec(text)?.[1];
+  // A worker takes port 443 to mean a web address, with TLS and a WebSocket.
+  if (web) return { link: `${web}:443`, url: `https://${web}`, web: true };
+  if (text.includes("/")) {
+    throw new Error("Address of this host: use a name, an IP address or https://name.");
+  }
+  const address = `${text || found}:${port}`;
+  return { link: address, url: `http://${address}`, web: false };
+}
+
 /** Apps that can install the worker themselves look for the pairing link in this text. */
-export function addGuide(link: string): string {
+export function addGuide(link: string, web = false): string {
   return [
     "On the computer you want to lend, with Windows 11 Pro:",
     [
@@ -382,6 +395,7 @@ export function addGuide(link: string): string {
       "2. Copy this link, then press **Pair** in Frogg Worker:",
     ].join("\n"),
     `\`\`\`\n${link}\n\`\`\``,
+    ...(web ? ["This link works over the internet and needs Frogg Worker 0.7 or newer."] : []),
     "Frogg Worker sets up the rest, and Frogg asks you to approve the computer.",
     "**To update:** quit Frogg Worker, extract the new zip over the old folder and run it again. Nothing to pair.",
   ].join("\n\n");

@@ -10,6 +10,7 @@ import {
   notices,
   panelItems,
   providerNotices,
+  reach,
   sameButUsage,
   status,
   type Ci,
@@ -169,4 +170,13 @@ test("CI jobs show what they are and why they ended", () => {
   assert.equal(status(pc({ ciJob: true })), "1 CI job");
   assert.match(panelItems([pc({ ci: true })])[0].subtitle, /takes CI jobs/);
   assert.equal(buildHelp([pc({ builds: true, ciJob: true })], "hub", 6971).available, false);
+});
+
+test("a tunnel's address becomes a link on port 443, others keep the port for workers", () => {
+  const web = { link: "w.example.com:443", url: "https://w.example.com", web: true };
+  assert.deepEqual(reach("https://w.example.com/", 6970, "10.0.0.1"), web);
+  assert.equal(reach("", 6970, "10.0.0.1").link, "10.0.0.1:6970");
+  assert.equal(reach(" 100.64.1.2 ", 7000, "10.0.0.1").url, "http://100.64.1.2:7000");
+  assert.throws(() => reach("https://w.example.com/x", 6970, "10.0.0.1"));
+  assert.throws(() => reach("http://w.example.com", 6970, "10.0.0.1"));
 });

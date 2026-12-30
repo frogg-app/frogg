@@ -205,12 +205,17 @@ struct Submit {
     os: String,
     #[serde(default)]
     arch: String,
+    #[serde(default = "yes")]
+    network: bool,
     #[serde(default = "an_hour")]
     time_limit_minutes: u16,
     #[serde(default = "ten")]
     queue_limit_minutes: u64,
 }
 
+fn yes() -> bool {
+    true
+}
 fn an_hour() -> u16 {
     60
 }
@@ -292,6 +297,7 @@ impl Submit {
             labels: self.labels,
             tools: self.tools,
             queue_minutes: self.queue_limit_minutes,
+            network: self.network,
             job,
         };
         Ok((label, spec))

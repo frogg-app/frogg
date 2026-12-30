@@ -18,3 +18,4 @@ pub mod ring;
 pub mod runs;
 pub mod session;
 pub mod usage;
+pub mod ws;
