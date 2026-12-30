@@ -1,7 +1,8 @@
 //! The composer's mic (classic `components/dictation-controls.tsx`): records with the device
 //! microphone, streams 16 kHz PCM to the host's dictation backend (`dictation_stream_*`) and
-//! splices the transcript into the draft. Shown only when the host offers dictation
-//! (`capabilities.voice.dictation`) and the device pref `dictation` is on.
+//! splices the transcript into the draft (and sends it, with the pref `dictationAutoSend`).
+//! Shown only when the host offers dictation (`capabilities.voice.dictation`) and the device
+//! pref `dictation` is on.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -72,7 +73,12 @@ fn new_id() -> String {
 }
 
 #[component]
-pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
+pub fn Dictation(
+    text: RwSignal<String>,
+    /// Sends the draft once a transcript lands, when the pref `dictationAutoSend` is on.
+    on_auto_send: Callback<()>,
+) -> impl IntoView {
+    let auto_send = move || crate::state::get().prefs.flag("dictationAutoSend");
     let phase = RwSignal::new(Phase::Idle);
     let partial = RwSignal::new(String::new());
     let secs = RwSignal::new(0u32);
@@ -135,6 +141,10 @@ pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
                     text.update(|d| *d = dict::insert(d, &t));
                     finish_run(false);
                     fire(Ev::Final);
+                    // Last: sending can unmount the composer. Silence sends nothing.
+                    if !t.trim().is_empty() && untrack(auto_send) {
+                        on_auto_send.run(());
+                    }
                 }
                 "dictation_stream_error" => fail(dict::error_text(&p)),
                 _ => {}
@@ -281,7 +291,11 @@ pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
                 <button
                     class="icon-btn dict-mic"
                     aria-label="Dictate"
-                    title="Dictate: speak, then confirm to insert the text"
+                    title=move || if auto_send() {
+                        "Dictate: speak, then confirm to send"
+                    } else {
+                        "Dictate: speak, then confirm to insert the text"
+                    }
                     on:click=move |_| start()
                 >
                     <Icon ico=Ico::Mic size=15.0 />
@@ -311,12 +325,16 @@ pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
                         <span class="dict-label t-mono">{label}</span>
                         <button
                             class="icon-btn dict-ok"
-                            aria-label="Insert dictation"
-                            title="Stop and insert the text"
+                            aria-label=move || if auto_send() { "Send dictation" } else { "Insert dictation" }
+                            title=move || if auto_send() { "Stop and send" } else { "Stop and insert the text" }
                             disabled=!recording
                             on:click=move |_| stop()
                         >
-                            <Icon ico=Ico::Check size=14.0 />
+                            {move || if auto_send() {
+                                view! { <Icon ico=Ico::ArrowUp size=14.0 /> }
+                            } else {
+                                view! { <Icon ico=Ico::Check size=14.0 /> }
+                            }}
                         </button>
                     </span>
                 }

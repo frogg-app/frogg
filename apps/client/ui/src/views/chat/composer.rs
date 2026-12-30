@@ -1393,7 +1393,7 @@ pub fn Composer(
                     }}
                     <span class="spacer"></span>
                     {(!side).then(|| view! { <PluginComposerActions session=session /> })}
-                    <super::dictation::Dictation text=text />
+                    <super::dictation::Dictation text=text on_auto_send=Callback::new(move |()| submit(false)) />
                     <button
                         class="icon-btn composer-expand"
                         aria-label=move || if expanded() { "Shrink the message box" } else { "Expand the message box" }

@@ -107,6 +107,8 @@ pub const ENTRIES: &[Entry] = &[
     t("notify", "Plugin sessions", "OS alerts when a session a plugin started needs you, fails or finishes", "notifyPluginSessions"),
     e("notify", "Quiet hours", "Hold desktop and push; Inbox still records", "do not disturb dnd"),
     // You · Voice & Companion
+    t("voice", "Dictation", "A mic in the composer; the host transcribes what you say", "dictation"),
+    t("voice", "Send after dictation", "Sends the message as soon as it is transcribed", "dictationAutoSend"),
     e("voice", "Enable Companion", "A host companion that tracks your sessions' topics and tasks", "voice assistant"),
     e("voice", "Conversation model", "", "voice model"),
     // Agents · Providers & models

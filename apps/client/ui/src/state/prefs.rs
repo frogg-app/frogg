@@ -80,6 +80,7 @@ pub fn defaults() -> Map<String, Value> {
         "quietTo": "07:30",
         "companion": true,
         "dictation": true,
+        "dictationAutoSend": false,
         "defaultMode": "auto",
         "allowUnattended": true,
         "unattendedWorktreesOnly": false,

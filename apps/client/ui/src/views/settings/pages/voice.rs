@@ -171,6 +171,8 @@ pub fn VoiceCompanion() -> impl IntoView {
     });
     let dictation = Signal::derive(move || prefs.flag("dictation"));
     let set_dictation = Callback::new(move |v: bool| prefs.set("dictation", v));
+    let auto_send = Signal::derive(move || prefs.flag("dictationAutoSend"));
+    let set_auto_send = Callback::new(move |v: bool| prefs.set("dictationAutoSend", v));
     let dictation_hint = Signal::derive(move || {
         let info = app.conn.client().and_then(|c| c.server_info());
         match info.map(|i| crate::state::dictation::host_capability(&i.raw)) {
@@ -187,6 +189,11 @@ pub fn VoiceCompanion() -> impl IntoView {
             <Row label="Dictation" hint=dictation_hint>
                 <Toggle value=dictation on_change=set_dictation label="Dictation" />
             </Row>
+            {move || dictation.get().then(|| view! {
+                <Row label="Send after dictation" hint="Sends the message as soon as it is transcribed, instead of leaving it in the composer">
+                    <Toggle value=auto_send on_change=set_auto_send label="Send after dictation" />
+                </Row>
+            })}
         </Section>
         <div class="set-eyebrow-row">
             <span class="set-eyebrow">"COMPANION"</span>
