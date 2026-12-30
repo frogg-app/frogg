@@ -1,0 +1,223 @@
+name: Android APK
+
+# Frogg Next's universal-ABI release APK, for rust-client.yml, which calls this once for a Frogg
+# Worker and once for GitHub's machine. Needs that run's client-ui-dist artifact; uploads
+# frogg-next-rs-android. Runs on Linux and in a Frogg Worker's Windows sandbox, which brings Java,
+# the SDK and Rust.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "JSON for runs-on"
+        required: true
+        type: string
+      optional:
+        description: "A failure doesn't fail the run: the caller reads `built` and builds elsewhere"
+        required: false
+        default: false
+        type: boolean
+      source:
+        description: "The ref to build"
+        required: true
+        type: string
+      version:
+        description: "Version to stamp before building; empty keeps the tree's"
+        required: false
+        default: ""
+        type: string
+      save-cache:
+        description: "'true' to write the build caches"
+        required: false
+        default: "false"
+        type: string
+    outputs:
+      built:
+        description: "'true' once the APK is uploaded; empty when the job or its machine failed"
+        value: ${{ jobs.apk.outputs.built }}
+    secrets:
+      FROGG_NEXT_ANDROID_KEYSTORE_BASE64:
+        required: false
+      FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      FROGG_NEXT_ANDROID_KEY_ALIAS:
+        required: false
+      FROGG_NEXT_ANDROID_KEY_PASSWORD:
+        required: false
+      FROGG_ANDROID_KEYSTORE_BASE64:
+        required: false
+      FROGG_ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      FROGG_ANDROID_KEY_ALIAS:
+        required: false
+      FROGG_ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apk:
+    name: apk
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 45
+    continue-on-error: ${{ inputs.optional }}
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Windows looks up certificate revocation without the sandbox's proxy, so it always fails
+      # there. Certificates are still checked, as on Linux, which doesn't look it up either.
+      CARGO_HTTP_CHECK_REVOKE: "false"
+      TAURI_CLI_VERSION: 2.13.0
+      TAURI_CLI_WINDOWS_SHA256: bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154
+    steps:
+      - name: Prepare the Frogg Worker
+        if: runner.environment == 'self-hosted'
+        run: |
+          git config --global core.longpaths true
+          ca=$(find "$(cygpath -u "$(git --exec-path)")/../.." /usr/ssl -name ca-bundle.crt 2>/dev/null | head -1 || true)
+          git config --global http.sslBackend openssl
+          git config --global http.sslCAInfo "$(cygpath -m "$ca")"
+          dir="$(cygpath -u "$RUNNER_TEMP")/tauri-cli"
+          mkdir -p "$dir"
+          curl -sSfL --ssl-revoke-best-effort --retry 3 -o "$dir/cli.zip" \
+            "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          echo "$TAURI_CLI_WINDOWS_SHA256  $dir/cli.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w "$dir/cli.zip")" -C "$(cygpath -w "$dir")"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
+      - uses: actions/setup-java@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.2.12479018
+          log-accepted-android-sdk-licenses: false
+      # setup-gradle only writes its cache on the default branch (main) unless told otherwise, so
+      # every frogg-next build started from an empty Gradle home and fetched the Kotlin and Android
+      # plugins from Maven Central, whose 429s failed the APK build on b623de07. frogg-next pushes
+      # now write it; everything else reads it.
+      - uses: gradle/actions/setup-gradle@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          cache-read-only: ${{ inputs.save-cache != 'true' }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: apps/client
+          key: android
+          save-if: ${{ inputs.save-cache }}
+      - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
+          # (2.11.0); re-sync it when bumping.
+          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: client-ui-dist
+          path: apps/client/ui/dist
+      # Frogg Next's keystore wins when it and its password are set, else the classic app's,
+      # else the APK is signed with the debug key (build.gradle.kts reads keystore.properties).
+      - name: Signing
+        env:
+          NEXT_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
+          NEXT_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
+          NEXT_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
+          NEXT_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
+          CLASSIC_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
+          CLASSIC_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
+          CLASSIC_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
+          CLASSIC_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
+        run: |
+          keystore="$RUNNER_TEMP/frogg-next-rs.keystore"
+          props=apps/client/src-tauri/gen/android/keystore.properties
+          if [ -n "$NEXT_KEYSTORE_BASE64" ] && [ -n "$NEXT_KEYSTORE_PASSWORD" ]; then
+            echo "Signing with the Frogg Next keystore (FROGG_NEXT_ANDROID_*)."
+            echo "$NEXT_KEYSTORE_BASE64" | base64 -d > "$keystore"
+            alias="${NEXT_KEY_ALIAS:-frogg-next}"; store_pw="$NEXT_KEYSTORE_PASSWORD"
+            key_pw="${NEXT_KEY_PASSWORD:-$NEXT_KEYSTORE_PASSWORD}"
+          elif [ -n "$CLASSIC_KEYSTORE_BASE64" ] && [ -n "$CLASSIC_KEYSTORE_PASSWORD" ]; then
+            echo "Signing with the classic app's keystore (FROGG_ANDROID_*)."
+            echo "$CLASSIC_KEYSTORE_BASE64" | base64 -d > "$keystore"
+            alias="${CLASSIC_KEY_ALIAS:-frogg}"; store_pw="$CLASSIC_KEYSTORE_PASSWORD"
+            key_pw="${CLASSIC_KEY_PASSWORD:-$CLASSIC_KEYSTORE_PASSWORD}"
+          else
+            echo "No Android signing secrets: the APK is debug-signed."
+            exit 0
+          fi
+          # A properties file reads backslashes as escapes.
+          if [ "$RUNNER_OS" = "Windows" ]; then keystore=$(cygpath -m "$keystore"); fi
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$store_pw"
+            echo "keyAlias=$alias"
+            echo "keyPassword=$key_pw"
+          } > "$props"
+      # Without these Gradle falls back to versionName 1.0 / versionCode 1, so no build ever
+      # installs over another. The code must rise per release, pre-release counter included:
+      # maj*10^7 + min*10^5 + patch*10^3 + N (a plain release takes N=999, above its betas).
+      - name: Stamp Android version
+        working-directory: apps/client/src-tauri
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+          if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[a-z]+\.([0-9]+))?$ ]]; then
+            echo "::error::Unexpected client version '$version'"; exit 1
+          fi
+          n=${BASH_REMATCH[5]:-999}
+          code=$(( BASH_REMATCH[1]*10000000 + BASH_REMATCH[2]*100000 + BASH_REMATCH[3]*1000 + n ))
+          echo "Android versionName $version, versionCode $code"
+          # Node, as a Frogg Worker has no jq.
+          node -e '
+            const fs = require("node:fs"), f = "tauri.conf.json", [version, code] = process.argv.slice(1);
+            const c = JSON.parse(fs.readFileSync(f, "utf8"));
+            c.version = version;
+            c.bundle.android = { ...c.bundle.android, versionCode: Number(code) };
+            fs.writeFileSync(f, JSON.stringify(c, null, 2));' "$version" "$code"
+      - name: Build APK
+        working-directory: apps/client/src-tauri
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":null}}'
+      # Android only updates an install signed by the same certificate. Without signing secrets
+      # the APK must carry the committed public debug key, never a per-runner one.
+      - name: Check APK signing certificate
+        run: |
+          props=apps/client/src-tauri/gen/android/keystore.properties
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          if [ "$RUNNER_OS" = "Windows" ]; then apksigner="$apksigner.bat"; fi
+          while IFS= read -r -d '' apk; do
+            cert=$("$apksigner" verify --print-certs "$apk" | tr -d '\r' | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            echo "$apk: $cert"
+            if [ ! -f "$props" ] && [ "$cert" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
+              echo "::error::$apk is not signed with the committed public debug key; installs could not update to it."
+              exit 1
+            fi
+          done < <(find apps/client/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frogg-next-rs-android
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+          path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+      - id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
