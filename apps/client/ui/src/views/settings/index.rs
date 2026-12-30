@@ -79,6 +79,8 @@ pub const ENTRIES: &[Entry] = &[
     e("chat", "Tool calls", "", "transcript collapse"),
     t("chat", "Expand reasoning", "", "expandReasoning"),
     t("chat", "Sender in solo chats", "Show the device each message came from", "senderInSolo"),
+    e("chat", "Times", "When each message was sent, and each step of a turn", "timestamps time hover date clock"),
+    e("chat", "Time format", "", "timestamps 12 24 hour clock am pm"),
     e("chat", "Service URLs", "", "links open"),
     e("chat", "Pull requests open in", "", "pr links browser"),
     t("lists", "Show hidden folders in pickers", "", "hiddenFolders"),

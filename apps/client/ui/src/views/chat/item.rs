@@ -13,7 +13,7 @@ use super::queued::QueuedRows;
 use super::quote::UserText;
 use super::relay::{parse_peer_message, parse_relay, split_images, PeerMessage, Piece, Relay};
 use super::reveal::RevealReply;
-use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
+use super::sender::{MsgTime, RunPos, Sender, SenderCtx, SenderMessage, StepTime};
 use super::tool::ToolCall;
 use crate::components::{Ico, Icon};
 use crate::state::timeline::{sent, Entry};
@@ -167,14 +167,15 @@ pub struct ReplyActs {
     pub idle: Signal<bool>,
 }
 
-/// Copy and Fork under each turn's reply; Retry and Clean cut (which act on the conversation as it
-/// stands) under the last one while the session is idle. Bracket themes show them on hover; themes without the
+/// The time, Copy and Fork under each turn's reply; Retry and Clean cut (which act on the conversation as it
+/// stands) under the last one while the session is idle. The time always shows. Bracket themes show the buttons on hover; themes without the
 /// author head (`data-author="none"`) always (CSS).
 #[component]
 fn ReplyActions(
     uid: u64,
     text: Signal<String>,
     message_id: Signal<Option<String>>,
+    timestamp: Memo<Option<String>>,
     acts: ReplyActs,
 ) -> impl IntoView {
     let end = Memo::new(move |_| acts.turns.with(|t| t.find(uid).is_some()));
@@ -254,6 +255,7 @@ fn ReplyActions(
     view! {
         <Show when=move || end.get()>
             <div class="tl-reply-acts">
+                <MsgTime iso=timestamp />
                 <button
                     class="icon-btn tl-act"
                     aria-label="Copy reply"
@@ -565,6 +567,7 @@ pub fn TimelineItem(
                     .unwrap_or_default();
                 return view! { <DiscordBubbles items=relayed fallback_name=name /> }.into_any();
             }
+            let sent_at = entry.with_untracked(|e| e.timestamp.clone());
             // Another agent's message keeps its own left-hand bubble, never the sender layout.
             let peer = text.with_untracked(|t| origin::from_agent(t));
             match (ctx.filter(|_| !peer), uid) {
@@ -572,12 +575,19 @@ pub fn TimelineItem(
                     view! { <SentUserMessage entry=entry text=text images=images files=files message_id=message_id ctx=ctx uid=uid queued=queued left=left legacy=legacy /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued left=left legacy=legacy /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued left=left legacy=legacy sent_at=sent_at /> }.into_any(),
             }
         }
         "assistant_message" => {
+            let e = entry.clone();
+            let timestamp = Memo::new(move |_| e.with(|e| e.timestamp.clone()));
             let message_id =
                 Signal::derive(move || entry.with(|e| e.str("messageId").map(str::to_owned)));
+            let acts = use_context::<ReplyActs>();
+            let closing = Memo::new(move |_| {
+                uid.zip(acts)
+                    .is_some_and(|(uid, a)| a.turns.with(|t| t.find(uid).is_some()))
+            });
             view! {
             <div class="tl-reply m-enter" data-sel-msg=move || message_id.get().unwrap_or_default()>
                 <div class="tl-reply-head">
@@ -585,8 +595,10 @@ pub fn TimelineItem(
                     <span class="tl-who">{move || provider.get()}</span>
                 </div>
                 <RevealReply text=text streaming=streaming on_link=on_link() fresh=fresh />
-                {uid.zip(use_context::<ReplyActs>()).map(|(uid, acts)| view! {
-                    <ReplyActions uid=uid text=text message_id=message_id acts=acts />
+                // The turn's closing reply has its time under it.
+                <Show when=move || !closing.get()><StepTime iso=timestamp /></Show>
+                {uid.zip(acts).map(|(uid, acts)| view! {
+                    <ReplyActions uid=uid text=text message_id=message_id timestamp=timestamp acts=acts />
                 })}
             </div>
             }
@@ -602,7 +614,10 @@ pub fn TimelineItem(
                 .unwrap_or("");
             let prefs = crate::state::get().prefs;
             let open = RwSignal::new(untrack(|| prefs.reasoning_open(id)));
+            let timestamp = Memo::new(move |_| entry.with(|e| e.timestamp.clone()));
             view! {
+                <div class="tl-think">
+                <StepTime iso=timestamp />
                 <button
                     class="tl-reasoning"
                     class:open=move || open.get()
@@ -611,6 +626,7 @@ pub fn TimelineItem(
                 >
                     {move || text.get()}
                 </button>
+                </div>
             }
             .into_any()
         }
@@ -761,7 +777,7 @@ fn SentUserMessage(
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
+        None => view! { <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy sent_at=timestamp.get() /> }
             .into_any(),
     }
     }
@@ -783,18 +799,26 @@ fn UserMessage(
     left: Signal<bool>,
     /// On the left because nobody recorded the sender: a plain message, no bubble.
     legacy: Signal<bool>,
+    /// Shown under the message; absent inside [`SenderMessage`], which shows its own.
+    #[prop(optional_no_strip)]
+    sent_at: Option<String>,
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let peer = Memo::new(move |_| text.with(|t| parse_peer_message(t)));
     let message_id = StoredValue::new(message_id);
     move || {
         if let Some(m) = peer.get() {
-            return view! { <PeerBubble msg=m /> }.into_any();
+            return view! { <PeerBubble msg=m sent_at=sent_at.clone() /> }.into_any();
         }
         match relay.get() {
         // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
-        Some(r) => view! { <PeerBubble msg=peer_of(r) /> }.into_any(),
-        None => view! { <UserBubble text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
+        Some(r) => view! { <PeerBubble msg=peer_of(r) sent_at=sent_at.clone() /> }.into_any(),
+        None => view! {
+            <UserBubble text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy />
+            {sent_at.clone().map(|t| view! {
+                <div class="tl-msg-meta tl-user-time" class:left=move || left.get()><MsgTime iso=Signal::stored(Some(t)) /></div>
+            })}
+        }
             .into_any(),
     }
     }
@@ -919,7 +943,7 @@ fn UserBubble(
 /// A message from another agent: a left-hand bubble (the other side from the user's own) under
 /// its avatar and "{name} · agent" label (opens the sender's session), clamped to two lines.
 #[component]
-fn PeerBubble(msg: PeerMessage) -> impl IntoView {
+fn PeerBubble(msg: PeerMessage, sent_at: Option<String>) -> impl IntoView {
     // The label never shows a raw agent id: the sender's title, else the s_ session it gave.
     let name = msg
         .name
@@ -946,6 +970,7 @@ fn PeerBubble(msg: PeerMessage) -> impl IntoView {
                     })}
                 </div>
             </div>
+            {sent_at.map(|t| view! { <div class="tl-msg-meta"><MsgTime iso=Signal::stored(Some(t)) /></div> })}
         </div>
     }
 }

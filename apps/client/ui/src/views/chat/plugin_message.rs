@@ -126,9 +126,9 @@ fn PluginBubble(item: RelayItem, plugin: MessagePlugin) -> impl IntoView {
             </div>
             <div class="tl-msg-meta">
                 <span class="tl-msg-time">
-                    {time}
+                    {move || time.get()}
                     {link.map(|l| view! {
-                        " · "
+                        {move || time.with(Option::is_some).then_some(" · ")}
                         <a href=l target="_blank" rel="noopener">{format!("Open in {} ↗", plugin.name)}</a>
                     })}
                 </span>

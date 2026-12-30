@@ -240,6 +240,7 @@
   user-select: text;
 }
 .tl-reply {
+  position: relative;
   margin-top: 18px;
   min-width: 0;
 }
@@ -1610,6 +1611,59 @@
 }
 .tl-msg.theirs .tl-msg-meta {
   margin-left: 36px;
+}
+.tl-msg-meta:empty {
+  display: none;
+}
+/* When a step inside a turn happened: in the gap above thinking and replies, in the row of a
+   tool call. */
+.step-time {
+  position: absolute;
+  top: -16px;
+  right: 0;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 14px;
+  color: var(--faint);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
+}
+/* On the name line where the theme has one, clear of the message above. */
+:root:not([data-author="none"]) .tl-reply > .step-time {
+  top: 2px;
+}
+.tl-think {
+  position: relative;
+  min-width: 0;
+  margin-top: 16px;
+}
+.tl-think .tl-reasoning {
+  width: 100%;
+  margin-top: 0;
+}
+.tool-row .step-time {
+  position: static;
+  display: none;
+  opacity: 1;
+}
+.step-time.always,
+.tl-reply:hover > .step-time,
+.tl-think:hover > .step-time,
+.tl-think:focus-within > .step-time {
+  opacity: 1;
+}
+.tool-row .step-time.always,
+.tool:hover .step-time,
+.tool-row:focus-visible .step-time,
+.tool-row[aria-expanded="true"] .step-time {
+  display: inline;
+}
+/* A bubble without the sender layout: its time sits under it, on its side. */
+.tl-user-time {
+  align-self: flex-end;
+}
+.tl-user-time.left {
+  align-self: flex-start;
 }
 .tl-device {
   display: inline-flex;

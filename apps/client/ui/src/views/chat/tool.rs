@@ -640,6 +640,7 @@ pub fn ToolCall(
         }
     };
     let ui = crate::state::get().ui;
+    let timestamp = Memo::new(move |_| entry.with(|e| e.timestamp.clone()));
     view! {
         {cwd_above}
         <div class=box_class>
@@ -657,6 +658,7 @@ pub fn ToolCall(
                 <span class="tool-verb">{move || head.get().1}</span>
                 <span class="tool-arg">{move || head.get().2}</span>
                 {move || head.get().3.filter(|_| !summary_only()).map(|m| view! { <span class="tool-meta t-mono">{m}</span> })}
+                <super::sender::StepTime iso=timestamp />
                 {move || sub_call.get().map(|c| view! { <SpawnedElapsed call_id=c /> })}
                 {move || {
                     if running() {

@@ -14,7 +14,7 @@ use crate::components::{Ico, Icon, StatusGlyph};
 use crate::state::{Bucket, Session};
 
 /// Ticks every `ms` while mounted.
-fn use_now(ms: Signal<u64>) -> ReadSignal<f64> {
+pub(super) fn use_now(ms: Signal<u64>) -> ReadSignal<f64> {
     let (now, set_now) = signal(js_sys::Date::now());
     Effect::new(move |_| {
         let every = ms.get();

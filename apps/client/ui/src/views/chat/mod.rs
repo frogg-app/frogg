@@ -283,6 +283,7 @@ pub fn Chat(
     })));
     let viewer = sender::viewer_memo();
     let all_rows = tl.rows.clone();
+    sender::provide_today();
     provide_context(sender::SenderCtx {
         viewer,
         runs: Memo::new(move |_| visible.with(|r| sender::row_runs(r))),
@@ -738,6 +739,7 @@ pub fn ArchivedTimeline(
         })
     });
     let runs_src = tl.rows.clone();
+    sender::provide_today();
     provide_context(sender::SenderCtx {
         // No viewer: every sender is "someone", shown with their name like the live view does
         // for other people's messages.

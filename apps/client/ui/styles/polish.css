@@ -51,14 +51,22 @@
 /* ================= Reply actions: Copy and Retry under a turn's reply ================= */
 .tl-reply-acts {
   display: flex;
+  align-items: center;
   gap: 4px;
   margin-top: 4px;
-  /* Bracket themes (author head on): shown while the reply is hovered or focused. */
+}
+.tl-reply-acts .tl-msg-time {
+  margin-right: 4px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+/* Bracket themes (author head on): the buttons show while the reply is hovered or focused. */
+.tl-reply-acts .tl-act {
   opacity: 0;
   transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
 }
-.tl-reply:hover .tl-reply-acts,
-.tl-reply-acts:focus-within {
+.tl-reply:hover .tl-act,
+.tl-reply-acts:focus-within .tl-act {
   opacity: 1;
 }
 .tl-reply-acts .tl-act {
@@ -71,16 +79,15 @@
   color: var(--text);
   background: var(--wash2);
 }
-.tl-reply-acts .tl-act:disabled {
+.tl-reply-acts .tl-act:disabled svg {
   opacity: 0.4;
 }
 /* No author head (Clean, Claude): always shown, quiet. */
-:root[data-author="none"] .tl-reply-acts {
+:root[data-author="none"] .tl-reply-acts .tl-act {
   opacity: 1;
-  margin-left: -6px;
 }
 @media (hover: none) {
-  .tl-reply-acts {
+  .tl-reply-acts .tl-act {
     opacity: 1;
   }
 }

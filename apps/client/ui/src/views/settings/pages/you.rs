@@ -449,6 +449,10 @@ pub fn ChatComposer() -> impl IntoView {
             <Row label="Expand reasoning" hint="Thinking starts open; off clamps it to 3 lines"><PrefToggle key="expandReasoning" /></Row>
             <ReasoningOverrides />
             <Row label="Sender in solo chats" hint="Show the device each message came from, even when only you are in the chat"><PrefToggle key="senderInSolo" /></Row>
+            <Row label="Times" hint="When each message was sent. Steps are the tool calls, thinking and replies inside a turn">
+                <PrefSeg key="chatTimes" options=&[("off", "Off"), ("messages", "Messages"), ("hover", "Steps on hover"), ("always", "Always")] />
+            </Row>
+            <Row label="Time format"><PrefSeg key="timeFormat" options=&[("24", "14:30"), ("12", "2:30 PM")] /></Row>
         </Section>
         <Section title="Links and files from chat">
             <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("external", "Browser")] /></Row>

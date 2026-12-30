@@ -51,8 +51,8 @@ impl RelayItem {
     }
 
     /// The message's time, as the sender stamp shows it.
-    pub(super) fn short_time(&self) -> Option<String> {
-        super::sender::times(self.time.as_deref()?).map(|(_, short)| short)
+    pub(super) fn short_time(&self) -> Memo<Option<String>> {
+        super::sender::time_label(Signal::stored(self.time.clone()))
     }
 
     /// The thread on discord.com, when the guild is known.
@@ -125,9 +125,9 @@ fn DiscordBubble(item: RelayItem, fallback_name: String) -> impl IntoView {
             <div class="tl-msg-meta">
                 {channel.map(|c| view! { <span class="tl-device">{c}</span> })}
                 <span class="tl-msg-time">
-                    {time}
+                    {move || time.get()}
                     {link.map(|l| view! {
-                        " · "
+                        {move || time.with(Option::is_some).then_some(" · ")}
                         <a href=l target="_blank" rel="noopener">"Open thread ↗"</a>
                     })}
                 </span>

@@ -331,25 +331,117 @@ pub fn viewer_memo() -> Memo<Option<Viewer>> {
     })
 }
 
-/// "Thu 4 Dec, 14:31:20" and "14:31" in the device's time zone.
-pub(super) fn times(iso: &str) -> Option<(String, String)> {
+/// The local day the chat is read on (`day_key`), so a time from yesterday gains its date at
+/// midnight. Provided by the chat views; without it a label settles when it is built.
+#[derive(Clone, Copy)]
+pub struct Today(pub Memo<String>);
+
+/// Provides [`Today`], checked once a minute.
+pub fn provide_today() {
+    let now = super::notices::use_now(Signal::stored(60_000));
+    provide_context(Today(Memo::new(move |_| {
+        day_key(&js_sys::Date::new(&now.get().into()))
+    })));
+}
+
+fn day_key(d: &js_sys::Date) -> String {
+    format!("{}-{}-{}", d.get_full_year(), d.get_month(), d.get_date())
+}
+
+fn local_date(iso: &str) -> Option<js_sys::Date> {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso));
-    if d.get_time().is_nan() {
-        return None;
-    }
+    (!d.get_time().is_nan()).then_some(d)
+}
+
+/// "Thu 4 Dec" in the device's time zone.
+fn day_text(d: &js_sys::Date) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (h, m, s) = (d.get_hours(), d.get_minutes(), d.get_seconds());
-    let short = format!("{h:02}:{m:02}");
-    let full = format!(
-        "{} {} {}, {short}:{s:02}",
+    format!(
+        "{} {} {}",
         DAYS[d.get_day() as usize % 7],
         d.get_date(),
         MONTHS[d.get_month() as usize % 12],
+    )
+}
+
+/// "14:31" or "2:31 PM" (Settings → Chat → Time format), with seconds when given.
+fn clock_text(h: u32, m: u32, s: Option<u32>, half_day: bool) -> String {
+    let secs = s.map(|s| format!(":{s:02}")).unwrap_or_default();
+    if !half_day {
+        return format!("{h:02}:{m:02}{secs}");
+    }
+    let half = if h < 12 { "AM" } else { "PM" };
+    let h = if h % 12 == 0 { 12 } else { h % 12 };
+    format!("{h}:{m:02}{secs} {half}")
+}
+
+fn half_day() -> bool {
+    crate::state::get().prefs.text("timeFormat") == "12"
+}
+
+/// "Thu 4 Dec 2026, 14:31:20" in the device's time zone.
+pub(super) fn full_time(iso: &str) -> Option<String> {
+    let d = local_date(iso)?;
+    let time = clock_text(
+        d.get_hours(),
+        d.get_minutes(),
+        Some(d.get_seconds()),
+        half_day(),
     );
-    Some((full, short))
+    Some(format!("{} {}, {time}", day_text(&d), d.get_full_year()))
+}
+
+/// The time shown on a message: "14:31" today, "Thu 4 Dec, 14:31" on any other day; nothing
+/// when chat times are off.
+pub(super) fn time_label(iso: Signal<Option<String>>) -> Memo<Option<String>> {
+    let today = use_context::<Today>();
+    let prefs = crate::state::get().prefs;
+    Memo::new(move |_| {
+        if prefs.text("chatTimes") == "off" {
+            return None;
+        }
+        let d = iso.with(|t| t.as_deref().and_then(local_date))?;
+        let time = clock_text(d.get_hours(), d.get_minutes(), None, half_day());
+        let today = match today {
+            Some(Today(t)) => t.get(),
+            None => day_key(&js_sys::Date::new_0()),
+        };
+        Some(if today == day_key(&d) {
+            time
+        } else {
+            format!("{}, {time}", day_text(&d))
+        })
+    })
+}
+
+/// When a message was sent, with the full date on hover. Nothing without a usable timestamp.
+#[component]
+pub(super) fn MsgTime(#[prop(into)] iso: Signal<Option<String>>) -> impl IntoView {
+    let label = time_label(iso);
+    let title = move || iso.with(|t| t.as_deref().and_then(full_time));
+    view! {
+        <Show when=move || label.with(Option::is_some)>
+            <span class="tl-msg-time" title=title>{move || label.get()}</span>
+        </Show>
+    }
+}
+
+/// When one step of a turn (a tool call, thinking, a reply on the way) last moved: on hover, or
+/// always, as Settings → Chat → Times says.
+#[component]
+pub(super) fn StepTime(#[prop(into)] iso: Signal<Option<String>>) -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    let mode = Memo::new(move |_| prefs.text("chatTimes"));
+    view! {
+        <Show when=move || mode.with(|m| m == "hover" || m == "always")>
+            <span class="step-time" class:always=move || mode.with(|m| m == "always")>
+                <MsgTime iso=iso />
+            </span>
+        </Show>
+    }
 }
 
 /// One of the theme's accent hues per person, stable across reloads.
@@ -380,11 +472,7 @@ pub fn SenderMessage(
 ) -> impl IntoView {
     let vp = crate::state::get().viewport;
     let phone = move || vp.phone();
-    let (full_time, short_time) = timestamp
-        .as_deref()
-        .and_then(times)
-        .map(|(f, s)| (Some(f), Some(s)))
-        .unwrap_or((None, None));
+    let full_time = timestamp.as_deref().and_then(full_time);
     let device = sender.device_text();
     let ico = sender.kind().ico();
     let person = sender.person();
@@ -459,7 +547,7 @@ pub fn SenderMessage(
     let device_for_sheet = StoredValue::new(device_for_sheet);
     let full_time = StoredValue::new(full_time);
     let title = StoredValue::new(title);
-    let short_time = StoredValue::new(short_time);
+    let timestamp = StoredValue::new(timestamp);
     view! {
         <div
             class="tl-msg m-enter"
@@ -497,7 +585,7 @@ pub fn SenderMessage(
                             <span>{chip_text.get_value()}</span>
                         </Show>
                     </span>
-                    {short_time.get_value().map(|t| view! { <span class="tl-msg-time">{t}</span> })}
+                    <MsgTime iso=Signal::stored(timestamp.get_value()) />
                 </div>
             </Show>
         </div>
@@ -530,6 +618,14 @@ mod tests {
     fn sender(principal: &str, key: &str) -> Value {
         json!({"type": "user_message", "text": "hi",
                "sender": {"principalId": principal, "clientKey": key}})
+    }
+
+    #[test]
+    fn clock_in_both_formats() {
+        assert_eq!(clock_text(14, 5, None, false), "14:05");
+        assert_eq!(clock_text(14, 5, Some(9), true), "2:05:09 PM");
+        assert_eq!(clock_text(0, 0, None, true), "12:00 AM");
+        assert_eq!(clock_text(12, 30, None, true), "12:30 PM");
     }
 
     #[test]

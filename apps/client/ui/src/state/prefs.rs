@@ -47,6 +47,8 @@ pub fn defaults() -> Map<String, Value> {
         "expandReasoning": true,
         "reasoningByProvider": {},
         "senderInSolo": true,
+        "chatTimes": "hover",
+        "timeFormat": "24",
         "serviceUrls": "ask",
         "prLinks": "tool",
         "hiddenFolders": false,
