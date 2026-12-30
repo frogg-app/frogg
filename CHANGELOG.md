@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Times on every part of a chat (Frogg Next).** Agent replies show when they were sent, and anything
+  from another day shows its date. Hover a tool call, thinking or a reply inside a long turn to see its
+  time. Settings › Chat has **Times** (Off, Messages, Steps on hover, Always) and **Time format**.
 - **Settings lists only the providers you use (Frogg Next).** Built-in providers that are off, or whose
   CLI isn't on the host, are now under **Add a provider**, and each is installed only when you add it.
   Cursor installs from the app too; for Pi and Oh My Pi the sheet shows the command to run.
