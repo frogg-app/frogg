@@ -302,11 +302,54 @@ jobs:
             ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz
             ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz.sig
 
-  android:
+  # A lent PC (Frogg Workers, docs/plans/frogg-workers.md) when one is free, else GitHub's machine.
+  android-runner:
+    name: android runner
     needs: [check, ui]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - id: pick
+        uses: ./.github/actions/frogg-worker-or
+        with:
+          state: ${{ vars.FROGG_WORKERS }}
+          tools: node rust android
+
+  # Runs on Linux and in a Frogg Worker's Windows sandbox, which brings Java, the SDK and Rust.
+  android:
+    needs: [check, ui, android-runner]
+    runs-on: ${{ fromJSON(needs.android-runner.outputs.runner) }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Windows looks up certificate revocation without the sandbox's proxy, so it always fails
+      # there. Certificates are still checked, as on Linux, which doesn't look it up either.
+      CARGO_HTTP_CHECK_REVOKE: "false"
+      TAURI_CLI_VERSION: 2.13.0
+      TAURI_CLI_WINDOWS_SHA256: bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154
+    steps:
+      - name: Prepare the Frogg Worker
+        if: runner.environment == 'self-hosted'
+        run: |
+          git config --global core.longpaths true
+          ca=$(find "$(cygpath -u "$(git --exec-path)")/../.." /usr/ssl -name ca-bundle.crt 2>/dev/null | head -1 || true)
+          git config --global http.sslBackend openssl
+          git config --global http.sslCAInfo "$(cygpath -m "$ca")"
+          dir="$(cygpath -u "$RUNNER_TEMP")/tauri-cli"
+          mkdir -p "$dir"
+          curl -sSfL --ssl-revoke-best-effort --retry 3 -o "$dir/cli.zip" \
+            "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          echo "$TAURI_CLI_WINDOWS_SHA256  $dir/cli.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w "$dir/cli.zip")" -C "$(cygpath -w "$dir")"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE }}
@@ -315,10 +358,12 @@ jobs:
         if: inputs.version != ''
         run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
       - uses: actions/setup-java@v6
+        if: runner.environment == 'github-hosted'
         with:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v4
+        if: runner.environment == 'github-hosted'
         with:
           packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.2.12479018
           log-accepted-android-sdk-licenses: false
@@ -327,21 +372,25 @@ jobs:
       # plugins from Maven Central, whose 429s failed the APK build on b623de07. frogg-next pushes
       # now write it; everything else reads it.
       - uses: gradle/actions/setup-gradle@v6
+        if: runner.environment == 'github-hosted'
         with:
           cache-read-only: ${{ env.SAVE_CACHE != 'true' }}
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: apps/client
           key: android
           save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
         with:
           # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
           # (2.11.0); re-sync it when bumping.
-          tool: tauri-cli@2.13.0
+          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
       - uses: actions/download-artifact@v8
         with:
           name: client-ui-dist
@@ -375,6 +424,8 @@ jobs:
             echo "No Android signing secrets: the APK is debug-signed."
             exit 0
           fi
+          # A properties file reads backslashes as escapes.
+          if [ "$RUNNER_OS" = "Windows" ]; then keystore=$(cygpath -m "$keystore"); fi
           {
             echo "storeFile=$keystore"
             echo "storePassword=$store_pw"
@@ -394,9 +445,13 @@ jobs:
           n=${BASH_REMATCH[5]:-999}
           code=$(( BASH_REMATCH[1]*10000000 + BASH_REMATCH[2]*100000 + BASH_REMATCH[3]*1000 + n ))
           echo "Android versionName $version, versionCode $code"
-          jq --arg v "$version" --argjson c "$code" \
-            '.version = $v | .bundle.android = ((.bundle.android // {}) + {versionCode: $c})' \
-            tauri.conf.json > tauri.conf.json.tmp && mv tauri.conf.json.tmp tauri.conf.json
+          # Node, as a Frogg Worker has no jq.
+          node -e '
+            const fs = require("node:fs"), f = "tauri.conf.json", [version, code] = process.argv.slice(1);
+            const c = JSON.parse(fs.readFileSync(f, "utf8"));
+            c.version = version;
+            c.bundle.android = { ...c.bundle.android, versionCode: Number(code) };
+            fs.writeFileSync(f, JSON.stringify(c, null, 2));' "$version" "$code"
       - name: Build APK
         working-directory: apps/client/src-tauri
         run: |
@@ -407,8 +462,10 @@ jobs:
       - name: Check APK signing certificate
         run: |
           props=apps/client/src-tauri/gen/android/keystore.properties
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          if [ "$RUNNER_OS" = "Windows" ]; then apksigner="$apksigner.bat"; fi
           while IFS= read -r -d '' apk; do
-            cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            cert=$("$apksigner" verify --print-certs "$apk" | tr -d '\r' | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
             echo "$apk: $cert"
             if [ ! -f "$props" ] && [ "$cert" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
               echo "::error::$apk is not signed with the committed public debug key; installs could not update to it."

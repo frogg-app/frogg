@@ -7,11 +7,17 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Runners, Worker } from "../client/runners.mjs";
-import { freeState, Github } from "../src/github.ts";
+import { EVENTS, freeState, Github } from "../src/github.ts";
 
 const script = path.join(import.meta.dirname, "../../../.github/actions/frogg-worker-or/pick.sh");
-const pick = (state: string, tools = "node android") => {
-  const env = { ...process.env, STATE: state, TOOLS: tools, OTHERWISE: "ubuntu-latest" };
+const pick = (state: string, tools = "node android", event = "push") => {
+  const env = {
+    ...process.env,
+    GITHUB_EVENT_NAME: event,
+    STATE: state,
+    TOOLS: tools,
+    OTHERWISE: "ubuntu-latest",
+  };
   const out = execFileSync("bash", [script], { env, encoding: "utf8", stdio: "pipe" });
   const [, runner, worker] = /^runner=(.*)\nworker=(.*)\n$/.exec(out) ?? [];
   return { runner: JSON.parse(runner), worker: worker === "true" };
@@ -27,6 +33,8 @@ test("a job goes to a free worker with its tools, and to GitHub otherwise", () =
   });
   assert.equal(pick(free, "").worker, true);
   const github = { runner: "ubuntu-latest", worker: false };
+  for (const event of EVENTS) assert.equal(pick(free, "node", event).worker, true, event);
+  assert.deepEqual(pick(free, "node", "pull_request"), github, "workers refuse those");
   assert.deepEqual(pick(free, "node rust"), github, "a tool is missing");
   const old = JSON.stringify(freeState([pc], Date.now() - 11 * 60_000));
   assert.deepEqual(pick(old), github, "the host is gone");

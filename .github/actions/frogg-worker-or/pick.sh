@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Prints `runner=<JSON for runs-on>` and `worker=true|false`. Anything unreadable means no worker.
+# Workers turn down pull requests, so only events in EVENTS (plugins/workers/src/github.ts) get one.
 # Env: STATE, {"until": <unix seconds>, "tools": [...]}; TOOLS, names apart by spaces; OTHERWISE.
 set -euo pipefail
+case "${GITHUB_EVENT_NAME:-}" in
+  push | workflow_dispatch | schedule | repository_dispatch | release) ;;
+  *) STATE= ;;
+esac
 picked=$(jq -cn --arg state "${STATE:-}" --arg tools "${TOOLS:-}" '
   ($state | try fromjson catch null) as $s
   | ($tools | [splits("[ ,\n]+") | select(. != "")]) as $need

@@ -364,7 +364,8 @@ branch `ci/android-worker-trial`. What it took:
 A job's `runs-on` can't change once it is queued, so a small job chooses first: `.github/actions/frogg-worker-or`. It can't ask this
 host, and its token can't list runners. The plugin writes the repository variable `FROGG_WORKERS` instead: the build tools
 there are, and when that runs out, 10 minutes ahead. It is written at once when a worker comes or goes, else every 5
-minutes, so a host that is gone counts as no worker. Anything unreadable does too. No workflow uses it yet.
+minutes, so a host that is gone counts as no worker. Anything unreadable does too. `rust-client.yml` builds Frogg Next's APK this way,
+signing included.
 
 Left open: a computer that goes away between the choice and the start leaves the job waiting, and two jobs can choose the same one.
 
