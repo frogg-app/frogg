@@ -15,6 +15,7 @@ import { Hub, type Command } from "./hub.ts";
 import { Toolbox } from "./toolbox.ts";
 import {
   addGuide,
+  reach,
   browserHelp,
   downloadItems,
   buildHelp,
@@ -422,13 +423,15 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };
   });
-  const address = async () => {
-    const host = String((await ctx.settings.get("address")) || lanAddress());
-    return `${host}:${await port("port", 6970)}`;
-  };
+  const address = async () =>
+    reach(
+      String((await ctx.settings.get("address")) ?? ""),
+      await port("port", 6970),
+      lanAddress(),
+    );
   ctx.rpc.handle("panel.download.render", async () => ({
     kind: "list",
-    items: problem ? [] : downloadItems(`http://${await address()}`, await offer.state()),
+    items: problem ? [] : downloadItems((await address()).url, await offer.state()),
     emptyText: `Not running: ${problem}`,
   }));
   ctx.rpc.handle("worker.get", async (_, context: PluginRpcContext) => {
@@ -440,7 +443,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   ctx.rpc.handle("panel.add.render", async () => ({
     kind: "markdown",
     markdown: key
-      ? addGuide(`frogg-worker://${await address()}/${key}`)
+      ? addGuide(`frogg-worker://${(await address()).link}/${key}`, (await address()).web)
       : `Not running: ${problem ?? "starting"}`,
   }));
   ctx.rpc.handle("tool.browser_worker", async () =>

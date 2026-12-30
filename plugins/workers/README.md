@@ -28,6 +28,24 @@ it in its data folder. Nothing is downloaded before that. A plugin that pins ano
 `node plugins/workers/scripts/pin-worker.mjs <release>`, which checks the signature, and put its values in
 `src/worker-app.ts`. Then raise the plugin's version and the pinned commit in frogg-plugins.
 
+## Computers outside your network
+
+The computer only dials out, so nothing is opened or forwarded on its side. Set one of these up on this host, put it under
+**Address of this host**, and pair with the new link:
+
+- **A web tunnel or reverse proxy** that passes WebSockets on, such as a Cloudflare Tunnel: point a name at
+  `http://localhost:6970` and enter `https://workers.example.com`. Needs Frogg Worker 0.7 on the computer. Don't put
+  a sign-in page in front of it: a worker can't pass one.
+- **A VPN** such as Tailscale: enter this host's address in it.
+- **A forwarded port** on your router, to 6970: enter your public address.
+
+The pairing link only lets a computer offer itself as a worker. It gives no access to Frogg, and a person still approves
+each computer. The connection is encrypted between the two ends, so a tunnel's operator can't read it. Anyone
+who finds the address can download the Frogg Worker app from it, and nothing else.
+
+A computer has one link, so pairing it again moves it to the new address. A tunnel that restarts ends the jobs
+running through it.
+
 ## Browsers of agents and scripts
 
 **Use for all agents' browsers** in the settings makes Playwright scripts of agents started from then on open Chromium on a
@@ -218,6 +236,7 @@ for it, as `{ name, version }`. `state` is `free`, `busy`, `paused`, or `off` wh
 | `os`, `arch`        | any     | `windows`, `x64`                                                                      |
 | `labels`            |         | All must be among the worker's: its `os`, its `arch` and `frogg-worker`               |
 | `timeLimitMinutes`  | 60      | 1 to 360                                                                              |
+| `network`           | true    | `false`: every connection the job tries is refused                                    |
 | `queueLimitMinutes` | 10      | How long to wait for a computer                                                       |
 
 `${work}` and `${tool:<name>}` in the command and variables stand for the job's folder and a pack's. Don't put secrets

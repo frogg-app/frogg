@@ -272,6 +272,18 @@ const steps = {
       assert.match(web.out, /private network|not found/);
     }
   },
+  "a job without a network reaches nothing, not even what is allowed": async () => {
+    const before = hits;
+    const r = await run(
+      `curl -sS -m 20 --noproxy "" http://127.0.0.1:${lanPort}/allowed; curl -sS -m 20 --noproxy "" -p http://example.com/`,
+      { network: false },
+    );
+    assert.equal(
+      (r.out + r.err).match(/this job has no network|CONNECT tunnel failed/g)?.length,
+      2,
+    );
+    assert.equal(hits, before);
+  },
   "carries much data through the proxy": async () => {
     const one = `curl -sS --noproxy "" http://127.0.0.1:${lanPort}/big | wc -c`;
     const t = Date.now();

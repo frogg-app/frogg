@@ -61,7 +61,7 @@
         "key": "address",
         "title": "Address of this host",
         "type": "string",
-        "description": "What other computers use to reach this host, such as 192.168.1.20. Empty: found automatically."
+        "description": "What other computers use to reach this host, such as 192.168.1.20. For computers elsewhere, https:// and the name of a tunnel that leads to the port for workers. Empty: found automatically."
       },
       {
         "key": "port",

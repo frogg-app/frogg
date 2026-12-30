@@ -1,6 +1,7 @@
 //! Serves the worker app to computers that don't have it yet, on the port workers dial. Plain HTTP:
 //! the plugin shows each file's checksum. Read-only, one folder, no listing.
 use super::*;
+use compute_worker::ws;
 use std::path::PathBuf;
 
 /// A worker's first two bytes are a message length, never the start of an HTTP request.
@@ -17,26 +18,29 @@ fn file_name(request: &str) -> Option<&str> {
     (!name.is_empty() && !name.starts_with('.') && name.bytes().all(ok)).then_some(name)
 }
 
-pub fn answer(mut s: TcpStream) -> io::Result<()> {
+/// Gives the connection back when it is a worker's, coming through a web address.
+pub fn answer(mut s: TcpStream) -> io::Result<Option<TcpStream>> {
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     let (mut head, mut b) = (Vec::new(), [0; 1024]);
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
         let n = s.read(&mut b)?;
         if n == 0 || head.len() > 8192 {
-            return Ok(());
+            return Ok(None);
         }
         head.extend_from_slice(&b[..n]);
     }
     let head = String::from_utf8_lossy(&head).into_owned();
+    if ws::wants(&head) {
+        return ws::accept(s, &head).map(Some);
+    }
     let dir = std::env::var_os("FROGG_WORKERS_DOWNLOADS").map(PathBuf::from);
     let file = file_name(&head)
         .zip(dir)
         .and_then(|(n, d)| Some((n, fs::File::open(d.join(n)).ok()?)));
     let Some((name, mut file)) = file.filter(|(_, f)| f.metadata().is_ok_and(|m| m.is_file()))
     else {
-        return s.write_all(
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        return Ok(None);
     };
     let len = file.metadata()?.len();
     write!(
@@ -48,7 +52,7 @@ pub fn answer(mut s: TcpStream) -> io::Result<()> {
     if head.starts_with("GET ") {
         io::copy(&mut file, &mut s)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

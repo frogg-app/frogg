@@ -14,13 +14,13 @@ export interface WorkerApp {
   bytes: number;
 }
 
-const RELEASE = "1.8.0-next.49";
+const RELEASE = "1.8.0-next.52";
 /** `node scripts/pin-worker.mjs <release>` checks a release's signature and prints these values. */
 export const WORKER_APP: WorkerApp = {
-  version: "0.5.0",
+  version: "0.7.0",
   url: `https://github.com/frogg-app/frogg/releases/download/v${RELEASE}/Frogg-Worker-${RELEASE}-windows-x64.zip`,
-  sha: "ab7dc972547717899bf4915674e990da03fa60d2cd2ccebd9af901560119bc0e",
-  bytes: 581801312,
+  sha: "7f78cc8ec90afe0a4cbca05b1f5140bb63d6a1a221ecc98a0e839d5b7a278c5f",
+  bytes: 582509569,
 };
 
 export interface OfferOptions {

@@ -11,6 +11,7 @@ use compute_worker::{
     frame::{Frame, Kind, BUILDS, CI, USAGE},
     keys,
     link::{Link, Writer},
+    ws,
 };
 use std::{
     collections::HashSet,
@@ -106,7 +107,10 @@ fn connect(address: &str) -> io::Result<TcpStream> {
     let mut last = io::Error::other("address not found");
     for a in address.to_socket_addrs()? {
         match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-            Ok(s) => return Ok(s),
+            Ok(s) => match ws::web_host(address) {
+                Some(host) => return ws::connect(s, host),
+                None => return Ok(s),
+            },
             Err(e) => last = e,
         }
     }

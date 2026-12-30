@@ -202,12 +202,13 @@ fn connect(rules: &Rules, to: &str) -> Result<TcpStream, String> {
 /// One CI job's connections.
 pub struct Egress {
     pub table: Arc<Table>,
-    rules: Arc<Rules>,
+    /// None: the job has no network.
+    rules: Option<Arc<Rules>>,
 }
 
 impl Egress {
     pub fn new(
-        rules: Arc<Rules>,
+        rules: Option<Arc<Rules>>,
         send: impl Fn(Frame) -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -226,7 +227,10 @@ impl Egress {
             let _ = self.table.send(f.stream, op, b"too many connections");
             return;
         };
-        let rules = self.rules.clone();
+        let Some(rules) = self.rules.clone() else {
+            conn.refuse("this job has no network");
+            return;
+        };
         std::thread::spawn(move || Self::serve(&rules, conn, &to));
     }
 

@@ -675,10 +675,14 @@ async function reply(args) {
       }
     }
     // A second outcome card for the same commit (a session woken again after it already reported)
-    // edits the thread's earlier done card in place instead of posting a duplicate.
+    // edits the thread's earlier done card in place instead of posting a duplicate. Only while that is
+    // the latest message: an edit notifies nobody, so an answer to a later message would go unseen.
     const commit = fields.find((f) => /^commit=/i.test(f))?.replace(/^commit=/i, "");
     const prior = loadState().doneCard?.[tid];
-    if (!open && cardKind === "done" && commit && prior?.commit === commit) open = prior.id;
+    if (!open && cardKind === "done" && commit && prior?.commit === commit) {
+      const latest = await api(`/channels/${tid}/messages?limit=1`).catch(() => null);
+      if (latest?.[0]?.id === prior.id) open = prior.id;
+    }
     // Progress steps are kept per thread: each progress card lists the steps before it, and the
     // outcome card that replaces it keeps them as a short log, so the updates are not lost.
     const steps = loadState().progressCard?.[tid] ? (loadState().progressLog?.[tid] ?? []) : [];

@@ -210,9 +210,12 @@ fn serve(store: Store, keys: keys::Keys, port: &str, json: bool) -> io::Result<(
         }
         let (hub, keys) = (hub.clone(), keys.clone());
         std::thread::spawn(move || {
-            if download::is_http(&s) {
-                let _ = download::answer(s);
-            } else if let Ok(link) = Link::accept(s, &keys) {
+            let s = if download::is_http(&s) {
+                download::answer(s).ok().flatten()
+            } else {
+                Some(s)
+            };
+            if let Some(link) = s.and_then(|s| Link::accept(s, &keys).ok()) {
                 hub.worker(link);
             }
             hub.connections.fetch_sub(1, Ordering::SeqCst);
@@ -772,7 +775,7 @@ mod tests {
             .unwrap()
             .writer
             .clone();
-        let egress = egress::Egress::new(hub.rules.clone(), move |f| w.send(&f));
+        let egress = egress::Egress::new(Some(hub.rules.clone()), move |f| w.send(&f));
         let run = Arc::new(jobs::Link::new(7, egress).0);
         hub.peers.lock().unwrap().values_mut().next().unwrap().run = Some(run);
         let open = net::frame(2, Op::Open, to.as_bytes());
