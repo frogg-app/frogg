@@ -265,6 +265,7 @@ plg.worker.install = Auf diesem PC installieren
 plg.worker.update = Frogg Worker aktualisieren
 plg.worker.pair = Diesen PC koppeln
 plg.worker.note = Lädt Frogg Worker aus Froggs eigener Veröffentlichung, prüft die Signatur und koppelt ihn mit diesem Host. Du bestätigst diesen PC trotzdem noch in Frogg.
+plg.worker.note_update = Lädt den neuen Frogg Worker, prüft die Signatur, installiert und startet ihn. Kopplung und Einstellungen bleiben. Laufende Aufträge auf diesem PC enden.
 plg.worker.confirm = Beantworte die Frage im gerade geöffneten Fenster.
 plg.worker.downloading = Wird heruntergeladen… {percent} %
 plg.worker.installing = Wird geprüft und installiert…

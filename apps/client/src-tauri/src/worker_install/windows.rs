@@ -44,14 +44,29 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 }
 
 /// Asks in a native window owned by the app's. Cancel is the default and what Escape means.
-pub fn confirm(owner: isize, address: &str) -> bool {
+pub fn confirm(owner: isize, address: &str, update: bool) -> bool {
+    let (ask, button) = if update {
+        (
+            "Update Frogg Worker on this PC and pair it with this host? Jobs running on this PC end.",
+            "Update Frogg Worker",
+        )
+    } else {
+        (
+            "Install Frogg Worker on this PC and pair it with this host?",
+            "Install on this PC or Pair this PC",
+        )
+    };
     let text = wide(format!(
-        "Install Frogg Worker on this PC and pair it with this host?\n\n{address}\n\n\
+        "{ask}\n\n{address}\n\n\
          That host can then run jobs on this PC, inside Windows Sandbox. If Frogg Worker is \
          already paired with another host, this replaces it.\n\n\
-         Press OK only if you just chose Install on this PC and you know this host."
+         Press OK only if you just chose {button} and you know this host."
     ));
-    let title = wide("Install Frogg Worker");
+    let title = wide(if update {
+        "Update Frogg Worker"
+    } else {
+        "Install Frogg Worker"
+    });
     let flags = MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
     unsafe { MessageBoxW(owner as _, text.as_ptr(), title.as_ptr(), flags) == IDOK }
 }

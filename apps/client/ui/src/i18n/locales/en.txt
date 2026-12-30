@@ -264,6 +264,7 @@ plg.worker.install = Install on this PC
 plg.worker.update = Update Frogg Worker
 plg.worker.pair = Pair this PC
 plg.worker.note = Downloads Frogg Worker from Frogg's own release, checks its signature and pairs it with this host. You still approve this PC in Frogg.
+plg.worker.note_update = Downloads the new Frogg Worker, checks its signature, then installs and starts it. Its pairing and settings stay. Jobs running on this PC end.
 plg.worker.confirm = Answer the question in the window that just opened.
 plg.worker.downloading = Downloading… {percent}%
 plg.worker.installing = Checking and installing…

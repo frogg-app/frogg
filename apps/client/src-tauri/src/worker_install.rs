@@ -150,8 +150,9 @@ async fn run<R: Runtime>(
         .ok_or_else(|| Failure("link", String::new()))?
         .to_owned();
     publish(app, state_of(app, "confirming"));
+    let update = state_of(app, "confirming").outdated;
     let owner = window.hwnd().map_err(failed)?.0 as isize;
-    if !blocking(move || Ok(os::confirm(owner, &address))).await? {
+    if !blocking(move || Ok(os::confirm(owner, &address, update))).await? {
         return Ok(false);
     }
     let local = app.path().local_data_dir().map_err(failed)?;

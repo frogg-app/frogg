@@ -265,6 +265,7 @@ plg.worker.install = Instalar en este PC
 plg.worker.update = Actualizar Frogg Worker
 plg.worker.pair = Vincular este PC
 plg.worker.note = Descarga Frogg Worker de la versión publicada por Frogg, comprueba su firma y lo vincula con este host. Aún tendrás que aprobar este PC en Frogg.
+plg.worker.note_update = Descarga el nuevo Frogg Worker, comprueba su firma, lo instala y lo inicia. La vinculación y los ajustes se conservan. Los trabajos en curso en este PC terminan.
 plg.worker.confirm = Responde a la pregunta en la ventana que se acaba de abrir.
 plg.worker.downloading = Descargando… {percent} %
 plg.worker.installing = Comprobando e instalando…

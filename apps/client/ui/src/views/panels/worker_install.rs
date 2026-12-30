@@ -72,6 +72,7 @@ pub(super) fn InstallWorker(link: String) -> impl IntoView {
         ),
         "installing" => t("plg.worker.installing").to_owned(),
         "done" => t("plg.worker.done").to_owned(),
+        _ if state.with(|s| s.installed && s.outdated) => t("plg.worker.note_update").to_owned(),
         _ => t("plg.worker.note").to_owned(),
     };
     Some(view! {

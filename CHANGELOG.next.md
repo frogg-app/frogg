@@ -12,7 +12,8 @@ Short notes for each Frogg Next release, newest first.
 - A plugin's page lets you pick its version, older ones included, and keep it there. From a terminal:
   `frogg plugins update <id> --version <version>`, with `--pin` or `--unpin`.
 - Frogg Workers, a new plugin, lends a Windows PC to your agents for browser, compile and CI jobs.
-  Jobs run in Windows Sandbox and hold back while you use the PC. The Windows app can install it.
+  Jobs run in Windows Sandbox and hold back while you use the PC. The Windows app can install it, and
+  update it with one button under Install.
 - Frogg Workers shows bars for each worker's CPU, graphics card, memory and disk. Plugins can use such
   bars in their lists. Workers have to be updated to 0.6.0 to send them.
 - Items in a plugin's list can show details, links and their own buttons beside the list. Those that

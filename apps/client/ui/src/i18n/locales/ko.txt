@@ -265,6 +265,7 @@ plg.worker.install = 이 PC에 설치
 plg.worker.update = Frogg Worker 업데이트
 plg.worker.pair = 이 PC 페어링
 plg.worker.note = Frogg 공식 릴리스에서 Frogg Worker를 다운로드하고 서명을 확인한 뒤 이 호스트와 페어링합니다. 이후 Frogg에서 이 PC를 승인해야 합니다.
+plg.worker.note_update = 새 Frogg Worker를 다운로드하고 서명을 확인한 뒤 설치하고 시작합니다. 페어링과 설정은 유지됩니다. 이 PC에서 실행 중인 작업은 종료됩니다.
 plg.worker.confirm = 방금 열린 창의 질문에 답하세요.
 plg.worker.downloading = 다운로드 중… {percent}%
 plg.worker.installing = 확인하고 설치하는 중…

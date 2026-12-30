@@ -63,7 +63,10 @@ const open = async (page: Page, id: string) => {
   await card(page, `Fixture ${id}`).click();
   const tab = seg(page, "Panels & commands");
   if (await tab.count()) await tab.click();
-  await page.locator(".pl-panel").getByText("Approve it.").waitFor({ timeout: T });
+  await page
+    .locator(".pl-panel")
+    .getByText("Approve it.")
+    .waitFor({ state: "attached", timeout: T }); // folded in the app
 };
 const install = (page: Page) => page.locator(".pl-worker").getByRole("button");
 
@@ -107,6 +110,16 @@ await run({ daemonPort: 6893, webPort: 6894 }, async ({ url, host, repo, browser
   await app.locator(".pl-crumb-back").click();
   await open(app, "frogg.workers");
   await shot(app, "idle");
+
+  await app.evaluate(() =>
+    (window as never as { workerState(s: object): void }).workerState({
+      installed: true,
+      outdated: true,
+    }),
+  );
+  await app.locator(".pl-worker").getByText("Its pairing and settings stay").waitFor();
+  check((await install(app).innerText()).includes("Update Frogg Worker"), "no update button");
+  await shot(app, "update");
 
   await install(app).click();
   const calls = await app.evaluate("workerCalls");
