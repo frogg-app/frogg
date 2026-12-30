@@ -2,7 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- No page zoom: a pinch left the whole app zoomed and off-centre, and swipes moved the page
+         instead of the table under the finger. The image viewer has its own pinch zoom. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
     <!-- Keeps a plugin's sandboxed frame from moving itself to another address, whoever serves
          this page. The daemon sends it as a header too (apps/daemon-rs/src/web_ui.rs). -->
     <meta http-equiv="Content-Security-Policy" content="frame-src 'self' data:" />
