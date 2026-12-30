@@ -8,6 +8,10 @@ pub fn only_one() -> bool {
     true
 }
 
+pub fn keep_autostart() -> io::Result<()> {
+    Ok(())
+}
+
 pub fn run(app: Arc<App>) -> io::Result<()> {
     let a = app.clone();
     std::thread::spawn(move || {

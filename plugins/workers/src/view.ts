@@ -397,7 +397,7 @@ export function addGuide(link: string, web = false): string {
     `\`\`\`\n${link}\n\`\`\``,
     ...(web ? ["This link works over the internet and needs Frogg Worker 0.7 or newer."] : []),
     "Frogg Worker sets up the rest, and Frogg asks you to approve the computer.",
-    "**To update:** quit Frogg Worker, extract the new zip over the old folder and run it again. Nothing to pair.",
+    "**To update:** extract the new zip to a new folder and run **frogg-worker.exe** there. It takes over from the old one, which ends its jobs, and keeps the pairing and settings. Then delete the old folder.",
   ].join("\n\n");
 }
 

@@ -21,6 +21,7 @@ mod usage;
 use app::App;
 use compute_worker::keys;
 use std::{
+    cmp::Ordering,
     fs, io,
     path::Path,
     sync::Arc,
@@ -30,6 +31,8 @@ use std::{
 /// In the settings folder, which the sandbox can't reach: what a second start asks of this one.
 const REQUEST: &str = "request";
 const QUIT: &str = "quit";
+/// In the same folder: the version of the worker running now. Those before 0.8.1 leave none.
+pub const RUNNING: &str = "running";
 
 fn main() {
     if let Err(e) = run() {
@@ -71,6 +74,37 @@ fn hand_over(dir: &Path, request: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn number(version: &str) -> Option<[u32; 3]> {
+    let parts: Vec<u32> = version
+        .trim()
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
+/// What a start does while `running` is at work, by its version. `None` is a worker from before 0.8.1.
+fn replaces(mine: &str, running: Option<&str>) -> Ordering {
+    number(mine).cmp(&running.and_then(number))
+}
+
+/// Has an older worker quit, which ends its jobs, and waits until it is gone.
+fn take_over(dir: &Path) -> io::Result<()> {
+    say!("an older Frogg Worker is running: taking over from it");
+    let start = Instant::now();
+    // One that quit by itself meanwhile takes no request.
+    let asked = hand_over(dir, QUIT);
+    while !ui::only_one() {
+        if asked.is_err() || start.elapsed() > Duration::from_secs(45) {
+            return Err(io::Error::other(
+                "An older Frogg Worker is running and didn't quit. Quit it, then open this one again.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
 fn take_requests(app: &App, dir: &Path) {
     let file = dir.join(REQUEST);
     loop {
@@ -95,15 +129,25 @@ fn run() -> io::Result<()> {
     log::open(&dir);
     let request = asked(std::env::args().skip(1))?;
     if !ui::only_one() {
-        return match request {
-            Some(r) => hand_over(&dir, &r),
-            None => Err(io::Error::other("Frogg Worker is already running.")),
-        };
+        let running = fs::read_to_string(dir.join(RUNNING)).ok();
+        let newer = replaces(env!("CARGO_PKG_VERSION"), running.as_deref());
+        match request.as_deref() {
+            Some(QUIT) => return hand_over(&dir, QUIT),
+            _ if newer.is_gt() => take_over(&dir)?,
+            Some(link) => return hand_over(&dir, link),
+            None if newer.is_lt() => {
+                return Err(io::Error::other(
+                    "A newer Frogg Worker is already running. This older one isn't needed.",
+                ))
+            }
+            None => return Err(io::Error::other("Frogg Worker is already running.")),
+        }
     }
     if request.as_deref() == Some(QUIT) {
         return Ok(());
     }
     let _ = fs::remove_file(dir.join(REQUEST));
+    fs::write(dir.join(RUNNING), env!("CARGO_PKG_VERSION"))?;
     let mut config = config::load()?;
     if let Some(link) = request {
         config.link = link;
@@ -121,6 +165,9 @@ fn run() -> io::Result<()> {
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1)
     };
+    if let Err(e) = ui::keep_autostart() {
+        say!("couldn't start this copy with Windows: {e}");
+    }
     let app = Arc::new(App::new(config, keys, runtime));
     say!(
         "Frogg Worker {}, code {}",
@@ -155,6 +202,15 @@ mod tests {
         assert_eq!(ask(&[]).unwrap(), None);
         assert!(ask(&["--pair", "http://x"]).is_err());
         assert!(ask(&["--pair"]).is_err());
+    }
+
+    #[test]
+    fn only_a_newer_copy_takes_over() {
+        assert!(replaces("0.8.1", None).is_gt());
+        assert!(replaces("0.10.0", Some("0.9.9\n")).is_gt());
+        assert!(replaces("0.8.1", Some("0.8.1")).is_eq());
+        assert!(replaces("0.8.1", Some("0.8.2")).is_lt());
+        assert!(number(env!("CARGO_PKG_VERSION")).is_some());
     }
 
     #[test]

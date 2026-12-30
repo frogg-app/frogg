@@ -206,6 +206,9 @@ running from another folder is left alone and takes over the new pairing.
 `frogg-worker.exe` takes `--pair <link>` and `--quit`. If a worker is already running, it hands the request
 over through a file in the settings folder, which the sandbox can't reach.
 
+Since 0.8.1 a newer copy takes over from an older one: it asks it to quit, waits until it is gone, and starts with
+Windows in its place if the old one did. Before, it only said "already running", and the old version carried on.
+
 CI builds the package in `worker-package.yml`, in every release scope, and signs it with the app's update
 key. Node, playwright-core, Chromium and ffmpeg are pinned by checksum in
 `.github/actions/package-worker/package.sh`. A new Playwright version means new pins there. The cut

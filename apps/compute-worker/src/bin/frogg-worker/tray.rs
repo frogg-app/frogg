@@ -19,7 +19,7 @@ use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
     System::{
         Registry::{
             RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
@@ -56,12 +56,24 @@ pub fn fatal(text: &str) {
     message(text, MB_ICONERROR);
 }
 
-/// The mutex lives as long as the process.
+/// The mutex lives as long as the process that made it, and any other that keeps it open.
 pub fn only_one() -> bool {
     unsafe {
-        CreateMutexW(std::ptr::null(), 0, wide(r"Local\FroggWorker").as_ptr());
-        GetLastError() != ERROR_ALREADY_EXISTS
+        let mutex = CreateMutexW(std::ptr::null(), 0, wide(r"Local\FroggWorker").as_ptr());
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        if taken {
+            CloseHandle(mutex);
+        }
+        !taken
     }
+}
+
+/// When a worker starts with Windows, it is the copy opened last, not one an update left behind.
+pub fn keep_autostart() -> io::Result<()> {
+    if starts_with_windows() {
+        start_with_windows(true)?;
+    }
+    Ok(())
 }
 
 fn starts_with_windows() -> bool {

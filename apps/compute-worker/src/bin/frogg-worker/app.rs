@@ -336,6 +336,7 @@ impl App {
     pub fn quit(&self) -> ! {
         self.halt.store(true, Ordering::Relaxed);
         self.stop_sandbox("the worker was closed");
+        let _ = std::fs::remove_file(crate::config::dir().join(crate::RUNNING));
         std::process::exit(0);
     }
 
