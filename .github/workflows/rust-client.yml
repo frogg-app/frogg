@@ -17,7 +17,8 @@ name: Rust client
 #   (dmg, ad-hoc signed). With TAURI_SIGNING_PRIVATE_KEY set, the updater artifacts (signed
 #   AppImage, nsis exe and .app.tar.gz, each with a .sig) are produced too.
 # - android: a universal-ABI release APK, signed with Frogg Next's keystore (or the classic app's)
-#   when the secrets are present, else with the debug key.
+#   when the secrets are present, else with the debug key (android-apk.yml). On a Frogg Worker when
+#   one is free, and on GitHub's machine when none is or the worker doesn't deliver it.
 # Every bundle is uploaded as a workflow artifact named frogg-next-rs-<platform>.
 # - release: only when the Release workflow calls this with `release-tag` (every `-next.N` tag).
 #   Attaches Frogg-Next-<version>-<platform>-<arch>.<ext>, their .sig files, one
@@ -302,136 +303,83 @@ jobs:
             ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz
             ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz.sig
 
-  android:
-    needs: [check, ui]
+  # A lent PC (Frogg Workers, docs/plans/frogg-workers.md) when one is free, else GitHub's machine.
+  # Chosen first: `vars` keeps the value from the start of the run, and that one soon runs out.
+  android-runner:
+    name: android runner
+    if: inputs.ci-run == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+      worker: ${{ steps.pick.outputs.worker }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.SOURCE }}
           persist-credentials: false
-      - name: Stamp the release version
-        if: inputs.version != ''
-        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
-      - uses: actions/setup-java@v6
+          sparse-checkout: .github/actions
+      - id: pick
+        uses: ./.github/actions/frogg-worker-or
         with:
-          distribution: temurin
-          java-version: "21"
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.2.12479018
-          log-accepted-android-sdk-licenses: false
-      # setup-gradle only writes its cache on the default branch (main) unless told otherwise, so
-      # every frogg-next build started from an empty Gradle home and fetched the Kotlin and Android
-      # plugins from Maven Central, whose 429s failed the APK build on b623de07. frogg-next pushes
-      # now write it; everything else reads it.
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-read-only: ${{ env.SAVE_CACHE != 'true' }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/client
-          key: android
-          save-if: ${{ env.SAVE_CACHE }}
-      - uses: taiki-e/install-action@v2
-        with:
-          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
-          # (2.11.0); re-sync it when bumping.
-          tool: tauri-cli@2.13.0
-      - uses: actions/download-artifact@v8
-        with:
-          name: client-ui-dist
-          path: apps/client/ui/dist
-      # Frogg Next's keystore wins when it and its password are set, else the classic app's,
-      # else the APK is signed with the debug key (build.gradle.kts reads keystore.properties).
-      - name: Signing
-        env:
-          NEXT_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
-          NEXT_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
-          NEXT_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
-          NEXT_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
-          CLASSIC_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
-          CLASSIC_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
-          CLASSIC_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
-          CLASSIC_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
-        run: |
-          keystore="$RUNNER_TEMP/frogg-next-rs.keystore"
-          props=apps/client/src-tauri/gen/android/keystore.properties
-          if [ -n "$NEXT_KEYSTORE_BASE64" ] && [ -n "$NEXT_KEYSTORE_PASSWORD" ]; then
-            echo "Signing with the Frogg Next keystore (FROGG_NEXT_ANDROID_*)."
-            echo "$NEXT_KEYSTORE_BASE64" | base64 -d > "$keystore"
-            alias="${NEXT_KEY_ALIAS:-frogg-next}"; store_pw="$NEXT_KEYSTORE_PASSWORD"
-            key_pw="${NEXT_KEY_PASSWORD:-$NEXT_KEYSTORE_PASSWORD}"
-          elif [ -n "$CLASSIC_KEYSTORE_BASE64" ] && [ -n "$CLASSIC_KEYSTORE_PASSWORD" ]; then
-            echo "Signing with the classic app's keystore (FROGG_ANDROID_*)."
-            echo "$CLASSIC_KEYSTORE_BASE64" | base64 -d > "$keystore"
-            alias="${CLASSIC_KEY_ALIAS:-frogg}"; store_pw="$CLASSIC_KEYSTORE_PASSWORD"
-            key_pw="${CLASSIC_KEY_PASSWORD:-$CLASSIC_KEYSTORE_PASSWORD}"
-          else
-            echo "No Android signing secrets: the APK is debug-signed."
-            exit 0
-          fi
-          {
-            echo "storeFile=$keystore"
-            echo "storePassword=$store_pw"
-            echo "keyAlias=$alias"
-            echo "keyPassword=$key_pw"
-          } > "$props"
-      # Without these Gradle falls back to versionName 1.0 / versionCode 1, so no build ever
-      # installs over another. The code must rise per release, pre-release counter included:
-      # maj*10^7 + min*10^5 + patch*10^3 + N (a plain release takes N=999, above its betas).
-      - name: Stamp Android version
-        working-directory: apps/client/src-tauri
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
-          if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[a-z]+\.([0-9]+))?$ ]]; then
-            echo "::error::Unexpected client version '$version'"; exit 1
-          fi
-          n=${BASH_REMATCH[5]:-999}
-          code=$(( BASH_REMATCH[1]*10000000 + BASH_REMATCH[2]*100000 + BASH_REMATCH[3]*1000 + n ))
-          echo "Android versionName $version, versionCode $code"
-          jq --arg v "$version" --argjson c "$code" \
-            '.version = $v | .bundle.android = ((.bundle.android // {}) + {versionCode: $c})' \
-            tauri.conf.json > tauri.conf.json.tmp && mv tauri.conf.json.tmp tauri.conf.json
-      - name: Build APK
-        working-directory: apps/client/src-tauri
-        run: |
-          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":null}}'
-      # Android only updates an install signed by the same certificate. Without signing secrets
-      # the APK must carry the committed public debug key, never a per-runner one.
-      - name: Check APK signing certificate
-        run: |
-          props=apps/client/src-tauri/gen/android/keystore.properties
-          while IFS= read -r -d '' apk; do
-            cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-            echo "$apk: $cert"
-            if [ ! -f "$props" ] && [ "$cert" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
-              echo "::error::$apk is not signed with the committed public debug key; installs could not update to it."
-              exit 1
-            fi
-          done < <(find apps/client/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
-      - uses: actions/upload-artifact@v7
-        with:
-          name: frogg-next-rs-android
-          if-no-files-found: error
-          retention-days: 14
-          path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          # The repo variable FROGG_NEXT_ANDROID_RUNNER=hosted keeps it on GitHub's machine.
+          state: ${{ vars.FROGG_NEXT_ANDROID_RUNNER != 'hosted' && vars.FROGG_WORKERS || '' }}
+          tools: node rust android
+
+  # The PC can stop at any time, so a failure here only means that `android` builds it instead.
+  android-worker:
+    name: android on a worker
+    needs: [check, ui, android-runner]
+    if: needs.android-runner.outputs.worker == 'true'
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      runner: ${{ needs.android-runner.outputs.runner }}
+      optional: true
+      source: ${{ inputs.release-tag || github.sha }}
+      version: ${{ inputs.version }}
+      save-cache: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+    secrets:
+      FROGG_NEXT_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
+      FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
+      FROGG_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
+      FROGG_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
+
+  # Runs also when android-runner itself failed.
+  android:
+    needs: [check, ui, android-runner, android-worker]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.ui.result == 'success' &&
+      needs.android-worker.outputs.built != 'true'
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      runner: '"ubuntu-latest"'
+      source: ${{ inputs.release-tag || github.sha }}
+      version: ${{ inputs.version }}
+      save-cache: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+    secrets:
+      FROGG_NEXT_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
+      FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
+      FROGG_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
+      FROGG_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
 
   # The only job with write access, and only on a release call: the builds above stay read-only.
   # It attaches either this run's bundles (all of check, smoke, desktop and android passed) or,
   # with `ci-run`, the bundles that frogg-next.yml run built and vetted the same way.
   release:
     name: Attach to GitHub release
-    needs: [check, smoke, desktop, android]
+    needs: [check, smoke, desktop, android, android-worker]
     if: >-
       !cancelled() && inputs.release-tag != '' &&
       (inputs.ci-run != '' || (needs.check.result == 'success' && needs.smoke.result == 'success' &&
-      needs.desktop.result == 'success' && needs.android.result == 'success'))
+      needs.desktop.result == 'success' &&
+      (needs.android.result == 'success' || needs.android-worker.outputs.built == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
