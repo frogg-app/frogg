@@ -25,6 +25,16 @@ const CLOSE: u8 = 8;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
+/// The socket itself, not a copy: on Windows a copy keeps the read limit it was made with, so
+/// clearing it on the original left quiet connections to end after `TIMEOUT`.
+struct Shared(Arc<TcpStream>);
+
+impl Read for Shared {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(b)
+    }
+}
+
 type Sender = Arc<Mutex<Box<dyn Write + Send>>>;
 
 fn bad(why: &str) -> io::Error {
@@ -77,9 +87,10 @@ fn connect_trusting(mut s: TcpStream, host: &str, roots: RootCertStore) -> io::R
         tls: tls.clone(),
         out: Arc::new(Mutex::new(s.try_clone()?)),
     };
+    let s = Arc::new(s);
     let read = TlsRead {
         tls,
-        from: s.try_clone()?,
+        from: Shared(s.clone()),
         out: write.clone(),
         raw: Vec::new(),
     };
@@ -92,8 +103,9 @@ fn prepare(s: &TcpStream) -> io::Result<()> {
     s.set_write_timeout(Some(STALLED))
 }
 
+/// `read` has to read from `s` itself.
 fn open(
-    s: TcpStream,
+    s: Arc<TcpStream>,
     mut read: Box<dyn Read + Send>,
     mut write: Box<dyn Write + Send>,
     host: &str,
@@ -147,8 +159,8 @@ pub fn accept(mut s: TcpStream, head: &str) -> io::Result<TcpStream> {
          Sec-WebSocket-Accept: {}\r\n\r\n",
         accept_key(key)
     )?;
-    let (read, write) = (Box::new(s.try_clone()?), Box::new(s.try_clone()?));
-    bridge(s, read, write, false)
+    let (write, s) = (Box::new(s.try_clone()?), Arc::new(s));
+    bridge(s.clone(), Box::new(Shared(s)), write, false)
 }
 
 /// A connected pair on this machine. Someone else's connection is not taken for ours.
@@ -168,7 +180,7 @@ fn pair() -> io::Result<(TcpStream, TcpStream)> {
 
 /// Ends when either side does. The link notices silence, and closes its end.
 fn bridge(
-    s: TcpStream,
+    s: Arc<TcpStream>,
     read: Box<dyn Read + Send>,
     write: Box<dyn Write + Send>,
     mask: bool,
@@ -177,7 +189,7 @@ fn bridge(
     let (near, far) = pair()?;
     let write: Sender = Arc::new(Mutex::new(write));
     let (mut from, mut to) = (far.try_clone()?, far);
-    let (out, socket) = (write.clone(), s.try_clone()?);
+    let (out, socket) = (write.clone(), s.clone());
     std::thread::spawn(move || {
         let mut b = vec![0; CHUNK];
         while let Ok(n @ 1..) = from.read(&mut b) {
@@ -296,7 +308,7 @@ struct TlsWrite {
 
 struct TlsRead {
     tls: Arc<Mutex<ClientConnection>>,
-    from: TcpStream,
+    from: Shared,
     out: TlsWrite,
     raw: Vec<u8>,
 }
@@ -457,8 +469,8 @@ mod tests {
         check(|at| {
             let s = TcpStream::connect(at).unwrap();
             prepare(&s).unwrap();
-            let (r, w) = (s.try_clone().unwrap(), s.try_clone().unwrap());
-            open(s, Box::new(r), Box::new(w), "x").unwrap()
+            let (w, s) = (s.try_clone().unwrap(), Arc::new(s));
+            open(s.clone(), Box::new(Shared(s)), Box::new(w), "x").unwrap()
         });
     }
 
