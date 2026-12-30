@@ -151,13 +151,39 @@ runs-on: [self-hosted, windows, x64, frogg-worker, node, android]
 `git` is added when there is a pack. Names after `+` in the settings are added to every job of that repository.
 
 When such a job is queued and a computer is free, the plugin makes a runner for one job and runs it. The
-token stays on this host. It needs write access to **Administration** and read access to **Actions**, for only these
+token stays on this host. It needs write access to **Administration** and **Variables** and read access to **Actions**, for only these
 repositories. Without one, `gh auth token` is used.
 
 Only `push`, `workflow_dispatch`, `schedule`, `repository_dispatch` and `release` jobs run. Pull requests and
 forks never do. That is checked before a runner is made, again in the sandbox before the first step, and once more
 from here. A public repository still isn't a good fit: a stranger's pull request can ask for these labels,
 and each one it sends uses up a sandbox start before it is refused.
+
+**GitHub's machines when no worker is free.** A job with these labels otherwise waits in GitHub's queue, up to 24 hours. The
+plugin keeps the repository variable `FROGG_WORKERS` up to date; it runs out after 10 minutes when this host is gone. Let a
+small job choose:
+
+```yaml
+jobs:
+  where:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        uses: frogg-app/frogg/.github/actions/frogg-worker-or@frogg-next
+        with:
+          state: ${{ vars.FROGG_WORKERS }}
+          tools: node android
+          otherwise: ubuntu-latest
+  build:
+    needs: where
+    runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
+```
+
+The steps have to work on both. A computer that goes away between the choice and the start still leaves the job waiting, and
+one that goes away during the job fails it. Two jobs that choose at once may both choose the same free computer; the second then
+waits for the first.
 
 GitHub stops giving jobs to old runners. Update `github-runner` under **Build tools** when the page says so.
 

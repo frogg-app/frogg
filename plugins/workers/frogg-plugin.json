@@ -87,7 +87,7 @@
         "key": "githubToken",
         "title": "GitHub token",
         "type": "secret",
-        "description": "Needs write access to administration, to add runners, and read access to actions. It stays on this host. Empty: uses gh's sign-in here."
+        "description": "Needs write access to administration, to add runners, and to variables, to say whether a worker is free, and read access to actions. It stays on this host. Empty: uses gh's sign-in here."
       },
       {
         "key": "ciAllow",

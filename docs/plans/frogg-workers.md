@@ -359,6 +359,15 @@ branch `ci/android-worker-trial`. What it took:
 
 **Not checked:** the example for Jenkins, and the offer below with a real worker.
 
+### GitHub's machines when no worker is free
+
+A job's `runs-on` can't change once it is queued, so a small job chooses first: `.github/actions/frogg-worker-or`. It can't ask this
+host, and its token can't list runners. The plugin writes the repository variable `FROGG_WORKERS` instead: the build tools
+there are, and when that runs out, 10 minutes ahead. It is written at once when a worker comes or goes, else every 5
+minutes, so a host that is gone counts as no worker. Anything unreadable does too. No workflow uses it yet.
+
+Left open: a computer that goes away between the choice and the start leaves the job waiting, and two jobs can choose the same one.
+
 ### Offering a worker for CI
 
 `plugins/workers/src/ci-offer.ts`: when a worker that takes CI jobs is connected, Frogg asks whether to use it for the GitHub
