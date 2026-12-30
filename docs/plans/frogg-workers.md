@@ -374,11 +374,25 @@ choosing job comes first, without `needs`.
 variable `FROGG_NEXT_ANDROID_RUNNER=hosted` turns the PC off for it.
 
 It has to be able to fail. On 2026-12-30 the sandbox on the one PC ended by itself ("ExitCode 1") in three of five such builds,
-after 6 to 8 minutes, and three times in three minutes with no CI job. The cause isn't known; in a build that passed, about 6
-of its 12 GB were free in every sample. GitHub notices about 5 minutes later, and the release takes the APK
+after 6 to 8 minutes, and with browsers alone. See "Why sandboxes ended" below. GitHub notices about 5 minutes later, and the release takes the APK
 whenever it comes, for up to 3 hours.
 
 Left open: a computer that goes away between the choice and the start leaves the job waiting, and two jobs can choose the same one.
+
+### Why sandboxes ended (2026-12-30, fixed in worker and hub 0.8.0)
+
+Windows Sandbox never failed. Our helper inside it quit with code 1, and `wsb exec` passes on only the code, not what a program prints.
+
+- **Reproduced:** a browser client that stopped reading held up the hub's thread for that PC, and so every job there. After 30 s the
+  helper took the channel for dead. The PC could also wait for the sandbox while holding the lock its own reader needed.
+- **Also fixed, not seen happen:** the PC stopped reading for good, without a word, at the first file error; a Playwright
+  server that ended took the sandbox with it; after 60 s of silence nobody looked for a stale copy of the file any more.
+- **The rule now:** a thread that empties a channel waits for nothing else. Queues are in `outbox.rs`, and one that
+  overflows cuts off only its own job. The helper leaves its reason in the file `why`.
+- **Ruled out by measuring on that PC:** memory, file errors (280,000 reads) and stale copies while busy (370,000 comparisons).
+- **Open:** which of these ended the Android builds. 0.8.0 will say.
+
+`apps/compute-worker/scripts/stress-test.mjs` fails on 0.7.0.
 
 ### Offering a worker for CI
 

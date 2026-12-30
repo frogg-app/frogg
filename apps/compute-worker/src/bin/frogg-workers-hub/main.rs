@@ -18,6 +18,7 @@ use compute_worker::{
     frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, USAGE},
     keys,
     link::{Link, Writer},
+    outbox::Drain,
     playwright,
     usage::Usage,
 };
@@ -29,15 +30,29 @@ use std::{
     net::{Shutdown, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicU32, AtomicUsize, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
 use store::{Info, Store};
 
 const MAX_CONNECTIONS: usize = 32;
+/// What a browser client or build may leave unread. Past it, only that one is cut off.
+const UNREAD: usize = 128 << 20;
 /// Computers waiting for an answer at once, so strangers on the network can't flood the owner.
 const MAX_WAITING: usize = 8;
+
+/// Prints a line, without waiting for whoever reads them: the threads that listen to the computers say
+/// things too, and must not stand still while the plugin is busy.
+fn print(line: String) {
+    static LINES: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || rx.iter().for_each(|l| println!("{l}")));
+        tx
+    });
+    let _ = lines.send(line);
+}
 
 struct Peer {
     conn: u32,
@@ -51,7 +66,7 @@ struct Peer {
     /// How busy its PC is. Older workers don't say.
     knows_usage: bool,
     usage: Option<Usage>,
-    streams: HashMap<u32, TcpStream>,
+    streams: HashMap<u32, Drain>,
     /// Playwright versions whose browsers it has, such as `1.66`.
     playwright: Vec<String>,
     /// It takes builds right now, though it may be busy with one.
@@ -70,7 +85,7 @@ impl Peer {
     /// Ends all it was doing.
     fn drop_streams(&mut self, why: &str) {
         for (_, s) in self.streams.drain() {
-            let _ = s.shutdown(Shutdown::Both);
+            s.cut();
         }
         if let Some(b) = self.build.take() {
             b.end(why);
@@ -183,14 +198,13 @@ fn serve(store: Store, keys: keys::Keys, port: &str, json: bool) -> io::Result<(
     });
     let keys = Arc::new(keys);
     if json {
-        println!(
-            "{}",
-            json!({ "event": "ready", "key": keys::base32(&keys.public) })
-        );
+        print(json!({ "event": "ready", "key": keys::base32(&keys.public) }).to_string());
         let h = hub.clone();
         std::thread::spawn(move || h.commands());
     } else {
-        println!("workers on port {port}, browsers on ws://127.0.0.1:{client_port}/");
+        print(format!(
+            "workers on port {port}, browsers on ws://127.0.0.1:{client_port}/"
+        ));
     }
     hub.report();
     hub.report_ci();
@@ -277,10 +291,7 @@ impl Hub {
                 _ => Err(io::Error::other("unknown command")),
             };
             let error = done.err().map(|e| e.to_string());
-            println!(
-                "{}",
-                json!({ "event": "reply", "id": v["id"], "error": error })
-            );
+            print(json!({ "event": "reply", "id": v["id"], "error": error }).to_string());
             self.report();
             self.report_ci();
         }
@@ -299,7 +310,7 @@ impl Hub {
                           "jobs": jobs.collect::<Vec<_>>() });
         let mut last = self.printed_ci.lock().unwrap();
         if self.json && *last != now {
-            println!("{now}");
+            print(now.to_string());
             *last = now;
         }
     }
@@ -349,9 +360,9 @@ impl Hub {
             return;
         }
         if self.json {
-            println!("{}", json!({ "event": "workers", "workers": list }));
+            print(json!({ "event": "workers", "workers": list }).to_string());
         } else {
-            println!("workers: {list}");
+            print(format!("workers: {list}"));
         }
         *last = list;
     }
@@ -454,6 +465,7 @@ impl Hub {
         }
     }
 
+    /// Never waits for anything but the worker: what it stops reading for holds up all its jobs.
     fn read(&self, code: &str, conn: u32, link: &mut Link) -> io::Result<()> {
         loop {
             let f = link.reader.recv()?;
@@ -499,12 +511,8 @@ impl Hub {
                     b.pass(&f.data);
                 }
                 Kind::Data => {
-                    let s = p.streams.get(&f.stream).and_then(|s| s.try_clone().ok());
-                    drop(all);
-                    if let Some(mut s) = s {
-                        if s.write_all(&f.data).is_err() {
-                            let _ = s.shutdown(Shutdown::Both);
-                        }
+                    if p.streams.get(&f.stream).is_some_and(|s| !s.push(&f.data)) {
+                        p.streams.remove(&f.stream);
                     }
                 }
                 Kind::Load => {
@@ -520,7 +528,7 @@ impl Hub {
                 Kind::Close => {
                     self.log(code, &f.data);
                     if let Some(s) = p.streams.remove(&f.stream) {
-                        let _ = s.shutdown(Shutdown::Both);
+                        s.finish();
                     } else if let Some(r) = p.run.take_if(|r| r.id == f.stream) {
                         drop(all);
                         let why = store::plain(&String::from_utf8_lossy(&f.data));
@@ -547,12 +555,9 @@ impl Hub {
             return;
         }
         if self.json {
-            println!(
-                "{}",
-                json!({ "event": "log", "message": format!("{code}: {why}") })
-            );
+            print(json!({ "event": "log", "message": format!("{code}: {why}") }).to_string());
         } else {
-            println!("{code}: {why}");
+            print(format!("{code}: {why}"));
         }
     }
 
@@ -583,7 +588,8 @@ impl Hub {
             free.filter(fits)
                 .max_by_key(|p| p.slots - p.streams.len())
                 .and_then(|p| {
-                    p.streams.insert(id, s.try_clone().ok()?);
+                    p.streams
+                        .insert(id, Drain::new(s.try_clone().ok()?, UNREAD));
                     Some(p.writer.clone())
                 })
         };
@@ -610,7 +616,9 @@ impl Hub {
         }
         let _ = writer.send(&Frame::new(Kind::Close, id, []));
         for p in self.peers.lock().unwrap().values_mut() {
-            p.streams.remove(&id);
+            if let Some(s) = p.streams.remove(&id) {
+                s.cut();
+            }
         }
         self.report();
     }

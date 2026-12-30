@@ -11,6 +11,7 @@ use compute_worker::{
     frame::{Frame, Kind, BUILDS, CI, USAGE},
     keys,
     link::{Link, Writer},
+    outbox::Outbox,
     ws,
 };
 use std::{
@@ -487,7 +488,7 @@ impl App {
         job.sandbox
             .as_mut()
             .unwrap()
-            .send(&Frame::new(Kind::Open, stream, []))
+            .push(Frame::new(Kind::Open, stream, []))
     }
 
     /// Does nothing when it already runs.
@@ -499,21 +500,27 @@ impl App {
             if let Some(p) = &packs {
                 fs::create_dir_all(p)?;
             }
-            let (mut s, mut from) = sandbox::start(
+            let (s, mut from) = sandbox::start(
                 &self.runtime,
                 packs.as_deref(),
                 &config::dir(),
                 config.sandbox_memory(pc::memory_mb()),
                 &self.halt,
             )?;
+            let broken = s.broken();
             job.project = None;
             *self.stopper.lock().unwrap() = Some(s.stopper());
-            let sent = s.send(&Frame::new(Kind::Cpu, 0, [cpu]));
+            let sent = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
             job.sandbox = Some(s);
             sent?;
             let app = self.clone();
             std::thread::spawn(move || {
-                while let Ok(f) = from.recv() {
+                loop {
+                    let f = match from.recv() {
+                        Ok(f) => f,
+                        // Also when the sandbox was stopped, which nobody asks about then.
+                        Err(e) => return broken.set(&format!("reading from it: {e}")),
+                    };
                     match f.kind {
                         Kind::Data => app.reply(&f),
                         Kind::Net if app.may_connect() => app.reply(&f),
@@ -564,14 +571,21 @@ impl App {
             None => {}
         }
         job.last_used = Instant::now();
-        let Some(s) = &mut job.sandbox else { return };
-        let sent = s.send(f);
+        let Some(to) = job.sandbox.as_ref().map(|s| s.outbox()) else {
+            return;
+        };
         drop(job);
-        if let Err(e) = sent {
-            // A lost message would leave the job hanging, so end it.
-            say!("stopping the sandbox: {e}");
-            self.stop_sandbox(&e.to_string());
-        }
+        Self::hand_over(&to, f);
+    }
+
+    /// Never call it with the job locked, see `Sandbox::outbox`. It only fails when the sandbox is
+    /// ending, which `watch_pc` sees too, and knows why.
+    pub fn hand_over(to: &Outbox, f: &Frame) {
+        let _ = if f.kind == Kind::Close {
+            to.push(f.clone())
+        } else {
+            to.send(f.clone())
+        };
     }
 
     fn drop_streams(&self) {
@@ -579,7 +593,7 @@ impl App {
         job.streams.clear();
         self.finish(&mut job);
         if let Some(s) = &mut job.sandbox {
-            let _ = s.send(&Frame::new(Kind::Reset, 0, []));
+            let _ = s.push(Frame::new(Kind::Reset, 0, []));
         }
     }
 
@@ -679,10 +693,10 @@ impl App {
                         }
                         if told_cpu != cpu {
                             told_cpu = cpu;
-                            let _ = s.send(&Frame::new(Kind::Cpu, 0, [cpu]));
+                            let _ = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
                         }
                         if let Some(said) = s.ended() {
-                            stop = Some(format!("the sandbox ended by itself{said}"));
+                            stop = Some(format!("the sandbox failed: {said}"));
                         } else if policy.over_limit(&now, cpu) {
                             stop = Some("a job went over the CPU limit".into());
                         } else if idle && stop.is_none() {
