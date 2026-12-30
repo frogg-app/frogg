@@ -1,10 +1,11 @@
 // Runs the built plugin with a stand-in for Frogg and a real hub: approvals by notice, form and button,
 // getting Frogg Worker for other computers, and a host the hub isn't built for.
-// Build both first (see ci-test.mjs, and `npm run build` in plugins/workers). Never talks to GitHub: the
-// provider isn't allowed here, so it asks nothing.
+// Build both first (see ci-test.mjs, and `npm run build` in plugins/workers). Never talks to GitHub:
+// a stand-in answers for its API.
 // Usage: node plugin-test.mjs [folder made by plugins/workers/scripts/package.sh] [the pinned worker zip]
 // Without the zip, a wrong one is offered and has to be refused.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -47,12 +48,22 @@ const release = http.createServer((_, r) => {
 });
 await new Promise((r) => release.listen(0, "127.0.0.1", r));
 const realFetch = globalThis.fetch;
-globalThis.fetch = (url, options) => {
+const github = [];
+globalThis.fetch = async (url, options) => {
+  if (String(url).startsWith("https://api.github.com/")) {
+    github.push(new URL(url).pathname);
+    return Response.json({ permissions: { admin: true }, workflow_runs: [], runners: [] });
+  }
   if (!String(url).startsWith("https://github.com/frogg-app/frogg/releases/"))
     return realFetch(url, options);
   asked++;
   return realFetch(`http://127.0.0.1:${release.address().port}/`, options);
 };
+
+// One of the host's projects, with workflows and a GitHub remote.
+mkdirSync(at("app/.github/workflows"), { recursive: true });
+execFileSync("git", ["init", "-q", at("app")]);
+execFileSync("git", ["-C", at("app"), "remote", "add", "origin", "git@github.com:me/app.git"]);
 
 const settings = new Map([
   ["port", 7980],
@@ -72,7 +83,12 @@ const contextFor = (dataDir) => ({
   host: { features: ["ui.notices"] },
   signal: stop.signal,
   log: { info: say, warn: say, error: say, debug: say },
-  settings: { get: async (k) => settings.get(k), onChange: (f) => listeners.push(f) },
+  settings: {
+    get: async (k) => settings.get(k),
+    set: async (k, v) => set(k, v),
+    onChange: (f) => listeners.push(f),
+  },
+  workspaces: { listProjects: async () => [{ rootPath: at("app") }] },
   rpc: { handle: (m, f) => handlers.set(m, f) },
   ui: {
     setNotice: (id, n) => (n ? notices.set(id, n) : notices.delete(id)),
@@ -127,6 +143,25 @@ try {
     (await call("panel.ci.render")).items.find((i) => i.id === "github").subtitle,
     /not a repository: nonsense/,
   );
+  // The repository of a project is offered, and one press sets GitHub up.
+  await call("ci.remove", { code: "github" });
+  const rows = async () => (await call("panel.ci.render")).items;
+  set("githubRepos", "");
+  await until("the offer", async () => (await rows()).some((i) => i.id === "repo:me/app"));
+  assert.ok(!notices.has("repo:me/app"), "no worker takes CI jobs");
+  const repo = "me/app";
+  await assert.rejects(
+    async () => call("ci.repo-add", { repo }, { agentId: "a" }),
+    /Only a person/,
+  );
+  await assert.rejects(async () => call("ci.repo-add", { repo: "me/other" }), /isn't one of/);
+  await call("ci.repo-add", { repo });
+  assert.equal(settings.get("githubRepos"), repo);
+  await until("GitHub to be allowed", async () =>
+    (await rows()).some((i) => i.id === "github" && i.badge === "Allowed"),
+  );
+  assert.ok(!(await rows()).some((i) => i.id === "repo:me/app"));
+  assert.ok(github.includes("/repos/me/app"));
   set("ciAllow", "jenkins.lan:8080 what");
   await until("the warning", () => toasts.some((t) => /Not usable: what/.test(t)));
   assert.ok(!log.join().includes("not-a-token"));

@@ -1,13 +1,20 @@
 {
   "id": "frogg.workers",
   "name": "Frogg Workers",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "apiVersion": 2,
   "scope": "daemon",
   "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits. This host has to run Linux on x64.",
   "author": "Frogg",
   "entry": { "daemon": "dist/daemon.js" },
-  "capabilities": ["rpc", "ui.contribute", "settings.store", "network", "process.spawn"],
+  "capabilities": [
+    "rpc",
+    "ui.contribute",
+    "settings.store",
+    "network",
+    "process.spawn",
+    "workspaces.read"
+  ],
   "contributes": {
     "commands": [{ "id": "workers.status", "title": "Frogg Workers: show status" }],
     "panels": [
@@ -80,7 +87,7 @@
         "key": "githubToken",
         "title": "GitHub token",
         "type": "secret",
-        "description": "Needs write access to administration, to add runners, and read access to actions. It stays on this host. Empty: uses gh's sign-in here."
+        "description": "Needs write access to administration, to add runners, and to variables, to say whether a worker is free, and read access to actions. It stays on this host. Empty: uses gh's sign-in here."
       },
       {
         "key": "ciAllow",
