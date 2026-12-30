@@ -90,7 +90,9 @@ export class Offer {
 
   /** The version the hub's computers can get here. */
   get version(): string {
-    return this.bundled.length > 0 ? this.o.pluginVersion : this.app.version;
+    // A bundled zip has no version of its own. The pinned one has, and is known by its size.
+    const other = this.bundled.length > 0 && !this.bundled.some((d) => d.bytes === this.app.bytes);
+    return other ? this.o.pluginVersion : this.app.version;
   }
 
   async state(): Promise<OfferState> {

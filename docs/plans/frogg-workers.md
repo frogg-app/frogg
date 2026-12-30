@@ -366,6 +366,13 @@ host, and its token can't list runners. The plugin writes the repository variabl
 there are, and when that runs out, 10 minutes ahead. It is written at once when a worker comes or goes, else every 5
 minutes, so a host that is gone counts as no worker. Anything unreadable does too. No workflow uses it yet.
 
+Branch `ci/android-on-worker` builds Frogg Next's APK this way, signing included. Not merged: on 2026-12-30 the sandbox on the PC
+ended by itself twice, after 8 and 6 minutes of that build ("ExitCode 1"), though the same build had finished there hours before.
+GitHub then says the runner lost communication, about 5 minutes later.
+
+`vars` in a run keeps its value from the start of the run (seen 2026-12-30: a choice made 8 minutes in found it expired). So the
+choosing job comes first, without `needs`.
+
 Left open: a computer that goes away between the choice and the start leaves the job waiting, and two jobs can choose the same one.
 
 ### Offering a worker for CI

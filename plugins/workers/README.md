@@ -181,7 +181,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
 ```
 
-The steps have to work on both. A computer that goes away between the choice and the start still leaves the job waiting, and
+Give the choosing job no `needs`: a run sees the variable as it was when the run started. The steps have to work on both. A computer that goes away between the choice and the start still leaves the job waiting, and
 one that goes away during the job fails it. Two jobs that choose at once may both choose the same free computer; the second then
 waits for the first.
 
