@@ -458,6 +458,11 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                     <span class="muted">{role_t.map(|r| format!("This device is {} {r}.", if r.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })).unwrap_or_default()}</span>
                     {owner.then(|| view! { <HostUpdate version=version.clone() /> })}
                 </Card>
+                {crate::views::settings::pages::host::web_client_supported().then(|| view! {
+                    <Card title="Web client">
+                        <crate::views::settings::pages::host::WebClientRows />
+                    </Card>
+                })}
                 <here::TailscaleCard host=host_s.get_value() info=raw_info />
                 <look::HostLook host_id=hid.get_value() />
             </div>

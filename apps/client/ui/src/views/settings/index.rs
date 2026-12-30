@@ -142,8 +142,9 @@ pub const ENTRIES: &[Entry] = &[
     e("overview", "Name", "Shown on this device only", "host name rename"),
     e("connections", "Relay", "Reach this host from anywhere, end-to-end encrypted", "remote e2ee"),
     e("overview", "Remove host", "", "delete forget host"),
-    e("connections", "Start with the daemon", "", "web client"),
-    e("connections", "Interface", "", "web client listen"),
+    e("connections", "Open Frogg in a browser", "Use Frogg from a browser, with nothing to install", "web client server start with the daemon"),
+    e("connections", "Who can open it", "", "web client interface listen network"),
+    e("connections", "Password", "Browsers sign in with it", "web client login sign in"),
     // Host · Devices & access
     e("devices", "Owner", "Everything, including pairing and security", "roles access"),
     e("devices", "Operator", "Drive sessions, approve, run terminals", "roles access"),

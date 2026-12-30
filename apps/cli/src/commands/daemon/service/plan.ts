@@ -2,7 +2,7 @@ import { brand } from "@frogg/branding";
 import path from "node:path";
 import { SERVICE_UNIT_VERSION, SERVICE_UNIT_VERSION_KEY } from "@frogg/server";
 
-const brandEnvKey = (suffix: string) => `${brand.envPrefix}_${suffix}`;
+export const brandEnvKey = (suffix: string) => `${brand.envPrefix}_${suffix}`;
 
 /**
  * What "start Frogg when I log in" means on each platform, as data: a file to
@@ -52,6 +52,11 @@ export interface ServicePlanInput {
   listen: string;
   /** Only explicit launch overrides should mask future config.json edits. */
   persistListen?: boolean;
+  /**
+   * Start the web client with the daemon by default. Off for new services; an installed one
+   * that had it keeps it, so an update does not take a browser-only user's access away.
+   */
+  webUi?: boolean;
   /** Written into the unit as `FROGG_HOME` when the caller pinned one. */
   froggHome?: string;
   /** Prepended to the service's PATH so agent CLIs stay visible to the daemon. */
@@ -188,8 +193,7 @@ Type=notify
 NotifyAccess=all
 WatchdogSec=30
 ExecStart=${exec}
-${stop}${input.persistListen === false ? "" : `Environment=${brandEnvKey("LISTEN")}=${input.listen}\n`}Environment=${brandEnvKey("WEB_UI_ENABLED")}=true
-Environment=${unitQuote(`PATH=${servicePath(input)}`)}
+${stop}${input.persistListen === false ? "" : `Environment=${brandEnvKey("LISTEN")}=${input.listen}\n`}${input.webUi ? `Environment=${brandEnvKey("WEB_UI_ENABLED")}=true\n` : ""}Environment=${unitQuote(`PATH=${servicePath(input)}`)}
 ${home}${executionEnv}Restart=always
 RestartSec=5
 KillMode=${killMode}
@@ -251,10 +255,9 @@ ${programArguments}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-${input.persistListen === false ? "" : plistEntry(brandEnvKey("LISTEN"), input.listen)}${plistEntry(
-    brandEnvKey("WEB_UI_ENABLED"),
-    "true",
-  )}${plistEntry("PATH", servicePath(input))}${
+${input.persistListen === false ? "" : plistEntry(brandEnvKey("LISTEN"), input.listen)}${
+    input.webUi ? plistEntry(brandEnvKey("WEB_UI_ENABLED"), "true") : ""
+  }${plistEntry("PATH", servicePath(input))}${
     input.froggHome ? plistEntry(`${brand.envPrefix}_HOME`, input.froggHome) : ""
   }  </dict>
   <key>RunAtLoad</key><true/>

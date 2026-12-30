@@ -123,11 +123,13 @@ test("the native installer listens on every network interface and starts without
   const { stdout: output } = await promisify(execFile)("bash", [installer], { env: f.env });
   const unit = readFileSync(path.join(f.home, ".config/systemd/user/frogg-daemon.service"), "utf8");
   assert.ok(unit.includes(`Environment=FROGG_LISTEN=0.0.0.0:${service.port}`));
+  assert.ok(!unit.includes("WEB_UI_ENABLED"));
+  assert.match(output, /web client: +off/);
   const addresses = Object.values(networkInterfaces())
     .flat()
     .filter((entry) => !entry.internal && entry.family === "IPv4");
   for (const { address } of addresses) {
-    assert.ok(output.includes(`web UI: http://${address}:${service.port}/`));
+    assert.ok(output.includes(`daemon address: ${address}:${service.port}`));
   }
   assert.ok(!output.includes("<this-hosts-network-address>"));
   assert.match(output, /verified running daemon 0.0.1/);

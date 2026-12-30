@@ -198,6 +198,8 @@ const FeatureWebUiSchema = z
     host: z.string().min(1).optional(),
     /** Port of the web client; the brand's web port by default. */
     port: z.number().int().min(1).max(65535).optional(),
+    /** scrypt hash of the web client's own password, set from the app (Rust daemon). */
+    passwordHash: z.string().min(1).optional(),
   })
   .strict();
 

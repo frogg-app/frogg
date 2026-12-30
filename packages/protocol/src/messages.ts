@@ -2376,6 +2376,8 @@ export const DaemonWebUiUpdateRequestSchema = z.object({
   startOnLaunch: z.boolean().optional(),
   /** Interface address to bind; one of the status's `interfaces`. */
   host: z.string().optional(),
+  /** Sets the web client's own password; null removes it. Needs `webUiPassword`. */
+  password: z.string().nullable().optional(),
 });
 export const DaemonWebUiStartRequestSchema = z.object({
   type: z.literal("daemon.web_ui.start.request"),
@@ -5240,6 +5242,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(webUiControl): added in v1.6.7, remove gate after 2027-09-29.
         // daemon.web_ui.* start/stop/configure the web client's own server.
         webUiControl: z.boolean().optional(),
+        // COMPAT(webUiPassword): added in v1.8.0-next.51, remove gate after 2027-12-31.
+        // daemon.web_ui.update takes `password`; browsers then sign in before the app loads.
+        webUiPassword: z.boolean().optional(),
         // COMPAT(devDaemonRebuild): added in v1.6.7, remove gate after 2027-09-29.
         // daemon.dev_daemon.rebuild and the rebuild fields on the development daemon status.
         devDaemonRebuild: z.boolean().optional(),
@@ -7629,6 +7634,8 @@ export const DaemonWebUiStatusSchema = z.object({
   /** Start-on-launch is set by the daemon's environment or command line. */
   startOnLaunchPinned: z.boolean(),
   interfaces: z.array(DaemonWebUiInterfaceSchema),
+  /** Browsers sign in with the web client's own password. */
+  passwordSet: z.boolean().optional(),
   /** Why the last start failed, if it did. */
   lastError: z.string().nullable(),
 });

@@ -45,14 +45,23 @@ test("branded service default listen is the brand's loopback bind", () => {
 });
 
 test("systemd unit uses the brand env prefix for listen and web UI", () => {
-  const contents = resolveServicePlan(planInput()).file?.contents ?? "";
+  const contents = resolveServicePlan(planInput({ webUi: true })).file?.contents ?? "";
   expect(contents).toContain("Environment=ACME_LISTEN=127.0.0.1:10099");
   expect(contents).toContain("Environment=ACME_WEB_UI_ENABLED=true");
   expect(contents).not.toMatch(/FROGG_(LISTEN|WEB_UI_ENABLED)/);
 });
 
+test("a new service leaves the web client off", () => {
+  for (const platform of ["linux", "darwin"] as const) {
+    const contents = resolveServicePlan(planInput({ platform })).file?.contents ?? "";
+    expect(contents).toContain("ACME_LISTEN");
+    expect(contents).not.toContain("WEB_UI_ENABLED");
+  }
+});
+
 test("launchd plist uses the brand env prefix for listen and web UI", () => {
-  const contents = resolveServicePlan(planInput({ platform: "darwin" })).file?.contents ?? "";
+  const contents =
+    resolveServicePlan(planInput({ platform: "darwin", webUi: true })).file?.contents ?? "";
   expect(contents).toContain("<key>ACME_LISTEN</key><string>127.0.0.1:10099</string>");
   expect(contents).toContain("<key>ACME_WEB_UI_ENABLED</key><string>true</string>");
   expect(contents).not.toMatch(/FROGG_(LISTEN|WEB_UI_ENABLED)/);

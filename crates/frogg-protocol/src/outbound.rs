@@ -15980,6 +15980,8 @@ pub struct DaemonWebUiGetStatusResponsePayload {
     #[serde(rename = "startOnLaunchPinned")]
     pub start_on_launch_pinned: bool,
     pub interfaces: Vec<DaemonWebUiGetStatusResponsePayloadInterfacesItem>,
+    #[serde(rename = "passwordSet", skip_serializing_if = "Option::is_none")]
+    pub password_set: Option<bool>,
     #[serde(rename = "lastError")]
     pub last_error: Option<String>,
     #[serde(rename = "requestId")]
@@ -16009,6 +16011,8 @@ pub struct DaemonWebUiUpdateResponsePayload {
     #[serde(rename = "startOnLaunchPinned")]
     pub start_on_launch_pinned: bool,
     pub interfaces: Vec<DaemonWebUiUpdateResponsePayloadInterfacesItem>,
+    #[serde(rename = "passwordSet", skip_serializing_if = "Option::is_none")]
+    pub password_set: Option<bool>,
     #[serde(rename = "lastError")]
     pub last_error: Option<String>,
     #[serde(rename = "requestId")]
@@ -16038,6 +16042,8 @@ pub struct DaemonWebUiStartResponsePayload {
     #[serde(rename = "startOnLaunchPinned")]
     pub start_on_launch_pinned: bool,
     pub interfaces: Vec<DaemonWebUiStartResponsePayloadInterfacesItem>,
+    #[serde(rename = "passwordSet", skip_serializing_if = "Option::is_none")]
+    pub password_set: Option<bool>,
     #[serde(rename = "lastError")]
     pub last_error: Option<String>,
     #[serde(rename = "requestId")]
@@ -16067,6 +16073,8 @@ pub struct DaemonWebUiStopResponsePayload {
     #[serde(rename = "startOnLaunchPinned")]
     pub start_on_launch_pinned: bool,
     pub interfaces: Vec<DaemonWebUiStopResponsePayloadInterfacesItem>,
+    #[serde(rename = "passwordSet", skip_serializing_if = "Option::is_none")]
+    pub password_set: Option<bool>,
     #[serde(rename = "lastError")]
     pub last_error: Option<String>,
     #[serde(rename = "requestId")]

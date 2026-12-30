@@ -4817,6 +4817,12 @@
                 },
                 "host": {
                   "type": "string"
+                },
+                "password": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [

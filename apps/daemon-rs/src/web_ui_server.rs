@@ -3,7 +3,8 @@
 //!
 //! It serves the bundled web app and nothing else: the page connects to the daemon's port for
 //! everything it does. Loopback by default; the owner picks an interface (or every interface)
-//! from the app. Settings persist in `config.json` under `features.webUi`.
+//! from the app. Settings persist in `config.json` under `features.webUi`. With a password set,
+//! nothing is served until the browser signs in (`web_login.rs`).
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -14,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
+
+use crate::web_login;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 const ALL_INTERFACES: &str = "0.0.0.0";
@@ -36,6 +39,8 @@ pub type IsHttps = Arc<dyn Fn(SocketAddr, &HeaderMap) -> bool + Send + Sync>;
 pub struct Settings {
     pub start_on_launch: bool,
     pub host: String,
+    /// scrypt hash of the web client's own password; none: no sign-in page.
+    pub password_hash: Option<String>,
 }
 
 pub struct Options {
@@ -49,6 +54,8 @@ pub struct Options {
     pub start_on_launch_pinned: bool,
     pub gate: Option<Gate>,
     pub is_https: Option<IsHttps>,
+    /// Signs browsers in; without it a password cannot be set.
+    pub login: Option<web_login::Hooks>,
     /// Overrides the host's interfaces (tests).
     pub interfaces: Option<Vec<(String, String)>>,
 }
@@ -70,6 +77,8 @@ pub struct WebUiServer {
     state: tokio::sync::Mutex<State>,
     /// Bound host while running, for the synchronous origin check.
     bound: Mutex<Option<String>>,
+    /// The password hash, shared with the running server so a change applies at once.
+    password: Arc<Mutex<Option<String>>>,
 }
 
 /// `listWebUiInterfaces`: loopback, each non-internal IPv4 address, then every interface.
@@ -260,20 +269,41 @@ fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str) -> String {
     }
 }
 
-async fn serve(
-    dist: Arc<PathBuf>,
-    label: Arc<String>,
+/// What every request needs from the server.
+struct Site {
+    dist: PathBuf,
+    label: String,
+    port: u16,
     daemon_port: u16,
     gate: Option<Gate>,
     is_https: Option<IsHttps>,
-    peer: SocketAddr,
-    request: axum::extract::Request,
-) -> Response {
+    login: Option<web_login::Hooks>,
+    password: Arc<Mutex<Option<String>>>,
+}
+
+async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Request) -> Response {
     let mut headers = request.headers().clone();
     // The page talks to the daemon, not to this server: point its connection hint (and the
     // claim page's pairing link) at the daemon's port on the same host name. That port speaks
     // no TLS, so a page behind an https proxy goes back to the address it came from.
-    let use_tls = is_https.is_some_and(|is_https| is_https(peer, &headers));
+    let use_tls = site
+        .is_https
+        .as_ref()
+        .is_some_and(|is_https| is_https(peer, &headers));
+    let password = site.password.lock().unwrap().clone();
+    if let Some((hooks, hash)) = site.login.as_ref().zip(password) {
+        let at_login = request.uri().path() == "/login";
+        if at_login && request.method() == axum::http::Method::POST {
+            let body = request.into_body();
+            return web_login::sign_in(hooks, peer, headers, body, hash, site.port, use_tls).await;
+        }
+        if !web_login::signed_in(&headers, site.port, &hash, hooks) {
+            return web_login::locked(&headers, &site.label);
+        }
+        if at_login {
+            return axum::response::Redirect::to("/").into_response();
+        }
+    }
     if use_tls {
         let forwarded = headers
             .get("x-forwarded-host")
@@ -285,9 +315,9 @@ async fn serve(
     } else if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
         let name = hostname_of(host);
         let rewritten = if name.contains(':') {
-            format!("[{name}]:{daemon_port}")
+            format!("[{name}]:{}", site.daemon_port)
         } else {
-            format!("{name}:{daemon_port}")
+            format!("{name}:{}", site.daemon_port)
         };
         if let Ok(value) = rewritten.parse() {
             headers.insert("host", value);
@@ -297,13 +327,13 @@ async fn serve(
     if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if let Some(gate) = gate {
+    if let Some(gate) = &site.gate {
         if let Some(page) = gate(peer, headers.clone()).await {
             return page;
         }
     }
     let accept = headers.get("accept-encoding").and_then(|v| v.to_str().ok());
-    let Some(resolved) = crate::web_ui::resolve(&dist, request.uri().path(), accept) else {
+    let Some(resolved) = crate::web_ui::resolve(&site.dist, request.uri().path(), accept) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut builder = Response::builder()
@@ -317,7 +347,7 @@ async fn serve(
             .get("host")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        inject_hint(&html, host, use_tls, &label).into_bytes()
+        inject_hint(&html, host, use_tls, &site.label).into_bytes()
     } else {
         let Ok(bytes) = tokio::fs::read(&resolved.file).await else {
             return StatusCode::NOT_FOUND.into_response();
@@ -343,7 +373,9 @@ async fn serve(
 impl WebUiServer {
     pub fn new(options: Options) -> Self {
         let settings = options.settings.clone();
+        let password = Arc::new(Mutex::new(settings.password_hash.clone()));
         Self {
+            password,
             options,
             state: tokio::sync::Mutex::new(State {
                 settings,
@@ -379,6 +411,7 @@ impl WebUiServer {
             "interfaces": self.interfaces().into_iter()
                 .map(|(address, name)| json!({ "address": address, "name": name }))
                 .collect::<Vec<_>>(),
+            "passwordSet": state.settings.password_hash.is_some(),
             "lastError": state.last_error,
         })
     }
@@ -431,23 +464,20 @@ impl WebUiServer {
             }
         };
         state.last_error = None;
-        let dist = Arc::new(dist);
-        let label = Arc::new(self.options.label.clone());
-        let daemon_port = self.options.daemon_port;
-        let gate = self.options.gate.clone();
-        let is_https = self.options.is_https.clone();
+        let site = Arc::new(Site {
+            dist,
+            label: self.options.label.clone(),
+            port,
+            daemon_port: self.options.daemon_port,
+            gate: self.options.gate.clone(),
+            is_https: self.options.is_https.clone(),
+            login: self.options.login.clone(),
+            password: self.password.clone(),
+        });
         let app = axum::Router::new().fallback(
             move |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
                   request: axum::extract::Request| {
-                serve(
-                    dist.clone(),
-                    label.clone(),
-                    daemon_port,
-                    gate.clone(),
-                    is_https.clone(),
-                    peer,
-                    request,
-                )
+                serve(site.clone(), peer, request)
             },
         );
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -498,6 +528,7 @@ impl WebUiServer {
         &self,
         start_on_launch: Option<bool>,
         host: Option<&str>,
+        password: Option<Option<&str>>,
     ) -> Option<String> {
         if start_on_launch.is_some() && self.options.start_on_launch_pinned {
             return Some(
@@ -510,6 +541,35 @@ impl WebUiServer {
                 return Some(format!("{host} is not an interface of this machine."));
             }
         }
+        if let Some(Some(password)) = password {
+            if self.options.login.is_none() {
+                return Some("This daemon cannot ask for a web client password.".into());
+            }
+            let length = password.chars().count();
+            if !(web_login::PASSWORD_MIN..=web_login::PASSWORD_MAX).contains(&length) {
+                return Some(format!(
+                    "The password must be {} to {} characters",
+                    web_login::PASSWORD_MIN,
+                    web_login::PASSWORD_MAX
+                ));
+            }
+        }
+        let new_hash = match password {
+            Some(Some(password)) => {
+                let password = password.to_string();
+                // The KDF is slow on purpose.
+                match tokio::task::spawn_blocking(move || {
+                    crate::device_rpc::hash_password(&password)
+                })
+                .await
+                {
+                    Ok(hash) => Some(Some(hash)),
+                    Err(_) => return Some("Could not set the password.".into()),
+                }
+            }
+            Some(None) => Some(None),
+            None => None,
+        };
         let mut state = self.state.lock().await;
         let previous = state.settings.host.clone();
         let settings = Settings {
@@ -517,11 +577,13 @@ impl WebUiServer {
             host: host
                 .map(str::to_string)
                 .unwrap_or(state.settings.host.clone()),
+            password_hash: new_hash.unwrap_or(state.settings.password_hash.clone()),
         };
         if let Err(error) = self.save(&settings) {
             tracing::warn!(%error, "could not save web client settings");
             return Some(error);
         }
+        *self.password.lock().unwrap() = settings.password_hash.clone();
         state.settings = settings;
         if state.running.is_some() && state.settings.host != previous {
             self.stop_locked(&mut state).await;
@@ -544,6 +606,12 @@ impl WebUiServer {
             web["enabled"] = json!(settings.start_on_launch);
         }
         web["host"] = json!(settings.host);
+        match &settings.password_hash {
+            Some(hash) => web["passwordHash"] = json!(hash),
+            None => {
+                web.as_object_mut().map(|web| web.remove("passwordHash"));
+            }
+        }
         crate::daemon_config::save_config(home, &persisted)
     }
 
@@ -645,10 +713,15 @@ pub fn options_from(home: &Path, daemon_port: u16, label: String, gate: Option<G
         settings: Settings {
             start_on_launch,
             host,
+            password_hash: web["passwordHash"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+                .map(str::to_string),
         },
         start_on_launch_pinned: false,
         gate,
         is_https: None,
+        login: None,
         interfaces: None,
     }
 }
@@ -688,6 +761,12 @@ pub async fn handle(server: &WebUiServer, message: &Value) -> Option<Value> {
                 .update(
                     message.get("startOnLaunch").and_then(Value::as_bool),
                     message.get("host").and_then(Value::as_str),
+                    // null removes the password; absent leaves it.
+                    message.get("password").and_then(|p| match p {
+                        Value::Null => Some(None),
+                        Value::String(p) => Some(Some(p.as_str())),
+                        _ => None,
+                    }),
                 )
                 .await
         }
@@ -740,10 +819,12 @@ mod tests {
             settings: Settings {
                 start_on_launch: false,
                 host: DEFAULT_HOST.into(),
+                password_hash: None,
             },
             start_on_launch_pinned: false,
             gate: None,
             is_https: None,
+            login: None,
             interfaces: Some(vec![
                 ("127.0.0.1".into(), "loopback".into()),
                 ("0.0.0.0".into(), "all".into()),
@@ -828,7 +909,7 @@ mod tests {
         );
         assert!(other.status().await["lastError"].is_string());
 
-        assert_eq!(s.update(Some(true), Some("0.0.0.0")).await, None);
+        assert_eq!(s.update(Some(true), Some("0.0.0.0"), None).await, None);
         assert_eq!(s.status().await["host"], "0.0.0.0");
         assert!(get(port, "/").await.starts_with("HTTP/1.1 200"));
         let saved: Value =
@@ -839,13 +920,16 @@ mod tests {
             json!({ "enabled": true, "host": "0.0.0.0" })
         );
         assert_eq!(
-            s.update(None, Some("10.9.9.9")).await.as_deref(),
+            s.update(None, Some("10.9.9.9"), None).await.as_deref(),
             Some("10.9.9.9 is not an interface of this machine.")
         );
         // A damaged file is left alone, and the setting stays what it was.
         let config = tmp.path().join("config.json");
         std::fs::write(&config, "{,}").unwrap();
-        let refused = s.update(Some(false), Some("127.0.0.1")).await.unwrap();
+        let refused = s
+            .update(Some(false), Some("127.0.0.1"), None)
+            .await
+            .unwrap();
         assert!(refused.contains("Invalid JSON"), "{refused}");
         assert_eq!(s.status().await["host"], "0.0.0.0");
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "{,}");
@@ -891,6 +975,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_password_locks_the_app_until_the_browser_signs_in() {
+        let tmp = crate::dev_daemon::tests::tempdir();
+        std::fs::write(tmp.path().join("index.html"), "<head></head>the app").unwrap();
+        std::fs::write(tmp.path().join("app.js"), "code").unwrap();
+        let port = free_port();
+        let mut s = server(tmp.path(), Some(tmp.path().to_path_buf()), port);
+        let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let device_known = known.clone();
+        s.options.login = Some(web_login::Hooks {
+            sign_in: Arc::new(|_, _, body, hash| {
+                Box::pin(async move {
+                    let body: Value = serde_json::from_slice(&body).unwrap();
+                    let password = body["password"].as_str().unwrap();
+                    if !crate::auth::verify_password(password, &hash) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let made = json!({ "credentialId": "crd_1", "credential": "secret" });
+                    (StatusCode::CREATED, axum::Json(made)).into_response()
+                })
+            }),
+            device_known: Arc::new(move |id| {
+                id == "crd_1" && device_known.load(std::sync::atomic::Ordering::Relaxed)
+            }),
+        });
+        assert_eq!(s.start().await, None);
+        let html = "Accept: text/html\r\n";
+        assert!(get_with(port, "/", html).await.contains("the app"));
+
+        let short = s.update(None, None, Some(Some("short"))).await.unwrap();
+        assert!(short.contains("8 to"), "{short}");
+        assert_eq!(
+            s.update(None, None, Some(Some("correct horse"))).await,
+            None
+        );
+        assert_eq!(s.status().await["passwordSet"], true);
+        let saved = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
+        assert!(saved.contains("scrypt$") && !saved.contains("correct horse"));
+
+        // The running server locks at once: a page to sign in on, nothing of the app.
+        let page = get_with(port, "/some/route", html).await;
+        assert!(
+            page.contains("Welcome back") && !page.contains("the app"),
+            "{page}"
+        );
+        assert!(get(port, "/app.js").await.starts_with("HTTP/1.1 401"));
+
+        let post = |password: &str| {
+            let body = json!({ "password": password }).to_string();
+            let request = format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            async move {
+                let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                sock.write_all(request.as_bytes()).await.unwrap();
+                let mut out = String::new();
+                sock.read_to_string(&mut out).await.unwrap();
+                out
+            }
+        };
+        let refused = post("wrong horse").await;
+        assert!(refused.starts_with("HTTP/1.1 401") && !refused.contains("set-cookie"));
+        let reply = post("correct horse").await;
+        assert!(reply.starts_with("HTTP/1.1 201"), "{reply}");
+        let cookie = reply
+            .lines()
+            .find_map(|l| l.strip_prefix("set-cookie: "))
+            .unwrap();
+        assert!(
+            cookie.contains("HttpOnly") && !cookie.contains("secret"),
+            "{cookie}"
+        );
+        let cookie = format!(
+            "{html}Cookie: a=b; {}\r\n",
+            cookie.split(';').next().unwrap()
+        );
+        assert!(get_with(port, "/", &cookie).await.contains("the app"));
+
+        // Removing the device signs the browser out.
+        known.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(get_with(port, "/", &cookie).await.contains("Welcome back"));
+        known.store(true, std::sync::atomic::Ordering::Relaxed);
+        // So does a new password, even the same one again.
+        assert_eq!(
+            s.update(None, None, Some(Some("correct horse"))).await,
+            None
+        );
+        assert!(get_with(port, "/", &cookie).await.contains("Welcome back"));
+
+        let reply = handle(
+            &s,
+            &json!({ "type": "daemon.web_ui.update.request", "requestId": "r", "password": null }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["payload"]["passwordSet"], false);
+        assert!(get_with(port, "/", html).await.contains("the app"));
+        let saved = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
+        assert!(!saved.contains("passwordHash"));
+        s.stop().await;
+    }
+
+    #[tokio::test]
     async fn reports_a_missing_build_and_a_pinned_setting() {
         let tmp = crate::dev_daemon::tests::tempdir();
         let mut s = server(tmp.path(), None, free_port());
@@ -900,7 +1089,7 @@ mod tests {
         );
         s.options.start_on_launch_pinned = true;
         assert!(s
-            .update(Some(true), None)
+            .update(Some(true), None, None)
             .await
             .unwrap()
             .contains("environment or command line"));
@@ -923,7 +1112,7 @@ mod tests {
         let tmp = crate::dev_daemon::tests::tempdir();
         std::fs::write(
             tmp.path().join("config.json"),
-            r#"{"features":{"webUi":{"enabled":true,"host":"0.0.0.0","port":7777,"distDir":"web"}}}"#,
+            r#"{"features":{"webUi":{"enabled":true,"host":"0.0.0.0","port":7777,"distDir":"web","passwordHash":"scrypt$x"}}}"#,
         )
         .unwrap();
         let o = options_from(tmp.path(), 1, "l".into(), None);
@@ -931,7 +1120,8 @@ mod tests {
             o.settings,
             Settings {
                 start_on_launch: true,
-                host: "0.0.0.0".into()
+                host: "0.0.0.0".into(),
+                password_hash: Some("scrypt$x".into()),
             }
         );
         assert_eq!(o.port, 7777);

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sign in · {{name}}</title>
+<style>
+{{colors}}
+:root{--muted:color-mix(in srgb,var(--fg) 66%,var(--bg));--panel:color-mix(in srgb,var(--fg) 4%,var(--bg));--line:color-mix(in srgb,var(--fg) 14%,var(--bg))}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{min-height:100vh;min-height:100dvh;display:grid;background:var(--bg);color:var(--fg);font:14px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+aside{display:none;position:relative;overflow:hidden;background:var(--panel);border-right:1px solid var(--line);padding:48px;flex-direction:column;justify-content:space-between}
+aside .big{position:absolute;left:-60px;bottom:-90px;width:420px;height:420px;color:var(--accent);opacity:.07}
+.brand{position:relative;display:flex;align-items:center;gap:12px;font-size:26px;font-weight:600;letter-spacing:-.01em}
+.brand svg{width:32px;height:32px;color:var(--accent)}
+.pitch{position:relative;max-width:24rem}
+.pitch p{margin:0;font-size:18px;line-height:1.6}
+.pitch p+p{margin-top:8px;font-size:14px;color:var(--muted)}
+main{display:flex;align-items:center;justify-content:center;padding:48px 20px}
+.form{width:100%;max-width:24rem}
+.form .brand{margin-bottom:32px;font-size:22px}
+h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.sub{margin:4px 0 0;color:var(--muted);overflow-wrap:anywhere}
+form{margin-top:28px;display:flex;flex-direction:column;gap:14px}
+label{display:block;margin-bottom:6px;font-size:13px;font-weight:500}
+.field{position:relative}
+input{width:100%;padding:11px 44px 11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg);font:inherit;font-size:16px}
+input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input[aria-invalid=true]{border-color:var(--bad)}
+.eye{position:absolute;inset:0 0 0 auto;width:44px;display:flex;align-items:center;justify-content:center;border:0;background:none;color:var(--muted);cursor:pointer}
+.eye:hover{color:var(--fg)}
+.eye svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.eye[aria-pressed=false] .off{display:none}
+#error{min-height:20px;margin:0;font-size:13px;color:var(--bad)}
+.go{padding:11px 16px;border:0;border-radius:8px;background:var(--accent);color:var(--accent-fg);font:inherit;font-weight:600;cursor:pointer}
+.go:hover{filter:brightness(1.06)}
+.go:disabled{opacity:.6;cursor:default}
+@media (min-width:1024px){body{grid-template-columns:1.05fr 1fr}aside{display:flex}.form .brand{display:none}}
+</style>
+</head>
+<body>
+<aside>
+  <svg class="big" viewBox="0 0 24 24" aria-hidden="true">{{gem}}</svg>
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true">{{gem}}</svg>{{name}}</div>
+  <div class="pitch"><p>Your coding agents, from any browser.</p><p>Sign in to pick up your sessions where you left them.</p></div>
+</aside>
+<main>
+  <div class="form">
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true">{{gem}}</svg>{{name}}</div>
+    <h1>Welcome back</h1>
+    <p class="sub">Sign in to {{host}}.</p>
+    <form id="form" method="post" action="/login" novalidate>
+      <div>
+        <label for="password">Password</label>
+        <div class="field">
+          <input id="password" name="password" type="password" autocomplete="current-password" required autofocus aria-describedby="error">
+          <button id="eye" class="eye" type="button" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M3 3l18 18"/></svg></button>
+        </div>
+      </div>
+      <p id="error" role="alert"></p>
+      <button id="go" class="go" type="submit">Sign in</button>
+    </form>
+  </div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const password = $("password"), eye = $("eye"), go = $("go"), error = $("error");
+  const fail = (text) => {
+    error.textContent = text;
+    password.setAttribute("aria-invalid", text ? "true" : "false");
+  };
+  eye.onclick = () => {
+    const show = password.type === "password";
+    password.type = show ? "text" : "password";
+    eye.setAttribute("aria-pressed", String(show));
+    eye.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  };
+  const browser = () => {
+    const ua = navigator.userAgent;
+    const name = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+    const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+    return os ? `${name} on ${os}` : name;
+  };
+  $("form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (!password.value) {
+      fail("Enter the password.");
+      password.focus();
+      return;
+    }
+    fail("");
+    go.disabled = true;
+    go.textContent = "Signing in…";
+    try {
+      const reply = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: password.value, deviceName: browser() }),
+      });
+      if (reply.status === 201) {
+        // The app reads this once on load and connects with it (state/connection.rs).
+        sessionStorage.setItem("frogg.web-login", await reply.text());
+        if (location.pathname === "/login") location.replace("/");
+        else location.reload();
+        return;
+      }
+      if (reply.status === 429) fail("Too many tries. Wait a few minutes, then try again.");
+      else if (reply.status >= 500) fail("Something went wrong on the host. Try again in a moment.");
+      else fail("That password isn't right.");
+    } catch {
+      fail("Can't reach the host. Try again in a moment.");
+    }
+    go.disabled = false;
+    go.textContent = "Sign in";
+    password.focus();
+  };
+})();
+</script>
+</body>
+</html>

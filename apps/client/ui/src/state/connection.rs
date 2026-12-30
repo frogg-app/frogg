@@ -123,25 +123,108 @@ const RECONNECT_MAX_MS: u64 = 300_000;
 /// Consecutive failed dials (first try included) before retries stop until the user asks.
 pub const GIVE_UP_AFTER: u32 = 5;
 
-/// Where the page itself was served from, when that may be a daemon (http(s), not the Trunk dev
-/// server or the Tauri webview).
-fn same_origin_candidate() -> Option<String> {
-    served_hint().or_else(page_origin)
+/// The daemon behind a page its web client served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Served {
+    endpoint: String,
+    tls: bool,
+    label: Option<String>,
 }
 
-/// The daemon's web UI server (packages/server web-ui.ts) runs on its own port and injects
-/// `window.__FROGG_INITIAL_DAEMON_CONNECTION__ = { listen: "host:daemonPort", … }` into the page.
-fn served_hint() -> Option<String> {
+/// The daemon's web UI server (`web_ui_server.rs`) runs on its own port and injects
+/// `window.__FROGG_INITIAL_DAEMON_CONNECTION__ = { listen: "host:daemonPort", useTls, label }`
+/// into the page.
+fn served() -> Option<Served> {
     let window = web_sys::window()?;
     let hint = js_sys::Reflect::get(&window, &"__FROGG_INITIAL_DAEMON_CONNECTION__".into()).ok()?;
     if !hint.is_object() {
         return None;
     }
-    let listen = js_sys::Reflect::get(&hint, &"listen".into())
-        .ok()?
-        .as_string()?;
-    let listen = listen.trim();
-    (!listen.is_empty()).then(|| listen.to_owned())
+    let get = |key: &str| js_sys::Reflect::get(&hint, &key.into()).ok();
+    let location = window.location();
+    served_from(
+        &get("listen")?.as_string()?,
+        get("useTls").and_then(|v| v.as_bool()) == Some(true),
+        get("label").and_then(|v| v.as_string()),
+        location.protocol().is_ok_and(|p| p == "https:"),
+        &location.host().unwrap_or_default(),
+    )
+}
+
+/// A page on https can only open wss. When the daemon could not tell (a proxy it does not
+/// trust ended TLS), its own port speaks none, so the way back is the page's own address.
+fn served_from(
+    listen: &str,
+    tls: bool,
+    label: Option<String>,
+    page_https: bool,
+    page_host: &str,
+) -> Option<Served> {
+    let label = label.filter(|l| !l.trim().is_empty());
+    let endpoint = if page_https && !tls && !page_host.is_empty() {
+        if page_host
+            .rsplit(':')
+            .next()
+            .is_some_and(|p| p.parse::<u16>().is_ok())
+        {
+            page_host.to_owned()
+        } else {
+            format!("{page_host}:443")
+        }
+    } else {
+        listen.trim().to_owned()
+    };
+    (!endpoint.is_empty()).then_some(Served {
+        endpoint,
+        tls: tls || page_https,
+        label,
+    })
+}
+
+/// Whether the active host is the one whose web client served this page.
+pub fn served_by_active_host() -> bool {
+    let active = crate::state::get().hosts.active_id.get_untracked();
+    let host = active.and_then(|id| crate::state::get().hosts.find_untracked(&id));
+    served()
+        .zip(host)
+        .is_some_and(|(served, host)| served.endpoint == host.endpoint)
+}
+
+/// Where the sign-in page (`web_login.html`) leaves the credential it was given.
+const WEB_LOGIN_KEY: &str = "frogg.web-login";
+
+/// Reads that credential, once.
+fn take_web_login() -> Option<Value> {
+    let store = web_sys::window()?.session_storage().ok()??;
+    let text = store.get_item(WEB_LOGIN_KEY).ok()??;
+    let _ = store.remove_item(WEB_LOGIN_KEY);
+    serde_json::from_str(&text).ok()
+}
+
+/// The host a sign-in on its web client leads to.
+fn signed_in_host(served: &Served, login: &Value) -> Option<Host> {
+    let text = |key: &str| {
+        login
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    let name = served.label.clone();
+    let name = name.unwrap_or_else(|| host_name_of(&served.endpoint));
+    let mut host = Host::new(name, served.endpoint.clone());
+    host.tls = Some(served.tls);
+    host.password = Some(text("credential")?.to_owned());
+    host.server_id = text("serverId").map(str::to_owned);
+    host.fingerprint = text("fingerprint").map(str::to_owned);
+    host.role = text("role").map(str::to_owned);
+    Some(host)
+}
+
+fn host_name_of(endpoint: &str) -> String {
+    endpoint
+        .rsplit_once(':')
+        .map_or(endpoint, |(host, _)| host)
+        .to_owned()
 }
 
 fn page_origin() -> Option<String> {
@@ -359,8 +442,12 @@ impl Connections {
     /// when a daemon served it. Nothing else is dialled: a plain web page on 127.0.0.1 must not
     /// probe this machine's daemon (#149); the user pairs or adds a host instead.
     pub fn start(&self) {
+        let served = served();
+        if let Some(served) = &served {
+            self.adopt_served(served);
+        }
         let saved = self.hosts.hosts.with_untracked(|h| !h.is_empty());
-        match start_plan(saved, query_endpoint(), same_origin_candidate()) {
+        match start_plan(saved, query_endpoint(), page_origin()) {
             StartPlan::Idle => {}
             StartPlan::Saved => {
                 if let Some(host) = self.hosts.active_or_first() {
@@ -381,6 +468,38 @@ impl Connections {
                     }
                 });
             }
+        }
+    }
+
+    /// Points this browser at the daemon whose web client served the page: signed in with what
+    /// the sign-in page left, else by address (the host's page then asks to pair).
+    fn adopt_served(&self, served: &Served) {
+        if let Some(host) = take_web_login().and_then(|login| signed_in_host(served, &login)) {
+            let host = self.hosts.upsert(host);
+            self.hosts.active_id.set(Some(host.id));
+            return;
+        }
+        let known = self.hosts.hosts.with_untracked(|hosts| {
+            hosts
+                .iter()
+                .find(|h| !h.is_relay() && h.endpoint == served.endpoint)
+                .cloned()
+        });
+        match known {
+            // Saved before the page said so, or by hand: a page on https cannot use plain ws.
+            Some(host) if served.tls && host.tls != Some(true) => {
+                self.hosts.update(&host.id, |h| h.tls = Some(true));
+            }
+            Some(_) => {}
+            None if self.hosts.hosts.with_untracked(|h| h.is_empty()) => {
+                let name = served.label.clone();
+                let name = name.unwrap_or_else(|| host_name_of(&served.endpoint));
+                let mut host = Host::new(name, served.endpoint.clone());
+                host.tls = Some(served.tls);
+                let host = self.hosts.add(host);
+                self.hosts.active_id.set(Some(host.id));
+            }
+            None => {}
         }
     }
 
@@ -943,7 +1062,33 @@ impl Connections {
 
 #[cfg(test)]
 mod start_tests {
-    use super::{start_plan, StartPlan};
+    use super::{served_from, start_plan, StartPlan};
+
+    #[test]
+    fn a_page_on_https_connects_over_tls() {
+        let at = |tls, https, page: &str| {
+            let s = served_from("box.example:9999", tls, None, https, page).unwrap();
+            (s.endpoint, s.tls)
+        };
+        assert_eq!(
+            at(false, false, "box.example:9998"),
+            ("box.example:9999".into(), false)
+        );
+        assert_eq!(
+            at(true, true, "box.example"),
+            ("box.example:9999".into(), true)
+        );
+        // The daemon did not trust the proxy: back through the page's own address.
+        assert_eq!(
+            at(false, true, "box.example"),
+            ("box.example:443".into(), true)
+        );
+        assert_eq!(
+            at(false, true, "box.example:8443"),
+            ("box.example:8443".into(), true)
+        );
+        assert_eq!(served_from(" ", false, None, false, ""), None);
+    }
 
     #[test]
     fn nothing_known_dials_nothing() {

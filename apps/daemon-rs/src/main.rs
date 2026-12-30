@@ -89,6 +89,7 @@ mod term_reflow;
 mod term_state;
 mod terminals;
 mod voice;
+mod web_login;
 mod web_ui;
 mod web_ui_server;
 #[cfg(windows)]
@@ -705,6 +706,9 @@ async fn run() -> anyhow::Result<()> {
         options.is_https = Some(std::sync::Arc::new(move |peer, headers| {
             request_scheme(&auth_state.auth.current(), peer, headers) == "https"
         }));
+        if state.live.is_none() && state.devices.is_some() {
+            options.login = Some(web_login_hooks(state.clone()));
+        }
         let server = std::sync::Arc::new(web_ui_server::WebUiServer::new(options));
         web_ui_server::install(server.clone());
         tokio::spawn(async move { server.start_on_launch().await });
@@ -1548,6 +1552,33 @@ async fn auth_login(
     match device_access::login(store, &state.auth_limiter, &key, hash, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
+    }
+}
+
+/// Signs a browser in with the web client's password (`web_login.rs`), registering it as a
+/// device the way `/api/auth/login` does with the daemon's.
+fn web_login_hooks(state: Arc<AppState>) -> web_login::Hooks {
+    let known = state.clone();
+    web_login::Hooks {
+        sign_in: Arc::new(move |peer, headers, bytes, hash| {
+            let state = state.clone();
+            Box::pin(async move {
+                let content_type = header(&headers, "content-type");
+                let parsed = device_access::parse_body(content_type, &bytes);
+                let key = netclass::throttle_key(&state.client(peer, &headers).ip);
+                let auth_config = state.auth.current();
+                let store = device_store(&state, &auth_config);
+                device_access::login(store, &state.auth_limiter, &key, Some(hash), parsed)
+                    .await
+                    .unwrap_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
+            })
+        }),
+        device_known: Arc::new(move |id| {
+            known
+                .devices
+                .as_ref()
+                .is_some_and(|devices| devices.credential(id).is_some())
+        }),
     }
 }
 

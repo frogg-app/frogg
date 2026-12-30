@@ -18863,6 +18863,8 @@ if(!Array.isArray(__o_6246["interfaces"])){_e.push({code:"invalid_type",expected
 if(typeof __o_6248["name"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6248["name"],path:["message"].concat("payload").concat("interfaces").concat(__i_6247).concat("name")});}
 }
 }}
+if(__o_6246["passwordSet"]!==undefined){if(typeof __o_6246["passwordSet"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_6246["passwordSet"],path:["message"].concat("payload").concat("passwordSet")});}
+}
 if(__o_6246["lastError"]!==null){if(typeof __o_6246["lastError"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6246["lastError"],path:["message"].concat("payload").concat("lastError")});}
 }
 if(typeof __o_6246["requestId"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6246["requestId"],path:["message"].concat("payload").concat("requestId")});}
@@ -18880,6 +18882,8 @@ if(!Array.isArray(__o_6250["interfaces"])){_e.push({code:"invalid_type",expected
 if(typeof __o_6252["name"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6252["name"],path:["message"].concat("payload").concat("interfaces").concat(__i_6251).concat("name")});}
 }
 }}
+if(__o_6250["passwordSet"]!==undefined){if(typeof __o_6250["passwordSet"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_6250["passwordSet"],path:["message"].concat("payload").concat("passwordSet")});}
+}
 if(__o_6250["lastError"]!==null){if(typeof __o_6250["lastError"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6250["lastError"],path:["message"].concat("payload").concat("lastError")});}
 }
 if(typeof __o_6250["requestId"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6250["requestId"],path:["message"].concat("payload").concat("requestId")});}
@@ -18897,6 +18901,8 @@ if(!Array.isArray(__o_6254["interfaces"])){_e.push({code:"invalid_type",expected
 if(typeof __o_6256["name"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6256["name"],path:["message"].concat("payload").concat("interfaces").concat(__i_6255).concat("name")});}
 }
 }}
+if(__o_6254["passwordSet"]!==undefined){if(typeof __o_6254["passwordSet"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_6254["passwordSet"],path:["message"].concat("payload").concat("passwordSet")});}
+}
 if(__o_6254["lastError"]!==null){if(typeof __o_6254["lastError"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6254["lastError"],path:["message"].concat("payload").concat("lastError")});}
 }
 if(typeof __o_6254["requestId"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6254["requestId"],path:["message"].concat("payload").concat("requestId")});}
@@ -18914,6 +18920,8 @@ if(!Array.isArray(__o_6258["interfaces"])){_e.push({code:"invalid_type",expected
 if(typeof __o_6260["name"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6260["name"],path:["message"].concat("payload").concat("interfaces").concat(__i_6259).concat("name")});}
 }
 }}
+if(__o_6258["passwordSet"]!==undefined){if(typeof __o_6258["passwordSet"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_6258["passwordSet"],path:["message"].concat("payload").concat("passwordSet")});}
+}
 if(__o_6258["lastError"]!==null){if(typeof __o_6258["lastError"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6258["lastError"],path:["message"].concat("payload").concat("lastError")});}
 }
 if(typeof __o_6258["requestId"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_6258["requestId"],path:["message"].concat("payload").concat("requestId")});}
