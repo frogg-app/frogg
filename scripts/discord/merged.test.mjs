@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { mergedInto, mergedLabel } from "./merged.mjs";
+import { mergedInto, mergedLabel, versionField } from "./merged.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "merged-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -59,22 +59,23 @@ test("a merged card names the release that has the work, or the next one", () =>
     git("add", "-A");
     return commit(m);
   };
-  const label = (...shas) => mergedLabel(mergedInto([["Commits", shas.join(", ")]], dir));
+  const label = (...shas) =>
+    versionField(mergedInto([["Commits", shas.join(", ")]], dir))?.join(" ");
   git("checkout", "-q", "main");
   save("package.json", '{"version":"1.7.3-beta.3"}', "main version");
   git("branch", "stable"); // stable has 1.7.3, so main's next beta opens 1.7.4
   git("checkout", "-q", "frogg-next");
   save("package.json", '{"version":"1.8.0-next.4"}', "next version");
   const first = save("apps/a", "1", "first");
-  assert.equal(label(first), "Merged into frogg-next · Ships in Frogg Next 1.8.0-next.5");
+  assert.equal(label(first), "Lands in Frogg Next 1.8.0-next.5");
   save("package.json", '{"version":"1.8.0-next.5"}', "cut");
   git("tag", "v1.8.0-next.5");
   const second = save("apps/a", "2", "second");
-  assert.equal(label(first), "Merged into frogg-next · In Frogg Next 1.8.0-next.5");
-  assert.equal(label(first, second), "Merged into frogg-next · Ships in Frogg Next 1.8.0-next.6");
+  assert.equal(label(first), "Landed in Frogg Next 1.8.0-next.5");
+  assert.equal(label(first, second), "Lands in Frogg Next 1.8.0-next.6");
   const tooling = save("scripts/x", "1", "tooling");
-  assert.equal(label(tooling), "Merged into frogg-next");
+  assert.equal(label(tooling), undefined);
   git("checkout", "-q", "main");
   const classic = save("apps/b", "1", "classic");
-  assert.equal(label(classic), "Merged into main · Ships in Frogg 1.7.4-beta.1");
+  assert.equal(label(classic), "Lands in Frogg 1.7.4-beta.1");
 });

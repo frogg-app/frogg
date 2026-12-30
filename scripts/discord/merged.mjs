@@ -70,7 +70,11 @@ function releaseOf(refs, line, git) {
 export function mergedLabel(state) {
   if (!state) return "";
   if (!state.lines.length) return "Not merged yet";
-  const merged = `Merged into ${state.lines.join(" and ")}`;
-  const v = state.version;
-  return v ? `${merged} · ${v.released ? "In" : "Ships in"} ${v.name}` : merged;
+  return `Merged into ${state.lines.join(" and ")}`;
+}
+
+// The version as a footer field beside Commit and Branch, or null when there is none to name.
+export function versionField(state) {
+  const v = state?.version;
+  return v ? [v.released ? "Landed in" : "Lands in", v.name] : null;
 }

@@ -53,7 +53,7 @@ import {
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
-import { mergedInto, mergedLabel } from "./merged.mjs";
+import { mergedInto, mergedLabel, versionField } from "./merged.mjs";
 import { findRun, github, tracker } from "./ci-card.mjs";
 import { addRefs, isCleanup, planCleanup, runCleanup } from "./autoclean.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
@@ -507,7 +507,8 @@ function card(kind, body, fields, ask, sessions = []) {
   });
   // Done cards say up top whether the work has landed: the Branch field alone names where it was
   // written, not where it is.
-  const merged = kind === "done" ? mergedLabel(mergedInto(kv, REPO)) : "";
+  const state = kind === "done" ? mergedInto(kv, REPO) : null;
+  const merged = mergedLabel(state);
   const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
   const parts = [
     {
@@ -538,7 +539,8 @@ function card(kind, body, fields, ask, sessions = []) {
     return null;
   };
   const isUrl = ([, v]) => /^https?:\/\//.test(v);
-  const footer = kv.filter((f) => !isUrl(f));
+  const version = versionField(state);
+  const footer = [...kv.filter((f) => !isUrl(f)), ...(version ? [version] : [])];
   // A done card for a commit with no action buttons landed straight on a line branch: say so, so
   // the missing button doesn't read as forgotten.
   const landed = kind === "done" && !ask?.actions && footer.some(([k]) => /commit|branch/i.test(k));

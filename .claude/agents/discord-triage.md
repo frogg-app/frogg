@@ -37,8 +37,8 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
   `--title` names a new thread (a few words naming the topic). Unknown flags are an error.
   Pass `--field "Commit=<sha>"` and `--field "Branch=<name>"` for any code change: the card checks git and
-  says "Merged into frogg-next" or "Not merged yet" in its header, plus the version: "In Frogg Next
-  1.8.0-next.54" once cut, else "Ships in" the next one. Don't write "arrives with the next release" yourself. After a merge or squash give the commit
+  says "Merged into frogg-next" or "Not merged yet" in its header, and adds the version
+  to the footer: "Landed in Frogg Next 1.8.0-next.54" once cut, else "Lands in" the next one. Don't write "arrives with the next release" yourself. After a merge or squash give the commit
   that landed on the line, and push before you post.
 - `triage ask [--multi] "A|B|C" -`: posts as a `needs` card (`--multi` gives a dropdown taking several picks). A question with 2-9 options shown as buttons (first is the recommended one, blurple; prefix `!` for a destructive one, red; the rest grey); the click disables the row and marks the pick; marked needs-user. The
   click comes back as an `[answer ...]` message.
