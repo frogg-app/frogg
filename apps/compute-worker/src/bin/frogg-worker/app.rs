@@ -507,6 +507,7 @@ impl App {
                 config.sandbox_memory(pc::memory_mb()),
                 &self.halt,
             )?;
+            let broken = s.broken();
             job.project = None;
             *self.stopper.lock().unwrap() = Some(s.stopper());
             let sent = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
@@ -514,7 +515,12 @@ impl App {
             sent?;
             let app = self.clone();
             std::thread::spawn(move || {
-                while let Ok(f) = from.recv() {
+                loop {
+                    let f = match from.recv() {
+                        Ok(f) => f,
+                        // Also when the sandbox was stopped, which nobody asks about then.
+                        Err(e) => return broken.set(&format!("reading from it: {e}")),
+                    };
                     match f.kind {
                         Kind::Data => app.reply(&f),
                         Kind::Net if app.may_connect() => app.reply(&f),

@@ -17,12 +17,25 @@ use std::{
 
 const START_LIMIT: Duration = Duration::from_secs(90);
 
+/// Why the channel can't be used any more, for `ended`. Whoever stops using it has to say so: when the
+/// reading end once stopped without a word, the sandbox seemed to run until the channel was full.
+#[derive(Clone, Default)]
+pub struct Broken(Arc<Mutex<Option<String>>>);
+impl Broken {
+    pub fn set(&self, why: &str) {
+        self.0.lock().unwrap().get_or_insert_with(|| why.into());
+    }
+    fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 pub struct Sandbox {
     id: String,
     guest: Child,
     outbox: Outbox,
     /// Why nothing can be sent any more.
-    broken: Arc<Mutex<Option<String>>>,
+    broken: Broken,
     stop: Arc<AtomicBool>,
     channel: PathBuf,
 }
@@ -68,12 +81,12 @@ pub fn start(
     };
     match opened {
         Ok((mut sender, receiver)) => {
-            let (outbox, broken) = (Outbox::default(), Arc::<Mutex<Option<String>>>::default());
+            let (outbox, broken) = (Outbox::default(), Broken::default());
             let (o, b) = (outbox.clone(), broken.clone());
             std::thread::spawn(move || {
                 while let Some(f) = o.recv() {
                     if let Err(e) = sender.send(&f) {
-                        *b.lock().unwrap() = Some(e.to_string());
+                        b.set(&format!("sending to it: {e}"));
                         o.close();
                     }
                 }
@@ -101,6 +114,10 @@ pub fn start(
 }
 
 impl Sandbox {
+    pub fn broken(&self) -> Broken {
+        self.broken.clone()
+    }
+
     /// Never waits, so that it can be used with the job locked.
     pub fn push(&self, f: Frame) -> io::Result<()> {
         self.outbox.push(f)
@@ -119,7 +136,7 @@ impl Sandbox {
 
     /// Why it can't go on; `None` while it can.
     pub fn ended(&mut self) -> Option<String> {
-        let broken = self.broken.lock().unwrap().clone();
+        let broken = self.broken.get();
         let status = match self.guest.try_wait() {
             Ok(None) if broken.is_none() => return None,
             Ok(s) => s,

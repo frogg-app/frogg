@@ -26,8 +26,10 @@ const HEAD: usize = 16;
 /// channel (see `outbox`), so only a frozen sandbox or PC gets here. Longer than a PC under load,
 /// which has been seen to hold everything up for 20 s.
 const STALL: Duration = Duration::from_secs(120);
-/// While idle, look for a stale copy this long after the last message.
-const WATCH: Duration = Duration::from_secs(60);
+/// After this long without a message, reopen less often. Never stop: a job may be silent for minutes,
+/// and the first message after that must not go unseen.
+const QUIET: Duration = Duration::from_secs(60);
+const REOPEN_QUIET: Duration = Duration::from_secs(3);
 /// Windows can keep showing one side an old copy of the other's file. Opening it again helps, so do
 /// that when nothing new has shown up for this long.
 const REOPEN: Duration = Duration::from_secs(1);
@@ -95,9 +97,9 @@ impl Theirs {
             opened: Instant::now(),
         })
     }
-    /// True when it was opened again.
-    fn refresh(&mut self) -> io::Result<bool> {
-        if self.opened.elapsed() < REOPEN {
+    /// True when it was opened again, which it is at most this often.
+    fn refresh(&mut self, every: Duration) -> io::Result<bool> {
+        if self.opened.elapsed() < every {
             return Ok(false);
         }
         self.file = (self.open)()?;
@@ -188,7 +190,7 @@ impl Sender {
             }
             let mut b = [0; HEAD];
             let read = if wait.0.elapsed() > REOPEN {
-                self.theirs.refresh()
+                self.theirs.refresh(REOPEN)
             } else {
                 Ok(false)
             };
@@ -287,9 +289,10 @@ impl Receiver {
                 self.last = Instant::now();
                 return Ok(f);
             }
-            // Not when idle for long: it would be opened forever for nothing.
-            if (REOPEN..WATCH).contains(&self.last.elapsed()) {
-                let done = self.theirs.refresh();
+            let silent = self.last.elapsed();
+            if silent > REOPEN {
+                let every = if silent < QUIET { REOPEN } else { REOPEN_QUIET };
+                let done = self.theirs.refresh(every);
                 if self.patience.hold(done)?.is_none() {
                     continue;
                 }
