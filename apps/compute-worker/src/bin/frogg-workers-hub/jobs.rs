@@ -44,6 +44,8 @@ pub struct Spec {
     pub labels: Vec<String>,
     pub tools: Vec<String>,
     pub queue_minutes: u64,
+    /// Without one, every connection it asks for is refused.
+    pub network: bool,
     pub job: runs::Job,
 }
 
@@ -380,7 +382,8 @@ impl Hub {
                 continue;
             };
             let w = p.writer.clone();
-            let egress = Egress::new(self.rules.clone(), move |f| w.send(&f));
+            let rules = spec.network.then(|| self.rules.clone());
+            let egress = Egress::new(rules, move |f| w.send(&f));
             let id = self.next.fetch_add(1, Ordering::SeqCst);
             let (link, bytes) = Link::new(id, egress);
             let link = Arc::new(link);

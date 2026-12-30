@@ -150,6 +150,8 @@ How it fits together:
 
 - **Encrypted link:** Noise XK. The pairing link carries the hub's key, and the hub's owner approves
   the code the PC shows.
+- **Over the internet:** an address with port 443 means HTTPS. The worker then opens a WebSocket at `/worker` and the same
+  Noise link runs inside, so tunnels and reverse proxies can carry it (`src/ws.rs`). TLS isn't trusted with anything.
 - **Sandbox channel:** two ring files created by the sandbox, one writer each, with sequence numbers and
   checksums. The PC refuses links in their place.
 - **Dev servers:** Playwright's `exposeNetwork: "<loopback>"` carries the page's requests over the
