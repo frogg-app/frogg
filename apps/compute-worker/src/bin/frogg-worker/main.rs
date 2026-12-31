@@ -14,6 +14,8 @@ mod icon;
 #[cfg(target_os = "linux")]
 mod indicator;
 mod log;
+#[cfg(target_os = "linux")]
+mod panel;
 mod pc;
 mod policy;
 mod sandbox;

@@ -4,7 +4,7 @@ name: Worker package
 # Frogg-Worker-<worker version>-<os>-<arch>.zip{,.sig}. Only worker-release.yml calls this, which
 # publishes them: Frogg Worker has releases of its own, apart from Frogg's.
 #
-# - programs: frogg-worker and frogg-worker-guest.
+# - programs: frogg-worker and frogg-worker-guest, and frogg-worker-window on Linux.
 # - package: adds the pinned Node runtime, playwright-core and Chromium, then signs. It never runs
 #   anything it fetches, and the key is only in the signing step. Only frogg-next's code is signed.
 
@@ -47,13 +47,23 @@ jobs:
           workspaces: apps/compute-worker
           key: worker-${{ matrix.system }}-x64
           save-if: ${{ github.ref == 'refs/heads/frogg-next' }}
+      - name: Libraries for the status window
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev
       # From its own folder: cargo reads .cargo/config.toml (crt-static) only there.
       - name: Build
         working-directory: apps/compute-worker
         shell: bash
         run: |
           cargo build --release --locked --bin frogg-worker --bin frogg-worker-guest
-          [ "$RUNNER_OS" = Windows ] || exit 0
+          if [ "$RUNNER_OS" != Windows ]; then
+            cd window
+            cargo test --locked
+            cargo build --release --locked --target-dir ../target
+            exit 0
+          fi
           for exe in target/release/frogg-worker.exe target/release/frogg-worker-guest.exe; do
             if grep -qai vcruntime140 "$exe"; then
               echo "::error::$exe needs the Visual C++ runtime, which most PCs don't have"
@@ -69,6 +79,7 @@ jobs:
           path: |
             apps/compute-worker/target/release/frogg-worker${{ matrix.exe }}
             apps/compute-worker/target/release/frogg-worker-guest${{ matrix.exe }}
+            ${{ matrix.system == 'linux' && 'apps/compute-worker/target/release/frogg-worker-window' || '' }}
 
   package:
     name: package ${{ matrix.system }}-x64

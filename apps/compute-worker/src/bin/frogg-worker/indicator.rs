@@ -3,7 +3,9 @@
 //! needs the AppIndicator extension. Without a desktop nothing is shown, and the worker runs the same.
 use crate::{
     app::{App, Look},
-    config, icon, say,
+    icon,
+    panel::{self, Panel},
+    say,
 };
 use ksni::{
     blocking::{Handle, TrayMethods},
@@ -11,7 +13,6 @@ use ksni::{
     MenuItem, OfflineReason, Status, ToolTip, Tray,
 };
 use std::{
-    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -31,6 +32,7 @@ struct Now {
 struct Item {
     app: Arc<App>,
     now: Now,
+    panel: Panel,
 }
 
 pub struct Indicator {
@@ -76,6 +78,7 @@ impl Indicator {
                 let item = Item {
                     app: self.app.clone(),
                     now: now.clone(),
+                    panel: Panel::new(self.app.clone()),
                 };
                 // The service starts before the desktop does: the icon comes when a status bar does.
                 match item.assume_sni_available(true).spawn() {
@@ -91,21 +94,6 @@ impl Indicator {
     }
 }
 
-/// Opens the job log in whatever the owner reads text with.
-fn open_log() {
-    let child = Command::new("xdg-open")
-        .arg(config::dir().join("worker.log"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    match child {
-        // Waited for, so that it doesn't stay behind as a zombie.
-        Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-        Err(e) => say!("couldn't open the job log: {e}"),
-    }
-}
-
 fn saved(done: std::io::Result<()>) {
     if let Err(e) = done {
         say!("couldn't save that: {e}");
@@ -113,8 +101,12 @@ fn saved(done: std::io::Result<()>) {
 }
 
 impl Tray for Item {
-    /// There is no window, so a click opens the menu too.
-    const MENU_ON_ACTIVATE: bool = true;
+    /// The menu is for the other button, and for desktops that only have a menu.
+    const MENU_ON_ACTIVATE: bool = false;
+
+    fn activate(&mut self, x: i32, y: i32) {
+        self.panel.toggle(x, y);
+    }
 
     fn id(&self) -> String {
         "frogg-worker".into()
@@ -180,13 +172,14 @@ impl Tray for Item {
                 ..Default::default()
             }
             .into(),
+            item("Open Frogg Worker", |t| t.panel.toggle(0, 0)),
             MenuItem::Separator,
             item(pause, |t| t.app.toggle_pause()),
             check("Take build jobs", self.now.builds, |t| {
                 saved(t.app.toggle_builds());
             }),
             check("Take CI jobs", self.now.ci, |t| saved(t.app.toggle_ci())),
-            item("Job log", |_| open_log()),
+            item("Job log", |_| panel::open_log()),
             MenuItem::Separator,
             item("Quit", |t| t.app.quit()),
         ]

@@ -74,6 +74,27 @@ if [ -n "$(missing)" ]; then
   [ -z "$(missing)" ] || die "Install the packages with these libraries, then run this again:"$'\n'"$(missing)"
 fi
 
+# The status window behind the icon. A PC without a desktop has no use for it, and everything else works
+# without it.
+window_works() { ! ldd "$here/runtime/frogg-worker-window" 2>/dev/null | grep -q "not found"; }
+if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && ! window_works; then
+  if command -v apt-get >/dev/null; then
+    webkit="apt-get install -y libwebkit2gtk-4.1-0"
+  elif command -v dnf >/dev/null; then
+    webkit="dnf install -y webkit2gtk4.1"
+  elif command -v pacman >/dev/null; then
+    webkit="pacman -S --needed --noconfirm webkit2gtk-4.1"
+  else
+    webkit=""
+  fi
+  if [ -n "$webkit" ]; then
+    ask "The window behind the status bar icon needs WebKitGTK, which isn't installed yet."
+    # shellcheck disable=SC2086 # words, not one name
+    sudo $webkit || true
+  fi
+  window_works || echo "The status window can't open without WebKitGTK 4.1. The icon's menu works without it."
+fi
+
 if ! "$here/frogg-worker" --check; then
   restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)
   [ "$restricted" = 1 ] || die "Fix that, then run this again."

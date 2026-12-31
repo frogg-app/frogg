@@ -114,6 +114,13 @@ pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(name)
 }
 
+/// `set:inUseCpuPercent:50`, from the settings page.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn setting(message: &str) -> Option<(&str, u32)> {
+    let (key, n) = message.strip_prefix("set:")?.split_once(':')?;
+    Some((key, n.parse().ok()?))
+}
+
 pub fn load() -> io::Result<Config> {
     match fs::read_to_string(dir().join("settings.json")) {
         Ok(t) => {

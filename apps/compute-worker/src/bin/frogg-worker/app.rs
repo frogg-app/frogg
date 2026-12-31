@@ -148,6 +148,11 @@ impl App {
     }
 
     /// A job runs, or one is starting.
+    #[cfg(target_os = "linux")]
+    pub fn runtime(&self) -> &std::path::Path {
+        &self.runtime
+    }
+
     pub fn busy(&self) -> bool {
         self.job.try_lock().map_or(true, |j| j.active())
     }
@@ -262,7 +267,7 @@ impl App {
     }
 
     /// Everything the status window shows.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn view(&self) -> serde_json::Value {
         let (look, title, detail) = self.state();
         let config = self.config.lock().unwrap().clone();
@@ -280,13 +285,13 @@ impl App {
             "limit": limit, "jobs": self.job.try_lock().ok().map(|j| j.streams.len()), "most": most,
             "builds": config.accept_builds, "ci": config.accept_ci,
             "ciJob": self.ci.lock().unwrap().clone(),
-            "turnOn": !config.no_sandbox && feature::read().can_turn_on(),
+            "turnOn": cfg!(windows) && !config.no_sandbox && feature::read().can_turn_on(),
             "settings": config.shown(pc::memory_mb()), "activity": crate::log::recent(),
         })
     }
 
     /// Changes one setting, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn set(&self, key: &str, value: u32) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         let mut new = config.clone();

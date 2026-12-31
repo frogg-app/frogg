@@ -281,11 +281,16 @@ and macOS.
 ## Linux
 
 x64, with systemd and control groups v2: Ubuntu 24.04, Debian 12, Fedora and the like. `install.sh` in the package
-installs it for one user, as a systemd user service. There is no window; `frogg-worker --help` lists the commands.
+installs it for one user, as a systemd user service. `frogg-worker --help` lists its commands.
 
-**Status bar:** an icon with the worker's state, pause, builds, CI jobs, the job log and quit (`indicator.rs`), since
-0.8.6. It uses StatusNotifierItem over D-Bus, which KDE, Xfce and Ubuntu's GNOME show; GNOME elsewhere needs the
-AppIndicator extension. It appears when a status bar does, and a PC without a desktop has none.
+**Status bar:** an icon (`indicator.rs`, since 0.8.6). It uses StatusNotifierItem over D-Bus, which KDE, Xfce and
+Ubuntu's GNOME show; GNOME elsewhere needs the AppIndicator extension. It appears when a status bar does, and a PC
+without a desktop has none. A click opens the window the Windows worker has, since 0.8.7. GNOME only opens the menu
+at a click, so **Open Frogg Worker** is its first line.
+
+**The window** is a program of its own, `frogg-worker-window` in `runtime` (`apps/compute-worker/window`), so that the
+worker itself needs no GTK or WebKit. It shows the same `window.html`. The worker (`panel.rs`) writes its state to
+it, a line of JSON a second, and reads what was pressed. It needs WebKitGTK 4.1, which the installer offers to add.
 
 - **What a job sees:** Bubblewrap gives it its own processes, users and a network with only loopback. `/usr` and a few
   named parts of `/etc` are there read-only. The owner's files, `/run`, D-Bus and the screen aren't there at all.

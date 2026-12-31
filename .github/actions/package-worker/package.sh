@@ -85,6 +85,7 @@ mkdir -p "$(dirname "$out")"
 rm -f "$out"
 if [ "$system" = linux ]; then
   install -m 755 "$repo/apps/compute-worker/linux/install.sh" "$root/"
+  install -m 755 "$programs/frogg-worker-window" "$runtime/"
 fi
 # Python rather than zip: sorted names and one fixed date, so the same inputs give the same file.
 python3 -I - "$work" "$out" <<'PY'
