@@ -11,7 +11,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: android-worker-trial
+  group: android-worker-trial-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
