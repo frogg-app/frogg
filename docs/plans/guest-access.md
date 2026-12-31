@@ -40,9 +40,9 @@ per-session scope checks. The owner adds the guest daemon as another host to cha
 - Owner-only RPCs, each refused when the brand switch is off:
   `guests.list.request`, `guests.create.request`, `guests.remove.request`,
   `guests.set_password.request`, `guests.start.request`, `guests.stop.request`.
-- `create` takes `{ username, password, projectPath, account, models: [..], maxEffort,
-spendLimitUsd?, tunnel: bool }`. A guest is reported as `{ id, username, projectName, account,
-models, maxEffort, spendLimitUsd, spentUsd, state: "starting"|"running"|"stopped"|"error",
+- `create` takes `{ username, password, projectPath,
+  grants: [{ provider, account, models, maxEffort }], spendLimitUsd?, tunnel: bool }`. A guest is reported as `{ id, username, projectName, grants,
+  spendLimitUsd, spentUsd, state: "starting"|"running"|"stopped"|"error",
 error?, url?, createdAt }`. Passwords and keys are never returned or logged.
 - Clone with `git clone --no-hardlinks` of committed work only; strip remotes and credentials.
 - Docker: non-root, `--cap-drop ALL`, `no-new-privileges`, memory, CPU and pid limits, no Docker
@@ -69,8 +69,7 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
 ### Guest daemon (same binary, `FROGG_GUEST_CONFIG=<file>`)
 
 - Sign-in takes a username and password. The device is named after the username and gets the
-  `developer` role, never `owner`; the username is reported in `server_info.guest = { username,
-models, maxEffort }`.
+  `developer` role, never `owner`; the username is reported in `server_info.guest = { username, grants }`.
 - Model and effort lists show only what is allowed. Page and daemon share one port, for the tunnel.
 
 ### Client (`apps/client`)
