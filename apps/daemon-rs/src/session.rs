@@ -35,6 +35,8 @@ pub struct SessionState {
     pub workerless: bool,
     /// The paired-device credential this connection is bound to (no-worker mode).
     pub device_id: Option<String>,
+    /// Guest mode: a developer at most, who may also sign out of what they signed in to.
+    guest: Option<std::sync::Arc<crate::guest_daemon::Grants>>,
 }
 
 /// What to do with an inbound session message.
@@ -60,7 +62,13 @@ impl SessionState {
             client: None,
             workerless: false,
             device_id: None,
+            guest: None,
         }
+    }
+
+    pub fn restrict_to_guest(&mut self, grants: std::sync::Arc<crate::guest_daemon::Grants>) {
+        self.guest = Some(grants);
+        self.set_role(self.role().unwrap_or(Role::Viewer));
     }
 
     /// An owner session with only the named permissions (a Hub relationship's grant).
@@ -70,6 +78,10 @@ impl SessionState {
 
     /// `session.setRole`: a re-roled credential's live session takes the new role.
     pub fn set_role(&mut self, role: Role) {
+        let role = match self.guest {
+            Some(_) => role.min(Role::Developer),
+            None => role,
+        };
         if self.authorization.is_some() {
             self.authorization = Some(SessionAuthorization::owner_permissions(role));
         }
@@ -93,9 +105,11 @@ impl SessionState {
 
     /// Whether the connection may open a terminal, and so run commands on this host.
     pub fn may_use_terminals(&self) -> bool {
-        self.authorization
-            .as_ref()
-            .is_some_and(|a| a.allows_inbound("create_terminal_request"))
+        self.guest.is_none()
+            && self
+                .authorization
+                .as_ref()
+                .is_some_and(|a| a.allows_inbound("create_terminal_request"))
     }
 
     /// `session.allowsPermission`; false when the front did not authorize the connection.
@@ -151,8 +165,21 @@ impl SessionState {
             // Unknown types go to Node, which answers with its own schema error.
             return Admission::Allowed;
         }
+        if self.guest.is_some() && crate::guest_daemon::refuses(&head.kind) {
+            return Admission::Denied(
+                head.request_id
+                    .map(|id| authz::access_denied(&id, &head.kind)),
+            );
+        }
         if authorization.allows_inbound(&head.kind) {
             return Admission::Allowed;
+        }
+        if head.kind == "provider.account.sign_out.request" {
+            let account = serde_json::from_str::<Value>(raw_message).unwrap_or_default();
+            let account = account["accountId"].as_str().unwrap_or("");
+            if self.guest.as_ref().is_some_and(|g| g.may_sign_out(account)) {
+                return Admission::Allowed;
+            }
         }
         Admission::Denied(
             head.request_id

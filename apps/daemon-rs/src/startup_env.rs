@@ -21,7 +21,11 @@ fn brand_marker(prefix: &str) -> Option<String> {
 
 /// Whether `key` is an internal name that a branded build owns.
 fn is_internal(key: &str, marker: &str) -> bool {
-    key.starts_with(INTERNAL) && !key.starts_with(marker) && !key.starts_with(SWITCHES)
+    // Dropping this one would start a guest's daemon without its restrictions.
+    key.starts_with(INTERNAL)
+        && !key.starts_with(marker)
+        && !key.starts_with(SWITCHES)
+        && key != crate::guest_daemon::CONFIG_ENV
 }
 
 /// `normalizeBrandEnvironment`: the names to drop, and what the build's own `<PREFIX>_*`

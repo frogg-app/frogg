@@ -154,6 +154,7 @@ impl Hub {
             .ok_or_else(|| "provider unavailable".to_string())?;
         let models = self.catalog(&mut HashMap::new(), cwd, provider_id).await;
         let model = pick_model(&models, own_model);
+        let (model, thinking) = self.guest_one_shot(provider_id, model, None);
         let schema = Schema {
             json_schema: SCHEMA,
             validate: &validate,
@@ -165,7 +166,7 @@ impl Hub {
                     provider.clone(),
                     cwd,
                     model.clone(),
-                    None,
+                    thinking.clone(),
                     Some(account.clone()),
                     prompt,
                 )

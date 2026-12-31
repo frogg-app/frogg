@@ -5049,6 +5049,21 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
     desktopManaged: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
+    // COMPAT(guest): added in v1.8.0-next.55. Only from a guest daemon: who signed in and what
+    // they may run (docs/plans/guest-access.md).
+    guest: z
+      .object({
+        username: z.string(),
+        grants: z.array(
+          z.object({
+            provider: z.string(),
+            models: z.array(z.string()),
+            maxEffort: z.string(),
+            login: z.enum(["guest", "copied"]).optional().catch(undefined),
+          }),
+        ),
+      })
+      .optional(),
     // COMPAT(chats): added in v1.5.57, remove optional after 2027-09-26.
     // Providers that can run in a chat; present when features.chats is.
     chatProviders: z.array(z.string()).optional(),

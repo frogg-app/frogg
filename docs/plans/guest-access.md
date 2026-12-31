@@ -1,4 +1,4 @@
-# Guest access: one session, in a sandbox
+# Sandboxes: Frogg away from home, and guest access
 
 Asked for in #frogg-app (2026-12-31). A guest signs in to the web client with a username and
 password, sees one session or project, and can chat with its agent. Status: plan, nothing built.
@@ -20,13 +20,36 @@ password, sees one session or project, and can chat with its agent. Status: plan
    granted session or project. Anything new is refused until it is added.
 3. A guest never prompts an agent that runs outside a sandbox. If the sandbox cannot start, the
    session does not start; there is no fallback to the host.
-4. No reusable secret goes into the sandbox: anyone who can prompt the agent can have it print
-   whatever it can read.
+4. The sandbox gets only the sign-ins the owner picked for it. Anyone who can prompt its agent can
+   read them, so the create dialog says so in red, with a warning that letting others use a
+   subscription probably breaks the provider's terms. What the owner does then is their decision.
 5. Off in every custom brand unless its manifest turns it on: `guestAccess.enabled` in `brand.json`,
    default `false`, set to `true` only in `brands/frogg/brand.json`. When off, the daemon refuses
    guest accounts, guest sign-in and the tunnel, and the client shows none of it. Neither
    `config.json` nor an environment variable can turn it on. A test builds the example brand and
    checks this.
+
+## Main use (decided 2026-12-31, replaces anything below that disagrees)
+
+The owner using their own Frogg and their own accounts from elsewhere. Giving someone else the login
+is possible and left to the owner.
+
+- Creating a sandbox picks the project, the providers, an account for each, and the models and
+  highest effort allowed.
+- **Sign-ins are copied in.** A chosen subscription account's credentials are copied from the host
+  into the sandbox, where the provider's own unmodified CLI uses them. No provider sign-in there.
+  They never go through the gateway, which stays API keys only.
+- **One login.** Username and password on the web page is everything: it also registers the browser,
+  so there is no pairing step, approval or second prompt.
+- Sign-ins are copied once, at create. A provider that replaces its refresh token on use may then log
+  the other copy out. This is known and accepted: do not add handling for it.
+- No terminal sessions, workspace scripts or services in a sandbox: the daemon refuses them and the
+  client hides them, which makes running a provider's CLI directly less likely. The agent keeps its
+  own command tool, so it does not rule it out; that is accepted too.
+- Model and effort limits on a copied sign-in are applied by the sandbox daemon, not the gateway, so
+  someone running the CLI directly there can get round them (`enforced: false`).
+- Removing a sandbox deletes the copies. A provider's sign-in may stay valid elsewhere until it
+  expires, so the app says to sign out everywhere if the wrong person had access.
 
 ## Design: a guest gets a daemon of their own
 
@@ -40,9 +63,9 @@ per-session scope checks. The owner adds the guest daemon as another host to cha
 - Owner-only RPCs, each refused when the brand switch is off:
   `guests.list.request`, `guests.create.request`, `guests.remove.request`,
   `guests.set_password.request`, `guests.start.request`, `guests.stop.request`.
-- `create` takes `{ username, password, projectPath, account, models: [..], maxEffort,
-spendLimitUsd?, tunnel: bool }`. A guest is reported as `{ id, username, projectName, account,
-models, maxEffort, spendLimitUsd, spentUsd, state: "starting"|"running"|"stopped"|"error",
+- `create` takes `{ username, password, projectPath,
+  grants: [{ provider, account, models, maxEffort }], spendLimitUsd?, tunnel: bool }`. A guest is reported as `{ id, username, projectName, grants,
+  spendLimitUsd, spentUsd, state: "starting"|"running"|"stopped"|"error",
 error?, url?, createdAt }`. Passwords and keys are never returned or logged.
 - Clone with `git clone --no-hardlinks` of committed work only; strip remotes and credentials.
 - Docker: non-root, `--cap-drop ALL`, `no-new-privileges`, memory, CPU and pid limits, no Docker
@@ -57,21 +80,83 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
 - It enforces the models, the highest effort and the spending limit on each request, because a
   guest can run the provider's CLI directly. Unknown paths, models and fields that raise effort are
   refused.
-- `account` is an API key account, or the guest's own sign-in inside the container (nothing stored
-  on the host). The host's Claude subscription is never offered: Anthropic's terms do not allow
-  making it available to others or routing their requests through it.
+- Works for every provider Frogg runs, not only Claude, through one adapter per API shape: Anthropic
+  Messages, OpenAI Responses and Chat Completions (Codex, OpenCode, Pi and any compatible or local
+  server) and Gemini. An adapter knows where model, effort and usage sit; without one a provider
+  cannot be offered to guests. A grant is a list of `{ provider, account, models, maxEffort }`.
+- `account` is an API key, a local model server, or the guest's own sign-in inside the container
+  (nothing stored on the host). A copied host sign-in is the third kind (see Main use). Terms read on
+  2026-12-31: Anthropic and OpenAI forbid making an account available to anyone else, GitHub limits
+  a login to one person, and Google forbids using Gemini CLI's sign-in through other software.
+
+- First providers: Claude, Codex, Antigravity (in place of Gemini CLI, which Google is retiring),
+  OpenCode and Pi. A guest's own sign-in bypasses the gateway: the spending limit does not apply,
+  the guest daemon alone applies the model and effort limits (`enforced: false`), and egress opens
+  only to that provider's hosts.
 
 ### Guest daemon (same binary, `FROGG_GUEST_CONFIG=<file>`)
 
 - Sign-in takes a username and password. The device is named after the username and gets the
-  `developer` role, never `owner`; the username is reported in `server_info.guest = { username,
-models, maxEffort }`.
+  `developer` role, never `owner`; the username is reported in `server_info.guest = { username, grants }`.
 - Model and effort lists show only what is allowed. Page and daemon share one port, for the tunnel.
+- Nobody is an owner in there. The daemon password, local token, claiming, pairing, relay, Hub,
+  connector, plugins and Companion are off. So are terminals, workspace scripts, `!command`, loops and
+  the setup and teardown commands in `frogg.json`; the agent keeps its own command tool.
+
+The config file (JSON; an unknown key, or anything that cannot be held to, stops the start):
+
+```json
+{
+  "username": "anna",
+  "passwordHash": "scrypt$16384$8$1$<salt>$<hash>",
+  "projectPath": "/workspace/app",
+  "grants": [
+    {
+      "provider": "claude",
+      "models": ["claude-sonnet-5"],
+      "maxEffort": "medium",
+      "gatewayUrl": "http://gateway:8080",
+      "gatewayToken": "..."
+    },
+    { "provider": "codex", "models": ["gpt-6"], "maxEffort": "high", "login": "copied" },
+    { "provider": "antigravity", "models": ["gemini-4-pro"], "maxEffort": "low", "login": "guest" }
+  ]
+}
+```
+
+- Set `<PREFIX>_GUEST_CONFIG` (`FROGG_GUEST_CONFIG` works in every build) and restart the daemon after
+  a change. A new username or password signs every device out.
+- `models`: names exactly as that provider's model picker has them, the default first. OpenCode and Pi
+  names are `vendor/model`. `maxEffort`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or
+  `ultracode`.
+- Each grant has either `gatewayUrl` with `gatewayToken`, or `login`.
+- `gatewayUrl` is the gateway's root. The CLIs add `/v1/messages`, `/v1/responses`,
+  `/v1/chat/completions` or `/v1beta/models/...`. Optional `api` (`anthropic-messages`,
+  `openai-responses`, `openai-chat`, `gemini`) overrides what the vendor name implies for OpenCode and
+  Pi. Claude, Codex, Antigravity, OpenCode and Pi can use a gateway. Antigravity accepts plain http only
+  on the same machine, and with `maxEffort` below `medium` its models must name their level
+  (`gemini-4-pro-low`). Copilot, Cursor and Oh My Pi cannot.
+- `login: "copied"`: credential files the host put in place once, at create, in the daemon user's home:
+  `.claude/.credentials.json`, `.codex/auth.json`,
+  `.gemini/antigravity-cli/antigravity-oauth-token-unified`, `.local/share/opencode/auth.json`,
+  `.pi/agent/auth.json`. The CLI renews them, so they must be writable. One that is missing, or over
+  with nothing to renew it, is reported on the provider and on the next message.
+- `login: "guest"`: only Claude, Codex and Antigravity, whose sign-in commands work without a terminal.
+  `guest.provider_login.start`, `.get`, `.submit_code` and `.cancel` (`.request`, with `provider`, and
+  `code` for `submit_code`) answer `{ provider, state: "idle"|"running"|"done"|"failed", output, error }`;
+  `output` is what the command printed. `provider.account.sign_out.request` works for
+  `default:<provider>` of such a grant only.
+- `server_info.guest.grants` has `provider`, `models`, `maxEffort` and `login` when there is one.
+- `POST /login` takes `{ username, password }` and answers 201 with the device's credential. Ten
+  failures in five minutes block an address, or the username, for one minute; a browser that signed in
+  before is counted on its own. Behind a tunnel set `daemon.trustedProxies` to its address, or every
+  visitor shares one.
+- Optional `extends`, `label` and `command` add a provider that is not built in, as in `config.json`.
 
 ### Client (`apps/client`)
 
-- Owner: "Share" in the session menu opens the create dialog (guest name and password, account,
-  models, highest effort, spending limit); Devices lists guests with their link, spend and Remove.
+- Owner: "Share" in the session menu opens the create dialog (guest name and password, then per provider
+  its account, models and highest effort, spending limit); Devices lists guests with their link, spend and Remove.
 - Guest (`server_info.guest` present): no rail, settings, host switcher or project list.
 
 ## Consequences

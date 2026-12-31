@@ -54,6 +54,8 @@ pub struct ProviderSpec {
     /// Added to the discovered model list.
     pub additional_models: Vec<Value>,
     pub disallowed_tools: Vec<String>,
+    /// Its `OPENAI_BASE_URL` is a guest's model gateway, which built-in Codex then uses too.
+    pub gateway: bool,
 }
 
 /// What a provider needs to run one turn.
