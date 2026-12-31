@@ -1,0 +1,76 @@
+name: Android worker trial
+
+# Trial: the Frogg Next APK built on a lent PC (Frogg Workers, docs/plans/frogg-workers.md "CI jobs").
+# Same build as rust-client.yml's android job, but debug-signed, without secrets, and never released.
+on:
+  push:
+    branches: [ci/android-paz-trial]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: android-worker-trial
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: APK on a Frogg Worker
+    runs-on: [self-hosted, windows, x64, frogg-worker, node, rust, android]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Windows looks up certificate revocation without the sandbox's proxy, so it always fails there.
+      # Certificates are still checked, as on the Linux runners, which don't look it up either.
+      CARGO_HTTP_CHECK_REVOKE: "false"
+      # A frogg-next run whose UI bundle is reused, so that only the APK build is measured.
+      UI_RUN: "52999006324"
+      TAURI_SHA256: bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154
+    steps:
+      - name: Machine and tools
+        run: |
+          echo "PC: $COMPUTERNAME, CPUs: $NUMBER_OF_PROCESSORS, home: $HOME"
+          grep -i memtotal /proc/meminfo || true
+          df -h . || true
+          git --version; node -v; rustc -V; cargo -V; java -version
+          echo "ANDROID_HOME=$ANDROID_HOME NDK_HOME=$NDK_HOME"
+          git config --global core.longpaths true
+          ca=$(find "$(cygpath -u "$(git --exec-path)")/../.." /usr/ssl -name ca-bundle.crt 2>/dev/null | head -1 || true)
+          echo "CA bundle: $ca"
+          git config --global http.sslBackend openssl
+          git config --global http.sslCAInfo "$(cygpath -m "$ca")"
+          git ls-remote "https://github.com/$GITHUB_REPOSITORY" HEAD
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: client-ui-dist
+          path: apps/client/ui/dist
+          run-id: ${{ env.UI_RUN }}
+          github-token: ${{ github.token }}
+      - name: Tauri CLI
+        run: |
+          dir="$(cygpath -u "$RUNNER_TEMP")/tauri-cli"
+          mkdir -p "$dir"
+          curl -sSfL --ssl-revoke-best-effort --retry 3 -o "$dir/cli.zip" \
+            https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-pc-windows-msvc.zip
+          echo "$TAURI_SHA256  $dir/cli.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w "$dir/cli.zip")" -C "$(cygpath -w "$dir")"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+          "$dir/cargo-tauri.exe" --version
+      - name: Build APK
+        working-directory: apps/client/src-tauri
+        run: |
+          start=$SECONDS
+          cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":null}}'
+          echo "::notice::APK built in $((SECONDS - start)) s on $NUMBER_OF_PROCESSORS CPUs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-worker-trial-apk
+          if-no-files-found: error
+          retention-days: 3
+          path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
