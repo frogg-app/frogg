@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 use super::grants::{level_in_name, Grant};
 use crate::agents::provider::ProviderSpec;
+use crate::guests::models::claude_alias;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -69,14 +70,23 @@ fn vendors(grant: &Grant) -> Result<Vec<(&str, Vec<&str>)>, String> {
     Ok(out)
 }
 
-/// Claude's background work and sub-agents name model families of their own.
+/// Claude's background work and sub-agents name model families of their own: a family that is not
+/// granted runs on the first model that is. These variables take full names only. The API is asked
+/// for whatever they hold, so a short name such as `haiku` is written out, or, for its own family,
+/// left to Claude Code, which knows the newest one.
 fn pin_claude_families(grant: &Grant, spec: &mut ProviderSpec) {
-    for family in ["HAIKU", "SONNET", "OPUS"] {
+    for family in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
         let lower = family.to_lowercase();
-        let model = grant.models.iter().find(|m| m.contains(&lower));
-        let key = format!("ANTHROPIC_DEFAULT_{family}_MODEL");
-        spec.env
-            .insert(key, model.unwrap_or(&grant.models[0]).clone());
+        let granted = grant
+            .models
+            .iter()
+            .find(|m| claude_alias(m).contains(&lower));
+        let model = granted.unwrap_or(&grant.models[0]);
+        let name = claude_alias(model);
+        if granted.is_none() || name == model {
+            let key = format!("ANTHROPIC_DEFAULT_{family}_MODEL");
+            spec.env.insert(key, name.to_string());
+        }
     }
 }
 
@@ -351,5 +361,33 @@ mod tests {
         let config = spec(&home, copied).unwrap().env["OPENCODE_CONFIG_CONTENT"].clone();
         assert!(config.contains("enabled_providers") && !config.contains("baseURL"));
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn claude_families_are_never_pinned_to_a_short_name() {
+        let home = std::env::temp_dir();
+        let pins = |models: &[&str]| {
+            let grant = json!({ "provider": "claude", "models": models, "maxEffort": "low",
+                "login": "copied" });
+            let env = spec(&home, grant).unwrap().env;
+            ["HAIKU", "SONNET", "OPUS", "FABLE"]
+                .map(|f| env.get(&format!("ANTHROPIC_DEFAULT_{f}_MODEL")).cloned())
+        };
+        let name = |n: &str| Some(n.to_string());
+        // Its own family is Claude Code's to resolve; the others run on it.
+        let haiku = name("claude-haiku-5-5");
+        assert_eq!(
+            pins(&["haiku"]),
+            [None, haiku.clone(), haiku.clone(), haiku]
+        );
+        assert_eq!(
+            pins(&["default", "opus", "fable", "sonnet", "haiku"]),
+            [None, None, None, None]
+        );
+        let full = name("claude-opus-5-5");
+        assert_eq!(
+            pins(&["claude-opus-5-5"]),
+            [full.clone(), full.clone(), full.clone(), full]
+        );
     }
 }

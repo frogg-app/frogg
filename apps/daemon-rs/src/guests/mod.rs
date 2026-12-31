@@ -7,7 +7,7 @@
 
 pub mod accounts;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod models;
+pub mod models;
 
 #[cfg(target_os = "linux")]
 mod clone;
