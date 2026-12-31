@@ -8,6 +8,7 @@ import {
   ciItems,
   downloadItems,
   notices,
+  pairItems,
   panelItems,
   providerNotices,
   reach,
@@ -135,6 +136,32 @@ test("the download rows name each system and say when the worker can't be reache
   );
 });
 
+test("a pairing code comes with the address to type, and a button for the next one", () => {
+  assert.equal(reach("https://w.example.com/", 6970, "").typed, "w.example.com");
+  assert.equal(reach("", 6970, "10.0.0.2").typed, "10.0.0.2");
+  assert.equal(reach("", 7000, "10.0.0.2").typed, "10.0.0.2:7000");
+  assert.equal(reach("desk.example", 6970, "").typed, "desk.example:6970");
+  assert.equal(pairItems("h", null)[0].actions?.[0].method, "workers.pair-code");
+  const rows = pairItems("w.example.com", { text: "K7QF-2M9P", until: new Date() });
+  assert.deepEqual(
+    rows.map((r) => r.title),
+    ["w.example.com", "K7QF-2M9P"],
+  );
+});
+
+test("only an older worker that can be asked has an Update button", () => {
+  const row = (over: Partial<Computer>) => panelItems([pc(over)], "0.8.8")[0];
+  const labels = (over: Partial<Computer>) => row(over).actions.map((a) => a.label);
+  const old = { version: "0.8.7", canUpdate: true };
+  assert.deepEqual(labels(old), ["Update", "Remove"]);
+  assert.match(row(old).subtitle, /0\.8\.8 is out/);
+  assert.match(row({ ...old, update: "Getting the update" }).subtitle, /Getting the update/);
+  assert.deepEqual(labels({ ...old, canUpdate: false }), ["Remove"]);
+  assert.deepEqual(labels({ ...old, connected: false }), ["Remove"]);
+  assert.deepEqual(labels({ version: "0.8.8", canUpdate: true }), ["Remove"]);
+  assert.doesNotMatch(row({ version: "0.8.8", update: "Up to date" }).subtitle, /date/);
+});
+
 test("builds: shown per computer, one at a time, and the tool says when none are taken", () => {
   assert.equal(status(pc({ building: true })), "1 build");
   assert.equal(status(pc({ jobs: 2, building: true })), "2 browsers, 1 build");
@@ -187,7 +214,12 @@ test("CI jobs show what they are and why they ended", () => {
 });
 
 test("a tunnel's address becomes a link on port 443, others keep the port for workers", () => {
-  const web = { link: "w.example.com:443", url: "https://w.example.com", web: true };
+  const web = {
+    link: "w.example.com:443",
+    url: "https://w.example.com",
+    typed: "w.example.com",
+    web: true,
+  };
   assert.deepEqual(reach("https://w.example.com/", 6970, "10.0.0.1"), web);
   assert.equal(reach("", 6970, "10.0.0.1").link, "10.0.0.1:6970");
   assert.equal(reach(" 100.64.1.2 ", 7000, "10.0.0.1").url, "http://100.64.1.2:7000");

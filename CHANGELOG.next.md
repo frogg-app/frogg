@@ -4,6 +4,10 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Frogg Workers can pair a PC with a short code: type the host's address and the code in Frogg Worker.
+  That also approves the PC. Needs Frogg Worker 0.8.8.
+- Workers have an Update button when a newer Frogg Worker is out, from 0.8.8 on. They still update by
+  themselves too.
 - The Linux app can install Frogg Worker on this PC, start it and pair it, like the Windows app.
 - Frogg Workers draws the jobs each worker was sent over the last 24 hours. Plugins can use such lines
   in their lists.

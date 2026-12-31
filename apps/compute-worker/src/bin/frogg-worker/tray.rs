@@ -269,7 +269,9 @@ pub fn run(app: Arc<App>) -> io::Result<()> {
                 }
                 "quit" => app.quit(),
                 m => {
-                    if let Some((key, value)) = config::setting(m) {
+                    if let Some(typed) = m.strip_prefix("join:") {
+                        app.pair_typed(typed);
+                    } else if let Some((key, value)) = config::setting(m) {
                         if let Err(e) = app.set(key, value) {
                             fatal(&format!("Couldn't save that: {e}"));
                         }

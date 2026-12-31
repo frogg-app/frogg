@@ -474,6 +474,29 @@ mod tests {
         });
     }
 
+    #[test]
+    fn carries_a_pairing_code() {
+        use crate::pairing::{is_pairing, join, tidy, Desk};
+        let desk = Desk::default();
+        let code = tidy(&desk.open().unwrap()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        prepare(&s).unwrap();
+        let hub_key = std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut s = l.accept().unwrap().0;
+                let head = read_head(&mut s);
+                let s = accept(s, &head).unwrap();
+                assert!(is_pairing(&s));
+                desk.accept(s, &[7; 32], |_, _| Ok(())).unwrap();
+            });
+            let (w, s) = (s.try_clone().unwrap(), Arc::new(s));
+            let s = open(s.clone(), Box::new(Shared(s)), Box::new(w), "x").unwrap();
+            join(s, &code, &[9; 32], b"").unwrap()
+        });
+        assert_eq!(hub_key, [7; 32]);
+    }
+
     /// A proxy that takes TLS and passes the rest on, as a tunnel does.
     #[test]
     fn carries_the_link_through_a_tls_proxy() {

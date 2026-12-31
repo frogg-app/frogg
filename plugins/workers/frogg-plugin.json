@@ -1,7 +1,7 @@
 {
   "id": "frogg.workers",
   "name": "Frogg Workers",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "apiVersion": 2,
   "scope": "daemon",
   "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits. This host has to run Linux on x64.",
@@ -23,6 +23,7 @@
       { "id": "ci-answer", "title": "Allow or block a CI system", "kind": "form" },
       { "id": "tools", "title": "Tools for sandboxes", "kind": "list" },
       { "id": "download", "title": "Get Frogg Worker", "kind": "list" },
+      { "id": "pair", "title": "Pair a PC", "kind": "list" },
       { "id": "add", "title": "Set it up", "kind": "markdown" }
     ],
     "tabs": [
@@ -34,7 +35,7 @@
       },
       { "id": "ci", "title": "CI jobs", "panels": ["ci", "ci-answer"] },
       { "id": "tools", "title": "Build tools", "panels": ["tools"] },
-      { "id": "install", "title": "Install", "panels": ["add", "download"] },
+      { "id": "install", "title": "Install", "panels": ["pair", "add", "download"] },
       "settings"
     ],
     "agentTools": [

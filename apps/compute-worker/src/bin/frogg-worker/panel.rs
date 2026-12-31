@@ -96,7 +96,7 @@ fn start_with_pc(on: bool) -> std::io::Result<()> {
 }
 
 /// Does what was pressed. Words it doesn't know do nothing.
-fn act(app: &App, what: &str) {
+fn act(app: &Arc<App>, what: &str) {
     let done = match what {
         "pause" => {
             app.toggle_pause();
@@ -110,10 +110,11 @@ fn act(app: &App, what: &str) {
             Ok(())
         }
         "quit" => app.quit(),
-        _ => match (what.strip_prefix("link:"), config::setting(what)) {
-            (Some(link), _) => app.pair(link).map(|ok| {
-                say!("{}", if ok { "paired" } else { "not a pairing link" });
-            }),
+        _ => match (what.strip_prefix("join:"), config::setting(what)) {
+            (Some(typed), _) => {
+                app.pair_typed(typed);
+                Ok(())
+            }
             (_, Some((key, value))) => app.set(key, value),
             _ => Ok(()),
         },

@@ -203,6 +203,18 @@ Test with `node apps/compute-worker/scripts/browser-test.mjs`, and `addon-test.m
   new plugin.
 - **Only Linux x64 hosts** can run it. The plugin index can't say so, so the description does, and the plugin's pages do.
 
+## Pairing with a code
+
+Since worker 0.8.8 and plugin 0.9.0. **Get a pairing code** under Install shows this host's address and eight letters and
+digits, such as `K7QF-2M9P`. They are typed in Frogg Worker's window, or `frogg-worker --pair <address> <code>`. The
+code stands for the long link and the approval, since a person made it. The link still works.
+
+- **SPAKE2** (`src/pairing.rs`): the code itself is never sent, and someone listening or in the middle can't find it out
+  afterwards. Each try is one guess in 2^40; a code allows 20, works once and ends after 10 minutes.
+- Both ends then swap their long-term keys, each proved with the code. The worker keeps the same link it would have been given.
+- **Only a person** can make or see one: the plugin refuses agents' tools. As with approvals, that is no hard barrier.
+- **Address without a port:** a name with dots is tried on 443 (a tunnel) and then 6970, others on 6970.
+
 ## Installing from Frogg
 
 The desktop app on Windows, and on Linux x64, has an **Install on this PC** button in the plugin's **Add a computer** panel.
@@ -259,7 +271,8 @@ Frogg Worker is released apart from Frogg, since 0.8.3. Neither needs a release 
 - **Who reads it, each checking the signature and refusing an older version than it has:**
   - the worker itself (`src/bin/frogg-worker/update.rs`): every 6 hours it gets a newer version into
     `versions/<version>` beside its settings and starts it once no job runs; that copy takes over. **Update
-    automatically** in its settings turns this off. It uses the system's `curl` and `tar` or `unzip`, and trusts
+    automatically** in its settings turns this off. **Update** beside a worker in Frogg has it look at once (since 0.8.8).
+    Frogg only says when: what is taken is still only what the feed's key signed, and nothing if its owner turned it off. It uses the system's `curl` and `tar` or `unzip`, and trusts
     them with nothing.
   - the desktop app's **Install on this PC** (`worker_install.rs`);
   - the plugin's Install page (`plugins/workers/src/worker-feed.ts`).

@@ -11,7 +11,9 @@ use std::{
 
 const HELP: &str = "\
 frogg-worker                    run it here
-frogg-worker --pair <link>      pair with a Frogg host
+frogg-worker --pair <address> <code>
+                                pair with a Frogg host, by the code it shows
+frogg-worker --pair <link>      the same with a whole link
 frogg-worker --status           what it is doing, and the code to approve
 frogg-worker --check            whether this PC can run jobs
 frogg-worker --builds on|off    take build jobs
@@ -74,7 +76,7 @@ pub fn command() -> Option<io::Result<()>> {
             Ok(n) => change(&|c| c.set(key, n)),
             Err(_) => Err(io::Error::other("The value has to be a number.")),
         },
-        [] | ["--quit"] | ["--pair", _] => return None,
+        [] | ["--quit"] | ["--pair", ..] => return None,
         [link] if compute_worker::keys::parse_link(link).is_some() => return None,
         _ => Err(io::Error::other(HELP)),
     })

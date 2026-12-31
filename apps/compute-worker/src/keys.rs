@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 
 pub const NOISE: &str = "Noise_XK_25519_ChaChaPoly_BLAKE2s";
-const ALPHABET: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz023456789";
+pub const ALPHABET: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz023456789";
 const SCHEME: &str = "frogg-worker://";
 
 pub struct Keys {

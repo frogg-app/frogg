@@ -20,6 +20,9 @@ snow = "0.10"
 crc32fast = "1"
 sha1 = "0.10"
 sha2 = "0.10"
+hmac = "0.12"
+# The exchange behind a short pairing code (src/pairing.rs).
+spake2 = "0.4"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -9,6 +9,8 @@ export interface HubOptions {
   onReady(key: string): void;
   onComputers(all: Computer[]): void;
   onCi(ci: Ci): void;
+  /** A computer used the pairing code, which is spent now. */
+  onJoined(name: string): void;
   onLog(message: string): void;
   onError(message: string): void;
 }
@@ -17,6 +19,8 @@ export type Command =
   | "approve"
   | "reject"
   | "remove"
+  | "update"
+  | "pair-code"
   | "provider-allow"
   | "provider-block"
   | "provider-remove"
@@ -30,7 +34,7 @@ export class Hub {
   private stopped = false;
   private wait = 1000;
   private next = 1;
-  private readonly pending = new Map<number, (error: string | null) => void>();
+  private readonly pending = new Map<number, (error: string | null, value?: string) => void>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly options: HubOptions;
 
@@ -82,23 +86,29 @@ export class Hub {
       this.options.onComputers(m.workers as Computer[]);
     } else if (m.event === "ci") {
       this.options.onCi(m as unknown as Ci);
+    } else if (m.event === "joined") {
+      this.options.onJoined(String(m.name));
     } else if (m.event === "log") {
       this.options.onLog(String(m.message));
     } else if (m.event === "reply") {
-      this.pending.get(Number(m.id))?.((m.error as string | null) ?? null);
+      const value = typeof m.value === "string" ? m.value : undefined;
+      this.pending.get(Number(m.id))?.((m.error as string | null) ?? null, value);
       this.pending.delete(Number(m.id));
     }
   }
 
-  async send(cmd: Command, code: string): Promise<void> {
+  /** Resolves with what the command gives, which only `pair-code` does. */
+  async send(cmd: Command, code: string): Promise<string | undefined> {
     const child = this.child;
     if (!child?.stdin?.writable) throw new Error("Frogg Workers isn't running on this host.");
     const id = this.next++;
-    const error = await new Promise<string | null>((resolve) => {
-      this.pending.set(id, resolve);
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, (error, value) => {
+        if (error) reject(new Error(error));
+        else resolve(value);
+      });
       child.stdin!.write(`${JSON.stringify({ id, cmd, code })}\n`);
     });
-    if (error) throw new Error(error);
   }
 
   stop(): void {

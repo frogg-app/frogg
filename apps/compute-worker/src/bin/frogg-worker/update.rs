@@ -1,10 +1,11 @@
-//! Keeps the worker current, from Frogg Worker's own releases. Nothing here listens to the daemon:
+//! Keeps the worker current, from Frogg Worker's own releases. The daemon can only say when to look:
 //! the worker asks a fixed address what the current version is, and takes only what the key that
 //! signs Frogg's updates has signed.
 //!
 //! A newer version is unpacked beside the settings, in `versions/<version>`, and started once no
 //! job runs. It takes over from this one, see `take_over` in `main.rs`.
 use crate::{app::App, config, say};
+use compute_worker::frame::{Frame, Kind};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -13,6 +14,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Condvar, Mutex},
     time::Duration,
 };
 
@@ -280,34 +282,81 @@ pub fn forward(dir: &Path) {
     }
 }
 
-/// Looks for a newer worker now and then, for as long as the program runs.
+/// Set when a person pressed Update in Frogg.
+static ASKED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Has [`watch`] look at once. That is all Frogg can do: what is taken is still only what [`KEY`] signed,
+/// and nothing when the PC's owner turned updates off.
+pub fn look_now() {
+    *ASKED.0.lock().unwrap() = true;
+    ASKED.1.notify_all();
+}
+
+/// Waits this long, or until someone asks. True when someone did.
+fn wait(most: Duration) -> bool {
+    let asked = ASKED.0.lock().unwrap();
+    let (mut asked, _) = ASKED
+        .1
+        .wait_timeout_while(asked, most, |asked| !*asked)
+        .unwrap();
+    std::mem::take(&mut asked)
+}
+
+/// Looks for a newer worker now and then, and when asked, for as long as the program runs.
 pub fn watch(app: &App) {
     let dir = config::dir();
-    std::thread::sleep(FIRST);
+    let mut asked = wait(FIRST);
     loop {
+        // Frogg shows it beside this worker, but only once it asked.
+        let tell = |what: &str| {
+            if asked {
+                app.reply(&Frame::new(Kind::Update, 0, what));
+            }
+        };
         if app.config.lock().unwrap().auto_update {
+            tell("Getting the update");
             match prepare(&dir) {
                 Ok(Some((version, exe))) => {
                     say!("Frogg Worker {version} is ready, starting it once no job runs");
+                    if app.busy() {
+                        tell("Updates once its jobs end");
+                    }
                     // It asks this one to quit, which would end a job.
                     while app.busy() {
-                        std::thread::sleep(Duration::from_secs(20));
+                        std::thread::sleep(Duration::from_secs(5));
                     }
                     if app.config.lock().unwrap().auto_update {
+                        tell("Restarting with the update");
                         start(app, &version, &exe);
+                        // Still here on Windows for a moment, or because it couldn't start.
+                        std::thread::sleep(Duration::from_secs(60));
                     }
+                    tell("Could not start the update");
                 }
-                Ok(None) => {}
-                Err(e) => say!("no update: {e}"),
+                Ok(None) => tell("Up to date"),
+                Err(e) => {
+                    say!("no update: {e}");
+                    tell("Could not get the update. Its job log says why");
+                }
             }
+        } else {
+            tell("Updates are turned off on that PC");
         }
-        std::thread::sleep(EVERY);
+        asked = wait(EVERY);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn being_asked_ends_the_wait_once() {
+        assert!(!wait(Duration::from_millis(10)));
+        look_now();
+        assert!(wait(Duration::from_secs(20)));
+        assert!(!wait(Duration::from_millis(10)));
+    }
 
     // A minisign key made for these tests, and what `tauri signer sign` wrote with it.
     include!("update_test_key.rs");

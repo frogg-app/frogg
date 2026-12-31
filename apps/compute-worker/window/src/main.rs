@@ -87,7 +87,6 @@ mod linux {
 
     type Error = Box<dyn std::error::Error>;
 
-    const HOW_TO_PAIR: &str = "In Frogg, open Plugins, Frogg Workers, Install and copy the pairing link.\n\nThen press OK here.";
     /// Shown by then even if the page never says how tall it is.
     const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -120,34 +119,6 @@ mod linux {
         // The worker is gone when this fails, and then so is the reason for this window.
         if writeln!(out, "{what}").and_then(|()| out.flush()).is_err() {
             std::process::exit(0);
-        }
-    }
-
-    fn message(over: &gtk::Window, text: &str, buttons: gtk::ButtonsType) -> bool {
-        let dialog = gtk::MessageDialog::new(
-            Some(over),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Info,
-            buttons,
-            text,
-        );
-        dialog.set_title("Frogg Worker");
-        dialog.set_keep_above(true);
-        let answer = dialog.run();
-        dialog.close();
-        answer == gtk::ResponseType::Ok
-    }
-
-    /// Asks for the link to be copied, then hands over what the clipboard holds.
-    fn pair(over: &gtk::Window) {
-        while message(over, HOW_TO_PAIR, gtk::ButtonsType::OkCancel) {
-            let text = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).wait_for_text();
-            let link = text.as_deref().map(str::trim).unwrap_or_default();
-            if link.starts_with("frogg-worker://") && !link.contains(char::is_whitespace) {
-                return tell(&format!("link:{link}"));
-            }
-            let what = "The clipboard doesn't hold a Frogg Worker pairing link. Copy all of it and try again.";
-            message(over, what, gtk::ButtonsType::Ok);
         }
     }
 
@@ -208,7 +179,6 @@ mod linux {
         });
 
         let shown = Rc::new(Cell::new(false));
-        let asking = Rc::new(Cell::new(false));
         let fit = {
             let (window, area, shown) = (window.clone(), area.clone(), shown.clone());
             move |wanted: f64| {
@@ -244,7 +214,7 @@ mod linux {
         let away = Cell::new(None::<Instant>);
         let had_focus = Cell::new(false);
         glib::timeout_add_local(Duration::from_millis(30), move || {
-            // A list of choices or a dialog is a window of this program too, and takes the focus.
+            // A list of choices is a window of this program too, and takes the focus.
             let own = gtk::Window::list_toplevels()
                 .iter()
                 .any(|w| w.is_visible() && w.downcast_ref::<gtk::Window>() != Some(&window));
@@ -262,7 +232,6 @@ mod linux {
             if let Some(state) = states.try_iter().last() {
                 let _ = view.evaluate_script(&format!("window.render && render({state})"));
             }
-            // A dialog below runs this again while it is open.
             for m in says.try_iter() {
                 if let Some(h) = m.strip_prefix("height:") {
                     if let Ok(h) = h.parse() {
@@ -272,16 +241,6 @@ mod linux {
                 }
                 match m.as_str() {
                     "close" => gtk::main_quit(),
-                    "pair" if asking.get() => {}
-                    "pair" => {
-                        let (window, asking) = (window.clone(), asking.clone());
-                        asking.set(true);
-                        glib::idle_add_local_once(move || {
-                            pair(&window);
-                            window.present();
-                            asking.set(false);
-                        });
-                    }
                     // Only plain words: a line break would make two of one.
                     m if m.contains('\n') => {}
                     m => tell(m),

@@ -30,6 +30,9 @@ export interface Computer {
   load?: [number, number, number] | null;
   /** How busy the PC is. Missing from older workers. */
   usage?: Usage | null;
+  /** It can be asked to update now, and how that goes, once it was asked. Missing from older hubs. */
+  canUpdate?: boolean;
+  update?: string | null;
 }
 
 export interface Usage {
@@ -147,6 +150,39 @@ function sentLine(values: number[]) {
   };
 }
 
+/** What a worker does about its update; `latest` when it has an older version. */
+function updating(c: Computer, latest: string | null): string | null {
+  if (!latest) return null;
+  if (c.update) return c.update;
+  // Those that can't be asked still look by themselves, since 0.8.3.
+  if (c.canUpdate || !older(c.version, "0.8.3")) return `${latest} is out`;
+  return `update to ${latest} under Install`;
+}
+
+/** The code that is on show, or a button that makes one. */
+export function pairItems(host: string, code: { text: string; until: Date } | null) {
+  const make = (text: string) => ({ label: text, method: "workers.pair-code" });
+  if (!code)
+    return [
+      {
+        id: "pair",
+        title: "Pair a PC",
+        subtitle: "Shows an address and a short code to type in Frogg Worker on that PC",
+        actions: [make("Get a pairing code")],
+      },
+    ];
+  const time = code.until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return [
+    { id: "pair-address", title: host, subtitle: "Address" },
+    {
+      id: "pair-code",
+      title: code.text,
+      subtitle: `Code. It lets one PC in, until ${time} on this host's clock`,
+      actions: [make("New code")],
+    },
+  ];
+}
+
 export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: string) => number[]) {
   const sorted = [...all].sort(
     (a, b) => RANK[a.state] - RANK[b.state] || label(a).localeCompare(label(b)),
@@ -160,9 +196,13 @@ export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: stri
       params,
       confirm: "Press again to remove",
     };
+    const outdated = c.state === "approved" && c.connected && older(c.version, latest);
     const actions = {
       waiting: [approve, { label: "Reject", method: "workers.reject", params }],
-      approved: [remove],
+      approved: [
+        ...(outdated && c.canUpdate ? [{ label: "Update", method: "workers.update", params }] : []),
+        remove,
+      ],
       rejected: [approve],
     }[c.state];
     const live = c.state === "approved" && c.connected;
@@ -184,7 +224,7 @@ export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: stri
         live && c.ci && "takes CI jobs",
         live && c.unsandboxed && "no sandbox",
         cpu,
-        live && older(c.version, latest) ? `update to ${latest} under Install` : null,
+        updating(c, outdated ? latest : null),
       ]
         .filter(Boolean)
         .join(" · "),
@@ -420,12 +460,14 @@ export function reach(setting: string, port: number, found: string) {
   const text = setting.trim();
   const web = /^https:\/\/([a-z0-9.-]+)(?::443)?\/?$/i.exec(text)?.[1];
   // A worker takes port 443 to mean a web address, with TLS and a WebSocket.
-  if (web) return { link: `${web}:443`, url: `https://${web}`, web: true };
+  if (web) return { link: `${web}:443`, url: `https://${web}`, typed: web, web: true };
   if (text.includes("/")) {
     throw new Error("Address of this host: use a name, an IP address or https://name.");
   }
   const address = `${text || found}:${port}`;
-  return { link: address, url: `http://${address}`, web: false };
+  // Frogg Worker knows the usual port, but takes a name with dots for a web address first.
+  const typed = port === 6970 && !/[a-z]/i.test(text || found) ? text || found : address;
+  return { link: address, url: `http://${address}`, typed, web: false };
 }
 
 /** Apps that can install the worker themselves look for the pairing link in this text. */
@@ -434,12 +476,12 @@ export function addGuide(link: string, web = false): string {
     "On the computer you want to lend, with Windows 11 Pro or Linux on x64:",
     [
       "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**. On Linux, run **./install.sh** in a terminal instead.",
-      "2. Copy this link, then press **Pair** in Frogg Worker. On Linux: `frogg-worker --pair` and the link:",
+      "2. Press **Get a pairing code** above. In Frogg Worker press **Pair** and type the address and the code. In a terminal: `frogg-worker --pair <address> <code>`",
     ].join("\n"),
+    "Frogg Worker sets up the rest. The code also approves the computer.",
+    `**Without a code**, or with Frogg Worker before 0.8.8: copy this link and press **Pair** there${web ? " (0.7 or newer)" : ""}. Frogg then asks you to approve the computer.`,
     `\`\`\`\n${link}\n\`\`\``,
-    ...(web ? ["This link works over the internet and needs Frogg Worker 0.7 or newer."] : []),
-    "Frogg Worker sets up the rest, and Frogg asks you to approve the computer.",
-    "**To update:** extract the new zip to a new folder and run **frogg-worker.exe** there. It takes over from the old one, which ends its jobs, and keeps the pairing and settings. Then delete the old folder.",
+    "**To update:** Frogg Worker does it by itself, or press **Update** under Workers. Before 0.8.3, install it once more as above. It takes over from the old one and keeps the pairing and settings.",
   ].join("\n\n");
 }
 

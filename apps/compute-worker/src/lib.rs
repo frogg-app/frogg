@@ -18,6 +18,7 @@ pub mod link;
 pub mod net;
 pub mod outbox;
 pub mod pack;
+pub mod pairing;
 pub mod playwright;
 pub mod ring;
 pub mod runs;

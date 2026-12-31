@@ -49,14 +49,23 @@ fn main() {
     }
 }
 
-/// `--pair <link>` or a bare link: that link. `--quit`: [`QUIT`]. Anything else asks for nothing.
+/// Done here and not by the worker that runs, so that whoever typed the code hears what was wrong.
+fn pair_with_code(address: &str, code: &str) -> io::Result<String> {
+    let keys = keys::load_or_create(&config::dir().join("worker.key"))?;
+    app::join(address, code, &keys, config::load()?.no_sandbox)
+}
+
+/// `--pair <link>` or a bare link: that link. `--pair <address> <code>`: the link they stand for. `--quit`: [`QUIT`]. Anything else asks for nothing.
 fn asked(args: impl Iterator<Item = String>) -> io::Result<Option<String>> {
     let mut args = args.peekable();
     match args.next().as_deref() {
         Some("--quit") => Ok(Some(QUIT.into())),
-        Some("--pair") => match args.next().filter(|l| keys::parse_link(l).is_some()) {
-            Some(link) => Ok(Some(link)),
-            None => Err(io::Error::other("That isn't a Frogg Worker pairing link.")),
+        Some("--pair") => match (args.next(), args.next()) {
+            (Some(link), None) if keys::parse_link(&link).is_some() => Ok(Some(link)),
+            (Some(address), Some(code)) => pair_with_code(&address, &code).map(Some),
+            _ => Err(io::Error::other(
+                "Give the address and the code that Frogg shows, or a whole pairing link.",
+            )),
         },
         Some(a) if keys::parse_link(a).is_some() => Ok(Some(a.into())),
         _ => Ok(None),
@@ -209,6 +218,8 @@ mod tests {
         assert_eq!(ask(&[]).unwrap(), None);
         assert!(ask(&["--pair", "http://x"]).is_err());
         assert!(ask(&["--pair"]).is_err());
+        assert!(ask(&["--pair", "not an address", "K7QF-2M9P"]).is_err());
+        assert!(ask(&["--pair", "10.0.0.2", "short"]).is_err());
     }
 
     #[test]
