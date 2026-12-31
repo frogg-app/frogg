@@ -22,6 +22,11 @@ password, sees one session or project, and can chat with its agent. Status: plan
    session does not start; there is no fallback to the host.
 4. No reusable secret goes into the sandbox: anyone who can prompt the agent can have it print
    whatever it can read.
+5. Off in every custom brand unless its manifest turns it on: `guestAccess.enabled` in `brand.json`,
+   default `false`, set to `true` only in `brands/frogg/brand.json`. When off, the daemon refuses
+   guest accounts, guest sign-in and the tunnel, and the client shows none of it. Neither
+   `config.json` nor an environment variable can turn it on. A test builds the example brand and
+   checks this.
 
 ## Parts
 
@@ -55,7 +60,7 @@ password, sees one session or project, and can chat with its agent. Status: plan
 
 ## Order
 
-Scope checks and guest accounts, then the guest view (view-only sharing works here), then sandbox,
+The brand switch first, then scope checks and guest accounts, then the guest view (view-only sharing works here), then sandbox,
 network and model proxy (chat works here), then the tunnel button. Chat stays off until the
 sandbox parts and a security review are done.
 
