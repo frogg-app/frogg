@@ -790,14 +790,14 @@ impl App {
         let (mut monitor, mut policy) = (pc::Monitor::default(), Policy::default());
         let (mut told_cpu, mut told) = (0, (false, false));
         let mut bare = self.config.lock().unwrap().no_sandbox;
-        monitor.read();
+        monitor.read(bare);
         for tick in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
             if tick % 5 == 0 {
                 self.reload_settings();
             }
             let config = self.config.lock().unwrap().clone();
-            let mut now = monitor.read();
+            let mut now = monitor.read(config.no_sandbox);
             (now.memory, now.gpu) = *self.load.lock().unwrap();
             // Locked while a job starts.
             now.working = self.job.try_lock().map_or(true, |j| j.sandbox.is_some());

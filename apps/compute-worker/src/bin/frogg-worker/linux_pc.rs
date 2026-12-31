@@ -25,7 +25,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn read(&mut self) -> Snapshot {
+    pub fn read(&mut self, _bare: bool) -> Snapshot {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             std::thread::spawn(|| loop {
@@ -235,8 +235,8 @@ mod tests {
         let (free, all) = memory().unwrap();
         assert!(free > 0 && free < all);
         let mut m = Monitor::default();
-        m.read();
+        m.read(false);
         std::thread::sleep(Duration::from_millis(300));
-        assert!((0.0..=100.0).contains(&m.read().cpu));
+        assert!((0.0..=100.0).contains(&m.read(false).cpu));
     }
 }

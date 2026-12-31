@@ -24,11 +24,71 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Monitor {
     last: Option<(u64, u64, Option<u64>)>,
+    cycles: Option<Cycles>,
+}
+
+/// CPU cycles by process, for a PC whose jobs run without a sandbox.
+#[cfg(windows)]
+struct Cycles {
+    /// The processor's own clock, which cycles are counted by.
+    at: u64,
+    /// By process ID and start time, since IDs are used again.
+    used: std::collections::HashMap<(usize, u64), u64>,
+}
+
+#[cfg(windows)]
+impl Cycles {
+    /// `None` when Windows doesn't say.
+    fn read() -> Option<Self> {
+        let mut used = std::collections::HashMap::new();
+        each_process(|p| {
+            // 0 stands for the time nothing ran.
+            if p.id != 0 {
+                used.insert((p.id, p.started), p.cycles);
+            }
+        })?;
+        let at = unsafe { std::arch::x86_64::_rdtsc() };
+        Some(Self { at, used })
+    }
+
+    /// Percent of the whole PC used since `last`: by the processes in `jobs`, and by all others.
+    /// What a process used after the last look and before it ended is missed. For the others that
+    /// is little, and for jobs it only makes the check of their limit milder.
+    fn since(&self, last: &Self, jobs: &std::collections::HashSet<usize>) -> (f64, f64) {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let all = self.at.saturating_sub(last.at).max(1) as f64 * cores as f64;
+        let (mut ours, mut others) = (0, 0);
+        for (process, now) in &self.used {
+            let used = now.saturating_sub(last.used.get(process).copied().unwrap_or(0));
+            if jobs.contains(&process.0) {
+                ours += used;
+            } else {
+                others += used;
+            }
+        }
+        let percent = |n: u64| (100.0 * n as f64 / all).min(100.0);
+        (percent(ours), percent(others))
+    }
 }
 
 #[cfg(windows)]
 impl Monitor {
-    pub fn read(&mut self) -> Snapshot {
+    /// `bare`: jobs run without a sandbox. Their CPU use is then counted in cycles. Windows' usual
+    /// times come from clock ticks, and on a PC set up to have fewer of those they counted one core
+    /// of eight. Jobs looked like other programs then, and were stopped for it.
+    pub fn read(&mut self, bare: bool) -> Snapshot {
+        let mut s = self.look();
+        let now = bare.then(Cycles::read).flatten();
+        if let (Some(now), Some(last)) = (&now, &self.cycles) {
+            let (jobs, others) = now.since(last, &crate::sandbox::host_processes());
+            s.cpu = (jobs + others).min(100.0);
+            s.sandbox_cpu = Some(jobs);
+        }
+        self.cycles = now;
+        s
+    }
+
+    fn look(&mut self) -> Snapshot {
         use windows_sys::Win32::{
             Foundation::FILETIME,
             System::{
@@ -88,6 +148,29 @@ impl Monitor {
 /// CPU time of the sandbox's VM process. The full process list gives this without admin.
 #[cfg(windows)]
 fn sandbox_time() -> Option<u64> {
+    let mut total = None;
+    each_process(|p| {
+        if p.name
+            .to_ascii_lowercase()
+            .starts_with("vmmemwindowssandbox")
+        {
+            total = Some(total.unwrap_or(0) + p.time);
+        }
+    })?;
+    total
+}
+
+#[cfg(windows)]
+struct Process {
+    id: usize,
+    started: u64,
+    name: String,
+    time: u64,
+    cycles: u64,
+}
+
+#[cfg(windows)]
+fn each_process(mut f: impl FnMut(Process)) -> Option<()> {
     use windows_sys::Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SystemProcessInformation,
     };
@@ -111,26 +194,34 @@ fn sandbox_time() -> Option<u64> {
         buf = vec![0; need as usize / 8 + 8192];
     }
     let base = buf.as_ptr().cast::<u8>();
-    let (mut at, mut total) = (0usize, None);
+    let mut at = 0usize;
     loop {
-        // SYSTEM_PROCESS_INFORMATION, 64-bit: user time 40, kernel time 48, name 56 (length) and 64.
-        let (next, time, len, name) = unsafe {
+        // SYSTEM_PROCESS_INFORMATION, 64-bit: cycles 24, start 32, user time 40, kernel time 48,
+        // name 56 (length) and 64, ID 80.
+        let (next, p) = unsafe {
             let p = base.add(at);
+            let number = |at: usize| p.add(at).cast::<u64>().read_unaligned();
+            let len = p.add(56).cast::<u16>().read_unaligned() as usize / 2;
+            let name = p.add(64).cast::<*const u16>().read_unaligned();
+            let name = if name.is_null() {
+                String::new()
+            } else {
+                String::from_utf16_lossy(std::slice::from_raw_parts(name, len))
+            };
             (
                 p.cast::<u32>().read_unaligned() as usize,
-                p.add(40).cast::<u64>().read_unaligned() + p.add(48).cast::<u64>().read_unaligned(),
-                p.add(56).cast::<u16>().read_unaligned() as usize / 2,
-                p.add(64).cast::<*const u16>().read_unaligned(),
+                Process {
+                    id: number(80) as usize,
+                    started: number(32),
+                    name,
+                    time: number(40) + number(48),
+                    cycles: number(24),
+                },
             )
         };
-        if !name.is_null() {
-            let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, len) });
-            if name.to_ascii_lowercase().starts_with("vmmemwindowssandbox") {
-                total = Some(total.unwrap_or(0) + time);
-            }
-        }
+        f(p);
         if next == 0 {
-            return total;
+            return Some(());
         }
         at += next;
     }
@@ -148,7 +239,7 @@ pub struct Monitor {}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 impl Monitor {
-    pub fn read(&mut self) -> Snapshot {
+    pub fn read(&mut self, _bare: bool) -> Snapshot {
         Snapshot::default()
     }
 }
@@ -171,4 +262,42 @@ pub fn memory_mb() -> u32 {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_mb() -> u32 {
     0
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_every_busy_core_and_whose_it_is() {
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let threads = (cores / 2).max(1);
+        for _ in 0..threads {
+            let busy = busy.clone();
+            std::thread::spawn(move || {
+                while busy.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let me = [std::process::id() as usize].into();
+        let mut last = Cycles::read().unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = Cycles::read().unwrap();
+            seen.push(now.since(&last, &me));
+            last = now;
+        }
+        busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("{threads} of {cores} cores busy; (mine, others) in percent: {seen:?}");
+        let mine = seen.iter().map(|s| s.0).sum::<f64>() / 4.0;
+        let share = 100.0 * threads as f64 / cores as f64;
+        // Another program may take some of it, and a virtual machine's clock is less exact.
+        assert!(
+            mine > share * 0.5 && mine < share * 1.3,
+            "{mine} of {share}"
+        );
+    }
 }
