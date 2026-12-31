@@ -21,8 +21,6 @@ const TIMEOUT: Duration = Duration::from_secs(2 * 60);
 #[derive(Default)]
 pub struct Pending {
     outputs: Vec<String>,
-    /// A clean cut's summary that was waiting for the user's next prompt when a command came.
-    pub summary: Option<String>,
 }
 
 impl Pending {

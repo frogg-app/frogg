@@ -3856,9 +3856,10 @@ impl Hub {
                 .is_none_or(Value::is_null);
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows)
+            .filter(|_| cut_is_unsent(&agent.record))
             .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
-        let kept = agent.shell.summary.take();
-        let summary = summary.or(kept);
+        let held = agent.record.remove(HELD_SUMMARY);
+        let mut summary = summary.or_else(|| held?.as_str().map(str::to_owned));
         let at = now();
         // The first real prompt still titles the session and takes a cut's summary along.
         if shell.is_none() {
@@ -3866,6 +3867,13 @@ impl Hub {
             // `/clear` empties the provider's context too (`resetUsageOnClear`).
             if text.trim() == "/clear" {
                 reset_usage(&mut agent.record);
+                summary = None;
+            }
+        }
+        // A slash command must stay first in its prompt, so the summary waits for the one after.
+        if beside || is_slash_command(&text) {
+            if let Some(summary) = summary.take() {
+                agent.record.insert(HELD_SUMMARY.into(), json!(summary));
             }
         }
         agent.record.insert("lastActivityAt".into(), json!(at));
@@ -3922,7 +3930,6 @@ impl Hub {
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
         if beside {
-            agent.shell.summary = summary;
             let cwd = agent.str("cwd").unwrap_or("").to_string();
             self.persist(agent);
             self.publish(&mut state, &id);
@@ -7836,7 +7843,18 @@ fn unsent_cut_summary(record: &Map<String, Value>, rows: &[timeline::Row]) -> Op
 fn cut_is_unsent(record: &Map<String, Value>) -> bool {
     let at = last_cut(record).and_then(|c| c.get("at")?.as_str());
     let prompted = record.get("lastUserMessageAt").and_then(Value::as_str);
-    at.is_some_and(|at| prompted.is_none_or(|prompted| prompted < at))
+    at.is_some_and(|at| prompted.is_none_or(|prompted| prompted <= at))
+}
+
+/// The record's field for a clean cut's summary that still waits for a prompt that can carry it.
+const HELD_SUMMARY: &str = "heldCutSummary";
+
+/// True for `/name …`, but not for a message that starts with a path (`/etc/hosts is wrong`).
+/// A skill of a subfolder has both a slash and a colon (`/apps/web:deploy`).
+fn is_slash_command(prompt: &str) -> bool {
+    let name = prompt.trim_start().strip_prefix('/');
+    name.and_then(|n| n.split(char::is_whitespace).next())
+        .is_some_and(|n| !n.is_empty() && (!n.contains('/') || n.contains(':')))
 }
 
 fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
