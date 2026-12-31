@@ -66,6 +66,11 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
   2026-12-31: Anthropic and OpenAI forbid making an account available to anyone else, GitHub limits
   a login to one person, and Google forbids using Gemini CLI's sign-in through other software.
 
+- First providers: Claude, Codex, Antigravity (in place of Gemini CLI, which Google is retiring),
+  OpenCode and Pi. A guest's own sign-in bypasses the gateway: the spending limit does not apply,
+  the guest daemon alone applies the model and effort limits (`enforced: false`), and egress opens
+  only to that provider's hosts.
+
 ### Guest daemon (same binary, `FROGG_GUEST_CONFIG=<file>`)
 
 - Sign-in takes a username and password. The device is named after the username and gets the
