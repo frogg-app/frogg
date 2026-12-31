@@ -1,5 +1,5 @@
 //! The Windows side: the question, the private folder, the running worker.
-use super::{failed, Failure, EXE};
+use super::{failed, Failure, EXE, FOLDER};
 use std::ffi::{c_void, OsString};
 use std::os::windows::{
     ffi::{OsStrExt, OsStringExt},
@@ -32,8 +32,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND,
 };
 
-/// Under %LOCALAPPDATA%\Programs. Settings are elsewhere (%LOCALAPPDATA%\FroggWorker) and stay.
-pub const FOLDER: &str = "Frogg Worker";
 const NEW: &str = "Frogg Worker.new";
 const OLD: &str = "Frogg Worker.old";
 /// For the worker to close its sandbox and leave.
@@ -48,7 +46,7 @@ pub fn confirm(owner: isize, address: &str, update: bool) -> bool {
     let (ask, button) = if update {
         (
             "Update Frogg Worker on this PC and pair it with this host? Jobs running on this PC end.",
-            "Update Frogg Worker",
+            "Update Frogg Worker or Pair this PC",
         )
     } else {
         (

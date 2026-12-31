@@ -438,6 +438,9 @@
         <button class="switch" role="switch" id="auto" data-do="autostart">
           <span>Start with Windows</span><i></i>
         </button>
+        <button class="switch" role="switch" id="update">
+          <span>Update automatically</span><i></i>
+        </button>
       </section>
     </main>
     <footer>
@@ -484,6 +487,11 @@
       const on = $("battery").getAttribute("aria-checked") !== "true";
       $("battery").setAttribute("aria-checked", on);
       send(`set:runOnBattery:${+on}`);
+    });
+    $("update").addEventListener("click", () => {
+      const on = $("update").getAttribute("aria-checked") !== "true";
+      $("update").setAttribute("aria-checked", on);
+      send(`set:autoUpdate:${+on}`);
     });
     function size() {
       // Its full height, also while the window is too low for it.
@@ -557,6 +565,7 @@
       );
       $("battery").setAttribute("aria-checked", s.settings.runOnBattery);
       $("auto").setAttribute("aria-checked", s.autostart);
+      $("update").setAttribute("aria-checked", s.settings.autoUpdate);
       $("builds").setAttribute("aria-checked", s.builds);
       $("ci").setAttribute("aria-checked", s.ci);
       $("bare").setAttribute("aria-checked", s.settings.noSandbox);

@@ -119,6 +119,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     onChange: refreshSoon,
     log: (message) => ctx.log.info(message),
   });
+  if (!unsupported) offer.feed.watch();
 
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
@@ -418,7 +419,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       kind: "list",
       items: [
         ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-        ...panelItems(computers, offer.version),
+        ...panelItems(computers, offer.version ?? undefined),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };
@@ -429,15 +430,24 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       await port("port", 6970),
       lanAddress(),
     );
-  ctx.rpc.handle("panel.download.render", async () => ({
-    kind: "list",
-    items: problem ? [] : downloadItems((await address()).url, await offer.state()),
-    emptyText: `Not running: ${problem}`,
-  }));
-  ctx.rpc.handle("worker.get", async (_, context: PluginRpcContext) => {
+  ctx.rpc.handle("panel.download.render", async () => {
+    if (!unsupported) offer.feed.look();
+    return {
+      kind: "list",
+      items: problem ? [] : downloadItems((await address()).url, await offer.state()),
+      emptyText: `Not running: ${problem}`,
+    };
+  });
+  ctx.rpc.handle("worker.check", async (_, context: PluginRpcContext) => {
     person(context);
     if (unsupported) throw new Error(`Not running: ${unsupported}.`);
-    await offer.get();
+    await offer.feed.check();
+    return { ok: true };
+  });
+  ctx.rpc.handle("worker.get", async (params, context: PluginRpcContext) => {
+    person(context);
+    if (unsupported) throw new Error(`Not running: ${unsupported}.`);
+    await offer.get(String((params as { platform?: unknown } | null)?.platform ?? ""));
     return { ok: true };
   });
   ctx.rpc.handle("panel.add.render", async () => ({

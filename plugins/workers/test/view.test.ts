@@ -106,8 +106,7 @@ test("the guide carries the link and the download row its address; the tool says
   const [row] = downloadItems("http://h:1", {
     downloads: files,
     version: "0.2.0",
-    missing: null,
-    getting: null,
+    missing: [],
     problem: null,
   });
   assert.equal(row.url, "http://h:1/download/frogg-worker-windows-x64.zip");
@@ -121,6 +120,19 @@ test("the guide carries the link and the download row its address; the tool says
   assert.match(md, /\nfrogg-worker:\/\/h:1\/k\n/);
   assert.equal(browserHelp([pc({ slots: 1, jobs: 1 })], "ws://x", ["1"], "a").available, false);
   assert.equal(browserHelp([pc({})], "ws://x", ["1"], "a").available, true);
+});
+
+test("the download rows name each system and say when the worker can't be reached", () => {
+  const none = { downloads: [], version: null, missing: [], problem: null };
+  assert.match(downloadItems("", none)[0].title, /^Looking/);
+  const [row] = downloadItems("", { ...none, problem: "github.com answered 404" });
+  assert.match(`${row.title} ${row.subtitle}`, /can't be reached yet .*answered 404/);
+  const files = ["linux-x64", "macos-arm64", "macos-x64"];
+  const downloads = files.map((p) => ({ file: `Frogg-Worker-1.0.0-${p}.zip`, bytes: 1 }));
+  assert.deepEqual(
+    downloadItems("", { ...none, version: "1.0.0", downloads }).map((r) => r.title),
+    ["Download for Linux", "Download for macOS (arm64)", "Download for macOS (x64)"],
+  );
 });
 
 test("builds: shown per computer, one at a time, and the tool says when none are taken", () => {

@@ -28,6 +28,8 @@ pub struct Config {
     /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
     /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
     pub no_sandbox: bool,
+    /// Get newer Frogg Workers from Frogg's releases and start them, without being asked.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -47,6 +49,7 @@ impl Default for Config {
             accept_ci: false,
             pack_cache_mb: 6000,
             no_sandbox: false,
+            auto_update: true,
         }
     }
 }
@@ -70,6 +73,7 @@ impl Config {
             "packCacheMb" => self.pack_cache_mb = within(1000, 100_000).into(),
             "keepWarmMinutes" => self.keep_warm_minutes = within(1, 120).into(),
             "runOnBattery" => self.run_on_battery = value != 0,
+            "autoUpdate" => self.auto_update = value != 0,
             _ => return false,
         }
         true

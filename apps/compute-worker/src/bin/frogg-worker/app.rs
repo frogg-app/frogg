@@ -147,6 +147,11 @@ impl App {
         }
     }
 
+    /// A job runs, or one is starting.
+    pub fn busy(&self) -> bool {
+        self.job.try_lock().map_or(true, |j| j.active())
+    }
+
     pub fn paired(&self) -> bool {
         self.hub.lock().unwrap().is_some()
     }

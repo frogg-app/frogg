@@ -47,6 +47,15 @@ impl Info {
     }
 }
 
+/// Whether a worker of this version is older than the hub works with. One that doesn't say isn't.
+pub fn too_old(version: &str) -> bool {
+    let number = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|n| n.parse().ok()).collect() };
+    match (number(version), number(MIN_WORKER)) {
+        (Some(has), Some(needs)) => has < needs,
+        _ => false,
+    }
+}
+
 /// Whether a worker's `Hello` lists a feature.
 pub fn knows(hello: &[u8], feature: &str) -> bool {
     let v: Value = serde_json::from_slice(hello).unwrap_or_default();

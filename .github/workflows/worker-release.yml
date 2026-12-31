@@ -1,0 +1,156 @@
+name: Worker release
+
+# Frogg Worker's own releases, apart from Frogg's. docs/plans/frogg-workers.md, "Releases".
+#
+# A release is the worker's version in apps/compute-worker/Cargo.toml, tagged worker-v<version>.
+# Bump that version on frogg-next and this runs; or run it by hand:
+#   gh workflow run worker-release.yml --ref frogg-next
+# A version that is already released, or older than the one on offer, releases nothing.
+#
+#   plan      the version, and whether it is new
+#   test      the worker's own tests
+#   package   the signed package for each system (worker-package.yml)
+#   publish   the release worker-v<version> with the packages, then the feed: frogg-worker.json and
+#             its signature on the release `worker-feed`. Workers, the desktop app and the plugin
+#             read the feed from that fixed address and trust only what the updater key signed.
+#
+# Neither release is ever "latest": that name belongs to Frogg, whose installers follow it.
+
+on:
+  push:
+    branches: [frogg-next]
+    paths: ["apps/compute-worker/Cargo.toml"]
+  workflow_dispatch:
+
+concurrency:
+  group: worker-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    if: github.ref == 'refs/heads/frogg-next'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/compute-worker/Cargo.toml | head -1)"
+          if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
+            echo "::error::apps/compute-worker/Cargo.toml has no x.y.z version: '$version'"
+            exit 1
+          fi
+          release=true
+          if gh release view "worker-v$version" >/dev/null 2>&1; then
+            echo "::notice::Frogg Worker $version is already released. Bump apps/compute-worker/Cargo.toml for a new one."
+            release=false
+          else
+            current="$(gh release download worker-feed -p frogg-worker.json -O - 2>/dev/null | jq -r .version || true)"
+            if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
+              echo "::error::Frogg Worker $current is on offer, which is newer than $version"
+              exit 1
+            fi
+          fi
+          printf 'version=%s\nrelease=%s\n' "$version" "$release" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    name: test
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/compute-worker
+          key: worker-test
+      - name: Test
+        working-directory: apps/compute-worker
+        run: cargo test --locked
+      - name: Test the feed script
+        run: node --test scripts/ci/worker-feed.test.mjs
+
+  package:
+    name: package
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/worker-package.yml
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  publish:
+    name: publish
+    needs: [plan, test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Every system's package, each in its own artifact named frogg-worker-<os>-<arch>.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frogg-worker-*-*
+          merge-multiple: true
+          path: packages
+      - name: Write the feed
+        run: |
+          rm -f packages/*.exe
+          ls -l packages
+          node scripts/ci/worker-feed.mjs "$VERSION" packages "$GITHUB_REPOSITORY" > frogg-worker.json
+          cat frogg-worker.json
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.13.0
+      - name: Sign the feed
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cargo tauri signer sign frogg-worker.json > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          key="$(jq -r .plugins.updater.pubkey apps/client/src-tauri/tauri.conf.json | base64 -d | sed -n 2p)"
+          base64 -d frogg-worker.json.sig > "$RUNNER_TEMP/feed.minisig"
+          comment="$(minisign -Vm frogg-worker.json -x "$RUNNER_TEMP/feed.minisig" -P "$key" -Q)"
+          tr '\t' '\n' <<< "$comment" | grep -qxF "file:frogg-worker.json"
+      # The packages first: a feed must never name a file that isn't there.
+      - name: Release the packages
+        run: |
+          gh release create "worker-v$VERSION" --target "$GITHUB_SHA" --latest=false \
+            --title "Frogg Worker $VERSION" \
+            --notes "Frogg Worker $VERSION. Workers update themselves; Frogg offers it under Plugins, Frogg Workers." \
+            packages/*
+      - name: Offer it
+        run: |
+          gh release view worker-feed >/dev/null 2>&1 ||
+            gh release create worker-feed --target "$GITHUB_SHA" --latest=false \
+              --title "Frogg Worker feed" \
+              --notes "What Frogg Workers, the desktop app and the Frogg Workers plugin read to find the current Frogg Worker. Not a release of anything."
+          # The signature last: until it is there, the old one doesn't fit and nobody takes the new feed.
+          gh release upload worker-feed frogg-worker.json --clobber
+          gh release upload worker-feed frogg-worker.json.sig --clobber

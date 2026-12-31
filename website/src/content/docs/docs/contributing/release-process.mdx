@@ -103,7 +103,6 @@ merged (`scripts/release/streams-core.mjs`).
 | `daemon-bundle`    | Full builds: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win-x64`, `win-arm64`. Core builds: `linux-x64` only. Packs each bundle with a `.sha256` sidecar |
 | `android`          | Stable and `-beta.N` (as frogg beta). Builds the arm64-v8a APK with `scripts/release/build-android-apk.mjs --serial`       |
 | `next-rs`          | `-next.N` only. Calls `rust-client.yml`: Frogg Next (the Rust client) for Linux x64 (AppImage, deb), Windows x64 (NSIS) and macOS arm64 (dmg), the universal APK, its update feeds and one checksum list. See [Frogg Next](#frogg-next) |
-| `next-worker`, `next-worker-attach` | `-next.N` only, in every scope. The signed Windows Frogg Worker package from `worker-package.yml`, which the desktop app installs. With a reused CI run, `next-late` attaches that run's package instead. `publish` doesn't wait for it |
 | `updater-manifest` | Skipped on a manual `platforms: default` run. Generates `release.json` with the release's `client`. On stable and `-beta.N` it also generates the classic Electron feeds (`electron-latest*.yml` or `electron-beta*.yml`) and `SHA256SUMS-desktop` from the uploaded binaries; on `-next.N` it names Frogg Next's feeds and checksum list. Then runs `verify-release-assets.mjs` |
 | `docker`           | Only with Docker Hub credentials. Builds `deploy/docker/base/Dockerfile` for `linux/amd64` and pushes it |
 | `publish`          | Clears the draft flag only if `meta`, `daemon-bundle` and `updater-manifest` succeeded, `docker` succeeded or was skipped, the run was not a manual `platforms: default` run, and the client's jobs succeeded: `desktop` and `android` on stable and `-beta.N`, `next-rs` on `-next.N` |
@@ -170,6 +169,24 @@ with `target` set to `all`, `windows`, `daemon` or `android`, or call it from an
 (`workflow_call`). CI no longer calls it on pushes to `main`: a green push cuts a beta release
 instead. It builds the classic app under the brand's one identity on every branch. It produces the Windows x64 client (after the desktop unit tests), the Linux x64 daemon
 bundle, and a debug-signed arm64 APK. Artifacts are kept for 14 days.
+
+## Frogg Worker
+
+Frogg Worker (`apps/compute-worker`) has releases of its own, apart from Frogg's. A release is the version in
+`apps/compute-worker/Cargo.toml`, tagged `worker-v<version>`, and the `Worker release` workflow
+(`worker-release.yml`) makes it when that version changes on `frogg-next`. To run it by hand, for instance
+after a `[skip ci]` push:
+
+```bash
+gh workflow run worker-release.yml --repo frogg-app/frogg --ref frogg-next
+```
+
+It tests the worker, builds and signs a package for each system, publishes them on the release
+`worker-v<version>`, and then updates the feed: `frogg-worker.json` and its signature on the release
+`worker-feed`. Workers update themselves from that feed, and the desktop app and the Frogg Workers plugin
+install from it. A version that is already released releases nothing. Neither release is marked latest.
+
+The only tie to Frogg is `MIN_WORKER` in the workers hub: the oldest worker it still gives work to.
 
 ## Release assets
 

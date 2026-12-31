@@ -119,7 +119,7 @@ user returns.
   it on, never the daemon. It is off by default, the worker's status says "no sandbox", and Frogg shows it
   on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
-- **Updates:** signed, and never pushed by the daemon.
+- **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
 - **CI:** no pull request jobs. One-job runner registrations. CI caches and sandboxes are separate
   from agent jobs, so an agent can't tamper with a release build.
 
@@ -198,8 +198,9 @@ Test with `node apps/compute-worker/scripts/browser-test.mjs`, and `addon-test.m
 
 - **Source:** `plugins/workers` here. frogg-plugins holds a pinned commit and a copy of the manifest, which its build
   compares, and runs `plugins/workers/scripts/package.sh`.
-- **The worker isn't in the package**, since hosts refuse plugins over 50 MB. The plugin pins the release's zip by SHA-256
-  and gets it when a person asks. The plugin's own signature covers that pin.
+- **The worker isn't in the package**, since hosts refuse plugins over 50 MB. The plugin reads Frogg Worker's
+  signed feed (see [Releases](#releases)) and gets the current package when a person asks. A new worker needs no
+  new plugin.
 - **Only Linux x64 hosts** can run it. The plugin index can't say so, so the description does, and the plugin's pages do.
 
 ## Installing from Frogg
@@ -215,9 +216,11 @@ The host and its agents are treated as hostile here. What keeps them from runnin
 - **A native dialog asks first.** It names the host's address, and Cancel is the default. Web content
   can't press it. The button is the app's own; it shows only for the plugin id `frogg.workers`, but
   a host can claim that id, so nothing relies on it.
-- **The package comes from Frogg's GitHub release of the app's own version**, at a URL built into the app.
-  It must carry a signature by the key that signs app updates. The signature covers the file name,
-  and that holds the version, so an older or different signed file is refused too.
+- **The package is the one Frogg Worker's feed names**, at addresses built into the app. The feed and the
+  package must each carry a signature by the key that signs app updates, covering their file names, and the
+  package must have the size and SHA-256 the feed gives. A worker older than one this PC has or runs is
+  refused. A PC that never had a worker would take an old feed if GitHub served one, since the app pins no
+  version.
 - **Checked before use:** the package stays in memory until its signature passes. Only
   `frogg-worker.exe` and `runtime/` are unpacked, and any other path, link or repeated name stops it.
 - **A newer worker is never replaced** by an older one. It is only paired.
@@ -233,14 +236,42 @@ over through a file in the settings folder, which the sandbox can't reach.
 Since 0.8.1 a newer copy takes over from an older one: it asks it to quit, waits until it is gone, and starts with
 Windows in its place if the old one did. Before, it only said "already running", and the old version carried on.
 
-CI builds the package in `worker-package.yml`, in every release scope, and signs it with the app's update
-key. Node, playwright-core, Chromium and ffmpeg are pinned by checksum in
-`.github/actions/package-worker/package.sh`. A new Playwright version means new pins there. The cut
-doesn't wait for the package; until it is on the release, the app says it isn't available yet.
+The app installs the worker the feed names, see [Releases](#releases), not one tied to the app's own version.
+
+## Releases
+
+Frogg Worker is released apart from Frogg, since 0.8.3. Neither needs a release of the other.
+
+- **Version:** the one in `apps/compute-worker/Cargo.toml`. A release is the tag `worker-v<version>`.
+- **Pipeline:** `worker-release.yml`. It runs when that version changes on `frogg-next`, or by hand with
+  `gh workflow run worker-release.yml --ref frogg-next` (a push marked `[skip ci]` needs that). It tests, builds
+  and signs a package per system (`worker-package.yml`), publishes them on the release `worker-v<version>`, then
+  writes the feed. A version that is already released releases nothing; one older than the feed's is refused.
+- **Feed:** `frogg-worker.json` and `frogg-worker.json.sig` on the release `worker-feed`, at a fixed address. It
+  names the current version and, per system (`windows-x64`, ...), the package's file, address, SHA-256, size and
+  signature. `scripts/ci/worker-feed.mjs` writes it. Both it and each package are signed with the key that signs
+  Frogg's updates, under their own file names.
+- **Who reads it, each checking the signature and refusing an older version than it has:**
+  - the worker itself (`src/bin/frogg-worker/update.rs`): every 6 hours it gets a newer version into
+    `versions/<version>` beside its settings and starts it once no job runs; that copy takes over. **Update
+    automatically** in its settings turns this off. It uses the system's `curl` and `tar` or `unzip`, and trusts
+    them with nothing.
+  - the desktop app's **Install on this PC** (`worker_install.rs`);
+  - the plugin's Install page (`plugins/workers/src/worker-feed.ts`).
+- **The one tie:** `MIN_WORKER` in the hub. An older worker stays listed with "needs Frogg Worker x or newer" and
+  gets no work. Raise it when the hub drops something older workers need.
+- Neither release is marked "latest", and Frogg's updaters skip tags that aren't `v<version>`.
+- Pushes that only touch the worker no longer cut a Frogg release (`paths-ignore` in `frogg-next.yml`).
+
+Node, playwright-core, Chromium and ffmpeg are pinned by checksum in
+`.github/actions/package-worker/package.sh`. A new Playwright version means new pins there.
+
+Not yet run: the pipeline itself, and a worker updating itself on a real PC. Workers before 0.8.3 don't update
+themselves: install 0.8.3 or newer once, from the app or the plugin's Install page.
 
 Code: `apps/client/src-tauri/src/worker_install.rs` and
 `apps/client/ui/src/views/panels/worker_install.rs`. Missing: a Start menu entry and an uninstaller,
-updates without pressing the button again, macOS and Linux, and a first run on a real PC.
+macOS and Linux, and a first run on a real PC.
 
 ## Build jobs
 

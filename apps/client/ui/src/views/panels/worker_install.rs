@@ -23,7 +23,7 @@ pub(super) fn pairing_link(plugin_id: &str, panel: &str, markdown: &str) -> Opti
 fn error_text(s: &WorkerInstall) -> String {
     match s.code.as_deref() {
         Some("link") => t("plg.worker.e.link").to_owned(),
-        Some("missing") => t_with("plg.worker.e.missing", &[("version", &s.version)]),
+        Some("missing") => t("plg.worker.e.missing").to_owned(),
         Some("download") => t("plg.worker.e.download").to_owned(),
         Some("untrusted") => t("plg.worker.e.untrusted").to_owned(),
         Some("running") => t("plg.worker.e.running").to_owned(),
