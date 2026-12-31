@@ -1,0 +1,101 @@
+//! Sandboxes: a project shared as a daemon of its own in a container (`docs/plans/guest-access.md`).
+//! This is the owner's side: the `guests.*` requests, the copy of the project, the container, the
+//! model gateway, the way out and the tunnel. What runs inside is `guest_daemon/`.
+//!
+//! Everything a sandbox reaches on the host is a unix socket made here. Any step that fails means
+//! no sandbox: nothing falls back to running on the host.
+
+pub mod accounts;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod models;
+
+#[cfg(target_os = "linux")]
+mod clone;
+#[cfg(target_os = "linux")]
+mod container;
+#[cfg(target_os = "linux")]
+mod egress;
+#[cfg(target_os = "linux")]
+mod gateway;
+#[cfg(target_os = "linux")]
+mod manager;
+#[cfg(target_os = "linux")]
+mod policy;
+#[cfg(target_os = "linux")]
+mod records;
+#[cfg(target_os = "linux")]
+mod sock;
+#[cfg(target_os = "linux")]
+mod spend;
+#[cfg(target_os = "linux")]
+mod tunnel;
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+const TYPES: &[&str] = &[
+    "guests.create.request",
+    "guests.list.request",
+    "guests.remove.request",
+    "guests.set_password.request",
+    "guests.start.request",
+    "guests.stop.request",
+];
+
+pub fn claims(kind: &str) -> bool {
+    TYPES.contains(&kind)
+}
+
+/// Takes over the sandboxes of this home, and starts those that ran. `enabled` is the brand's
+/// `guestAccess.enabled`; nothing at run time can change it.
+pub fn init(enabled: bool, home: &Path, listen: &str) {
+    #[cfg(target_os = "linux")]
+    manager::init(enabled, home, listen);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (enabled, home, listen);
+}
+
+/// Whether this daemon can run sandboxes at all (`server_info.features.guests`).
+pub fn available() -> bool {
+    cfg!(target_os = "linux") && crate::branding::GUEST_ACCESS_ENABLED
+}
+
+/// Stops every sandbox, before the daemon leaves.
+pub async fn shutdown() {
+    #[cfg(target_os = "linux")]
+    if let Some(guests) = manager::global() {
+        guests.shutdown().await;
+    }
+}
+
+/// Answers a `guests.*` request. The caller has checked that it comes from an owner.
+pub async fn handle(message: &Value, device: Option<&str>) -> Value {
+    #[cfg(target_os = "linux")]
+    let result = match manager::global() {
+        Some(guests) => guests.handle(message, device).await,
+        None => Err("Sandboxes are not available on this daemon".into()),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result: Result<Value, String> = {
+        let _ = device;
+        Err("Sandboxes need a daemon on Linux with Docker".into())
+    };
+    reply(message, result)
+}
+
+fn reply(message: &Value, result: Result<Value, String>) -> Value {
+    let kind = message["type"].as_str().unwrap_or("");
+    let mut payload = json!({ "requestId": message["requestId"], "error": null });
+    match result {
+        Ok(Value::Object(fields)) => payload.as_object_mut().expect("object").extend(fields),
+        Ok(_) => {}
+        Err(error) => {
+            let list = kind == "guests.list.request";
+            payload[if list { "guests" } else { "guest" }] =
+                if list { json!([]) } else { json!(null) };
+            payload["error"] = json!(error);
+        }
+    }
+    json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload })
+}

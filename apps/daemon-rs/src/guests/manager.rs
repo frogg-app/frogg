@@ -1,0 +1,892 @@
+//! The life of each sandbox: made, started, watched, stopped and removed.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+use super::accounts::{self, Cli, Secret, Source, Upstream};
+use super::container::{self, Spec};
+use super::egress::Egress;
+use super::gateway::{self, Gateway};
+use super::models::{canonical, Api, Effort};
+use super::policy::Rules;
+use super::records::{private_dir, Grant, Login, Record, Records};
+use super::spend::Ledger;
+use super::tunnel::Tunnel;
+use super::{clone, sock};
+use crate::agents::provider::ProviderSpec;
+
+const MAX_SANDBOXES: usize = 8;
+const PASSWORD_MIN: usize = 8;
+const PASSWORD_MAX: usize = 256;
+const START_LIMIT: Duration = Duration::from_secs(90);
+/// What a sandbox may write to the host's disk, its copy of the project included.
+const DISK_LIMIT: u64 = 20 << 30;
+/// The gateway's address inside, where `socat` passes it to the socket.
+const GATEWAY_INSIDE: &str = "http://127.0.0.1:8787";
+
+static GLOBAL: OnceLock<Arc<Guests>> = OnceLock::new();
+
+pub fn global() -> Option<Arc<Guests>> {
+    GLOBAL.get().cloned()
+}
+
+pub fn init(enabled: bool, home: &Path, listen: &str) {
+    let settings = Settings {
+        enabled,
+        home: home.to_path_buf(),
+        user_home: PathBuf::from(crate::agents::user_home()),
+        listen: listen.to_string(),
+        image: crate::branding::env_value("SANDBOX_IMAGE")
+            .unwrap_or_else(|| format!("frogg-sandbox:{}", env!("CARGO_PKG_VERSION"))),
+        cloudflared: "cloudflared".into(),
+    };
+    match Guests::open(settings) {
+        Ok(guests) => {
+            let guests = Arc::new(guests);
+            let _ = GLOBAL.set(guests.clone());
+            tokio::spawn(guests.resume());
+        }
+        Err(error) => tracing::error!(%error, "sandboxes are off"),
+    }
+}
+
+pub struct Settings {
+    pub enabled: bool,
+    pub home: PathBuf,
+    /// Where the owner's CLIs keep their sign-ins.
+    pub user_home: PathBuf,
+    /// The daemon's own address; pages without a tunnel answer on the same interface.
+    pub listen: String,
+    pub image: String,
+    pub cloudflared: String,
+}
+
+#[derive(Clone, Default)]
+enum State {
+    Starting,
+    Running {
+        url: String,
+    },
+    #[default]
+    Stopped,
+    Error(String),
+}
+
+/// One sandbox while the daemon runs. The lock is held through every change of it.
+#[derive(Default)]
+struct Slot {
+    state: Mutex<State>,
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+impl Slot {
+    fn set(&self, state: State) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+    fn get(&self) -> State {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// What stops with a sandbox. Dropping it ends the servers and the tunnel.
+struct Running {
+    _servers: JoinSet<()>,
+    tunnel: Option<Tunnel>,
+    /// Tells this start from a later one.
+    start: uuid::Uuid,
+}
+
+pub struct Guests {
+    settings: Settings,
+    records: Arc<Records>,
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    creating: tokio::sync::Mutex<()>,
+}
+
+type Res<T> = Result<T, String>;
+
+impl Guests {
+    pub fn open(settings: Settings) -> Res<Self> {
+        let records = Arc::new(Records::open(&settings.home)?);
+        Ok(Self {
+            settings,
+            records,
+            slots: Mutex::default(),
+            creating: Default::default(),
+        })
+    }
+
+    fn slot(&self, id: &str) -> Arc<Slot> {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Clears what an earlier daemon left running, then starts what should run. A sandbox from
+    /// before has no gateway any more, so it is made again.
+    async fn resume(self: Arc<Self>) {
+        for record in self.records.all() {
+            if let Err(error) = container::remove(&name(&record.id)).await {
+                tracing::warn!(id = %record.id, %error, "could not clear a sandbox");
+            }
+            if self.settings.enabled && record.wanted {
+                self.start_in_background(record.id);
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let slots: Vec<_> = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots
+                .iter()
+                .map(|(id, s)| (id.clone(), s.clone()))
+                .collect()
+        };
+        let stops = slots.iter().map(|(id, slot)| async move {
+            // One that is only starting is cleared by the next daemon.
+            if let Ok(mut running) = slot.running.try_lock() {
+                if running.take().is_some() {
+                    let _ = container::remove(&name(id)).await;
+                }
+            }
+        });
+        let all = futures_util::future::join_all(stops);
+        let _ = tokio::time::timeout(Duration::from_secs(10), all).await;
+    }
+
+    pub async fn handle(self: Arc<Self>, message: &Value, device: Option<&str>) -> Res<Value> {
+        if !self.settings.enabled {
+            return Err("Guest access is not part of this app".into());
+        }
+        let id = || {
+            let id = message["id"].as_str().or(message["guestId"].as_str());
+            id.filter(|id| self.records.get(id).is_some())
+                .map(str::to_string)
+                .ok_or_else(|| "This sandbox does not exist".to_string())
+        };
+        let id = match message["type"].as_str().unwrap_or("") {
+            "guests.list.request" => {
+                let all: Vec<Value> = self.records.all().iter().map(|r| self.wire(r)).collect();
+                return Ok(json!({ "guests": all }));
+            }
+            "guests.create.request" => self.create(message, device).await?,
+            "guests.start.request" => {
+                let id = id()?;
+                self.records.update(&id, |r| r.wanted = true)?;
+                if !matches!(
+                    self.slot(&id).get(),
+                    State::Starting | State::Running { .. }
+                ) {
+                    self.start_in_background(id.clone());
+                }
+                id
+            }
+            "guests.stop.request" => {
+                let id = id()?;
+                self.records.update(&id, |r| r.wanted = false)?;
+                self.stop(&id).await?;
+                id
+            }
+            "guests.set_password.request" => {
+                let id = id()?;
+                let hash = password_hash(&message["password"])?;
+                self.records.update(&id, |r| r.password_hash = hash)?;
+                self.audit(device, "guest.set_password", &id);
+                // The new hash is read at the next start, which also signs every device out.
+                if self.records.get(&id).is_some_and(|r| r.wanted) {
+                    self.slot(&id).set(State::Starting);
+                    self.start_in_background(id.clone());
+                }
+                id
+            }
+            "guests.remove.request" => {
+                let id = id()?;
+                self.remove(&id, device).await?;
+                return Ok(json!({ "id": id }));
+            }
+            _ => return Err("Unknown request".into()),
+        };
+        let record = self.records.get(&id).ok_or("This sandbox does not exist")?;
+        Ok(json!({ "guest": self.wire(&record) }))
+    }
+
+    fn wire(&self, record: &Record) -> Value {
+        let mut out = record.to_wire();
+        out["state"] = json!(match self.slot(&record.id).get() {
+            State::Starting => "starting",
+            State::Stopped => "stopped",
+            State::Running { url } => {
+                out["url"] = json!(url);
+                "running"
+            }
+            State::Error(error) => {
+                out["error"] = json!(error);
+                "error"
+            }
+        });
+        out
+    }
+
+    fn audit(&self, device: Option<&str>, action: &str, id: &str) {
+        let Some(store) = crate::identity::IdentityStore::shared(&self.settings.home) else {
+            return;
+        };
+        let record = self.records.get(id);
+        let user = device.and_then(|d| store.device(d)).and_then(|d| d.user_id);
+        let detail = record.as_ref().map(|r| {
+            let grants: Vec<Value> = r
+                .grants
+                .iter()
+                .map(|g| json!({ "provider": g.provider, "account": g.account }))
+                .collect();
+            json!({ "username": r.username, "project": r.project_name, "grants": grants,
+                "tunnel": r.tunnel })
+        });
+        store.append_audit(
+            user.as_deref(),
+            device,
+            action,
+            Some(id),
+            detail.unwrap_or(Value::Null),
+        );
+    }
+
+    // ----- create -----
+
+    async fn create(self: &Arc<Self>, message: &Value, device: Option<&str>) -> Res<String> {
+        // One at a time, so two requests cannot both take the last place or the same name.
+        let _one = self.creating.lock().await;
+        let username = username(&message["username"])?;
+        let taken = |r: &Record| r.username.eq_ignore_ascii_case(&username);
+        let all = self.records.all();
+        if all.iter().any(taken) {
+            return Err(format!("There is already a sandbox for \"{username}\""));
+        }
+        if all.len() >= MAX_SANDBOXES {
+            return Err(format!("This host already has {MAX_SANDBOXES} sandboxes"));
+        }
+        let hash = password_hash(&message["password"])?;
+        let limit = match &message["spendLimitUsd"] {
+            Value::Null => None,
+            v => Some(
+                v.as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .ok_or("The spending limit must be more than zero")?,
+            ),
+        };
+        let tunnel = message["tunnel"] == true;
+        let project = self.project(message["projectPath"].as_str().unwrap_or(""))?;
+        let (grants, files) = self.grants(&message["grants"], limit)?;
+        let clis = self.clis(&grants)?;
+        user_ids()?;
+        container::ready(&self.settings.image, &clis).await?;
+
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let dir = self.records.dir(&id);
+        private_dir(self.records.root())?;
+        let made = async {
+            private_dir(&dir)?;
+            clone::clone(&project.path, &dir.join("project"), &username).await?;
+            copy_sign_ins(&files, &dir.join("state"))?;
+            self.records.add(Record {
+                id: id.clone(),
+                username,
+                password_hash: hash,
+                project_inside: format!("/workspace/{}", folder(&project.name)),
+                project_name: project.name.clone(),
+                grants,
+                spend_limit_usd: limit,
+                spent_usd: 0.0,
+                tunnel,
+                created_at: crate::now_iso8601(),
+                wanted: true,
+                port: None,
+            })
+        };
+        if let Err(error) = made.await {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(error);
+        }
+        self.audit(device, "guest.create", &id);
+        self.slot(&id).set(State::Starting);
+        self.start_in_background(id.clone());
+        Ok(id)
+    }
+
+    /// The registered project at `path`: a request cannot copy any other folder.
+    fn project(&self, path: &str) -> Res<Project> {
+        let wanted = std::fs::canonicalize(path).ok();
+        crate::store::registry::load_projects(
+            &crate::store::Layout::new(&self.settings.home).projects_file(),
+        )
+        .into_iter()
+        .filter(|p| p.archived_at.is_none())
+        .find(|p| wanted.is_some() && std::fs::canonicalize(&p.root_path).ok() == wanted)
+        .map(|p| Project {
+            path: PathBuf::from(p.root_path),
+            name: p.custom_name.unwrap_or(p.display_name),
+        })
+        .ok_or_else(|| "This folder is not one of this host's projects".into())
+    }
+
+    fn grants(
+        &self,
+        value: &Value,
+        limit: Option<f64>,
+    ) -> Res<(Vec<Grant>, Vec<accounts::CredentialFile>)> {
+        let mut grants: Vec<Grant> = Vec::new();
+        let mut files = Vec::new();
+        for grant in value.as_array().into_iter().flatten() {
+            let text = |k: &str| grant[k].as_str().unwrap_or("").trim().to_string();
+            let provider = text("provider");
+            if grants.iter().any(|g| g.provider == provider) {
+                return Err(format!("\"{provider}\" is chosen twice"));
+            }
+            let spec = self.provider(&provider)?;
+            let models: Vec<String> = grant["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str())
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
+            if models.is_empty() {
+                return Err(format!("Choose at least one model for \"{provider}\""));
+            }
+            let max_effort = text("maxEffort");
+            if !Effort::parse(&max_effort).is_some_and(|e| e >= Effort::Low) {
+                return Err("The highest effort must be low, medium, high, xhigh or max".into());
+            }
+            let account = text("account");
+            let source = self.resolve(&spec, &account)?;
+            let login = match &source {
+                Source::Guest => Login::Guest,
+                Source::SignIn(found) => {
+                    files.extend(found.iter().cloned());
+                    Login::Copied
+                }
+                Source::Gateway(upstream) => {
+                    for model in &models {
+                        let model = api_model(&spec, model);
+                        let unknown = gateway::price_of(upstream, &model).is_none();
+                        if limit.is_some() && unknown && !upstream.no_cost {
+                            return Err(format!(
+                                "The price of \"{model}\" on this account is not known, so a spending limit cannot hold. Remove the limit or the model."
+                            ));
+                        }
+                    }
+                    Login::Gateway
+                }
+            };
+            grants.push(Grant {
+                provider,
+                account,
+                models,
+                max_effort,
+                login,
+            });
+        }
+        if grants.is_empty() {
+            return Err("Choose at least one provider".into());
+        }
+        Ok((grants, files))
+    }
+
+    fn provider(&self, id: &str) -> Res<ProviderSpec> {
+        crate::agents::providers::specs(&self.settings.home)
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("The provider \"{id}\" is not set up on this host"))
+    }
+
+    fn resolve(&self, spec: &ProviderSpec, account: &str) -> Res<Source> {
+        accounts::resolve(&self.settings.home, &self.settings.user_home, spec, account)
+    }
+
+    fn clis(&self, grants: &[Grant]) -> Res<Vec<&'static str>> {
+        grants
+            .iter()
+            .map(|g| Ok(Cli::of(&self.provider(&g.provider)?)?.name()))
+            .collect()
+    }
+
+    // ----- start, stop, remove -----
+
+    fn start_in_background(self: &Arc<Self>, id: String) {
+        let me = self.clone();
+        tokio::spawn(async move { me.start(&id).await });
+    }
+
+    /// Starts a sandbox, or starts it again.
+    async fn start(self: &Arc<Self>, id: &str) {
+        let slot = self.slot(id);
+        let mut running = slot.running.lock().await;
+        let Some(record) = self.records.get(id).filter(|r| r.wanted) else {
+            return;
+        };
+        slot.set(State::Starting);
+        *running = None;
+        match self.run(&record).await {
+            Ok((now, url)) => {
+                self.watch(id.to_string(), now.start);
+                *running = Some(now);
+                slot.set(State::Running { url });
+            }
+            Err(error) => {
+                tracing::warn!(%id, %error, "a sandbox did not start");
+                let _ = container::remove(&name(id)).await;
+                slot.set(State::Error(error));
+            }
+        }
+    }
+
+    async fn stop(&self, id: &str) -> Res<()> {
+        let slot = self.slot(id);
+        let mut running = slot.running.lock().await;
+        *running = None;
+        container::remove(&name(id)).await?;
+        slot.set(State::Stopped);
+        Ok(())
+    }
+
+    /// Deletes everything: the project's copy, the chats and the copied sign-ins.
+    async fn remove(&self, id: &str, device: Option<&str>) -> Res<()> {
+        self.records.update(id, |r| r.wanted = false)?;
+        self.stop(id).await?;
+        let dir = self.records.dir(id);
+        let gone = tokio::task::spawn_blocking(move || {
+            // A folder the sandbox made read-only would keep its files.
+            open_folders(&dir);
+            std::fs::remove_dir_all(&dir)
+        });
+        match gone.await.map_err(|e| e.to_string())? {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("The sandbox's files could not all be deleted: {e}"));
+            }
+            _ => {}
+        }
+        self.audit(device, "guest.remove", id);
+        self.records.remove(id)?;
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.remove(id);
+        Ok(())
+    }
+
+    async fn run(&self, record: &Record) -> Res<(Running, String)> {
+        let dir = self.records.dir(&record.id);
+        let folder = |name: &str| -> Res<PathBuf> {
+            let path = dir.join(name);
+            private_dir(&path)?;
+            Ok(path)
+        };
+        let (config, out, page) = (folder("config")?, folder("out")?, folder("page")?);
+        let state = folder("state")?;
+        let _ = std::fs::remove_file(page.join("page.sock"));
+
+        let token = Secret::new(random_token());
+        let mut grants = HashMap::new();
+        let mut hosts = Vec::new();
+        let mut written = Vec::new();
+        for grant in &record.grants {
+            let spec = self.provider(&grant.provider)?;
+            let cli = Cli::of(&spec)?;
+            let mut entry = json!({ "provider": grant.provider, "models": grant.models,
+                "maxEffort": grant.max_effort });
+            if spec.id != spec.extends && spec.id != "antigravity" {
+                entry["extends"] = json!(spec.extends);
+                entry["label"] = json!(spec.label.clone().unwrap_or_else(|| spec.id.clone()));
+                if cli == Cli::Antigravity {
+                    entry["command"] = json!(["agy", "acp"]);
+                }
+            }
+            match grant.login {
+                Login::Guest => entry["login"] = json!("guest"),
+                Login::Copied => entry["login"] = json!("copied"),
+                Login::Gateway => {
+                    let Source::Gateway(upstream) = self.resolve(&spec, &grant.account)? else {
+                        return Err(format!(
+                            "The account for \"{}\" is not an API key any more",
+                            grant.provider
+                        ));
+                    };
+                    if cli == Cli::Antigravity {
+                        entry["models"] = json!(gateway_names(&spec, grant));
+                    }
+                    entry["gatewayUrl"] = json!(format!("{GATEWAY_INSIDE}/p/{}", grant.provider));
+                    entry["gatewayToken"] = json!(token.expose());
+                    entry["api"] = json!(match upstream.api {
+                        Api::Anthropic => "anthropic-messages",
+                        Api::Responses => "openai-responses",
+                        Api::Chat => "openai-chat",
+                        Api::Gemini => "gemini",
+                    });
+                    let rules = rules(&spec, grant, &upstream)?;
+                    grants.insert(grant.provider.clone(), gateway::Grant { rules, upstream });
+                }
+            }
+            if grant.login != Login::Gateway {
+                hosts.extend_from_slice(cli.sign_in_hosts());
+            }
+            written.push(entry);
+        }
+        let file = json!({ "username": record.username, "passwordHash": record.password_hash,
+            "projectPath": record.project_inside, "grants": written });
+        crate::store::atomic::write_private_atomic(
+            &config.join("guest.json"),
+            file.to_string().as_bytes(),
+        )
+        .map_err(|e| format!("The sandbox's settings could not be written: {e}"))?;
+
+        let mut servers = JoinSet::new();
+        let socket = |name: &str| {
+            sock::listen(&out.join(name)).map_err(|e| format!("The sandbox's way out failed: {e}"))
+        };
+        let egress = Arc::new(Egress::new(hosts));
+        servers.spawn(egress.serve(socket("egress.sock")?));
+        if !grants.is_empty() {
+            let records = self.records.clone();
+            let id = record.id.clone();
+            let changed = Box::new(move |spent| {
+                if let Err(error) = records.update(&id, |r| r.spent_usd = spent) {
+                    tracing::error!(%error, "what a sandbox spent could not be saved");
+                }
+            });
+            let ledger = Ledger::new(record.spend_limit_usd, record.spent_usd, changed);
+            let gateway = Arc::new(Gateway::new(grants, token, Arc::new(ledger)));
+            servers.spawn(gateway.serve(socket("gateway.sock")?));
+        }
+
+        let spec = Spec {
+            name: name(&record.id),
+            id: record.id.clone(),
+            image: self.settings.image.clone(),
+            user: user_ids()?,
+            project: dir.join("project"),
+            project_inside: record.project_inside.clone(),
+            state,
+            config,
+            out,
+            page: page.clone(),
+            tunnel: record.tunnel,
+        };
+        spec.start().await?;
+        let page = page.join("page.sock");
+        self.wait_for_page(&spec.name, &page).await?;
+
+        let host = page_host(&self.settings.listen, record.tunnel);
+        let listener = self.page_listener(record, &host).await?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        servers.spawn(serve_page(listener, page));
+        let tunnel = match record.tunnel {
+            true => {
+                let empty = dir.join("tunnel.yml");
+                Some(Tunnel::open(&self.settings.cloudflared, port, &empty).await?)
+            }
+            false => None,
+        };
+        let url = match &tunnel {
+            Some(tunnel) => tunnel.url.clone(),
+            None => page_url(&host, port),
+        };
+        let running = Running {
+            _servers: servers,
+            tunnel,
+            start: uuid::Uuid::new_v4(),
+        };
+        Ok((running, url))
+    }
+
+    async fn page_listener(&self, record: &Record, host: &str) -> Res<TcpListener> {
+        // A tunnel left by a daemon that crashed must lead nowhere, so its port is never reused.
+        if let Some(port) = record.port.filter(|_| !record.tunnel) {
+            if let Ok(listener) = TcpListener::bind((host, port)).await {
+                return Ok(listener);
+            }
+        }
+        let listener = TcpListener::bind((host, 0))
+            .await
+            .map_err(|e| format!("The sandbox's page has no port: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        self.records.update(&record.id, |r| r.port = Some(port))?;
+        Ok(listener)
+    }
+
+    async fn wait_for_page(&self, name: &str, page: &Path) -> Res<()> {
+        let deadline = tokio::time::Instant::now() + START_LIMIT;
+        loop {
+            if healthy(page).await {
+                return Ok(());
+            }
+            if let Some(why) = container::stopped(name).await {
+                return Err(why);
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err("The sandbox did not answer in time".into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Notices a sandbox that stopped by itself, lost its tunnel or fills the disk.
+    fn watch(self: &Arc<Self>, id: String, start: uuid::Uuid) {
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            for round in 1u64.. {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let Some(me) = me.upgrade() else { return };
+                let slot = me.slot(&id);
+                let mut why = container::stopped(&name(&id)).await;
+                if why.is_none() && round % 6 == 0 {
+                    let dir = me.records.dir(&id);
+                    let size = tokio::task::spawn_blocking(move || folder_size(&dir, DISK_LIMIT));
+                    if size.await.unwrap_or(0) > DISK_LIMIT {
+                        why = Some("The sandbox used more than 20 GB of disk".into());
+                    }
+                }
+                let mut running = slot.running.lock().await;
+                let Some(now) = running.as_mut().filter(|r| r.start == start) else {
+                    return;
+                };
+                if why.is_none() && now.tunnel.as_mut().is_some_and(Tunnel::ended) {
+                    why = Some("The tunnel closed".into());
+                }
+                if let Some(why) = why {
+                    *running = None;
+                    let _ = container::remove(&name(&id)).await;
+                    slot.set(State::Error(why));
+                    return;
+                }
+            }
+        });
+    }
+}
+
+struct Project {
+    path: PathBuf,
+    name: String,
+}
+
+fn name(id: &str) -> String {
+    format!("frogg-sandbox-{id}")
+}
+
+fn username(value: &Value) -> Res<String> {
+    let name = value.as_str().unwrap_or("").trim();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let starts = name.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if !starts || name.len() > 32 || !name.chars().all(plain) {
+        return Err("A username is 1 to 32 letters, digits, dots, dashes or underscores".into());
+    }
+    Ok(name.to_string())
+}
+
+fn password_hash(value: &Value) -> Res<String> {
+    let password = value.as_str().unwrap_or("");
+    let length = password.chars().count();
+    if !(PASSWORD_MIN..=PASSWORD_MAX).contains(&length) {
+        return Err(format!(
+            "The password must have at least {PASSWORD_MIN} characters"
+        ));
+    }
+    Ok(tokio::task::block_in_place(|| {
+        crate::device_rpc::hash_password(password)
+    }))
+}
+
+/// A folder name for the project inside.
+fn folder(name: &str) -> String {
+    let plain = |c: char| {
+        if c.is_ascii_alphanumeric() || "._-".contains(c) {
+            c
+        } else {
+            '-'
+        }
+    };
+    let name: String = name.chars().map(plain).take(60).collect();
+    let name = name.trim_matches(['.', '-']);
+    if name.is_empty() { "project" } else { name }.to_string()
+}
+
+/// Whom the container runs as: the daemon's own user, who owns the files. Never root.
+fn user_ids() -> Res<(u32, u32)> {
+    // SAFETY: these calls cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    if uid == 0 || gid == 0 {
+        return Err("A daemon that runs as root cannot have sandboxes. Run it as a user.".into());
+    }
+    Ok((uid, gid))
+}
+
+fn random_token() -> String {
+    use base64::Engine;
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("OS randomness");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The API's name for a model a provider lists.
+fn api_model(spec: &ProviderSpec, model: &str) -> String {
+    let model = match spec.extends.as_str() {
+        // `vendor/model`
+        "opencode" | "pi" => model.split_once('/').map_or(model, |(_, m)| m),
+        // `gemini-4-neon-high`
+        "acp" => ["-xhigh", "-high", "-medium", "-low"]
+            .iter()
+            .find_map(|level| model.strip_suffix(level))
+            .unwrap_or(model),
+        _ => model,
+    };
+    match model {
+        "gemini-3.1-pro" => "gemini-3.1-pro-preview".into(),
+        model => canonical(model),
+    }
+}
+
+/// Antigravity's models as its gateway mode takes them. A plain name starts at level "high", so
+/// with only "low" allowed each name carries that level; its requests then use the plain name.
+fn gateway_names(spec: &ProviderSpec, grant: &Grant) -> Vec<String> {
+    let low = grant.max_effort == "low";
+    let mut names: Vec<String> = Vec::new();
+    for model in &grant.models {
+        let name = api_model(spec, model) + if low { "-low" } else { "" };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn rules(spec: &ProviderSpec, grant: &Grant, upstream: &Upstream) -> Res<Rules> {
+    Ok(Rules {
+        api: upstream.api,
+        models: grant.models.iter().map(|m| api_model(spec, m)).collect(),
+        max_effort: Effort::parse(&grant.max_effort).ok_or("The highest effort is not known")?,
+        official: upstream.official(),
+        local: upstream.kind == accounts::AuthKind::Local,
+    })
+}
+
+/// Copies sign-ins into the sandbox's home, before anything has run in it.
+fn copy_sign_ins(files: &[accounts::CredentialFile], state: &Path) -> Res<()> {
+    private_dir(state)?;
+    for file in files {
+        // Never the path or the reason: both can describe the sign-in.
+        let failed = || "The account's sign-in could not be copied".to_string();
+        let mut bytes = std::fs::read(&file.from).map_err(|_| failed())?;
+        if file.to.ends_with(".claude/.credentials.json") {
+            // The same file holds the tokens of the owner's MCP servers.
+            let all: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+            bytes = json!({ "claudeAiOauth": all["claudeAiOauth"] })
+                .to_string()
+                .into_bytes();
+        }
+        let to = state.join(&file.to);
+        if let Some(parent) = to.parent() {
+            private_dir(parent)?;
+        }
+        crate::store::atomic::write_private_atomic(&to, &bytes).map_err(|_| failed())?;
+    }
+    Ok(())
+}
+
+/// The address a page listens on: only this machine when a tunnel leads to it.
+fn page_host(listen: &str, tunnel: bool) -> String {
+    let host = listen.rsplit_once(':').map(|(host, _)| host).unwrap_or("");
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if tunnel || host.parse::<std::net::IpAddr>().is_err() {
+        return "127.0.0.1".into();
+    }
+    host.into()
+}
+
+fn page_url(host: &str, port: u16) -> String {
+    let host = match host {
+        "0.0.0.0" | "::" => {
+            crate::device_store::primary_lan_ip().unwrap_or_else(|| "localhost".into())
+        }
+        host if host.contains(':') => format!("[{host}]"),
+        host => host.into(),
+    };
+    format!("http://{host}:{port}")
+}
+
+async fn serve_page(listener: TcpListener, page: PathBuf) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(256));
+    loop {
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let Ok((mut visitor, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let page = page.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            if let Ok(mut inside) = sock::connect_untrusted(&page).await {
+                let _ = visitor.set_nodelay(true);
+                let _ = tokio::io::copy_bidirectional(&mut visitor, &mut inside).await;
+            }
+        });
+    }
+}
+
+/// Whether the daemon inside answers.
+async fn healthy(page: &Path) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ask = async {
+        let mut stream = sock::connect_untrusted(page).await.ok()?;
+        let request = b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        stream.write_all(request).await.ok()?;
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head).await.ok()?;
+        head.ends_with(b" 200").then_some(())
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(3), ask).await;
+    matches!(answer, Ok(Some(())))
+}
+
+/// The size of a folder, without following links. Stops counting past `enough`.
+fn folder_size(dir: &Path, enough: u64) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut size = 0;
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            size += meta.blocks() * 512;
+            if meta.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+        if size > enough {
+            break;
+        }
+    }
+    size
+}
+
+/// Gives the owner's permissions back to every folder, so all of it can be deleted.
+fn open_folders(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                folders.push(entry.path());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;

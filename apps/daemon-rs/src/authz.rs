@@ -67,7 +67,7 @@ impl Permission {
     }
 }
 
-/// Requests only this daemon defines (`identity/`, `plugins/service/dev.rs`), so the generated table has no row for
+/// Requests only this daemon defines (`identity/`, `guests/`, `plugins/service/dev.rs`), so the generated table has no row for
 /// them. The role is the least any use of the request needs; the handlers narrow it further
 /// (own devices, own user). Sorted by type.
 pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
@@ -90,6 +90,12 @@ pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
         ("email.config.get.request", DaemonManage, Role::Owner),
         ("email.config.set.request", DaemonManage, Role::Owner),
         ("email.config.test.request", DaemonManage, Role::Owner),
+        ("guests.create.request", AccessManage, Role::Owner),
+        ("guests.list.request", AccessManage, Role::Owner),
+        ("guests.remove.request", AccessManage, Role::Owner),
+        ("guests.set_password.request", AccessManage, Role::Owner),
+        ("guests.start.request", AccessManage, Role::Owner),
+        ("guests.stop.request", AccessManage, Role::Owner),
         ("handoff.send.request", DaemonRead, Role::Viewer),
         ("identifier.add.request", DaemonRead, Role::Developer),
         ("identifier.attest.request", DaemonRead, Role::Viewer),

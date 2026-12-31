@@ -1196,7 +1196,7 @@ fn offer_endpoints(listen: &str) -> Vec<String> {
 
 /// `getPrimaryLanIp`: `FROGG_PRIMARY_LAN_IP`, else the address the default
 /// route leaves from (no packet is sent).
-fn primary_lan_ip() -> Option<String> {
+pub(crate) fn primary_lan_ip() -> Option<String> {
     if let Some(ip) = std::env::var("FROGG_PRIMARY_LAN_IP")
         .ok()
         .map(|v| v.trim().to_string())

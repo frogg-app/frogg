@@ -174,6 +174,22 @@ describe("ProviderAccountStateSchema", () => {
     });
     expect(parsed.lastAuthenticatedAt).toBeUndefined();
     expect(parsed.authenticated).toBe(true);
+    expect(parsed.authKind).toBeUndefined();
+  });
+
+  it("reads an account that says how it signs in", () => {
+    const parsed = ProviderAccountStateSchema.parse({
+      id: "key:zai",
+      provider: "zai",
+      name: "ZAI API key",
+      configDir: "config.json",
+      linkedFolders: [],
+      createdAt: "1970-01-01T00:00:00.000Z",
+      authenticated: true,
+      isActive: false,
+      authKind: "apiKey",
+    });
+    expect(parsed.authKind).toBe("apiKey");
   });
 });
 

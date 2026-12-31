@@ -47,6 +47,7 @@ mod device_rpc;
 mod device_store;
 mod downloads;
 mod generated_tests;
+mod guests;
 mod hostnames;
 mod hostsvc;
 mod http_native;
@@ -406,6 +407,13 @@ async fn run() -> anyhow::Result<()> {
                     .is_some(),
         },
     });
+    // A daemon that is itself in a sandbox has none of its own.
+    if let Some(home) = home
+        .as_deref()
+        .filter(|_| !state.expects_upstream && std::env::var_os("FROGG_GUEST_CONFIG").is_none())
+    {
+        guests::init(branding::GUEST_ACCESS_ENABLED, home, &state.listen);
+    }
     if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
         hubexec::install(
             home,
@@ -839,6 +847,7 @@ async fn run() -> anyhow::Result<()> {
         if let Some(host) = plugin_host {
             host.stop().await;
         }
+        guests::shutdown().await;
         let _ = code_tx.send(code);
         // Open client sockets would hold a graceful shutdown open; their upstream is gone,
         // so they get a moment to see the close and then the process leaves.
@@ -3812,6 +3821,32 @@ async fn handle_text(
                         {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
+                // Sandboxes (guests/). Copying a project takes a while, so the answer comes from a
+                // task when there is a queue for it.
+                if raw.get().contains("\"guests.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if guests::claims(kind) {
+                            let device = session.device_id.clone();
+                            let answer = async move {
+                                let reply = guests::handle(&message, device.as_deref()).await;
+                                json!({ "type": "session", "message": reply }).to_string()
+                            };
+                            let tx = files_native
+                                .map(|(tx, _)| tx)
+                                .or(agents_native.map(|(tx, ..)| tx))
+                                .or(live_native.map(|(tx, ..)| tx));
+                            if let Some(tx) = tx {
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let _ = tx.send(NativeOut::Client(answer.await)).await;
+                                });
+                                return true;
+                            }
+                            return socket.send(Message::Text(answer.await)).await.is_ok();
                         }
                     }
                 }

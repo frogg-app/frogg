@@ -2687,6 +2687,11 @@ export const ProviderAccountListRequestMessageSchema = z.object({
   provider: AgentProviderSchema.optional(),
   /** Also list accounts whose `preferences.hidden` is set. Older daemons ignore it. */
   includeHidden: z.boolean().optional(),
+  /**
+   * Also list the API keys and local servers of the providers a sandbox can run
+   * (`key:<providerId>`). They cannot be renamed, signed out or picked for a session.
+   */
+  includeKeyAccounts: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -5250,6 +5255,8 @@ export const ServerInfoStatusPayloadSchema = z
         devDaemonRebuild: z.boolean().optional(),
         // COMPAT(bugReport): added in v1.8.0-next.19, remove gate after 2027-12-31.
         bugReport: z.boolean().optional(),
+        // COMPAT(guests): added in v1.8.0-next.55: guests.* (sandboxes), told to an owner only.
+        guests: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.

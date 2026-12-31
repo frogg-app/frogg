@@ -176,6 +176,9 @@ pub async fn handle(home: &Path, user_home: &Path, message: &Value) -> (Vec<Valu
         warnings.extend(store.sync_aliases());
     }
     let mut payload = store.build_result(message["includeHidden"] == true);
+    if !mutation && message["includeKeyAccounts"] == true {
+        store.add_key_accounts(&mut payload);
+    }
     if !mutation {
         if let Some(account) = store.sign_in_account(&s("provider")) {
             payload["accounts"] = json!([account]);
@@ -746,6 +749,7 @@ impl Store {
                 state["authenticated"] = json!(authenticated(&account, cap));
                 state["isActive"] =
                     json!(default_active(&id) || entry.get("activeAccountId") == Some(&json!(id)));
+                add_auth_kind(&mut state, cap);
                 states.push(state);
             }
         }
@@ -770,6 +774,7 @@ impl Store {
             let mut state = self.default_record(cap, DEFAULT_NAME, iso(created));
             state["authenticated"] = json!(authenticated(&state, Some(cap)));
             state["isActive"] = json!(default_active(&did));
+            add_auth_kind(&mut state, Some(cap));
             states.push(state);
         }
         let rank = |s: &Value| u8::from(parse_default_id(s["id"].as_str().unwrap_or("")).is_none());
@@ -795,6 +800,26 @@ impl Store {
         state["authenticated"] = json!(authenticated(&state, Some(&cap)));
         state["isActive"] = json!(true);
         Some(state)
+    }
+
+    /// The accounts a sandbox can have that the list leaves out: API keys and local servers set
+    /// in a provider's `env`, and Antigravity's sign-in while its accounts are off. Only for a
+    /// client that asks: they cannot be renamed, signed out or picked for a session.
+    fn add_key_accounts(&self, payload: &mut Value) {
+        let Some(accounts) = payload["accounts"].as_array_mut() else {
+            return;
+        };
+        if let Some(cap) = self.capability("antigravity") {
+            let mut state = self.default_record(&cap, DEFAULT_NAME, iso(0));
+            let listed = accounts.iter().any(|a| a["id"] == state["id"]);
+            if !listed && authenticated(&state, Some(&cap)) {
+                state["authenticated"] = json!(true);
+                state["isActive"] = json!(true);
+                add_auth_kind(&mut state, Some(&cap));
+                accounts.push(state);
+            }
+        }
+        accounts.extend(crate::guests::accounts::key_rows(&self.home));
     }
 
     /// `syncAliases`: every stored account but a hidden one, or an unnamed default, which is the
@@ -1391,6 +1416,59 @@ fn authenticated(account: &Value, cap: Option<&Value>) -> bool {
     strs(&cap["credentialFiles"])
         .iter()
         .any(|f| dir.join(f).exists())
+}
+
+/// `authKind`, left out when it cannot be told.
+fn add_auth_kind(state: &mut Value, cap: Option<&Value>) {
+    let Some(cap) = cap else { return };
+    let root = credential_root(state["configDir"].as_str().unwrap_or(""), cap);
+    let provider = state["provider"].as_str().unwrap_or("");
+    if let Some(kind) = crate::guests::accounts::auth_kind(provider, &root) {
+        state["authKind"] = json!(kind.as_str());
+    }
+}
+
+/// An account's credential files.
+pub struct FoundAccount {
+    pub provider: String,
+    /// What `files` are relative to.
+    pub root: PathBuf,
+    pub files: Vec<String>,
+    /// What they are relative to under a home of their own.
+    pub inside: PathBuf,
+}
+
+/// Finds a stored or default sign-in account by its id.
+pub fn find_account(home: &Path, user_home: &Path, id: &str) -> Option<FoundAccount> {
+    let store = Store {
+        home: home.to_path_buf(),
+        user: user_home.to_path_buf(),
+    };
+    let stored = store
+        .list_with(None, true)
+        .into_iter()
+        .find(|a| a["id"] == id);
+    let account = match stored {
+        Some(account) => account,
+        None => store.default_record(
+            &store.capability(parse_default_id(id)?)?,
+            DEFAULT_NAME,
+            iso(0),
+        ),
+    };
+    let provider = account["provider"].as_str()?.to_string();
+    let cap = store.capability(&provider)?;
+    let inside = if home_mode(&cap) {
+        PathBuf::new()
+    } else {
+        PathBuf::from(cap["primaryDirName"].as_str()?)
+    };
+    Some(FoundAccount {
+        provider,
+        root: credential_root(account["configDir"].as_str()?, &cap),
+        files: strs(&cap["credentialFiles"]),
+        inside,
+    })
 }
 
 /// Approximates `String#localeCompare` for account names: case-insensitive first.
