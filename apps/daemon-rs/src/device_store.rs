@@ -850,6 +850,10 @@ impl Devices {
         let refused = || Some((DAMAGED.to_string(), json!({ "error": DAMAGED_MESSAGE })));
         let minted = |result: Option<Value>| result.map_or_else(refused, ok);
         let op = body.get("op").and_then(Value::as_str)?;
+        // A guest daemon makes devices at its own sign-in only.
+        if auth.guest {
+            return outcome("guest");
+        }
         // Before a token, a code or an approval is used up on a device that cannot be saved.
         if op != "offer_live" && self.writable().is_err() {
             return refused();

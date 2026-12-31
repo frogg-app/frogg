@@ -4,10 +4,10 @@ use super::tests::test_state;
 use super::*;
 
 /// A daemon with a device store on a real socket, for connection tests.
-struct Served {
-    addr: SocketAddr,
-    home: std::path::PathBuf,
-    devices: Arc<device_store::Devices>,
+pub(super) struct Served {
+    pub(super) addr: SocketAddr,
+    pub(super) home: std::path::PathBuf,
+    pub(super) devices: Arc<device_store::Devices>,
 }
 
 impl Drop for Served {
@@ -42,7 +42,10 @@ async fn serve_home(home: std::path::PathBuf) -> Served {
     serve_home_with(home, |_| {}).await
 }
 
-async fn serve_home_with(home: std::path::PathBuf, set: impl FnOnce(&mut AppState)) -> Served {
+pub(super) async fn serve_home_with(
+    home: std::path::PathBuf,
+    set: impl FnOnce(&mut AppState),
+) -> Served {
     let devices = Arc::new(device_store::Devices::new(
         &home,
         "test",
@@ -69,7 +72,7 @@ async fn serve_home_with(home: std::path::PathBuf, set: impl FnOnce(&mut AppStat
     }
 }
 
-type Ws =
+pub(super) type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Tung};
@@ -85,20 +88,20 @@ async fn dial(served: &Served, bearer: &str) -> Ws {
     tokio_tungstenite::connect_async(request).await.unwrap().0
 }
 
-async fn send(ws: &mut Ws, frame: serde_json::Value) {
+pub(super) async fn send(ws: &mut Ws, frame: serde_json::Value) {
     let _ = ws.send(Tung::Text(frame.to_string().into())).await;
 }
 
-fn hello(client_id: &str) -> serde_json::Value {
+pub(super) fn hello(client_id: &str) -> serde_json::Value {
     json!({ "type": "hello", "clientId": client_id, "clientType": "cli", "protocolVersion": 1 })
 }
 
-fn session_frame(message: serde_json::Value) -> serde_json::Value {
+pub(super) fn session_frame(message: serde_json::Value) -> serde_json::Value {
     json!({ "type": "session", "message": message })
 }
 
 /// The next frame `want` accepts; the close code and reason as Err.
-async fn until(
+pub(super) async fn until(
     ws: &mut Ws,
     want: impl Fn(&serde_json::Value) -> bool,
 ) -> Result<serde_json::Value, (u16, String)> {
@@ -125,7 +128,10 @@ async fn until(
 }
 
 /// The daemon's answer to one session request.
-async fn ask(ws: &mut Ws, message: serde_json::Value) -> Result<serde_json::Value, (u16, String)> {
+pub(super) async fn ask(
+    ws: &mut Ws,
+    message: serde_json::Value,
+) -> Result<serde_json::Value, (u16, String)> {
     let id = message["requestId"].clone();
     send(ws, session_frame(message)).await;
     until(ws, |v| v["message"]["payload"]["requestId"] == id)

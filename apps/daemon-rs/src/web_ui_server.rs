@@ -279,6 +279,38 @@ struct Site {
     is_https: Option<IsHttps>,
     login: Option<web_login::Hooks>,
     password: Arc<Mutex<Option<String>>>,
+    /// The daemon answers on this same port: the page goes back to exactly where it came from.
+    one_port: bool,
+}
+
+/// The web client on the daemon's own port, behind the sign-in (guest mode).
+pub async fn serve_on_daemon_port(
+    dist: Option<PathBuf>,
+    label: &str,
+    port: u16,
+    (hooks, hash): (web_login::Hooks, String),
+    peer: SocketAddr,
+    request: axum::extract::Request,
+) -> Response {
+    let site = Site {
+        dist: dist.unwrap_or_default(),
+        label: label.into(),
+        port,
+        daemon_port: port,
+        gate: None,
+        // Whoever forwards says it, believed without trusting them for anything else: a visitor
+        // who made it up would only misdirect their own page.
+        is_https: Some(Arc::new(|_, headers| {
+            let proto = headers.get("x-forwarded-proto");
+            let proto = proto.and_then(|v| v.to_str().ok());
+            let first = proto.and_then(|v| v.split(',').next());
+            first.is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        })),
+        login: Some(hooks),
+        password: Arc::new(Mutex::new(Some(hash))),
+        one_port: true,
+    };
+    serve(Arc::new(site), peer, request).await
 }
 
 async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Request) -> Response {
@@ -298,13 +330,15 @@ async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Reques
             return web_login::sign_in(hooks, peer, headers, body, hash, site.port, use_tls).await;
         }
         if !web_login::signed_in(&headers, site.port, &hash, hooks) {
-            return web_login::locked(&headers, &site.label);
+            return web_login::locked(&headers, &site.label, hooks.username);
         }
         if at_login {
             return axum::response::Redirect::to("/").into_response();
         }
     }
-    if use_tls {
+    if site.one_port {
+        // `Host` already names it.
+    } else if use_tls {
         let forwarded = headers
             .get("x-forwarded-host")
             .and_then(|v| v.to_str().ok());
@@ -473,6 +507,7 @@ impl WebUiServer {
             is_https: self.options.is_https.clone(),
             login: self.options.login.clone(),
             password: self.password.clone(),
+            one_port: false,
         });
         let app = axum::Router::new().fallback(
             move |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
@@ -984,6 +1019,7 @@ mod tests {
         let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let device_known = known.clone();
         s.options.login = Some(web_login::Hooks {
+            username: false,
             sign_in: Arc::new(|_, _, body, hash| {
                 Box::pin(async move {
                     let body: Value = serde_json::from_slice(&body).unwrap();

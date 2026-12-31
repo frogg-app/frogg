@@ -3297,6 +3297,8 @@ pub struct ProviderAccountListRequest {
     pub provider: Option<String>,
     #[serde(rename = "includeHidden", skip_serializing_if = "Option::is_none")]
     pub include_hidden: Option<bool>,
+    #[serde(rename = "includeKeyAccounts", skip_serializing_if = "Option::is_none")]
+    pub include_key_accounts: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

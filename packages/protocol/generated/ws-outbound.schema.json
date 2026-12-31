@@ -60714,6 +60714,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -60946,6 +60949,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -61180,6 +61186,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -61412,6 +61421,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -61646,6 +61658,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -61879,6 +61894,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62111,6 +62129,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -62527,6 +62548,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62760,6 +62784,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62992,6 +63019,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",

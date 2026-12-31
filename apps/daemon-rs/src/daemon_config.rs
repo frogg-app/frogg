@@ -342,6 +342,7 @@ fn build_auth(
         claim_mode: parse_boolean_env(crate::branding::env_value("CLAIM_MODE"))
             .or(section.and_then(|a| a.claim_mode))
             .unwrap_or(false),
+        guest: false,
     }
 }
 
@@ -351,6 +352,8 @@ fn build_auth(
 pub struct AuthStore {
     home: Option<PathBuf>,
     env_password_hash: Option<String>,
+    /// Every config, now and reloaded, goes through [`AuthConfig::for_guest`].
+    guest: bool,
     cache: Mutex<Cached>,
 }
 
@@ -369,6 +372,7 @@ impl AuthStore {
         Self {
             home,
             env_password_hash,
+            guest: false,
             cache: Mutex::new(Cached {
                 stamps,
                 auth: Arc::new(initial),
@@ -377,12 +381,20 @@ impl AuthStore {
         }
     }
 
+    pub fn for_guest(mut self) -> Self {
+        self.guest = true;
+        let cache = self.cache.get_mut().unwrap_or_else(|e| e.into_inner());
+        cache.auth = Arc::new((*cache.auth).clone().for_guest());
+        self
+    }
+
     /// A fixed config, for tests.
     #[cfg(test)]
     pub fn fixed(config: AuthConfig, access: Access) -> Self {
         Self {
             home: None,
             env_password_hash: None,
+            guest: false,
             cache: Mutex::new(Cached {
                 stamps: Vec::new(),
                 auth: Arc::new(config),
@@ -425,6 +437,7 @@ impl AuthStore {
                 unknown,
                 self.env_password_hash.clone(),
             );
+            let auth = if self.guest { auth.for_guest() } else { auth };
             *cache = Cached {
                 stamps,
                 auth: Arc::new(auth),

@@ -314,8 +314,8 @@ fn teardown_commands(dir: &str) -> anyhow::Result<Vec<String>> {
     };
     let json: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| anyhow::anyhow!("Failed to parse frogg.json at {}: {e}", path.display()))?;
-    Ok(super::project_config::lifecycle(
-        json.pointer("/worktree/teardown"),
+    Ok(crate::guest_daemon::project_commands(
+        super::project_config::lifecycle(json.pointer("/worktree/teardown")),
     ))
 }
 

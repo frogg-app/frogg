@@ -16765,6 +16765,8 @@ if(__o_5751["lastAuthenticatedAt"]!==undefined){if(typeof __o_5751["lastAuthenti
 }
 if(typeof __o_5751["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5751["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("authenticated")});}
 if(typeof __o_5751["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5751["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("isActive")});}
+if(__o_5751["authKind"]!==undefined){if(typeof __o_5751["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5751["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("authKind")});}
+}
 if(__o_5751["allowedModels"]!==undefined){if(!Array.isArray(__o_5751["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5751["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("allowedModels")});}else{for(var __i_5753=0;__i_5753<__o_5751["allowedModels"].length;__i_5753++){if(typeof __o_5751["allowedModels"][__i_5753]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5751["allowedModels"][__i_5753],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("allowedModels").concat(__i_5753)});}else{if(__o_5751["allowedModels"][__i_5753].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5751["allowedModels"][__i_5753],path:["message"].concat("payload").concat("accounts").concat(__i_5750).concat("allowedModels").concat(__i_5753)});}}
 }}
 }
@@ -16830,6 +16832,8 @@ if(__o_5771["lastAuthenticatedAt"]!==undefined){if(typeof __o_5771["lastAuthenti
 }
 if(typeof __o_5771["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5771["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("authenticated")});}
 if(typeof __o_5771["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5771["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("isActive")});}
+if(__o_5771["authKind"]!==undefined){if(typeof __o_5771["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5771["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("authKind")});}
+}
 if(__o_5771["allowedModels"]!==undefined){if(!Array.isArray(__o_5771["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5771["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("allowedModels")});}else{for(var __i_5773=0;__i_5773<__o_5771["allowedModels"].length;__i_5773++){if(typeof __o_5771["allowedModels"][__i_5773]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5771["allowedModels"][__i_5773],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("allowedModels").concat(__i_5773)});}else{if(__o_5771["allowedModels"][__i_5773].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5771["allowedModels"][__i_5773],path:["message"].concat("payload").concat("accounts").concat(__i_5770).concat("allowedModels").concat(__i_5773)});}}
 }}
 }
@@ -16895,6 +16899,8 @@ if(__o_5791["lastAuthenticatedAt"]!==undefined){if(typeof __o_5791["lastAuthenti
 }
 if(typeof __o_5791["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5791["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("authenticated")});}
 if(typeof __o_5791["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5791["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("isActive")});}
+if(__o_5791["authKind"]!==undefined){if(typeof __o_5791["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5791["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("authKind")});}
+}
 if(__o_5791["allowedModels"]!==undefined){if(!Array.isArray(__o_5791["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5791["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("allowedModels")});}else{for(var __i_5793=0;__i_5793<__o_5791["allowedModels"].length;__i_5793++){if(typeof __o_5791["allowedModels"][__i_5793]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5791["allowedModels"][__i_5793],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("allowedModels").concat(__i_5793)});}else{if(__o_5791["allowedModels"][__i_5793].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5791["allowedModels"][__i_5793],path:["message"].concat("payload").concat("accounts").concat(__i_5790).concat("allowedModels").concat(__i_5793)});}}
 }}
 }
@@ -16960,6 +16966,8 @@ if(__o_5811["lastAuthenticatedAt"]!==undefined){if(typeof __o_5811["lastAuthenti
 }
 if(typeof __o_5811["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5811["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("authenticated")});}
 if(typeof __o_5811["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5811["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("isActive")});}
+if(__o_5811["authKind"]!==undefined){if(typeof __o_5811["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5811["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("authKind")});}
+}
 if(__o_5811["allowedModels"]!==undefined){if(!Array.isArray(__o_5811["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5811["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("allowedModels")});}else{for(var __i_5813=0;__i_5813<__o_5811["allowedModels"].length;__i_5813++){if(typeof __o_5811["allowedModels"][__i_5813]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5811["allowedModels"][__i_5813],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("allowedModels").concat(__i_5813)});}else{if(__o_5811["allowedModels"][__i_5813].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5811["allowedModels"][__i_5813],path:["message"].concat("payload").concat("accounts").concat(__i_5810).concat("allowedModels").concat(__i_5813)});}}
 }}
 }
@@ -17025,6 +17033,8 @@ if(__o_5831["lastAuthenticatedAt"]!==undefined){if(typeof __o_5831["lastAuthenti
 }
 if(typeof __o_5831["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5831["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("authenticated")});}
 if(typeof __o_5831["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5831["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("isActive")});}
+if(__o_5831["authKind"]!==undefined){if(typeof __o_5831["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5831["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("authKind")});}
+}
 if(__o_5831["allowedModels"]!==undefined){if(!Array.isArray(__o_5831["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5831["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("allowedModels")});}else{for(var __i_5833=0;__i_5833<__o_5831["allowedModels"].length;__i_5833++){if(typeof __o_5831["allowedModels"][__i_5833]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5831["allowedModels"][__i_5833],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("allowedModels").concat(__i_5833)});}else{if(__o_5831["allowedModels"][__i_5833].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5831["allowedModels"][__i_5833],path:["message"].concat("payload").concat("accounts").concat(__i_5830).concat("allowedModels").concat(__i_5833)});}}
 }}
 }
@@ -17090,6 +17100,8 @@ if(__o_5851["lastAuthenticatedAt"]!==undefined){if(typeof __o_5851["lastAuthenti
 }
 if(typeof __o_5851["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5851["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("authenticated")});}
 if(typeof __o_5851["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5851["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("isActive")});}
+if(__o_5851["authKind"]!==undefined){if(typeof __o_5851["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5851["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("authKind")});}
+}
 if(__o_5851["allowedModels"]!==undefined){if(!Array.isArray(__o_5851["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5851["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("allowedModels")});}else{for(var __i_5853=0;__i_5853<__o_5851["allowedModels"].length;__i_5853++){if(typeof __o_5851["allowedModels"][__i_5853]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5851["allowedModels"][__i_5853],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("allowedModels").concat(__i_5853)});}else{if(__o_5851["allowedModels"][__i_5853].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5851["allowedModels"][__i_5853],path:["message"].concat("payload").concat("accounts").concat(__i_5850).concat("allowedModels").concat(__i_5853)});}}
 }}
 }
@@ -17155,6 +17167,8 @@ if(__o_5871["lastAuthenticatedAt"]!==undefined){if(typeof __o_5871["lastAuthenti
 }
 if(typeof __o_5871["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5871["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("authenticated")});}
 if(typeof __o_5871["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5871["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("isActive")});}
+if(__o_5871["authKind"]!==undefined){if(typeof __o_5871["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5871["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("authKind")});}
+}
 if(__o_5871["allowedModels"]!==undefined){if(!Array.isArray(__o_5871["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5871["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("allowedModels")});}else{for(var __i_5873=0;__i_5873<__o_5871["allowedModels"].length;__i_5873++){if(typeof __o_5871["allowedModels"][__i_5873]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5871["allowedModels"][__i_5873],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("allowedModels").concat(__i_5873)});}else{if(__o_5871["allowedModels"][__i_5873].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5871["allowedModels"][__i_5873],path:["message"].concat("payload").concat("accounts").concat(__i_5870).concat("allowedModels").concat(__i_5873)});}}
 }}
 }
@@ -17264,6 +17278,8 @@ if(__o_5903["lastAuthenticatedAt"]!==undefined){if(typeof __o_5903["lastAuthenti
 }
 if(typeof __o_5903["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5903["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("authenticated")});}
 if(typeof __o_5903["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5903["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("isActive")});}
+if(__o_5903["authKind"]!==undefined){if(typeof __o_5903["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5903["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("authKind")});}
+}
 if(__o_5903["allowedModels"]!==undefined){if(!Array.isArray(__o_5903["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5903["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("allowedModels")});}else{for(var __i_5905=0;__i_5905<__o_5903["allowedModels"].length;__i_5905++){if(typeof __o_5903["allowedModels"][__i_5905]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5903["allowedModels"][__i_5905],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("allowedModels").concat(__i_5905)});}else{if(__o_5903["allowedModels"][__i_5905].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5903["allowedModels"][__i_5905],path:["message"].concat("payload").concat("accounts").concat(__i_5902).concat("allowedModels").concat(__i_5905)});}}
 }}
 }
@@ -17329,6 +17345,8 @@ if(__o_5923["lastAuthenticatedAt"]!==undefined){if(typeof __o_5923["lastAuthenti
 }
 if(typeof __o_5923["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5923["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("authenticated")});}
 if(typeof __o_5923["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5923["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("isActive")});}
+if(__o_5923["authKind"]!==undefined){if(typeof __o_5923["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5923["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("authKind")});}
+}
 if(__o_5923["allowedModels"]!==undefined){if(!Array.isArray(__o_5923["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5923["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("allowedModels")});}else{for(var __i_5925=0;__i_5925<__o_5923["allowedModels"].length;__i_5925++){if(typeof __o_5923["allowedModels"][__i_5925]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5923["allowedModels"][__i_5925],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("allowedModels").concat(__i_5925)});}else{if(__o_5923["allowedModels"][__i_5925].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5923["allowedModels"][__i_5925],path:["message"].concat("payload").concat("accounts").concat(__i_5922).concat("allowedModels").concat(__i_5925)});}}
 }}
 }
@@ -17394,6 +17412,8 @@ if(__o_5943["lastAuthenticatedAt"]!==undefined){if(typeof __o_5943["lastAuthenti
 }
 if(typeof __o_5943["authenticated"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5943["authenticated"],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("authenticated")});}
 if(typeof __o_5943["isActive"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_5943["isActive"],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("isActive")});}
+if(__o_5943["authKind"]!==undefined){if(typeof __o_5943["authKind"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5943["authKind"],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("authKind")});}
+}
 if(__o_5943["allowedModels"]!==undefined){if(!Array.isArray(__o_5943["allowedModels"])){_e.push({code:"invalid_type",expected:"array",input:__o_5943["allowedModels"],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("allowedModels")});}else{for(var __i_5945=0;__i_5945<__o_5943["allowedModels"].length;__i_5945++){if(typeof __o_5943["allowedModels"][__i_5945]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5943["allowedModels"][__i_5945],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("allowedModels").concat(__i_5945)});}else{if(__o_5943["allowedModels"][__i_5945].length<1){_e.push({code:"too_small",minimum:1,origin:"string",inclusive:true,input:__o_5943["allowedModels"][__i_5945],path:["message"].concat("payload").concat("accounts").concat(__i_5942).concat("allowedModels").concat(__i_5945)});}}
 }}
 }

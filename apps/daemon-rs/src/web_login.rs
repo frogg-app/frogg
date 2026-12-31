@@ -36,6 +36,9 @@ pub struct Hooks {
     pub sign_in: SignIn,
     /// Whether a device (by credential id) is still registered; removing it signs it out.
     pub device_known: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Guest mode: the page asks for a username too, and a browser that signed in is remembered
+    /// past its session, for [`remembered`].
+    pub username: bool,
 }
 
 fn now_secs() -> u64 {
@@ -101,6 +104,23 @@ pub fn signed_in(headers: &HeaderMap, port: u16, hash: &str, hooks: &Hooks) -> b
         .any(|device| (hooks.device_known)(&device))
 }
 
+const MARK_SECS: u64 = 365 * 24 * 60 * 60;
+/// Kept apart from a device id, so that a mark never passes as a session.
+const MARK: &str = "browser:";
+
+/// The mark of a browser that signed in with this password before, though its session may be over.
+pub fn remembered(headers: &HeaderMap, port: u16, hash: &str) -> Option<String> {
+    let name = format!("{}_known", cookie_name(port));
+    let cookies = headers.get_all("cookie").iter();
+    cookies
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(|(key, _)| *key == name)
+        .filter_map(|(_, value)| session_device(hash, value, now_secs()))
+        .find_map(|mark| mark.strip_prefix(MARK).map(str::to_owned))
+}
+
 /// `POST /login`: on success the reply also carries the session cookie.
 pub async fn sign_in(
     hooks: &Hooks,
@@ -114,7 +134,7 @@ pub async fn sign_in(
     let Ok(bytes) = axum::body::to_bytes(body, crate::device_access::BODY_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let reply = (hooks.sign_in)(peer, headers, bytes.to_vec(), hash.clone()).await;
+    let reply = (hooks.sign_in)(peer, headers.clone(), bytes.to_vec(), hash.clone()).await;
     let (mut parts, body) = reply.into_parts();
     parts
         .headers
@@ -126,26 +146,34 @@ pub async fn sign_in(
         let device = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|v| v["credentialId"].as_str().map(str::to_string));
-        let cookie = device.and_then(|device| {
+        let mark = remembered(&headers, port, &hash);
+        let cookie = |name: String, who: &str, seconds: u64| {
             format!(
-                "{}={}; Path=/; Max-Age={SESSION_SECS}; HttpOnly; SameSite=Lax{}",
-                cookie_name(port),
-                session_value(&hash, &device, now_secs() + SESSION_SECS),
+                "{name}={}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Lax{}",
+                session_value(&hash, who, now_secs() + seconds),
                 if https { "; Secure" } else { "" }
             )
             .parse()
             .ok()
-        });
+        };
+        if hooks.username {
+            let mark = mark.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+            let name = format!("{}_known", cookie_name(port));
+            if let Some(cookie) = cookie(name, &format!("{MARK}{mark}"), MARK_SECS) {
+                parts.headers.append("Set-Cookie", cookie);
+            }
+        }
+        let cookie = device.and_then(|device| cookie(cookie_name(port), &device, SESSION_SECS));
         let Some(cookie) = cookie else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        parts.headers.insert("Set-Cookie", cookie);
+        parts.headers.append("Set-Cookie", cookie);
     }
     Response::from_parts(parts, bytes.into())
 }
 
 /// What a browser that has not signed in gets: the page for a navigation, else a bare 401.
-pub fn locked(headers: &HeaderMap, label: &str) -> Response {
+pub fn locked(headers: &HeaderMap, label: &str, username: bool) -> Response {
     let wants_page = headers
         .get("accept")
         .and_then(|v| v.to_str().ok())
@@ -161,7 +189,7 @@ pub fn locked(headers: &HeaderMap, label: &str) -> Response {
             ("Referrer-Policy", "no-referrer"),
             ("X-Content-Type-Options", "nosniff"),
         ],
-        render(label),
+        render(label, username),
     )
         .into_response()
 }
@@ -171,7 +199,14 @@ const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-sr
 /// The gem of the app's `Logo`, still.
 const GEM: &str = r##"<polygon points="12,1 22,7 22,17 12,23 2,17 2,7" fill="currentColor"/><polygon points="12,1 22,7 12,12" fill="#fff" opacity=".28"/><polygon points="2,17 12,12 12,23" fill="#000" opacity=".25"/>"##;
 
-fn render(label: &str) -> String {
+const USERNAME_FIELD: &str = r#"<div>
+            <label for="username">Username</label>
+            <div class="field">
+              <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus aria-describedby="error" />
+            </div>
+          </div>"#;
+
+fn render(label: &str, username: bool) -> String {
     use branding::*;
     let colors = format!(
         ":root{{color-scheme:light dark;--accent:{COLOR_DARK_ACCENT};--accent-fg:{COLOR_DARK_ACCENT_FOREGROUND};--bg:{COLOR_DARK_BACKGROUND};--fg:{COLOR_DARK_FOREGROUND};--bad:#f0928a}}\n@media (prefers-color-scheme:light){{:root{{--accent:{COLOR_LIGHT_ACCENT};--accent-fg:{COLOR_LIGHT_ACCENT_FOREGROUND};--bg:{COLOR_LIGHT_BACKGROUND};--fg:{COLOR_LIGHT_FOREGROUND};--bad:#b3261e}}}}"
@@ -179,6 +214,8 @@ fn render(label: &str) -> String {
     include_str!("web_login.html")
         .replace("{{colors}}", &colors)
         .replace("{{gem}}", GEM)
+        .replace("{{username}}", if username { USERNAME_FIELD } else { "" })
+        .replace("{{autofocus}}", if username { "" } else { "autofocus" })
         .replace("{{name}}", &escape_html(NAME))
         // Last: the label is the host's own name and must not be expanded again.
         .replace("{{host}}", &escape_html(label))
@@ -208,8 +245,30 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_mark_is_no_session() {
+        let hooks = Hooks {
+            sign_in: Arc::new(|_, _, _, _| Box::pin(async { StatusCode::OK.into_response() })),
+            device_known: Arc::new(|id| id == "crd_1"),
+            username: true,
+        };
+        let mark = session_value("hash", "browser:m1", now_secs() + 60);
+        let with = |name: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cookie", format!("{name}={mark}").parse().unwrap());
+            headers
+        };
+        let known = with(&format!("{}_known", cookie_name(1)));
+        assert_eq!(remembered(&known, 1, "hash").as_deref(), Some("m1"));
+        assert_eq!(remembered(&known, 1, "new password"), None);
+        assert!(!signed_in(&known, 1, "hash", &hooks));
+        assert!(!signed_in(&with(&cookie_name(1)), 1, "hash", &hooks));
+    }
+
+    #[test]
     fn the_page_escapes_the_host_name() {
-        let html = render("<b>{{name}}");
+        let html = render("<b>{{name}}", false);
+        assert!(!html.contains("id=\"username\"") && !html.contains("{{username}}"));
+        assert!(render("x", true).contains("id=\"username\""));
         assert!(html.contains("&lt;b&gt;{{name}}"));
         assert!(!html.contains("{{colors}}") && !html.contains("{{gem}}"));
     }

@@ -108,7 +108,7 @@ impl Hub {
 
     /// Tells clients about every folder read so far, after the configuration or the accounts
     /// changed. Only providers that are new, were changed, or had failed are asked again.
-    pub(super) fn republish_snapshots(&self) {
+    pub fn republish_snapshots(&self) {
         let folders: Vec<String> = {
             let mut folders = self.snapshots.0.lock().unwrap();
             folders.entry(String::new()).or_default();
@@ -262,6 +262,10 @@ impl Hub {
                 let cached = folders.get(cwd).and_then(|f| f.get(&l.id));
                 for (key, value) in cached.iter().filter_map(|c| c.found.as_object()).flatten() {
                     entry[key] = value.clone();
+                }
+                if let Some(why) = self.guest.as_ref().and_then(|g| g.sign_in_problem(&l.id)) {
+                    entry["status"] = json!("error");
+                    entry["error"] = json!(why);
                 }
                 entry
             })

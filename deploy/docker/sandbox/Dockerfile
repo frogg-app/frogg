@@ -42,10 +42,10 @@ RUN set -eux; \
 
 LABEL app.frogg.sandbox.providers="${PROVIDERS}"
 
-COPY bundle/ /opt/frogg/
-COPY entrypoint /usr/local/bin/frogg-sandbox
+COPY --chmod=0755 bundle/bin/ /opt/frogg/bin/
+COPY bundle/daemon/ /opt/frogg/daemon/
+COPY --chmod=0755 entrypoint /usr/local/bin/frogg-sandbox
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/frogg-sandbox /opt/frogg/bin/frogg-daemond; \
     mkdir -p /opt/frogg/node/bin /home/guest /workspace /etc/frogg-guest /run/frogg/out /run/frogg/page; \
     ln -s /usr/local/bin/node /opt/frogg/node/bin/node; \
     /opt/frogg/bin/frogg-daemond --version

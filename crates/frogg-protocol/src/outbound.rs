@@ -14021,6 +14021,8 @@ pub struct ProviderAccountListResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14121,6 +14123,8 @@ pub struct ProviderAccountCreateResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14221,6 +14225,8 @@ pub struct ProviderAccountDeleteResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14321,6 +14327,8 @@ pub struct ProviderAccountSetActiveResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14422,6 +14430,8 @@ pub struct ProviderAccountRenameResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14522,6 +14532,8 @@ pub struct ProviderAccountSetEnabledResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14623,6 +14635,8 @@ pub struct ProviderAccountSignOutResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14736,6 +14750,8 @@ pub struct ProviderAccountImportResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14836,6 +14852,8 @@ pub struct ProviderAccountSetAllowedModelsResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14937,6 +14955,8 @@ pub struct ProviderAccountSetPreferencesResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

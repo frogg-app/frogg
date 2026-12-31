@@ -6909,6 +6909,9 @@
                 "includeHidden": {
                   "type": "boolean"
                 },
+                "includeKeyAccounts": {
+                  "type": "boolean"
+                },
                 "requestId": {
                   "type": "string"
                 }

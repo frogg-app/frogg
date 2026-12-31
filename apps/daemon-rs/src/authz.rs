@@ -90,6 +90,27 @@ pub const NATIVE_INBOUND: &[(&str, Permission, Role)] = {
         ("email.config.get.request", DaemonManage, Role::Owner),
         ("email.config.set.request", DaemonManage, Role::Owner),
         ("email.config.test.request", DaemonManage, Role::Owner),
+        // Answered by a guest daemon only (`guest_daemon/provider_login.rs`).
+        (
+            "guest.provider_login.cancel.request",
+            DaemonRead,
+            Role::Developer,
+        ),
+        (
+            "guest.provider_login.get.request",
+            DaemonRead,
+            Role::Developer,
+        ),
+        (
+            "guest.provider_login.start.request",
+            DaemonRead,
+            Role::Developer,
+        ),
+        (
+            "guest.provider_login.submit_code.request",
+            DaemonRead,
+            Role::Developer,
+        ),
         ("guests.create.request", AccessManage, Role::Owner),
         ("guests.list.request", AccessManage, Role::Owner),
         ("guests.remove.request", AccessManage, Role::Owner),
@@ -342,6 +363,7 @@ mod tests {
             include_str!("identity/mentions.rs"),
             include_str!("identity/usage.rs"),
             include_str!("plugins/service/dev.rs"),
+            include_str!("guest_daemon/provider_login.rs"),
         ];
         let named: BTreeSet<&str> = sources
             .iter()

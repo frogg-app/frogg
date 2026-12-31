@@ -111,6 +111,7 @@ fn read_config(cwd: &str) -> Result<Option<Value>, String> {
 pub fn setup_commands(cwd: &str) -> Result<Vec<String>, String> {
     Ok(read_config(cwd)?
         .map(|c| lifecycle(c.pointer("/worktree/setup")))
+        .map(crate::guest_daemon::project_commands)
         .unwrap_or_default())
 }
 
