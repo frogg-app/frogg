@@ -96,6 +96,25 @@ Built (`feat/guest-host`), where it differs from or adds to the above:
 - OpenCode is refused for now: version 1.19.6 stops answering once it has a plugin, and Frogg gives
   every OpenCode server one.
 
+Fixed addresses (`feat/sandbox-fixed-address`): the owner connects a domain of their own once per
+computer, and a sandbox with a public link then gets `<address>.<domain>` for good.
+
+- `guests.domain.{get,connect,cancel,disconnect}.request`, owner-only and behind the same switch, answer
+  `{ state: "none"|"waiting"|"failed"|"connected", domain, link?, reason?, left }`. `connect` runs
+  `cloudflared tunnel login`; `link` is the page to approve it on, and is as secret as the certificate.
+- `guests.create` takes `address`, one label. A name in use answers
+  `{ guest: null, taken: { address, suggestion } }`; an existing DNS record is never overwritten.
+- Everything is in `<FROGG_HOME>/guests/cloudflare/`, owner-only, with a `HOME` of its own for
+  `cloudflared`: `~/.cloudflared` is never read. Frogg records each tunnel it makes and deletes only
+  those, and only DNS records that point at them. `guests.remove` and `disconnect` say in `left`
+  what could not be deleted.
+- Without a domain, or after disconnecting, a sandbox has a quick link, new at every start.
+- A sandbox is `running` once its public address answers, or fails after 90 seconds. One that ran
+  when the daemon stopped starts again with it, on the newest older image if this version has none.
+  A failed start is tried again after 5, 15, 60 and then 300 seconds, unless retrying cannot help.
+- Not proven without a real domain: that the certificate may read the domain's name and delete DNS
+  records. If it may not, setup or removal says so.
+
 Known limits:
 
 - No disk quota without root. Free space is checked every second and the files every 15 seconds or

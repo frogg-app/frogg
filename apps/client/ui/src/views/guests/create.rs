@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{password_ok, CopyButton, LinkField, PasswordField};
@@ -15,7 +16,7 @@ use crate::components::{
     Sheet, Switch, TextInput,
 };
 use crate::state::config::{self, Action};
-use crate::state::guest::{self, Grant, Guest, GuestState, Kind, Origin};
+use crate::state::guest::{self, Domain, Grant, Guest, GuestState, Kind, Origin};
 use crate::state::projects;
 use crate::state::Tool;
 use crate::views::new_session::{Choice, ModelInfo, ProviderEntry};
@@ -216,6 +217,7 @@ struct Found {
     projects: Vec<(String, String)>,
     /// Login names in use.
     taken: Vec<String>,
+    domain: Domain,
 }
 
 async fn load(c: DaemonClient, from: &Origin) -> Result<Found, String> {
@@ -240,7 +242,10 @@ async fn load(c: DaemonClient, from: &Origin) -> Result<Found, String> {
         folders.retain(|f| f.0 != o.0);
         folders.insert(0, o.clone());
     }
+    // An older host has no such thing.
+    let domain = guest::domain(&c).await.unwrap_or_default();
     Ok(Found {
+        domain: Domain::deserialize(&domain).unwrap_or_default(),
         offers: offers(&config::settled_snapshot(&c).await?, &accounts),
         projects: folders,
         taken: taken.into_iter().map(|g| g.username).collect(),
@@ -265,6 +270,22 @@ pub fn SandboxDialog() -> impl IntoView {
     let picks = RwSignal::new(Picks::new());
     let made = RwSignal::new(None::<Guest>);
     let act = Action::new();
+    let domain = Memo::new(move |_| match found.get() {
+        Some(Ok(f)) if f.domain.connected() => Some(f.domain),
+        _ => None,
+    });
+    let fixed = Memo::new(move |_| public.get() && domain.with(Option::is_some));
+    // Follows the name until it is changed by hand.
+    let address = RwSignal::new(String::new());
+    let followed = StoredValue::new(String::new());
+    Effect::new(move |_| {
+        let next = name.with(|n| guest::address_of(n));
+        if address.with_untracked(|a| followed.with_value(|f| a == f)) {
+            followed.set_value(next.clone());
+            address.set(next);
+        }
+    });
+    let label = Memo::new(move |_| address.with(|a| a.trim().to_lowercase()));
     // Each opening is a new sandbox: answers to an earlier one are dropped.
     let round = StoredValue::new(0u32);
     let suggest = move |path: &str| {
@@ -290,6 +311,8 @@ pub fn SandboxDialog() -> impl IntoView {
         password.set(guest::new_password().unwrap_or_default());
         budget.set(DEFAULT_SPEND);
         public.set(true);
+        followed.set_value(String::new());
+        address.set(String::new());
         picks.set(Picks::new());
         found.set(None);
         made.set(None);
@@ -355,6 +378,15 @@ pub fn SandboxDialog() -> impl IntoView {
         }
         match guest::guest_of(&v) {
             Some(g) => follow(g),
+            // The name has a record already, which is never touched.
+            None if v["taken"].is_object() => {
+                let text = |k: &str| v["taken"][k].as_str().unwrap_or_default().to_owned();
+                address.set(text("suggestion"));
+                act.error.set(Some(format!(
+                    "{} is already used in your domain. The address is now another one; change it if you like, then create again.",
+                    text("address"),
+                )));
+            }
             None => act
                 .error
                 .set(Some("The host's answer had no sandbox in it.".to_owned())),
@@ -389,6 +421,9 @@ pub fn SandboxDialog() -> impl IntoView {
         if name.with(|n| n.trim().is_empty()) {
             return Some("Give it a name.");
         }
+        if fixed.get() && !label.with(|a| guest::address_ok(a)) {
+            return Some("The address can have letters, digits and dashes.");
+        }
         if !password.with(|p| password_ok(p)) {
             return Some("The password needs at least 8 characters.");
         }
@@ -413,6 +448,9 @@ pub fn SandboxDialog() -> impl IntoView {
             "grants": chosen.get_untracked(),
             "tunnel": public.get_untracked(),
         });
+        if fixed.get_untracked() {
+            body["address"] = label.get_untracked().into();
+        }
         if let Some(l) = budget.get_untracked().filter(|_| metered.get_untracked()) {
             body["spendLimitUsd"] = l.into();
         }
@@ -506,6 +544,22 @@ pub fn SandboxDialog() -> impl IntoView {
                 </div>
                 <Switch value=public on_change=Callback::new(move |v| public.set(v)) aria_label="Public link" />
             </div>
+            <Show when=move || fixed.get()>
+                <div class="gst-field">
+                    <span class="t-label">"Address"</span>
+                    <div class="gst-inline gst-address">
+                        <TextInput value=address mono=true />
+                        <span class="t-mono gst-suffix">{move || {
+                            let known = domain.get().and_then(|d| d.domain);
+                            format!(".{}", known.as_deref().unwrap_or("your domain"))
+                        }}</span>
+                    </div>
+                    <span class="gst-hint">"It stays the same when the sandbox or Frogg restarts."</span>
+                </div>
+            </Show>
+            <Show when=move || public.get() && found.with(|f| matches!(f, Some(Ok(_)))) && !fixed.get()>
+                <span class="gst-hint">{super::LINK_CHANGES}</span>
+            </Show>
             <div class="gst-foot">
                 {move || act.error.get().map(|e| view! { <span class="gst-err t-mono" role="alert">{e}</span> })}
                 <div class="sheet-actions">

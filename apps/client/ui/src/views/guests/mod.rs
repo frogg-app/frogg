@@ -3,6 +3,7 @@
 //! ([`SandboxesSection`]).
 
 mod create;
+mod domain;
 mod list;
 
 pub use create::SandboxDialog;
@@ -13,6 +14,8 @@ use leptos::task::spawn_local;
 
 use crate::components::{Button, Ico, TextInput};
 use crate::state::guest::{self, PASSWORD_MIN};
+
+const LINK_CHANGES: &str = "This link is a new one each time the sandbox or Frogg restarts. With your own domain it stays the same: set that up in Settings › Devices.";
 
 /// Copies `text`, saying so on the button for a moment.
 #[component]

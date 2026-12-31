@@ -277,6 +277,8 @@ class Daemon {
       case "device.revoke.request":
       case "guests.set_password.request":
         return { ok: true };
+      case "guests.domain.get.request":
+        return { state: "none", domain: null, left: [] };
       case "guests.list.request": {
         const guests = this.guests.map((g) => Object.assign({}, g));
         for (const g of this.guests) if (g.state === "starting") Object.assign(g, this.outcome);

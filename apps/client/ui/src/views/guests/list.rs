@@ -4,6 +4,7 @@
 use leptos::prelude::*;
 use serde_json::json;
 
+use super::domain::{DomainRow, Leftovers};
 use super::{password_ok, LinkField, PasswordField};
 use crate::components::{Button, ButtonKind, Ico, Sheet};
 use crate::state::config::{self, need, ns, Action};
@@ -30,6 +31,7 @@ fn Sandboxes() -> impl IntoView {
     let ids = move || list.with(|l| l.iter().flatten().map(|g| g.id.clone()).collect::<Vec<_>>());
     let reload = Callback::new(move |_| rpc.reload());
     let making = guest::making();
+    let left = RwSignal::new(Vec::<String>::new());
     // One made from here shows at once.
     Effect::new(move |was: Option<bool>| {
         let open = making.with(Option::is_some);
@@ -43,6 +45,8 @@ fn Sandboxes() -> impl IntoView {
             <Row label="Use Frogg from anywhere" hint="A sandbox is a copy of one project with an agent of its own, behind a name and password. Nothing in it reaches this host.">
                 <Button icon=Ico::Plus label="New sandbox" on_press=Callback::new(move |_| making.set(Some(guest::Origin::default()))) />
             </Row>
+            <DomainRow guests=list left=left reload=reload />
+            <Leftovers left=left />
             <RpcStatus rpc=rpc what="sandboxes">""</RpcStatus>
             // Keyed and outside `RpcStatus`, which rebuilds on each poll: a half-typed
             // password stays.
@@ -55,7 +59,7 @@ fn Sandboxes() -> impl IntoView {
                             .or_else(|| prev.cloned())
                             .unwrap_or_default()
                     });
-                    view! { <SandboxRow guest=guest reload=reload /> }
+                    view! { <SandboxRow guest=guest reload=reload left=left /> }
                 }
             />
         </Section>
@@ -63,7 +67,11 @@ fn Sandboxes() -> impl IntoView {
 }
 
 #[component]
-fn SandboxRow(guest: Memo<Guest>, reload: Callback<()>) -> impl IntoView {
+fn SandboxRow(
+    guest: Memo<Guest>,
+    reload: Callback<()>,
+    left: RwSignal<Vec<String>>,
+) -> impl IntoView {
     let act = Action::new();
     let state = Memo::new(move |_| guest.with(|g| g.state));
     let name = Memo::new(move |_| guest.with(|g| g.username.clone()));
@@ -119,7 +127,8 @@ fn SandboxRow(guest: Memo<Guest>, reload: Callback<()>) -> impl IntoView {
         act.run(
             "remove",
             async move { guest::slow("guests.remove.request", json!({ "id": id })).await },
-            move |_| {
+            move |v| {
+                left.set(guest::left(&v));
                 removing.set(false);
                 reload.run(());
             },
@@ -127,6 +136,10 @@ fn SandboxRow(guest: Memo<Guest>, reload: Callback<()>) -> impl IntoView {
     });
     let busy = Signal::derive(move || act.busy());
     let link = Memo::new(move |_| guest.with(Guest::link));
+    let changes = Memo::new(move |_| guest.with(|g| g.link().is_some() && g.link_changes()));
+    // A fixed address is worth knowing while nothing answers there too.
+    let resting =
+        Memo::new(move |_| guest.with(|g| g.address.clone().filter(|_| g.link().is_none())));
     let grants = Memo::new(move |_| guest.with(|g| g.grants.clone()));
     let pct = Memo::new(move |_| {
         guest.with(|g| {
@@ -192,7 +205,12 @@ fn SandboxRow(guest: Memo<Guest>, reload: Callback<()>) -> impl IntoView {
                 )}</span>
             })}
             {move || link.get().map(|url| view! { <LinkField url=url /> })}
+            {move || changes.get().then(|| view! { <span class="gst-hint">{super::LINK_CHANGES}</span> })}
+            {move || resting.get().map(|a| view! { <span class="gst-hint t-mono">{a}</span> })}
             {move || failure.get().map(|e| view! { <span class="gst-err t-mono" role="alert">{e}</span> })}
+            {move || guest.with(|g| g.state == GuestState::Error && g.retrying).then(|| view! {
+                <span class="gst-hint">"The host tries again by itself."</span>
+            })}
             {move || act.error.get().filter(|_| !removing.get()).map(|e| view! { <span class="gst-err t-mono" role="alert">{e}</span> })}
             <Show when=move || changing.get()>
                 <div class="gst-edit m-enter">

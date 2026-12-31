@@ -67,6 +67,10 @@ pub fn SyncStrip(host: String, tl: Timeline, agent_id: String) -> impl IntoView 
     let now = {
         let tl = tl.clone();
         Memo::new(move |_| {
+            // The page says it at its top.
+            if crate::state::guest_gone::gone().is_some() {
+                return None;
+            }
             let loading = tl.syncing.get() > 0 || !tl.loaded.get();
             state(
                 &app.conn.link(&host.get_value()),

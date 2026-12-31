@@ -135,7 +135,13 @@ pub struct Guest {
     pub spent_usd: Option<f64>,
     pub state: GuestState,
     pub error: Option<String>,
+    /// It failed, and the host starts it again by itself.
+    pub retrying: bool,
     pub url: Option<String>,
+    /// Reached over the internet, not only on the host itself.
+    pub public: bool,
+    /// Its address on the owner's domain, which stays the same.
+    pub address: Option<String>,
 }
 
 impl Guest {
@@ -153,9 +159,68 @@ impl Guest {
         Some(self.spent_usd.unwrap_or(0.0) / limit * 100.0)
     }
 
+    /// Whether its link is a new one after each start.
+    pub fn link_changes(&self) -> bool {
+        self.public && self.address.is_none()
+    }
+
     pub fn link(&self) -> Option<String> {
         self.url.clone().filter(|u| !u.trim().is_empty())
     }
+}
+
+/// The owner's own domain on this host, as `guests.domain.get` reports it.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Domain {
+    pub state: DomainState,
+    /// Not known yet when Cloudflare has not said it.
+    pub domain: Option<String>,
+    /// Where the owner agrees, while that is waited for.
+    pub link: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DomainState {
+    #[default]
+    None,
+    Waiting,
+    Failed,
+    Connected,
+}
+
+impl Domain {
+    pub fn connected(&self) -> bool {
+        self.state == DomainState::Connected
+    }
+}
+
+pub async fn domain(c: &frogg_client_core::DaemonClient) -> Answer {
+    ns(c, "guests.domain.get.request", json!({})).await
+}
+
+/// What a removal or a disconnect could not delete at Cloudflare, in the host's words.
+pub fn left(answer: &Value) -> Vec<String> {
+    let all = answer["left"].as_array().into_iter().flatten();
+    all.filter_map(|l| l.as_str().map(str::to_owned)).collect()
+}
+
+/// The first part of an address, made of a login name.
+pub fn address_of(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let name: String = name.trim().to_lowercase().chars().map(plain).collect();
+    name.trim_matches('-').to_owned()
+}
+
+pub fn address_ok(address: &str) -> bool {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    !address.is_empty()
+        && address.len() <= 50
+        && address.chars().all(plain)
+        && !address.starts_with('-')
+        && !address.ends_with('-')
 }
 
 fn money(v: f64) -> String {
@@ -661,6 +726,32 @@ mod tests {
         ] } }))
         .unwrap();
         assert_eq!((me.username.as_str(), me.grants.len()), ("sam", 1));
+    }
+
+    #[test]
+    fn a_host_says_what_its_domain_and_addresses_are() {
+        let d = |v: Value| Domain::deserialize(&v).unwrap();
+        assert_eq!(
+            d(json!({ "state": "none", "domain": null })),
+            Domain::default()
+        );
+        let on = d(json!({ "state": "connected", "domain": "example.com", "left": [] }));
+        assert!(on.connected() && on.domain.as_deref() == Some("example.com"));
+        let waiting = d(json!({ "state": "waiting", "link": "https://x" }));
+        assert_eq!(waiting.state, DomainState::Waiting);
+        let all = guests(&json!({ "guests": [
+            { "id": "a", "public": true, "address": "shop.example.com" },
+            { "id": "b", "public": true }, { "id": "c" } ] }));
+        let changes: Vec<_> = all.iter().map(Guest::link_changes).collect();
+        assert_eq!(changes, [false, true, false]);
+        assert_eq!(
+            left(&json!({ "left": ["the DNS record x", 1] })),
+            ["the DNS record x"]
+        );
+        for (name, address) in [("Web.Shop_2", "web-shop-2"), ("-a-", "a"), ("é", "")] {
+            assert_eq!(address_of(name), address);
+        }
+        assert!(address_ok("web-shop") && !address_ok("Web") && !address_ok("a.b"));
     }
 
     #[test]

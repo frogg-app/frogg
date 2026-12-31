@@ -7,6 +7,7 @@ use leptos::task::spawn_local;
 use serde_json::json;
 
 use crate::components::{Button, ButtonKind, Ico, Icon, Menu, MenuItem};
+use crate::state::guest_gone::{self, Gone};
 use crate::state::sessions::PARENT_AGENT_ID_LABEL as PARENT_LABEL;
 use crate::state::{config, guest, signin, Conn, Session, Tool};
 
@@ -29,6 +30,7 @@ fn chats(all: Vec<Session>) -> Vec<Session> {
 pub fn GuestShell() -> impl IntoView {
     let app = crate::state::get();
     let ui = app.ui;
+    guest_gone::watch();
     // Anything a link, a shortcut or the back button asked for that isn't here is dropped.
     Effect::new(move |_| {
         if ui.tool.get() != Tool::Sessions {
@@ -164,6 +166,7 @@ pub fn GuestShell() -> impl IntoView {
                     })}
                 </div>
             </header>
+            <GoneStrip />
             <SignIns />
             <div class="fill main">
                 {move || {
@@ -180,7 +183,10 @@ pub fn GuestShell() -> impl IntoView {
                     }
                     if !loaded.get() {
                         let offline = link.with(|l| l.conn == Conn::Offline);
-                        return if offline {
+                        return if guest_gone::gone().is_some() {
+                            // The strip says it.
+                            ().into_any()
+                        } else if offline {
                             view! { <GuestNote ico=Ico::WifiOff title="Can’t reach the host" note="It may be stopped. This page reconnects by itself." /> }.into_any()
                         } else {
                             view! { <GuestNote ico=Ico::MessageSquare title="Opening your chats…" note="" /> }.into_any()
@@ -200,6 +206,35 @@ pub fn GuestShell() -> impl IntoView {
                 }}
             </div>
         </div>
+    }
+}
+
+/// The sandbox stopped, or its link is gone.
+#[component]
+fn GoneStrip() -> impl IntoView {
+    let quick = web_sys::window()
+        .and_then(|w| w.location().host().ok())
+        .is_some_and(|h| guest_gone::quick_link(&h));
+    move || {
+        guest_gone::gone().map(|gone| {
+            let why = if quick {
+                "This sandbox isn’t running. It gets a new link when it starts again: its owner has it."
+            } else {
+                "This sandbox isn’t running. Its owner can start it again."
+            };
+            let then = match gone {
+                Gone::Watching if quick => "",
+                Gone::Watching => " This page carries on by itself.",
+                Gone::Resting => " Check again when it has been started.",
+            };
+            view! {
+                <div class="guest-signin" role="alert">
+                    <Icon ico=Ico::WifiOff size=14.0 />
+                    <span class="guest-signin-t">{why}{then}</span>
+                    <Button label="Check now" on_press=Callback::new(|_| guest_gone::look_again()) />
+                </div>
+            }
+        })
     }
 }
 
