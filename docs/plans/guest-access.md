@@ -41,10 +41,11 @@ is possible and left to the owner.
   They never go through the gateway, which stays API keys only.
 - **One login.** Username and password on the web page is everything: it also registers the browser,
   so there is no pairing step, approval or second prompt.
-- Two copies of a sign-in can log each other out when a provider replaces its refresh token on use.
-  The host stays the only one that refreshes: it copies in a sign-in without the refresh token where
-  the CLI accepts that, and copies again whenever the host's changes or is about to expire. A
-  provider where this cannot work is reported, not shipped with random sign-outs.
+- Sign-ins are copied once, at create. A provider that replaces its refresh token on use may then log
+  the other copy out. This is known and accepted: do not add handling for it.
+- No terminal sessions, workspace scripts or services in a sandbox: the daemon refuses them and the
+  client hides them, which makes running a provider's CLI directly less likely. The agent keeps its
+  own command tool, so it does not rule it out; that is accepted too.
 - Model and effort limits on a copied sign-in are applied by the sandbox daemon, not the gateway, so
   someone running the CLI directly there can get round them (`enforced: false`).
 - Removing a sandbox deletes the copies. A provider's sign-in may stay valid elsewhere until it
