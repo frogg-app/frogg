@@ -155,8 +155,9 @@ impl SessionState {
             return Admission::Allowed;
         };
         let Ok(head) = serde_json::from_str::<Head>(raw_message) else {
-            // Not even a typed object: Node's schema check rejects it.
-            return Admission::Allowed;
+            // Refused, never passed on: the native handlers read the text more leniently than
+            // `Head` does (they take the last of two `type`s), so they would run it unchecked.
+            return Admission::Denied(Some(crate::standalone::invalid_frame(raw_message)));
         };
         if authz::requirement(&head.kind).is_none() {
             if self.workerless {
@@ -298,6 +299,30 @@ mod tests {
             viewer.admit(r#"{"type":"brand_new_request"}"#),
             Admission::Allowed
         );
+    }
+
+    /// A message the role check cannot read is refused, for every role: the handlers might read it.
+    #[test]
+    fn a_message_whose_type_cannot_be_read_is_refused() {
+        for role in [Role::Viewer, Role::Developer, Role::Owner] {
+            for workerless in [true, false] {
+                let mut s = SessionState::new(Some(role));
+                s.workerless = workerless;
+                for raw in [
+                    r#"{"type":"ping","type":"shutdown_server_request","requestId":"r"}"#,
+                    r#"{"type":"shutdown_server_request","type":"ping","requestId":"r"}"#,
+                    r#"{"type":"shutdown_server_request","requestId":1}"#,
+                    r#"{"type":"shutdown_server_request","requestId":"r","requestId":"r"}"#,
+                    r#"{"type":["shutdown_server_request"]}"#,
+                    r#"{}"#,
+                ] {
+                    assert!(
+                        matches!(s.admit(raw), Admission::Denied(Some(_))),
+                        "{role:?} {raw}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -27,6 +27,8 @@ Short notes for each Frogg Next release, newest first.
   open the browsers of agents' scripts on a lent computer.
 - An archived chat opened from Search has an Unarchive button, which recreates its worktree when that
   was removed. It can also be read when its folder is gone.
+- A slash command sent right after a clean cut runs. The summary goes along with your next message
+  instead, or is dropped by `/clear`.
 - Switching sessions no longer hangs. Opening a chat with thousands of messages held up every
   other session on the host for seconds, their live output included.
 - Pinned sessions have their own Pinned group at the very top of the list, across all your hosts.

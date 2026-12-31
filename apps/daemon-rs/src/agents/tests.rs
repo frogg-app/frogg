@@ -3808,6 +3808,51 @@ async fn a_clean_cut_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn a_command_after_a_clean_cut_goes_out_as_typed_and_the_summary_waits() {
+    let home = temp_home();
+    let (provider, hub, id) = restarted_slow_agent(&home, json!({})).await;
+    let cut = json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": id });
+    let reply = call(&hub, &conn(), cut).await;
+    assert_eq!(reply["payload"]["accepted"], true, "{reply}");
+    let record = hub.state.lock().unwrap().agents[&id].record.clone();
+    for (command, carried) in [("/compact", true), ("/clear", false)] {
+        provider.stored.lock().unwrap().clear();
+        let hub = Hub::load_with(&home, vec![provider.clone()]);
+        hub.mutate(&id, |a| Ok(a.record = record.clone())).unwrap();
+        // The new session's history need not show the command after a restart.
+        for (text, whole) in [(command, true), ("go on", !carried), ("more", true)] {
+            let hub = Hub::load_with(&home, vec![provider.clone()]);
+            provider.stored.lock().unwrap().clear();
+            let send = json!({ "type": "send_agent_message_request", "requestId": "s",
+                "agentId": id, "text": text });
+            call(&hub, &conn(), send).await;
+            finished(&hub, &id).await;
+            let stored = provider.stored.lock().unwrap().clone();
+            let sent = stored.iter().find(|i| i["type"] == "user_message").unwrap();
+            let sent = sent["text"].as_str().unwrap();
+            assert_eq!(sent == text, whole, "{command}: {sent}");
+            assert!(sent.ends_with(text), "{command}: {sent}");
+        }
+    }
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
+fn a_path_is_not_a_slash_command() {
+    for text in [
+        "/clear",
+        " /code-review high",
+        "/plugin:skill",
+        "/apps/web:deploy x",
+    ] {
+        assert!(is_slash_command(text), "{text}");
+    }
+    for text in ["/etc/hosts is wrong", "/", "/ x", "run /clear", ""] {
+        assert!(!is_slash_command(text), "{text}");
+    }
+}
+
+#[tokio::test]
 async fn a_chat_starts_in_its_providers_default_mode_and_leaves_it_on_a_move() {
     let home = temp_home();
     let fakes = ["claude", "codex"].map(|id| {

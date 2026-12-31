@@ -255,6 +255,41 @@ async fn a_viewer_cannot_make_itself_an_owner() {
     );
 }
 
+/// JSON the role check cannot read, such as two `type`s, is answered with an error and never run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_gets_nothing_from_a_malformed_request() {
+    let served = serve_devices(&[("crd_mo", "owner"), ("crd_mv", "viewer")]).await;
+    let (mut viewer, _) = join(&served, "crd_mv", "phone").await;
+    let rest = r#""credentialId":"crd_mv","deviceId":"crd_mv","role":"owner","level":"owner"}"#;
+    for kind in ["auth.device.set_role.request", "device.set_level.request"] {
+        for (envelope, head) in [
+            (
+                r#""type":"session""#,
+                format!(r#""type":"ping","type":"{kind}","requestId":"r","#),
+            ),
+            (
+                r#""type":"session""#,
+                format!(r#""type":"{kind}","requestId":1,"#),
+            ),
+            (
+                r#""type":"ping","type":"session""#,
+                format!(r#""type":"{kind}","requestId":"r","#),
+            ),
+        ] {
+            let raw = format!(r#"{{{envelope},"message":{{{head}{rest}}}"#);
+            assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok());
+            viewer.send(Tung::Text(raw.clone().into())).await.unwrap();
+            send(&mut viewer, json!({ "type": "ping" })).await;
+            until(&mut viewer, |v| v["type"] == "pong").await.unwrap();
+            assert_eq!(
+                served.devices.credential("crd_mv").unwrap()["role"],
+                "viewer",
+                "{raw}"
+            );
+        }
+    }
+}
+
 /// `POST /api/setup/offer` with an optional bearer.
 async fn offer_status(served: &Served, bearer: Option<&str>) -> StatusCode {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
