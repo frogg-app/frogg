@@ -9,6 +9,10 @@ mod config;
 mod feature;
 #[cfg(windows)]
 mod flyout;
+#[cfg(any(windows, target_os = "linux"))]
+mod icon;
+#[cfg(target_os = "linux")]
+mod indicator;
 mod log;
 mod pc;
 mod policy;

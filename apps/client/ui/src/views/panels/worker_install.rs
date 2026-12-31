@@ -1,5 +1,5 @@
 //! "Install on this PC" in the Frogg Workers plugin's Add a computer panel: the desktop app on
-//! Windows only. This is the app's own button, not something a plugin can draw or press, and the
+//! Windows and Linux. This is the app's own button, not something a plugin can draw or press, and the
 //! shell confirms it in a native dialog (src-tauri/src/worker_install.rs).
 
 use leptos::prelude::*;
@@ -7,6 +7,7 @@ use leptos::prelude::*;
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::i18n::{t, t_with};
 use crate::native::worker::{worker, WorkerInstall};
+use crate::native::{platform, Platform};
 
 /// The pairing link in the panel's text, when `plugin_id` and `panel` are the ones that show it.
 pub(super) fn pairing_link(plugin_id: &str, panel: &str, markdown: &str) -> Option<String> {
@@ -28,6 +29,15 @@ fn error_text(s: &WorkerInstall) -> String {
         Some("untrusted") => t("plg.worker.e.untrusted").to_owned(),
         Some("running") => t("plg.worker.e.running").to_owned(),
         _ => t("plg.worker.e.failed").to_owned(),
+    }
+}
+
+fn done_note(s: &WorkerInstall) -> String {
+    match &s.detail {
+        Some(code) => t_with("plg.worker.done_code", &[("code", code)]),
+        // Only on Windows does the worker have an icon that shows it.
+        None if platform() == Platform::Linux => t("plg.worker.done_linux").to_owned(),
+        None => t("plg.worker.done").to_owned(),
     }
 }
 
@@ -127,7 +137,7 @@ pub(super) fn InstallWorker(link: String) -> impl IntoView {
             &[("percent", &format!("{:.0}", state.get().percent.floor()))],
         ),
         "installing" => t("plg.worker.installing").to_owned(),
-        "done" => t("plg.worker.done").to_owned(),
+        "done" => done_note(&state.get()),
         _ => state.with(|s| stand_note(s, &noted)),
     });
     Some(view! {

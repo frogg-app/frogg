@@ -135,7 +135,19 @@ export function older(a: string, b: string): boolean {
   return i >= 0 && (x[i] ?? 0) < y[i];
 }
 
-export function panelItems(all: Computer[], latest = "0.0.0") {
+/** A line of the jobs a worker was sent. Apps that don't draw lines leave it out. */
+function sentLine(values: number[]) {
+  const all = values.reduce((a, b) => a + b, 0);
+  return {
+    label: "Jobs",
+    values,
+    text: `${all} in the last 24 hours`,
+    detail: "Jobs sent to this worker, per half hour",
+    tone: "info",
+  };
+}
+
+export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: string) => number[]) {
   const sorted = [...all].sort(
     (a, b) => RANK[a.state] - RANK[b.state] || label(a).localeCompare(label(b)),
   );
@@ -155,6 +167,10 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
     }[c.state];
     const live = c.state === "approved" && c.connected;
     const detail = live && c.why ? c.why : null;
+    const lines = [
+      ...(live ? meters(c) : []),
+      ...(sent && c.state === "approved" ? [sentLine(sent(c.code))] : []),
+    ];
     const [, worker, limit] = c.load ?? [0, 255, 0];
     const cpu = live && !c.usage && worker !== 255 ? `CPU ${worker}% of ${limit}% allowed` : null;
     return {
@@ -174,7 +190,7 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
         .join(" · "),
       badge: status(c),
       actions,
-      meters: live && c.usage ? meters(c) : undefined,
+      meters: lines.length > 0 ? lines : undefined,
     };
   });
 }

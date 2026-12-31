@@ -31,6 +31,7 @@ import {
   type Ci,
   type Computer,
 } from "./view.ts";
+import { History } from "./history.ts";
 import { Offer } from "./worker-app.ts";
 
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
@@ -120,6 +121,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     log: (message) => ctx.log.info(message),
   });
   if (!unsupported) offer.feed.watch();
+  const history = await History.open(ctx.plugin.dataDir);
 
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
@@ -139,6 +141,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
 
   let drawn = 0;
   function onComputers(all: Computer[]): void {
+    history.note(all);
     if (!sameButUsage(all, computers)) return update(all);
     // Comes every few seconds. Every refresh reaches all connected apps, so only while someone looks.
     computers = all;
@@ -319,6 +322,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     githubStop?.abort();
     toolbox.stop();
     offer.stop();
+    void history.stop();
     hub?.stop();
   });
 
@@ -419,7 +423,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       kind: "list",
       items: [
         ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-        ...panelItems(computers, offer.version ?? undefined),
+        ...panelItems(computers, offer.version ?? undefined, (code) => history.of(code)),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };

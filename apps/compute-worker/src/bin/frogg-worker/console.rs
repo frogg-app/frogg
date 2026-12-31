@@ -1,5 +1,5 @@
-//! Linux and macOS: no window or status bar item yet. The worker runs in the background, and the same
-//! program, started with a word, shows and changes it.
+//! Linux and macOS: no window. The worker runs in the background, and the same program, started with a
+//! word, shows and changes it. On Linux there is an icon in the status bar too (indicator.rs).
 use crate::{app::App, config, say};
 use std::{
     fs, io,
@@ -116,8 +116,12 @@ pub fn run(app: Arc<App>) -> io::Result<()> {
         }
     });
     let mut last = String::new();
+    #[cfg(target_os = "linux")]
+    let mut indicator = crate::indicator::Indicator::new(app.clone());
     loop {
         let (look, text) = app.status();
+        #[cfg(target_os = "linux")]
+        indicator.show(look, &text);
         if text != last {
             say!("status: {text} ({look:?})");
             let _ = fs::write(status_file(), &text);

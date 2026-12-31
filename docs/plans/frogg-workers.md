@@ -157,7 +157,7 @@ the same way. **Not yet run on a real Windows PC.**
 
 ## What is built
 
-`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk), the download and pairing
+`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours, `src/history.ts`), the download and pairing
 link, settings, and a `browser_worker` agent tool. It runs the hub below. The popups use `ctx.ui.setNotice`, added
 to the plugin API for this.
 
@@ -205,7 +205,7 @@ Test with `node apps/compute-worker/scripts/browser-test.mjs`, and `addon-test.m
 
 ## Installing from Frogg
 
-The desktop app on Windows has an **Install on this PC** button in the plugin's **Add a computer** panel.
+The desktop app on Windows, and on Linux x64, has an **Install on this PC** button in the plugin's **Add a computer** panel.
 It asks once, then downloads, checks, installs, starts and pairs the worker. The PC still has to be
 approved in Frogg. Browsers and other systems show the download text as before.
 
@@ -222,10 +222,15 @@ The host and its agents are treated as hostile here. What keeps them from runnin
   refused. A PC that never had a worker would take an old feed if GitHub served one, since the app pins no
   version.
 - **Checked before use:** the package stays in memory until its signature passes. Only
-  `frogg-worker.exe` and `runtime/` are unpacked, and any other path, link or repeated name stops it.
+  `frogg-worker.exe` (on Linux `frogg-worker` and `install.sh`) and `runtime/` are unpacked, and any other path, link or repeated name stops it.
 - **A newer worker is never replaced** by an older one. It is only paired.
-- **No admin.** It goes to `%LOCALAPPDATA%\Programs\Frogg Worker`, a folder only the user, the system and
+- **No admin on Windows.** It goes to `%LOCALAPPDATA%\Programs\Frogg Worker`, a folder only the user, the system and
   administrators can reach. Settings in `%LOCALAPPDATA%\FroggWorker` stay.
+
+On Linux the package goes to a private folder, and the app runs the `install.sh` in it as the person would, so
+both ways end the same: `~/.local/lib/frogg-worker` and a systemd user service. Its `sudo` steps ask through the
+desktop (`pkexec`), one password each, and the app's question names them first. The app shows the code to compare
+in Frogg.
 
 A worker installed this way is asked to quit before it is replaced, and ended if it doesn't. One
 running from another folder is left alone and takes over the new pairing.
@@ -271,12 +276,16 @@ themselves: install 0.8.3 or newer once, from the app or the plugin's Install pa
 
 Code: `apps/client/src-tauri/src/worker_install.rs` and
 `apps/client/ui/src/views/panels/worker_install.rs`. Missing: a Start menu entry and an uninstaller,
-macOS, and a first run on a real PC.
+and macOS.
 
 ## Linux
 
 x64, with systemd and control groups v2: Ubuntu 24.04, Debian 12, Fedora and the like. `install.sh` in the package
 installs it for one user, as a systemd user service. There is no window; `frogg-worker --help` lists the commands.
+
+**Status bar:** an icon with the worker's state, pause, builds, CI jobs, the job log and quit (`indicator.rs`), since
+0.8.6. It uses StatusNotifierItem over D-Bus, which KDE, Xfce and Ubuntu's GNOME show; GNOME elsewhere needs the
+AppIndicator extension. It appears when a status bar does, and a PC without a desktop has none.
 
 - **What a job sees:** Bubblewrap gives it its own processes, users and a network with only loopback. `/usr` and a few
   named parts of `/etc` are there read-only. The owner's files, `/run`, D-Bus and the screen aren't there at all.

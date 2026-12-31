@@ -298,8 +298,15 @@ impl App {
         Ok(())
     }
 
+    /// Whether it takes build and CI jobs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn takes(&self) -> (bool, bool) {
+        let config = self.config.lock().unwrap();
+        (config.accept_builds, config.accept_ci)
+    }
+
     /// Turns build jobs on or off, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_builds(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.accept_builds = !config.accept_builds;
@@ -312,7 +319,7 @@ impl App {
     }
 
     /// Turns CI jobs on or off, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_ci(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.accept_ci = !config.accept_ci;

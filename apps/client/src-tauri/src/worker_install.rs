@@ -1,6 +1,6 @@
 //! "Install on this PC" for the Frogg Workers plugin: gets the current Frogg Worker from the worker's
 //! own release feed, checks it, installs it for this user, starts it and pairs it. The worker's
-//! version has nothing to do with this app's. Windows only for now.
+//! version has nothing to do with this app's. Windows and Linux on x64.
 //!
 //! The daemon, its agents and the plugin are not trusted here; nothing they say can choose what runs:
 //!
@@ -35,19 +35,55 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 #[cfg(windows)]
 #[path = "worker_install/windows.rs"]
 mod os;
+#[cfg(target_os = "linux")]
+#[path = "worker_install/linux.rs"]
+mod os;
+
+/// Whether there is a worker for this system.
+const AVAILABLE: bool = cfg!(windows) || cfg!(all(target_os = "linux", target_arch = "x86_64"));
 
 /// Event carrying every [`State`] change to the UI.
 const STATE_EVENT: &str = "frogg://worker-install";
 /// The manifest, on a release of its own whose files change with every worker release.
 const FEED: &str = "frogg-worker.json";
 const FEED_TAG: &str = "worker-feed";
-/// Under %LOCALAPPDATA%\Programs. Settings are in [`SETTINGS`] and stay.
-const FOLDER: &str = "Frogg Worker";
-/// Under %LOCALAPPDATA%: the worker's own folder. It updates itself into `versions` in there.
-const SETTINGS: &str = "FroggWorker";
+/// Where programs go, below [`base`]: %LOCALAPPDATA%\Programs, or ~/.local/lib as in the worker's
+/// linux/install.sh.
+const PROGRAMS: &str = if cfg!(target_os = "linux") {
+    ".local/lib"
+} else {
+    "Programs"
+};
+/// In there. Settings are in [`SETTINGS`] and stay.
+const FOLDER: &str = if cfg!(target_os = "linux") {
+    "frogg-worker"
+} else {
+    "Frogg Worker"
+};
+/// Below [`base`]: the worker's own folder. It updates itself into `versions` in there.
+const SETTINGS: &str = if cfg!(target_os = "linux") {
+    ".frogg-worker"
+} else {
+    "FroggWorker"
+};
 /// In the settings folder: the version that runs, or ran last. Workers before 0.8.1 leave none.
 const RUNNING_FILE: &str = "running";
-const EXE: &str = "frogg-worker.exe";
+const EXE: &str = if cfg!(target_os = "linux") {
+    "frogg-worker"
+} else {
+    "frogg-worker.exe"
+};
+/// What a package can't do without.
+const NEEDED: &[&str] = if cfg!(target_os = "linux") {
+    &[
+        EXE,
+        "install.sh",
+        "runtime/frogg-worker-guest",
+        "runtime/node",
+    ]
+} else {
+    &[EXE, "runtime/frogg-worker-guest.exe", "runtime/node.exe"]
+};
 /// Inside the install folder: the version it holds. Written last, so a folder with it is complete.
 const VERSION_FILE: &str = "version";
 /// The package is about 580 MB.
@@ -65,6 +101,8 @@ pub struct State {
     percent: f64,
     /// Why it failed: "link" | "missing" | "download" | "untrusted" | "running" | "failed"
     code: Option<&'static str>,
+    /// More about the failure. When done, the code to approve, on systems where the worker has no
+    /// window that shows it.
     detail: Option<String>,
     /// The feed's worker version, or until that is known the installed one. Empty without either.
     version: String,
@@ -141,10 +179,19 @@ fn untrusted(e: impl std::fmt::Display) -> Failure {
     Failure("untrusted", e.to_string())
 }
 
+/// The folder everything of the worker is below: %LOCALAPPDATA%, or the home folder on Linux.
+fn base<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        app.path().home_dir()
+    } else {
+        app.path().local_data_dir()
+    }
+}
+
 fn state_of<R: Runtime>(app: &AppHandle<R>, status: &'static str) -> State {
     let latest = app.state::<WorkerInstall>().latest.lock().unwrap().clone();
-    let local = app.path().local_data_dir().unwrap_or_default();
-    let here = here(&local, latest.as_ref(), running());
+    let local = base(app).unwrap_or_default();
+    let here = here(&local, latest.as_ref(), running(&local));
     let version = latest.as_ref().map(Version::to_string);
     State {
         checked: latest.is_some(),
@@ -157,10 +204,12 @@ fn state_of<R: Runtime>(app: &AppHandle<R>, status: &'static str) -> State {
     }
 }
 
-#[cfg(windows)]
-use os::running_now as running;
-#[cfg(not(windows))]
-fn running() -> bool {
+fn running(_local: &Path) -> bool {
+    #[cfg(windows)]
+    return os::running_now();
+    #[cfg(target_os = "linux")]
+    return os::running_now(_local);
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
@@ -231,10 +280,10 @@ async fn look<R: Runtime>(app: AppHandle<R>) {
 /// Answers at once with what is known, and has [`look`] correct it.
 #[tauri::command]
 pub fn worker_install_state<R: Runtime>(app: AppHandle<R>) -> State {
-    if cfg!(windows) {
+    if AVAILABLE {
         tauri::async_runtime::spawn(look(app.clone()));
     }
-    let status = if cfg!(windows) { "idle" } else { "unavailable" };
+    let status = if AVAILABLE { "idle" } else { "unavailable" };
     let now = state_of(&app, status);
     let shared = app.state::<WorkerInstall>();
     let mut state = shared.state.lock().unwrap();
@@ -253,8 +302,8 @@ pub async fn worker_install<R: Runtime>(
     window: WebviewWindow<R>,
     link: String,
 ) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err("Frogg Worker can only be installed on Windows for now".into());
+    if !AVAILABLE {
+        return Err("Frogg Worker can't be installed on this system yet".into());
     }
     {
         let shared = app.state::<WorkerInstall>();
@@ -265,8 +314,11 @@ pub async fn worker_install<R: Runtime>(
         *state = Some(state_of(&app, "downloading"));
     }
     let end = match run(&app, &window, &link).await {
-        Ok(true) => state_of(&app, "done"),
-        Ok(false) => state_of(&app, "idle"),
+        Ok(Some(done)) => State {
+            detail: done.code,
+            ..state_of(&app, "done")
+        },
+        Ok(None) => state_of(&app, "idle"),
         Err(Failure(code, detail)) => {
             log::warn!("Frogg Worker install: {code}: {detail}");
             State {
@@ -280,24 +332,33 @@ pub async fn worker_install<R: Runtime>(
     Ok(())
 }
 
-#[cfg(not(windows))]
-async fn run<R: Runtime>(_: &AppHandle<R>, _: &WebviewWindow<R>, _: &str) -> Result<bool, Failure> {
+struct Done {
+    /// To compare in Frogg, if the worker can't show it itself.
+    code: Option<String>,
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn run<R: Runtime>(
+    _: &AppHandle<R>,
+    _: &WebviewWindow<R>,
+    _: &str,
+) -> Result<Option<Done>, Failure> {
     Err(failed("not available on this system"))
 }
 
-/// False when the person said no.
-#[cfg(windows)]
+/// None when the person said no.
+#[cfg(any(windows, target_os = "linux"))]
 async fn run<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
     link: &str,
-) -> Result<bool, Failure> {
+) -> Result<Option<Done>, Failure> {
     let address = parse_link(link)
         .ok_or_else(|| Failure("link", String::new()))?
         .to_owned();
     // Before the question, which says whether this is an update.
     publish(app, state_of(app, "downloading"));
-    let local = app.path().local_data_dir().map_err(failed)?;
+    let local = base(app).map_err(failed)?;
     let feed = match latest(app).await {
         Ok(feed) => Some(feed),
         // Pairing the worker that is here needs no download.
@@ -317,9 +378,18 @@ async fn run<R: Runtime>(
         _ => os::Ask::Install,
     };
     publish(app, state);
-    let owner = window.hwnd().map_err(failed)?.0 as isize;
-    if !blocking(move || Ok(os::confirm(owner, &address, ask))).await? {
-        return Ok(false);
+    #[cfg(windows)]
+    let yes = {
+        let owner = window.hwnd().map_err(failed)?.0 as isize;
+        blocking(move || Ok(os::confirm(owner, &address, ask))).await?
+    };
+    #[cfg(target_os = "linux")]
+    let yes = {
+        let window = window.clone();
+        blocking(move || os::confirm(&window, &address, ask)).await?
+    };
+    if !yes {
+        return Ok(None);
     }
     let package = match (plan(&local, version.as_ref())?, feed) {
         (Plan::Install, Some(feed)) => {
@@ -336,7 +406,7 @@ async fn run<R: Runtime>(
             (Plan::Start(exe), _) => exe,
             (Plan::Install, Some((package, key, feed))) => {
                 check(&package, &feed, &key)?;
-                let programs = local.join("Programs");
+                let programs = local.join(PROGRAMS);
                 os::install(&programs, |to| {
                     unpack(&package, to)?;
                     fs::write(to.join(VERSION_FILE), feed.version.to_string()).map_err(failed)
@@ -346,16 +416,21 @@ async fn run<R: Runtime>(
             (Plan::Install, None) => return Err(failed("the installed worker is gone")),
         };
         os::start(&exe, &local, &link)?;
-        Ok(true)
+        Ok(Some(Done {
+            #[cfg(target_os = "linux")]
+            code: os::code(&local),
+            #[cfg(windows)]
+            code: None,
+        }))
     })
     .await
 }
 
 /// Off the async threads: files, processes and a dialog that waits for a person.
-#[cfg(windows)]
-async fn blocking(
-    f: impl FnOnce() -> Result<bool, Failure> + Send + 'static,
-) -> Result<bool, Failure> {
+#[cfg(any(windows, target_os = "linux"))]
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
     let done = tauri::async_runtime::spawn_blocking(f).await;
     done.map_err(failed)?
 }
@@ -429,8 +504,12 @@ fn last_run(local: &Path) -> Option<Version> {
 /// The newest worker there is to start: the one installed here, or the one it updated itself to. Its
 /// version is None when unknown, which counts as older than any other.
 fn newest(local: &Path) -> Option<(Option<Version>, PathBuf)> {
-    let folder = local.join("Programs").join(FOLDER);
-    let installed = (version_in(&folder.join(VERSION_FILE)), folder.join(EXE));
+    let folder = local.join(PROGRAMS).join(FOLDER);
+    let exe = folder.join(EXE);
+    let version = version_in(&folder.join(VERSION_FILE));
+    #[cfg(target_os = "linux")]
+    let version = version.or_else(|| worker_version(&os::version_of(&exe)?));
+    let installed = (version, exe);
     let updated = last_run(local).map(|v| {
         let folder = local.join(SETTINGS).join("versions").join(v.to_string());
         (Some(v), folder.join("frogg-worker").join(EXE))
@@ -614,8 +693,8 @@ async fn fetch(
     Ok(out)
 }
 
-/// Where a zip entry goes inside the install folder. Only the worker's own program and `runtime`
-/// exist there, and every part must be a plain Windows file name.
+/// Where a zip entry goes inside the install folder. Only the worker's own program, `runtime` and on
+/// Linux its installer exist there, and every part must be a plain file name, on Windows too.
 fn target(entry: &str) -> Option<PathBuf> {
     let path = entry.strip_prefix("frogg-worker/")?;
     let plain = |part: &str| {
@@ -631,7 +710,9 @@ fn target(entry: &str) -> Option<PathBuf> {
             && !device(&["con", "prn", "aux", "nul", "conin$", "conout$"])
             && !numbered
     };
-    let known = path == EXE || path.starts_with("runtime/");
+    let known = path == EXE
+        || (cfg!(target_os = "linux") && path == "install.sh")
+        || path.starts_with("runtime/");
     (known && path.split('/').all(plain)).then(|| path.split('/').collect())
 }
 
@@ -658,14 +739,22 @@ fn unpack(package: &[u8], to: &Path) -> Result<(), Failure> {
             return Err(bad());
         }
         let path = to.join(path);
+        #[cfg(unix)]
+        let program = entry.unix_mode().is_some_and(|m| m & 0o100 != 0);
         fs::create_dir_all(path.parent().unwrap_or(to)).map_err(failed)?;
         let mut file = fs::File::create_new(&path).map_err(failed)?;
         let n = io::copy(&mut entry.take(left + 1), &mut file).map_err(failed)?;
         left = left
             .checked_sub(n)
             .ok_or_else(|| failed("the package is too large"))?;
+        #[cfg(unix)]
+        if program {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(0o755))
+                .map_err(failed)?;
+        }
     }
-    for needed in [EXE, "runtime/frogg-worker-guest.exe", "runtime/node.exe"] {
+    for needed in NEEDED {
         if !to.join(needed).is_file() {
             return Err(failed(format!("the package has no {needed}")));
         }

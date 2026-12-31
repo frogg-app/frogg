@@ -157,7 +157,8 @@ await run({ daemonPort: 6893, webPort: 6894 }, async ({ url, host, repo, browser
   await state({ status: "error", code: "untrusted", detail: "bad" }, "signature check");
   check(await install(app).isEnabled(), "can't be tried again");
   await state({ status: "error", code: "missing" }, "available yet");
-  await state({ status: "done" }, "Installed and started");
+  await state({ status: "done" }, "icon by the clock");
+  await state({ status: "done", detail: "gv7db-tsmq5" }, "if it shows the code gv7db-tsmq5");
   check(errors.length === 0, errors.join("\n"));
   console.log("worker install: ok");
 });

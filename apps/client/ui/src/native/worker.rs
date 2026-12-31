@@ -17,6 +17,7 @@ pub struct WorkerInstall {
     pub percent: f64,
     /// "link" | "missing" | "download" | "untrusted" | "running" | "failed"
     pub code: Option<String>,
+    /// More about the failure. When done, the code to approve, if the worker has no window here.
     pub detail: Option<String>,
     pub version: String,
     /// The latest version is known, so a worker that isn't `outdated` is up to date.
@@ -52,7 +53,7 @@ thread_local! {
 
 /// The shell's install state, live, or None where the app can't install the worker.
 pub fn worker() -> Option<Worker> {
-    if platform() != Platform::Windows {
+    if !matches!(platform(), Platform::Windows | Platform::Linux) {
         return None;
     }
     if let Some(w) = WORKER.get() {

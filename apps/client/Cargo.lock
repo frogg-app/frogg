@@ -1583,6 +1583,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "frogg-plugin-frame",
+ "gtk",
  "log",
  "minisign-verify",
  "objc2-app-kit",

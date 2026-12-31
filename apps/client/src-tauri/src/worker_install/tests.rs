@@ -219,7 +219,7 @@ fn refuses_a_package_the_manifest_does_not_describe() {
     refused(&zip, &feed);
 }
 
-/// A PC's %LOCALAPPDATA%.
+/// A PC's [`base`].
 struct Pc(tempfile::TempDir);
 
 impl Pc {
@@ -233,15 +233,18 @@ impl Pc {
         path
     }
     fn installed(&self, version: &str) -> PathBuf {
-        self.put("Programs/Frogg Worker/version", version);
-        self.put("Programs/Frogg Worker/frogg-worker.exe", "x")
+        self.put(&format!("{PROGRAMS}/{FOLDER}/version"), version);
+        self.put(&format!("{PROGRAMS}/{FOLDER}/{EXE}"), "x")
     }
     fn ran(&self, version: &str) {
-        self.put("FroggWorker/running", version);
+        self.put(&format!("{SETTINGS}/running"), version);
+    }
+    fn settings(&self, text: &str) {
+        self.put(&format!("{SETTINGS}/settings.json"), text);
     }
     fn updated(&self, version: &str) -> PathBuf {
         self.ran(version);
-        let exe = format!("FroggWorker/versions/{version}/frogg-worker/frogg-worker.exe");
+        let exe = format!("{SETTINGS}/versions/{version}/frogg-worker/{EXE}");
         self.put(&exe, "x")
     }
     fn plan(&self, latest: &str) -> Result<Plan, Failure> {
@@ -295,7 +298,7 @@ fn tells_what_the_worker_here_is_up_to() {
     let look = |running| here(pc.0.path(), Some(&latest), running);
     let link = format!("frogg-worker://10.0.0.2:6970/{}a", "b".repeat(51));
     let settings = serde_json::json!({ "link": link }).to_string();
-    pc.put("FroggWorker/settings.json", &settings);
+    pc.settings(&settings);
     pc.ran("0.8.4");
     assert_eq!(look(false), Here::default(), "only settings are left");
     // Run from a folder of its owner's.
@@ -308,7 +311,7 @@ fn tells_what_the_worker_here_is_up_to() {
     assert!(current.installed && current.running && !current.outdated);
     assert!(!here(pc.0.path(), None, true).outdated, "feed unknown");
     for unpaired in [r#"{"link":""}"#, "{}", "damaged"] {
-        pc.put("FroggWorker/settings.json", unpaired);
+        pc.settings(unpaired);
         assert_eq!(look(true).paired, None, "{unpaired}");
     }
 }
@@ -325,33 +328,64 @@ fn an_app_version_is_older_than_any_worker() {
     }
 }
 
-fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+fn zip_of(entries: &[(String, &str)]) -> Vec<u8> {
     let mut z = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, text) in entries {
-        z.start_file(*name, options).unwrap();
+        z.start_file(name.as_str(), options).unwrap();
         z.write_all(text.as_bytes()).unwrap();
     }
     z.finish().unwrap().into_inner()
 }
 
-const GOOD: [(&str, &str); 3] = [
-    ("frogg-worker/frogg-worker.exe", "worker"),
-    ("frogg-worker/runtime/frogg-worker-guest.exe", "guest"),
-    ("frogg-worker/runtime/node.exe", "node"),
-];
+/// The least a package has, each file with its own name as text.
+fn good() -> Vec<(String, &'static str)> {
+    let file = |n: &&'static str| (format!("frogg-worker/{n}"), *n);
+    NEEDED.iter().map(file).collect()
+}
 
 #[test]
 fn unpacks_a_good_package() {
     let dir = tempfile::tempdir().unwrap();
-    let mut files = GOOD.to_vec();
-    files.push(("frogg-worker/runtime/browsers/chromium-1/a b.pak", "x"));
+    let mut files = good();
+    files.push((
+        "frogg-worker/runtime/browsers/chromium-1/a b.pak".into(),
+        "x",
+    ));
     unpack(&zip_of(&files), dir.path()).unwrap();
     let read = |p: &str| fs::read_to_string(dir.path().join(p)).unwrap();
-    assert_eq!(read("frogg-worker.exe"), "worker");
+    assert_eq!(read(EXE), EXE);
     assert_eq!(read("runtime/browsers/chromium-1/a b.pak"), "x");
-    assert!(unpack(&zip_of(&GOOD[..2]), tempfile::tempdir().unwrap().path()).is_err());
+    for i in 0..NEEDED.len() {
+        let mut files = good();
+        files.remove(i);
+        assert!(unpack(&zip_of(&files), tempfile::tempdir().unwrap().path()).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_programs_runnable() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut z = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    for (name, text) in good() {
+        let mode = if name.ends_with("node") { 0o755 } else { 0o644 };
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(mode);
+        z.start_file(name, options).unwrap();
+        z.write_all(text.as_bytes()).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    unpack(&z.finish().unwrap().into_inner(), dir.path()).unwrap();
+    let runs = |p: &str| {
+        let mode = fs::metadata(dir.path().join(p))
+            .unwrap()
+            .permissions()
+            .mode();
+        mode & 0o100 != 0
+    };
+    assert_eq!(runs("runtime/node"), cfg!(target_os = "linux"));
+    assert!(!runs(EXE));
 }
 
 #[test]
@@ -362,6 +396,7 @@ fn refuses_paths_outside_the_package() {
         "evil.exe",
         "frogg-worker/evil.exe",
         "frogg-worker/version",
+        "frogg-worker/runtime",
         "frogg-worker/../evil.exe",
         "frogg-worker/runtime/../../evil.exe",
         "frogg-worker/runtime/..\\..\\evil.exe",
@@ -380,8 +415,8 @@ fn refuses_paths_outside_the_package() {
     let outer = tempfile::tempdir().unwrap();
     let to = outer.path().join("in");
     fs::create_dir(&to).unwrap();
-    let mut files = GOOD.to_vec();
-    files.push(("frogg-worker/runtime/../../evil.exe", "evil"));
+    let mut files = good();
+    files.push(("frogg-worker/runtime/../../evil.exe".into(), "evil"));
     assert!(unpack(&zip_of(&files), &to).is_err());
     assert!(!outer.path().join("evil.exe").exists());
 }
@@ -397,7 +432,8 @@ fn refuses_links_and_repeated_names() {
     assert!(unpack(&bytes, dir.path()).is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    let mut files = GOOD.to_vec();
-    files.push(("frogg-worker/runtime/NODE.exe", "other"));
+    let mut files = good();
+    let node = NEEDED[NEEDED.len() - 1].replace("node", "NODE");
+    files.push((format!("frogg-worker/{node}"), "other"));
     assert!(unpack(&zip_of(&files), tempfile::tempdir().unwrap().path()).is_err());
 }

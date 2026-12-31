@@ -522,6 +522,33 @@
   background: var(--pn-meter-c);
   transition: width calc(300ms * var(--motion)) var(--ease-std, ease-out);
 }
+.pn-meters:empty {
+  display: none;
+}
+/* A line over time: thin at any width, a faint fill below it. */
+.pn-meter-wide {
+  flex: 1 1 100%;
+}
+.pn-meter-line {
+  grid-column: 1 / -1;
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 1px 0;
+  overflow: visible;
+  border-bottom: 1px solid var(--wash);
+}
+.pn-meter-line polyline {
+  fill: none;
+  stroke: var(--pn-meter-c);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.pn-meter-line polygon {
+  fill: var(--pn-meter-c);
+  opacity: 0.12;
+}
 .pl-split-actions {
   display: flex;
   flex-wrap: wrap;
