@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { BrandManifestSchema, resolveBrandManifest } from "./schema.js";
 import { brandEnv, matchesBrand, normalizeBrandEnvironment, storageKey } from "./identity.js";
 import { daemonArtifactName } from "./artifacts.js";
@@ -299,6 +300,24 @@ test("mobile defaults on and can be turned off", () => {
     resolveBrandManifest({ ...minimal, mobile: { enabled: false } }).mobile.enabled,
     false,
   );
+});
+
+test("guest access is off for every brand that does not turn it on", () => {
+  const manifest = (id: string) =>
+    JSON.parse(readFileSync(new URL(`../../../brands/${id}/brand.json`, import.meta.url), "utf8"));
+  assert.equal(resolveBrandManifest(minimal).guestAccess.enabled, false);
+  assert.equal(resolveBrandManifest({ ...minimal, guestAccess: {} }).guestAccess.enabled, false);
+  assert.equal(resolveBrandManifest(manifest("example")).guestAccess.enabled, false);
+  assert.equal(resolveBrandManifest(manifest("frogg")).guestAccess.enabled, false);
+  assert.equal(
+    resolveBrandManifest(manifest("frogg"), { daemon: "next" }).guestAccess.enabled,
+    false,
+  );
+  assert.equal(
+    resolveBrandManifest({ ...minimal, guestAccess: { enabled: true } }).guestAccess.enabled,
+    true,
+  );
+  assert.throws(() => resolveBrandManifest({ ...minimal, guestAccess: { enabled: "yes" } }));
 });
 
 test("provider policy locks providers and keeps OpenCode's hosted models off for brands", () => {
