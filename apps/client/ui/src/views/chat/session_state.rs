@@ -556,7 +556,8 @@ pub fn SessionState(
                 title: "Signed out of the provider".into(),
                 detail: err.unwrap_or_default(),
                 mono: true,
-                action: Some(("Sign in again".into(), sign_in)),
+                action: crate::state::guest::may_sign_in(&a.provider)
+                    .then(|| ("Sign in again".into(), sign_in)),
             });
         }
         Some(Card {

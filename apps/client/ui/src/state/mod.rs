@@ -23,6 +23,7 @@ pub mod explain;
 pub mod files;
 pub mod fleet;
 pub mod forgotten;
+pub mod guest;
 pub mod hosts;
 pub mod hostview;
 pub mod html_page;

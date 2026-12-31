@@ -23,9 +23,13 @@ pub fn UsageSlot(session: Memo<Option<Session>>, host: UsageHost) -> impl IntoVi
         UsageHost::Header => UsagePlace::Header,
         UsageHost::Composer => UsagePlace::Composer,
     };
-    view! {
+    // Account limits are the owner's, and the meter leads to the Usage tool.
+    if crate::state::guest::on_untracked() {
+        return None;
+    }
+    Some(view! {
         <span class="usage-slot" data-slot="usage" data-host=place.as_str()>
             <UsageMeter session=session place=place />
         </span>
-    }
+    })
 }

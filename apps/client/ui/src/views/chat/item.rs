@@ -33,6 +33,8 @@ pub fn on_link() -> Callback<String> {
                 super::mentions::open(&target);
             }
         }
+        // No tools and no service dialog in a sandbox.
+        _ if crate::state::guest::on_untracked() => crate::native::open_external(&href),
         Link::Service(port) => {
             crate::views::panels::hosts::service_url::open_service_url(&href, None, port)
         }

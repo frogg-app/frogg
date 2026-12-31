@@ -53,6 +53,10 @@ pub fn full_path(path: String) -> String {
 }
 
 pub fn open_path(p: FilePath) {
+    // A sandbox has no Files tool to open it in.
+    if state::guest::on_untracked() {
+        return;
+    }
     let app = state::get();
     let cwd = untrack(session_cwd);
     spawn_local(async move {

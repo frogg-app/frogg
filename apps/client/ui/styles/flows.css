@@ -1676,7 +1676,12 @@ body:has(.chat-composer) .ob-chip-place.phone {
 }
 
 /* ---- Sign in (signin/SignInDialog.tsx) ---- */
+/* Its head sits in the padded body, which already insets it. */
+.sheet-body > .sheet-head:has(> .si-head) {
+  padding: 6px 0 0;
+}
 .si-head {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;

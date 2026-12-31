@@ -162,6 +162,10 @@ impl Ui {
 
     /// Opens a tool on its own page: a plugin's open session gives way to the plugin's page.
     pub fn set_tool(&self, tool: Tool) {
+        // A sandbox has chats and nothing else to go to.
+        if tool != Tool::Sessions && super::guest::on_untracked() {
+            return;
+        }
         self.plugin_chat.set(None);
         self.tool.set(tool);
         self.list_open.set(true);
@@ -229,11 +233,18 @@ impl Ui {
     }
 
     pub fn open_terminal(&self, id: Option<String>) {
+        if id.is_some() && super::guest::on_untracked() {
+            return;
+        }
         self.terminal_id.set(id);
         self.list_open.set(false);
     }
 
     pub fn open_session_terminal(&self, id: Option<String>) {
+        // Sandboxes have no terminals.
+        if id.is_some() && super::guest::on_untracked() {
+            return;
+        }
         if id.is_some() && self.tool.get_untracked() != Tool::Sessions {
             self.tool.set(Tool::Sessions);
         }

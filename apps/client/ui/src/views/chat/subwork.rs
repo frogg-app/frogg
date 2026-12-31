@@ -915,8 +915,12 @@ impl SubWork {
             };
             let tl = timeline::get(&host, &parent);
             let subs = subagents.get();
-            let sc = scripts.get();
-            let te = terminals.get();
+            let (mut sc, mut te) = (scripts.get(), terminals.get());
+            // Sandboxes have neither terminals nor scripts to run.
+            if crate::state::guest::on() {
+                sc.clear();
+                te.clear();
+            }
             let now = minute.get() * 60_000.0;
             // Background commands are tool calls, so a streaming reply changes nothing here.
             tl.rows.with(|r| {

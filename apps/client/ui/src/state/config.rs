@@ -99,6 +99,16 @@ pub fn need() -> Result<DaemonClient, String> {
         .ok_or_else(|| "Host offline. Reconnect first.".to_owned())
 }
 
+/// Features that look after the host and raise toasts about it: not for a sandbox.
+const HOST_CARE: [&str; 6] = [
+    super::branches::FEATURE,
+    super::branches::PROGRESS_FEATURE,
+    super::forgotten::FEATURE,
+    super::processes::FEATURE,
+    super::disk::FEATURE,
+    crate::views::panels::hosts::usage::FEATURE,
+];
+
 /// `server_info.features.<name>` on the active host; None while it is not online. Reactive on
 /// the link; use [`feature_untracked`] in component setup and handlers.
 #[track_caller]
@@ -106,6 +116,9 @@ pub fn feature(name: &str) -> Option<bool> {
     let app = super::get();
     if app.conn.active_link().conn != Conn::Online {
         return None;
+    }
+    if HOST_CARE.contains(&name) && super::guest::on() {
+        return Some(false);
     }
     Some(
         app.conn
@@ -120,6 +133,9 @@ pub fn feature_untracked(name: &str) -> Option<bool> {
     let app = super::get();
     if app.conn.active_link_untracked().conn != Conn::Online {
         return None;
+    }
+    if HOST_CARE.contains(&name) && super::guest::on_untracked() {
+        return Some(false);
     }
     Some(
         app.conn
@@ -259,7 +275,7 @@ impl HostConfig {
             match (cfg, providers) {
                 (Ok(c), Ok(p)) => {
                     this.config.set(c.get("config").cloned());
-                    this.providers.set(Some(p));
+                    this.providers.set(Some(super::guest::limit(p)));
                     this.status.set(status);
                     this.error.set(None);
                 }
@@ -284,7 +300,7 @@ impl HostConfig {
             .await;
             if this.epoch.get_value() == epoch {
                 if let Ok(p) = p {
-                    this.providers.set(Some(p));
+                    this.providers.set(Some(super::guest::limit(p)));
                 }
             }
         });
@@ -296,7 +312,7 @@ impl HostConfig {
         if payload.get("cwd").is_some_and(|c| !c.is_null()) || payload.get("entries").is_none() {
             return;
         }
-        self.providers.set(Some(payload));
+        self.providers.set(Some(super::guest::limit(payload)));
     }
 
     /// A value in the loaded config by JSON pointer (`/relay/enabled`). Reactive.

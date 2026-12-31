@@ -41,6 +41,9 @@ pub fn get() -> SignIn {
 }
 
 pub fn open_sign_in(target: SignInTarget) {
+    if !super::guest::may_sign_in(&target.provider) {
+        return;
+    }
     get().target.set(Some(target));
 }
 

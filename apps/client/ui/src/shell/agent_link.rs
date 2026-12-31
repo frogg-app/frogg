@@ -44,6 +44,9 @@ pub fn parse_performance(url: &str) -> Option<String> {
 
 /// Switches to that host and opens its page there; an unpaired one is offered for pairing.
 pub fn open_performance(app: AppState, server_id: &str) {
+    if crate::state::guest::on_untracked() {
+        return;
+    }
     let host = app.hosts.hosts.with_untracked(|hs| {
         hs.iter()
             .find(|h| h.server_id.as_deref() == Some(server_id))
@@ -113,6 +116,12 @@ pub fn open(app: AppState, target: Target) {
             .find(|h| h.server_id.as_deref() == Some(target.server_id.as_str()))
             .map(|h| (h.id.clone(), h.name.clone()))
     });
+    // A sandbox's own chats only: no other host, and no offer to pair one.
+    if crate::state::guest::on_untracked()
+        && host.as_ref().map(|h| &h.0) != app.hosts.active_id.get_untracked().as_ref()
+    {
+        return;
+    }
     let Some((host_id, host_name)) = host else {
         return unpaired(app);
     };

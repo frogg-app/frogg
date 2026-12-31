@@ -56,24 +56,58 @@ pub fn App() -> impl IntoView {
     native::desktop::calm_software_rendering(app.prefs);
     state::profile::install(app);
     crate::views::chat::people::install(app);
+    let mode = Memo::new(|_| match () {
+        _ if state::guest::must_sign_in() => Mode::SignIn,
+        _ if state::guest::on() => Mode::Sandbox,
+        _ if state::guest::asking() => Mode::Asking,
+        _ => Mode::Full,
+    });
     view! {
         <TitleBar />
-        <Shell />
+        {move || match mode.get() {
+            // Signed in on the web page a moment ago: what to show depends on as whom.
+            Mode::Asking => view! {
+                <div class="root"><div class="popout-empty"><span class="t-label m-shimmer-text">"Opening…"</span></div></div>
+            }
+            .into_any(),
+            Mode::SignIn => view! { <crate::shell::guest_sign_in::GuestSignIn /> }.into_any(),
+            Mode::Sandbox => view! { <crate::shell::guest::GuestShell /> }.into_any(),
+            Mode::Full => view! { <Full /> }.into_any(),
+        }}
         <crate::shell::side_chats::SideChats />
-        <Palette />
         <flows::new_session::NewSession />
-        <HostSheet />
-        <crate::views::panels::hosts::deploy::DeployWizard />
-        <crate::views::sessions::sheets::SessionSheets />
         <flows::signin::SignInDialog />
-        <flows::onboarding::Onboarding />
-        <crate::views::settings::pages::changelog::UpdateNotesSheet />
         <ToastHost />
         // One image viewer per window (chat panes share it).
         <crate::views::chat::Lightbox />
-        <crate::views::panels::hosts::service_url::ServiceUrlDialog />
     }
     .into_any()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Asking,
+    /// A sandbox this browser has to sign in to again.
+    SignIn,
+    /// Only the chats of a sandbox (`state::guest`).
+    Sandbox,
+    Full,
+}
+
+/// The whole app: the shell, and the overlays only it can open.
+#[component]
+fn Full() -> impl IntoView {
+    view! {
+        <Shell />
+        <Palette />
+        <HostSheet />
+        <crate::views::panels::hosts::deploy::DeployWizard />
+        <crate::views::sessions::sheets::SessionSheets />
+        <flows::onboarding::Onboarding />
+        <crate::views::settings::pages::changelog::UpdateNotesSheet />
+        <crate::views::panels::hosts::service_url::ServiceUrlDialog />
+        <crate::views::guests::SandboxDialog />
+    }
 }
 
 /// Removes `?pair=` from the address bar, so a reload doesn't offer the same link again.
@@ -104,6 +138,8 @@ fn pair_links(app: state::AppState) {
             crate::shell::agent_link::open(app, target);
         } else if let Some(server) = crate::shell::agent_link::parse_performance(&url) {
             crate::shell::agent_link::open_performance(app, &server);
+        } else if state::guest::on_untracked() {
+            // Neither a backup to import nor a host to pair in a sandbox.
         } else if frogg_client_core::backup::is_backup_url(&url) {
             app.ui.backup_link.set(Some(url));
             app.ui.set_tool(state::Tool::Settings);
@@ -116,30 +152,47 @@ fn pair_links(app: state::AppState) {
     // The launch link rides in the `?pair=` query, whatever kind it is.
     if let Some(url) = native::launch().pair {
         drop_pair_query();
-        // Already paired with that daemon (e.g. a dev launcher's link reopened on reload): the
-        // saved host is used as is, no confirmation sheet.
-        let known = frogg_client_core::pairing::parse_connection_offer(&url)
-            .ok()
-            .flatten()
-            .is_some_and(|o| {
-                let sid = o.server_id().to_string();
-                app.hosts.hosts.with_untracked(|hs| {
-                    hs.iter()
-                        .any(|h| h.server_id.as_deref() == Some(sid.as_str()))
-                })
+        // Just signed in: it waits until the host says whether this is a sandbox.
+        if untrack(state::guest::asking) {
+            Effect::new(move |done: Option<bool>| {
+                if done == Some(true) || state::guest::asking() {
+                    return done.unwrap_or(false);
+                }
+                untrack(|| launch_link(app, url.clone(), route));
+                true
             });
-        if known {
-        } else if native::share_text(&url).is_some()
-            || state::notify::parse_link(&url).is_some()
-            || crate::shell::agent_link::parse(&url).is_some()
-            || crate::shell::agent_link::parse_performance(&url).is_some()
-            || frogg_client_core::backup::is_backup_url(&url)
-        {
-            route(url);
         } else {
-            app.ui.pair_link.set(Some(url));
-            app.ui.host_sheet_open.set(true);
+            launch_link(app, url, route);
         }
     }
     native::on_open_url(route);
+}
+
+fn launch_link(app: state::AppState, url: String, route: impl Fn(String)) {
+    // Already paired with that daemon (e.g. a dev launcher's link reopened on reload): the
+    // saved host is used as is, no confirmation sheet.
+    let known = frogg_client_core::pairing::parse_connection_offer(&url)
+        .ok()
+        .flatten()
+        .is_some_and(|o| {
+            let sid = o.server_id().to_string();
+            app.hosts.hosts.with_untracked(|hs| {
+                hs.iter()
+                    .any(|h| h.server_id.as_deref() == Some(sid.as_str()))
+            })
+        });
+    if known {
+        return;
+    }
+    if native::share_text(&url).is_some()
+        || state::notify::parse_link(&url).is_some()
+        || crate::shell::agent_link::parse(&url).is_some()
+        || crate::shell::agent_link::parse_performance(&url).is_some()
+        || frogg_client_core::backup::is_backup_url(&url)
+    {
+        route(url);
+    } else if !state::guest::on_untracked() {
+        app.ui.pair_link.set(Some(url));
+        app.ui.host_sheet_open.set(true);
+    }
 }
