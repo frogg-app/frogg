@@ -3174,8 +3174,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
                             // Node answers the handshake on a connection it serves.
                             greeted = !role_known && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
                         }
-                        // One admission check ahead of every native handler below.
-                        if let Some(raw) = envelope::peek(&text).filter(|p| p.kind == "session").and_then(|p| p.message) {
+                        // One admission check ahead of every native handler below. An envelope it cannot
+                        // read goes to none of them: some read the text more leniently.
+                        let Some(peeked) = envelope::peek(&text) else {
+                            if !refuse_frame(&text, &mut socket, &mut link, &session).await {
+                                break;
+                            }
+                            continue;
+                        };
+                        if let Some(raw) = peeked.message.filter(|_| peeked.kind == "session") {
                             if let session::Admission::Denied(reply) = session.admit(raw.get()) {
                                 if let Some(reply) = reply {
                                     if socket.send(Message::Text(reply.to_string())).await.is_err() {
