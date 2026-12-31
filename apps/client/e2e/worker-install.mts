@@ -111,15 +111,33 @@ await run({ daemonPort: 6893, webPort: 6894 }, async ({ url, host, repo, browser
   await open(app, "frogg.workers");
   await shot(app, "idle");
 
-  await app.evaluate(() =>
-    (window as never as { workerState(s: object): void }).workerState({
-      installed: true,
-      outdated: true,
-    }),
-  );
+  const key = LINK.split("/").pop();
+  await app.evaluate((v) => (window as never as { workerState(s: object): void }).workerState(v), {
+    installed: true,
+    running: true,
+    have: "0.8.1",
+    version: "0.8.5",
+    outdated: true,
+    paired: key,
+  });
   await app.locator(".pl-worker").getByText("Its pairing and settings stay").waitFor();
   check((await install(app).innerText()).includes("Update Frogg Worker"), "no update button");
   await shot(app, "update");
+
+  const here = { installed: true, running: true, have: "0.8.5", version: "0.8.5", checked: true };
+  const stands = async (s: object, text: string, name: string) => {
+    await app.evaluate(
+      (v) => (window as never as { workerState(s: object): void }).workerState(v),
+      { ...here, ...s },
+    );
+    await app.locator(".pl-worker").getByText(text, { exact: true }).waitFor();
+    await shot(app, name);
+  };
+  await stands({ paired: key }, "Up to date", "current");
+  check((await install(app).count()) === 0, "a button with nothing to do");
+  await stands({ paired: key, checked: false }, "Paired", "paired");
+  await stands({ paired: key, running: false }, "Start Frogg Worker", "start");
+  await stands({ paired: "other" }, "Pair this PC", "pair");
 
   await install(app).click();
   const calls = await app.evaluate("workerCalls");
@@ -138,7 +156,7 @@ await run({ daemonPort: 6893, webPort: 6894 }, async ({ url, host, repo, browser
   await state({ status: "installing" }, "Checking and installing");
   await state({ status: "error", code: "untrusted", detail: "bad" }, "signature check");
   check(await install(app).isEnabled(), "can't be tried again");
-  await state({ status: "error", code: "missing" }, "1.8.0-next.45");
+  await state({ status: "error", code: "missing" }, "available yet");
   await state({ status: "done" }, "Installed and started");
   check(errors.length === 0, errors.join("\n"));
   console.log("worker install: ok");

@@ -289,6 +289,31 @@ fn never_goes_below_a_worker_run_from_elsewhere() {
 }
 
 #[test]
+fn tells_what_the_worker_here_is_up_to() {
+    let pc = Pc::new();
+    let latest = version("0.8.5");
+    let look = |running| here(pc.0.path(), Some(&latest), running);
+    let link = format!("frogg-worker://10.0.0.2:6970/{}a", "b".repeat(51));
+    let settings = serde_json::json!({ "link": link }).to_string();
+    pc.put("FroggWorker/settings.json", &settings);
+    pc.ran("0.8.4");
+    assert_eq!(look(false), Here::default(), "only settings are left");
+    // Run from a folder of its owner's.
+    let elsewhere = look(true);
+    assert!(!elsewhere.installed && elsewhere.outdated);
+    assert_eq!(elsewhere.have.as_deref(), Some("0.8.4"));
+    assert_eq!(elsewhere.paired, Some(format!("{}a", "b".repeat(51))));
+    pc.updated("0.8.5");
+    let current = look(true);
+    assert!(current.installed && current.running && !current.outdated);
+    assert!(!here(pc.0.path(), None, true).outdated, "feed unknown");
+    for unpaired in [r#"{"link":""}"#, "{}", "damaged"] {
+        pc.put("FroggWorker/settings.json", unpaired);
+        assert_eq!(look(true).paired, None, "{unpaired}");
+    }
+}
+
+#[test]
 fn an_app_version_is_older_than_any_worker() {
     for old in ["1.8.0-next.56", "1.8.0+1", "garbage", ""] {
         let pc = Pc::new();

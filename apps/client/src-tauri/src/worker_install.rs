@@ -68,9 +68,26 @@ pub struct State {
     detail: Option<String>,
     /// The feed's worker version, or until that is known the installed one. Empty without either.
     version: String,
-    /// There is a worker to start, and whether the feed is known to have a newer one.
+    /// The feed was read, so not being `outdated` means up to date.
+    checked: bool,
+    #[serde(flatten)]
+    here: Here,
+}
+
+/// The worker on this PC.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Here {
+    /// There is one to start.
     installed: bool,
+    /// One runs now, from any folder.
+    running: bool,
+    /// Its version, if known.
+    have: Option<String>,
+    /// The feed is known to have a newer one.
     outdated: bool,
+    /// The public key of the host it is paired with: the last part of that host's pairing link.
+    paired: Option<String>,
 }
 
 impl State {
@@ -127,18 +144,65 @@ fn untrusted(e: impl std::fmt::Display) -> Failure {
 fn state_of<R: Runtime>(app: &AppHandle<R>, status: &'static str) -> State {
     let latest = app.state::<WorkerInstall>().latest.lock().unwrap().clone();
     let local = app.path().local_data_dir().unwrap_or_default();
-    let newest = newest(&local);
-    let installed = newest.is_some();
-    let outdated = installed && matches!(plan(&local, latest.as_ref()), Ok(Plan::Install));
-    let version = latest.or(newest.and_then(|(v, _)| v));
+    let here = here(&local, latest.as_ref(), running());
+    let version = latest.as_ref().map(Version::to_string);
     State {
-        installed,
-        outdated,
+        checked: latest.is_some(),
+        version: version.or(here.have.clone()).unwrap_or_default(),
+        here,
         status,
         percent: 0.0,
         code: None,
         detail: None,
-        version: version.map(|v| v.to_string()).unwrap_or_default(),
+    }
+}
+
+#[cfg(windows)]
+use os::running_now as running;
+#[cfg(not(windows))]
+fn running() -> bool {
+    false
+}
+
+fn here(local: &Path, latest: Option<&Version>, running: bool) -> Here {
+    let newest = newest(local);
+    let installed = newest.is_some();
+    if !installed && !running {
+        return Here::default(); // settings may be left from a worker that is gone
+    }
+    let have = newest
+        .and_then(|(v, _)| v)
+        .max(last_run(local).filter(|_| running));
+    Here {
+        installed,
+        running,
+        outdated: latest.is_some_and(|l| Some(l) > have.as_ref()),
+        have: have.map(|v| v.to_string()),
+        paired: paired(local),
+    }
+}
+
+/// The host key in the worker's own settings.
+fn paired(local: &Path) -> Option<String> {
+    let text = fs::read_to_string(local.join(SETTINGS).join("settings.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let link = settings["link"].as_str()?.trim();
+    let (_, key) = link.strip_prefix("frogg-worker://")?.split_once('/')?;
+    let key = key.trim_end_matches('/');
+    (!key.is_empty()).then(|| key.to_owned())
+}
+
+/// `last` with what is true now, unless an install is on.
+fn refreshed(last: Option<State>, now: State) -> State {
+    match last {
+        Some(s) if s.busy() => s,
+        Some(s) => State {
+            version: now.version,
+            checked: now.checked,
+            here: now.here,
+            ..s
+        },
+        None => now,
     }
 }
 
@@ -158,19 +222,7 @@ async fn look<R: Runtime>(app: AppHandle<R>) {
     let found = state_of(&app, "idle");
     let shared = app.state::<WorkerInstall>();
     let mut state = shared.state.lock().unwrap();
-    let now = match state.take() {
-        Some(s) if s.busy() => {
-            *state = Some(s);
-            return;
-        }
-        Some(s) => State {
-            version: found.version,
-            installed: found.installed,
-            outdated: found.outdated,
-            ..s
-        },
-        None => found,
-    };
+    let now = refreshed(state.take(), found);
     *state = Some(now.clone());
     drop(state);
     let _ = app.emit(STATE_EVENT, now);
@@ -182,11 +234,15 @@ pub fn worker_install_state<R: Runtime>(app: AppHandle<R>) -> State {
     if cfg!(windows) {
         tauri::async_runtime::spawn(look(app.clone()));
     }
-    let last = app.state::<WorkerInstall>().state.lock().unwrap().clone();
-    last.unwrap_or_else(|| {
-        let status = if cfg!(windows) { "idle" } else { "unavailable" };
-        state_of(&app, status)
-    })
+    let status = if cfg!(windows) { "idle" } else { "unavailable" };
+    let now = state_of(&app, status);
+    let shared = app.state::<WorkerInstall>();
+    let mut state = shared.state.lock().unwrap();
+    // The outcome of a finished install has been shown; from here on its result is.
+    let last = state.take().filter(|s| s.status != "done");
+    let now = refreshed(last, now);
+    *state = Some(now.clone());
+    now
 }
 
 /// Asks, then installs, starts and pairs. Progress and failures arrive as [`STATE_EVENT`]; one runs
@@ -253,10 +309,16 @@ async fn run<R: Runtime>(
     };
     let version = feed.as_ref().map(|f| f.version.clone());
     let state = state_of(app, "confirming");
-    let update = state.outdated;
+    let key = link.rsplit('/').next();
+    let ask = match &state.here {
+        h if h.outdated => os::Ask::Update,
+        h if h.installed && h.paired.as_deref() == key => os::Ask::Start,
+        h if h.installed => os::Ask::Pair,
+        _ => os::Ask::Install,
+    };
     publish(app, state);
     let owner = window.hwnd().map_err(failed)?.0 as isize;
-    if !blocking(move || Ok(os::confirm(owner, &address, update))).await? {
+    if !blocking(move || Ok(os::confirm(owner, &address, ask))).await? {
         return Ok(false);
     }
     let package = match (plan(&local, version.as_ref())?, feed) {

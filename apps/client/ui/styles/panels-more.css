@@ -372,6 +372,13 @@
   flex-wrap: wrap;
   gap: 8px 12px;
 }
+.pl-worker-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mint);
+  font-weight: 600;
+}
 .pl-worker-note {
   flex: 1 1 260px;
   color: var(--muted);
