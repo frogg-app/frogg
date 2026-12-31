@@ -1,5 +1,6 @@
 [package]
 name = "frogg-compute-worker"
+# Raising this on frogg-next releases the worker, unless the push says to skip CI.
 version = "0.8.5"
 publish = false
 description = "Frogg Workers: lends a networked computer's idle CPU and GPU to a Frogg daemon"
