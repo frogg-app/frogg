@@ -32,6 +32,7 @@ fn host(enabled: bool) -> Host {
         "codex": { "env": { "OPENAI_API_KEY": "sk-HOSTKEY", "OPENAI_BASE_URL": "https://me:HOSTPASS@llm.example.com" } },
         "opencode": { "env": { "OPENAI_BASE_URL": "http://192.168.1.9:11434/v1/HOSTPATH" }, "params": { "noCost": true } },
         "pi": { "env": { "OPENAI_API_KEY": "sk-HOSTKEY", "OPENAI_BASE_URL": "https://llm.example.com/HOSTPATH" } },
+        "local": { "extends": "pi", "label": "Local", "env": { "OPENAI_BASE_URL": "http://192.168.1.9:11434/v1/HOSTPATH" }, "params": { "noCost": true } },
         "antigravity": { "extends": "acp", "label": "Antigravity", "command": ["agy", "acp"] },
         "gemini": { "extends": "acp", "label": "Gemini", "command": ["gemini", "--acp"], "env": { "GEMINI_API_KEY": "HOSTKEY" } } } } });
     write(&home.join("config.json"), &config.to_string());
@@ -130,13 +131,14 @@ async fn key_rows_only_come_when_asked_for_and_hold_no_secret() {
     assert_eq!(kind(&plain, "default:codex"), Some(json!("subscription")));
     let all = host.accounts(true).await;
     assert_eq!(kind(&all, "key:claude"), Some(json!("apiKey")));
-    assert_eq!(kind(&all, "key:opencode"), Some(json!("local")));
+    assert_eq!(kind(&all, "key:local"), Some(json!("local")));
     assert_eq!(kind(&all, "key:pi"), Some(json!("apiKey")));
     assert_eq!(
         kind(&all, "default:antigravity"),
         Some(json!("subscription"))
     );
-    // A password in the address makes it unusable; Gemini CLI has no sandbox.
+    // A password in the address makes it unusable; Gemini CLI and OpenCode have no sandbox.
+    assert_eq!(kind(&all, "key:opencode"), None);
     assert_eq!(kind(&all, "key:codex"), None);
     assert_eq!(kind(&all, "key:gemini"), None);
     for text in [plain.to_string(), all.to_string()] {
@@ -171,7 +173,7 @@ async fn accounts_are_checked_again_here() {
         Ok(Login::Copied)
     );
     assert_eq!(login("codex", "guest"), Ok(Login::Guest));
-    assert_eq!(login("opencode", "key:claude"), Ok(Login::Gateway));
+    assert_eq!(login("pi", "key:claude"), Ok(Login::Gateway));
     for (provider, account) in [
         ("claude", "default:codex"),
         ("claude", "key:pi"),
@@ -183,6 +185,8 @@ async fn accounts_are_checked_again_here() {
         ("cursor", "guest"),
         ("opencode", "default:opencode"),
         ("opencode", "guest"),
+        ("opencode", "key:opencode"),
+        ("opencode", "key:claude"),
         ("pi", "guest"),
         ("missing", "guest"),
     ] {
@@ -206,8 +210,28 @@ async fn a_limit_needs_known_prices() {
     // Another company's server, and the owner's own that costs nothing.
     assert!(host.grant("pi", "key:pi", "x/gpt-5.5", Some(5.0)).is_err());
     assert!(host
-        .grant("opencode", "key:opencode", "x/llama", Some(5.0))
+        .grant("local", "key:local", "x/llama", Some(5.0))
         .is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_highest_effort_may_be_left_out_only_where_there_are_no_levels() {
+    let host = host(true);
+    let ask = |model: &str, max: Value| {
+        let grant = json!([{ "provider": "claude", "account": "key:claude", "models": [model], "maxEffort": max }]);
+        host.guests
+            .grants(&grant, None)
+            .map(|(g, _)| g[0].max_effort.clone())
+    };
+    assert_eq!(ask("claude-haiku-4-5", Value::Null), Ok(None));
+    assert!(ask("opus", Value::Null)
+        .unwrap_err()
+        .contains("highest effort"));
+    assert_eq!(
+        ask("opus", json!("ultracode")),
+        Ok(Some("ultracode".into()))
+    );
+    assert!(ask("opus", json!("huge")).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -267,7 +291,7 @@ fn a_record_on_the_wire_says_what_is_enforced_and_holds_no_hash() {
         provider: "claude".into(),
         account: "a".into(),
         models: vec!["m".into()],
-        max_effort: "low".into(),
+        max_effort: Some("low".into()),
         login,
     };
     let record = Record {
@@ -358,6 +382,11 @@ fn names_and_addresses() {
     assert_eq!(
         api_model(&spec("acp"), "gemini-3.1-pro-low"),
         "gemini-3.1-pro-preview"
+    );
+    assert_eq!(api_model(&spec("claude"), "opus[1m]"), "claude-opus-5-6");
+    assert_eq!(
+        api_model(&spec("claude"), "claude-opus-5-5"),
+        "claude-opus-5-5"
     );
     assert_eq!(folder("My app/../x"), "My-app-..-x");
     assert_eq!(folder(".."), "project");

@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 /// Killed when dropped.
 pub struct Tunnel {
@@ -19,12 +19,13 @@ impl Tunnel {
     /// owner's own cloudflared config, so it gets an empty one.
     pub async fn open(program: &str, port: u16, empty: &Path) -> Result<Self, String> {
         std::fs::write(empty, "").map_err(|e| format!("Cannot write the tunnel's config: {e}"))?;
-        let mut command = Command::new(program);
+        let mut command = crate::command::tool(program);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("TUNNEL_") {
                 command.env_remove(key);
             }
         }
+        crate::command::without_daemon_env(&mut command);
         let mut child = command
             .arg("tunnel")
             .arg("--config")

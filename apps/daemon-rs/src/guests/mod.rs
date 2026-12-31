@@ -56,7 +56,7 @@ pub fn init(enabled: bool, home: &Path, listen: &str) {
     let _ = (enabled, home, listen);
 }
 
-/// Whether this daemon can run sandboxes at all (`server_info.features.guests`).
+/// Whether this daemon can run sandboxes at all (`server_info.features.guestAccess`).
 pub fn available() -> bool {
     cfg!(target_os = "linux") && crate::branding::GUEST_ACCESS_ENABLED
 }

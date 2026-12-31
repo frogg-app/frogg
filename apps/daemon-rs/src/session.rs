@@ -171,6 +171,12 @@ impl SessionState {
                     .map(|id| authz::access_denied(&id, &head.kind)),
             );
         }
+        if self.guest.is_some() && !self.may_touch_device(&head.kind, raw_message) {
+            return Admission::Denied(
+                head.request_id
+                    .map(|id| authz::access_denied(&id, &head.kind)),
+            );
+        }
         if authorization.allows_inbound(&head.kind) {
             return Admission::Allowed;
         }
@@ -185,6 +191,22 @@ impl SessionState {
             head.request_id
                 .map(|id| authz::access_denied(&id, &head.kind)),
         )
+    }
+}
+
+impl SessionState {
+    /// Of the devices, a guest reaches only the one it is on: to see it and to sign it out.
+    /// `device.list`'s answer is cut to that one where it is sent (`guest_daemon::own_device`).
+    fn may_touch_device(&self, kind: &str, raw_message: &str) -> bool {
+        match kind {
+            "device.list.request" => true,
+            "device.revoke.request" => {
+                let message = serde_json::from_str::<Value>(raw_message).unwrap_or_default();
+                let asked = message["deviceId"].as_str();
+                asked.is_some() && asked == self.device_id.as_deref()
+            }
+            _ => !kind.starts_with("device.") && !kind.starts_with("auth.device."),
+        }
     }
 }
 

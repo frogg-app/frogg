@@ -21,8 +21,6 @@ use super::{storage, Conn};
 const BRAND_ALLOWS: bool = matches!(env!("FROGG_UI_GUEST_ACCESS").as_bytes(), b"enabled");
 
 pub const FEATURE: &str = "guestAccess";
-/// What the daemon's first builds with it call the same thing.
-const FEATURE_ALSO: &str = "guests";
 
 /// As the sign-in page of a daemon has it.
 pub const PASSWORD_MIN: usize = 8;
@@ -31,7 +29,7 @@ pub const PASSWORD_MIN: usize = 8;
 const SLOW_MS: u64 = 300_000;
 
 /// The providers a sandbox can run (`provider.account.list` and `guests.create` know no others).
-pub const PROVIDERS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "pi"];
+pub const PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "pi"];
 
 /// The ones whose sign-in works inside a sandbox, without a terminal.
 pub const SIGNS_IN_THERE: [&str; 3] = ["claude", "codex", "antigravity"];
@@ -44,9 +42,7 @@ pub const SIGN_IN_THERE: &str = "guest";
 /// Whether to show guest access on the active host (reactive on its link).
 pub fn offered() -> bool {
     BRAND_ALLOWS
-        && [FEATURE, FEATURE_ALSO]
-            .iter()
-            .any(|f| config::feature(f) == Some(true))
+        && config::feature(FEATURE) == Some(true)
         && matches!(config::caller_role().as_deref(), None | Some("owner"))
 }
 

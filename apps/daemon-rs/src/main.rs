@@ -3966,7 +3966,7 @@ async fn handle_text(
                             caller: session.device_id.as_deref(),
                             role: role.unwrap_or(auth::Role::Viewer),
                         };
-                        if let Some(reply) = tokio::task::block_in_place(|| {
+                        if let Some(mut reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
                                 .or_else(|| identity::profile_rpc::handle(&ctx, &store, &message))
                                 .or_else(|| identity::levels::handle(&ctx, &store, &message))
@@ -3975,6 +3975,9 @@ async fn handle_text(
                                 .or_else(|| identity::audit_rpc(&ctx, &store, &message))
                                 .or_else(|| identity::usage::handle(&ctx, &store, &message))
                         }) {
+                            if app.guest.is_some() {
+                                guest_daemon::own_device(&mut reply);
+                            }
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }

@@ -132,8 +132,8 @@ fn grants(offers: &[Offer], picks: &Picks) -> Vec<Grant> {
                     .filter(|m| p.models.contains(&m.id))
                     .map(|m| m.id.clone())
                     .collect(),
-                // Always one: the daemon wants it even where no model has levels.
-                max_effort: limit_in(&levels(o, p), &p.effort).or_else(|| Some("max".to_owned())),
+                // None where no picked model has levels.
+                max_effort: limit_in(&levels(o, p), &p.effort),
                 login: None,
                 enforced: None,
             })
@@ -795,6 +795,7 @@ mod tests {
             &json!({ "entries": [
                 entry("antigravity", json!([{ "id": "g", "label": "G" }])),
                 entry("opencode", json!([{ "id": "o/x", "label": "X" }])),
+                entry("pi", json!([{ "id": "p/x", "label": "X" }])),
                 entry("copilot", json!([{ "id": "z", "label": "Z" }])),
                 entry("claude", json!([{ "id": "opus", "label": "Opus" }])),
                 entry("codex", json!([
@@ -802,7 +803,6 @@ mod tests {
                     { "id": "b", "label": "B", "isDefault": true, "thinkingOptions": [level("low"), level("xhigh")] },
                     { "id": "c", "label": "C" },
                 ])),
-                { "provider": "pi", "enabled": false, "status": "ready", "models": [{ "id": "p", "label": "P" }] },
             ]}),
             &json!({ "accounts": [
                 { "provider": "claude", "id": "c0", "name": "old", "authenticated": false, "isActive": true, "authKind": "subscription" },
@@ -817,12 +817,12 @@ mod tests {
     fn offers_are_the_providers_a_sandbox_runs() {
         let h = host();
         let ids: Vec<_> = h.iter().map(|o| o.provider.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "antigravity", "opencode"]);
+        assert_eq!(ids, ["claude", "codex", "antigravity", "pi"]);
         // Signing in there comes last; with no account on the host that is all there is.
         assert!(h[..3]
             .iter()
             .all(|o| o.accounts.last().unwrap().id == "guest"));
-        // OpenCode has no sign-in that works there, and nothing on this host.
+        // Pi has no sign-in that works there, and nothing on this host.
         assert!(h[3].preferred().is_none() && h[3].start().is_none());
         assert_eq!(h[2].start().unwrap().account, "guest");
         assert!(!h[2].ready());
@@ -856,7 +856,7 @@ mod tests {
         let g = grants(&h, &picks);
         assert_eq!(
             serde_json::to_value(&g[0]).unwrap(),
-            json!({ "provider": "claude", "account": "key:claude", "models": ["opus"], "maxEffort": "max" })
+            json!({ "provider": "claude", "account": "key:claude", "models": ["opus"] })
         );
         assert_eq!(g[1].max_effort.as_deref(), Some("xhigh"));
         // Medium was asked for, but B has only low and xhigh.

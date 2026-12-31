@@ -148,6 +148,7 @@ async fn one_login_over_one_https_origin_is_all_it_takes() {
     assert!(app.body.contains("the app"), "{}", app.body);
     assert!(app.body.contains(&format!("\"listen\":\"{HOST}:443\"")));
     assert!(app.body.contains("\"useTls\":true"));
+    assert!(app.body.contains("\"guest\":true"));
 
     // And its socket opens on that credential: no pairing, approval or second prompt.
     let credential = device["credential"].as_str().unwrap();
@@ -264,6 +265,44 @@ async fn no_other_way_in_and_never_an_owner() {
         info.await.unwrap()["message"]["payload"]["callerRole"],
         "operator"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_signs_out_its_own_device_and_no_other() {
+    let served = serve().await;
+    let (_, one) = sign_in(&served).await;
+    let (_, two) = sign_in(&served).await;
+    let id = |device: &serde_json::Value| device["credentialId"].as_str().unwrap().to_string();
+    let (mut ws, _) = join(&served, one["credential"].as_str().unwrap()).await;
+    let list = json!({ "type": "device.list.request", "requestId": "l" });
+    let list = ask(&mut ws, list).await.unwrap();
+    let devices = list["payload"]["devices"].as_array().unwrap().clone();
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    assert_eq!(devices[0]["id"], id(&one));
+    for (kind, target) in [
+        ("device.revoke.request", id(&two)),
+        ("device.revoke.request", "crd_forged".into()),
+        ("device.revoke.request", String::new()),
+        ("device.revoke_all.request", id(&one)),
+        ("device.raise.request", id(&one)),
+        ("device.request_raise.request", id(&one)),
+        ("auth.device.list.request", id(&one)),
+        ("auth.device.revoke.request", id(&two)),
+    ] {
+        let message = json!({ "type": kind, "requestId": "x", "deviceId": target });
+        let reply = ask(&mut ws, message).await.unwrap();
+        assert_eq!(reply["payload"]["code"], "access_denied", "{kind}: {reply}");
+    }
+    let revoke = json!({ "type": "device.revoke.request", "requestId": "r", "deviceId": id(&one) });
+    send(&mut ws, session_frame(revoke)).await;
+    assert!(
+        until(&mut ws, |_| false).await.is_err(),
+        "its socket closes"
+    );
+    let mut again = dial(&served, one["credential"].as_str().unwrap(), &[]).await;
+    assert_eq!(until(&mut again, |_| true).await.unwrap_err().0, 4401);
+    // The other one is still in.
+    join(&served, two["credential"].as_str().unwrap()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -255,9 +255,13 @@ fn with_default_port(host: &str, use_tls: bool) -> String {
 }
 
 /// `injectConnectionHint`: points the page at the daemon's port.
-fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str) -> String {
+/// `guest` says the page is a sandbox's (`guest_daemon/`).
+fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str, guest: bool) -> String {
     let listen = with_default_port(host, use_tls);
-    let hint = json!({ "listen": listen, "useTls": use_tls, "label": label });
+    let mut hint = json!({ "listen": listen, "useTls": use_tls, "label": label });
+    if guest {
+        hint["guest"] = json!(true);
+    }
     let script = format!(
         "<script>window.__FROGG_INITIAL_DAEMON_CONNECTION__={}</script>",
         inline_json(&hint)
@@ -381,7 +385,7 @@ async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Reques
             .get("host")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        inject_hint(&html, host, use_tls, &site.label).into_bytes()
+        inject_hint(&html, host, use_tls, &site.label, site.one_port).into_bytes()
     } else {
         let Ok(bytes) = tokio::fs::read(&resolved.file).await else {
             return StatusCode::NOT_FOUND.into_response();
@@ -890,7 +894,7 @@ mod tests {
         assert_eq!(hostname_of("Box.lan:9"), "box.lan");
         assert_eq!(with_default_port("box", false), "box:80");
         assert_eq!(with_default_port("[::1]:5", false), "[::1]:5");
-        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", false, "<x>");
+        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", false, "<x>", false);
         assert!(
             html.contains("\\u003Cx\\u003E\"}</script></HEAD>"),
             "{html}"

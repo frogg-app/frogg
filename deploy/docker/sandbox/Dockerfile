@@ -10,7 +10,7 @@ FROM node:22-trixie-slim
 
 # Which CLIs to install, and their versions. The label is what the daemon checks before it makes a
 # sandbox, so it lists only what was installed.
-ARG PROVIDERS="claude codex antigravity opencode pi"
+ARG PROVIDERS="claude codex antigravity pi"
 ARG CLAUDE_VERSION=latest
 ARG CODEX_VERSION=latest
 ARG OPENCODE_VERSION=latest

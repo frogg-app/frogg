@@ -108,8 +108,8 @@ async fn live_escape_checks() {
     providers["claude"] = json!({ "params": free, "env": { "ANTHROPIC_API_KEY": "HOSTKEY", "ANTHROPIC_BASE_URL": local } });
     providers["codex"] =
         json!({ "params": free, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
-    providers["opencode"] =
-        json!({ "params": free, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
+    // Pi again under another name, for the Chat Completions adapter.
+    providers["chat"] = json!({ "extends": "pi", "label": "Chat", "params": free, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
     providers["pi"] = json!({ "params": free, "env": { "GEMINI_API_KEY": "HOSTKEY", "GOOGLE_GEMINI_BASE_URL": local } });
     std::fs::write(&config, value.to_string()).unwrap();
     let guests = Guests::open(Settings {
@@ -129,12 +129,12 @@ async fn live_escape_checks() {
     };
     // CLIs the image need not have are left out by FROGG_TEST_SANDBOX_PROVIDERS.
     let has = std::env::var("FROGG_TEST_SANDBOX_PROVIDERS")
-        .unwrap_or("claude codex opencode pi antigravity".into());
+        .unwrap_or("claude codex pi chat antigravity".into());
     let mut grants = vec![
         grant("claude", "claude-opus-5-6"),
         grant("codex", "gpt-5.5"),
-        grant("opencode", "openai/gpt-5.5"),
         grant("pi", "google/gemini-4-neon"),
+        grant("chat", "openai/gpt-5.5"),
         json!({ "provider": "antigravity", "account": "default:antigravity", "models": ["gemini-4-neon-low"], "maxEffort": "medium" }),
     ];
     grants.retain(|g| has.split(' ').any(|p| g["provider"] == p));
@@ -318,7 +318,7 @@ fn escapes(inside: &Inside, home: &Path, dir: &Path, has: &str) {
             r#"{"model":"gpt-5.5","input":"x","reasoning":{"effort":"xhigh"}}"#,
         ),
         (
-            "opencode",
+            "chat",
             "/v1/chat/completions".into(),
             r#"{"model":"gpt-5.5","messages":[]}"#,
             (

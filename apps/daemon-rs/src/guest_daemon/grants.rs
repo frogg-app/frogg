@@ -55,7 +55,9 @@ pub struct Grant {
     pub provider: String,
     /// The first one is the default.
     pub models: Vec<String>,
-    pub max_effort: String,
+    /// None when its models have no effort levels: none may then be chosen.
+    #[serde(default)]
+    pub max_effort: Option<String>,
     /// A gateway (both), or a `login`: exactly one of the two.
     pub gateway_url: Option<String>,
     pub gateway_token: Option<String>,
@@ -78,15 +80,16 @@ impl Grant {
     }
 
     pub fn within(&self, effort: &str) -> bool {
-        rank(effort).is_some_and(|r| Some(r) <= rank(&self.max_effort))
+        let max = self.max_effort.as_deref().and_then(rank);
+        rank(effort).is_some_and(|r| Some(r) <= max)
     }
 
     /// What runs when no effort is chosen: medium, or less when less is allowed.
-    fn default_effort(&self) -> &str {
+    fn default_effort(&self) -> Option<&str> {
         if self.within("medium") {
-            "medium"
+            Some("medium")
         } else {
-            &self.max_effort
+            self.max_effort.as_deref()
         }
     }
 }
@@ -112,7 +115,11 @@ impl Grants {
             if grant.models.is_empty() || grant.models.iter().any(|m| m.trim().is_empty()) {
                 return Err(format!("The grant for {id} needs model names"));
             }
-            if rank(&grant.max_effort).is_none() {
+            if grant
+                .max_effort
+                .as_deref()
+                .is_some_and(|e| rank(e).is_none())
+            {
                 let known: Vec<&str> = EFFORTS.iter().map(|names| names[0]).collect();
                 return Err(format!(
                     "The grant for {id} needs a maxEffort: {}",
@@ -213,8 +220,10 @@ impl Grants {
         self.grants
             .iter()
             .map(|g| {
-                let mut out = json!({ "provider": g.provider, "models": g.models,
-                    "maxEffort": g.max_effort });
+                let mut out = json!({ "provider": g.provider, "models": g.models });
+                if let Some(max) = &g.max_effort {
+                    out["maxEffort"] = json!(max);
+                }
                 if let Some(login) = g.login {
                     out["login"] = json!(login);
                 }
@@ -244,10 +253,12 @@ impl Grants {
     pub fn check_effort(&self, provider: &str, effort: Option<&str>) -> Result<(), String> {
         let grant = self.get(provider)?;
         match effort {
-            Some(effort) if !grant.within(effort) => Err(format!(
-                "This guest may use {provider} up to {} effort, not {effort}",
-                grant.max_effort
-            )),
+            Some(effort) if !grant.within(effort) => Err(match &grant.max_effort {
+                Some(max) => {
+                    format!("This guest may use {provider} up to {max} effort, not {effort}")
+                }
+                None => format!("This guest may not choose an effort on {provider}"),
+            }),
             _ => Ok(()),
         }
     }
@@ -288,8 +299,9 @@ impl Grants {
                 .is_some_and(|m| level_in_name(m).is_none()),
             _ => ["claude", "codex", "pi"].contains(&grant.implementation()),
         };
-        if unset(config, "thinkingOptionId") && takes_effort {
-            config.insert("thinkingOptionId".into(), json!(grant.default_effort()));
+        let effort = grant.default_effort().filter(|_| takes_effort);
+        if let Some(effort) = effort.filter(|_| unset(config, "thinkingOptionId")) {
+            config.insert("thinkingOptionId".into(), json!(effort));
         }
     }
 
@@ -341,7 +353,9 @@ impl Grants {
                     .iter()
                     .max_by_key(|o| o["id"].as_str().and_then(rank));
                 if let Some(highest) = highest {
-                    let usual = options.iter().find(|o| o["id"] == grant.default_effort());
+                    let usual = options
+                        .iter()
+                        .find(|o| o["id"].as_str() == grant.default_effort());
                     let default = usual.unwrap_or(highest)["id"].clone();
                     row.insert("defaultThinkingOptionId".into(), default);
                     row.insert("thinkingOptions".into(), Value::Array(options));

@@ -59,7 +59,7 @@ const SNAPSHOT = [
   ]),
   providerEntry("copilot", "Copilot", [{ id: "cp", label: "Copilot" }]),
   providerEntry("antigravity", "Antigravity", [{ id: "g", label: "Gemini 4 Pro" }]),
-  providerEntry("opencode", "OpenCode", [{ id: "local", label: "Qwen 4 (local)" }]),
+  providerEntry("pi", "Pi", [{ id: "local", label: "Qwen 4 (local)" }]),
 ];
 const account = (p: string, id: string, name: string, authKind: string, extra: Json = {}) => ({
   id,
@@ -80,7 +80,7 @@ const ACCOUNTS = [
 ];
 const KEYS = [
   account("claude", "key:claude", "ANTHROPIC_API_KEY", "apiKey"),
-  account("opencode", "key:opencode", "Ollama", "local"),
+  account("pi", "key:pi", "Ollama", "local"),
 ];
 const project = {
   projectKey: "p1",
@@ -497,7 +497,7 @@ async function ownerWalk(phone: boolean) {
   await sheet.locator(".sheet-body").evaluate((e) => e.scrollTo(0, 420));
   await shot(page, "dialog-providers", phone);
 
-  await sheet.locator(".gst-prov").filter({ hasText: "OpenCode" }).getByRole("switch").click();
+  await sheet.locator(".gst-prov").filter({ hasText: "Pi" }).getByRole("switch").click();
   await sheet.locator(".gst-prov").filter({ hasText: "Antigravity" }).getByRole("switch").click();
   check(
     await sheet.getByText("Spending limit", { exact: true }).isVisible(),
@@ -522,8 +522,8 @@ async function ownerWalk(phone: boolean) {
           models: ["opus", "sonnet", "haiku"],
           maxEffort: "max",
         },
-        { provider: "opencode", account: "key:opencode", models: ["local"], maxEffort: "max" },
-        { provider: "antigravity", account: "guest", models: ["g"], maxEffort: "max" },
+        { provider: "pi", account: "key:pi", models: ["local"] },
+        { provider: "antigravity", account: "guest", models: ["g"] },
       ]),
     "a grant per provider, with the highest effort",
   );
@@ -582,7 +582,7 @@ async function devicesWalk(phone: boolean) {
       grants: [
         grant("claude", ["opus", "sonnet"], "high", false),
         grant("codex", ["gpt"], "medium", true),
-        grant("opencode", ["local"], undefined, true),
+        grant("pi", ["local"], undefined, true),
         grant("antigravity", ["g"], undefined, false),
       ],
     },

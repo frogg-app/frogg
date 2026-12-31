@@ -10,7 +10,7 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 /// Git with none of the owner's settings: no credential helpers, filters or hooks.
 fn git() -> Command {
-    let mut git = Command::new("git");
+    let mut git = crate::command::tool("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             git.env_remove(key);

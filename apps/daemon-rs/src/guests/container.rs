@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::process::Command;
 
 pub const LABEL: &str = "app.frogg.sandbox";
 /// On the image: the CLIs it has, separated by spaces.
@@ -196,7 +195,7 @@ impl Spec {
 
 /// Runs Docker's CLI. Its arguments never hold a secret: they show in the process list.
 async fn docker<S: AsRef<std::ffi::OsStr>>(args: &[S], limit: Duration) -> Result<String, String> {
-    let output = Command::new("docker")
+    let output = crate::command::tool("docker")
         .args(args)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)

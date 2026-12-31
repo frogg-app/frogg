@@ -166,6 +166,15 @@ pub fn refuses(kind: &str) -> bool {
         )
 }
 
+/// Leaves only the caller's own device in a `device.list` answer.
+pub fn own_device(reply: &mut Value) {
+    if reply["type"] == "device.list.response" {
+        if let Some(devices) = reply["payload"]["devices"].as_array_mut() {
+            devices.retain(|d| d["current"] == true);
+        }
+    }
+}
+
 /// Takes what [`refuses`] refuses out of `server_info`'s features.
 pub fn trim_features(features: &mut Map<String, Value>) {
     features.retain(|name, _| {

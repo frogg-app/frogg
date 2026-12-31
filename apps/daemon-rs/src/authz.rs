@@ -364,6 +364,7 @@ mod tests {
             include_str!("identity/usage.rs"),
             include_str!("plugins/service/dev.rs"),
             include_str!("guest_daemon/provider_login.rs"),
+            include_str!("guests/mod.rs"),
         ];
         let named: BTreeSet<&str> = sources
             .iter()

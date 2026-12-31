@@ -15,7 +15,8 @@ pub struct Rules {
     pub api: Api,
     /// Canonical model names.
     pub models: Vec<String>,
-    pub max_effort: Effort,
+    /// None when no model of the grant has levels: a request may then not name one.
+    pub max_effort: Option<Effort>,
     /// The API's own service, not a compatible server.
     pub official: bool,
     /// A server the owner runs: it may not know the effort field, so none is added.
@@ -330,20 +331,29 @@ fn effort(rules: &Rules, value: &Value) -> Res<()> {
     let Some(level) = value.as_str().and_then(Effort::parse) else {
         return Err("The effort level is not one this gateway knows".into());
     };
-    if level > rules.max_effort {
-        return Err(format!(
+    match rules.max_effort {
+        Some(max) if level <= max => Ok(()),
+        Some(max) => Err(format!(
             "Effort \"{}\" is above this guest's highest level, \"{}\"",
             level.as_str(),
-            rules.max_effort.as_str()
-        ));
+            max.as_str()
+        )),
+        None => Err("This guest may not set an effort level".into()),
     }
-    Ok(())
 }
 
-/// Whether to state the highest level in a request that names none: a provider's own default can
-/// be as high as `high`.
-fn state_effort(rules: &Rules, model: &str) -> bool {
-    rules.max_effort < Effort::High && takes_effort(rules.api, model).unwrap_or(!rules.local)
+/// The most thinking tokens a request may ask for.
+fn most_thinking(rules: &Rules) -> u64 {
+    rules.max_effort.unwrap_or(Effort::High).budget()
+}
+
+/// The level to state in a request that names none, when the provider's own default could be
+/// above the highest allowed: a default can be as high as `high`.
+fn state_effort(rules: &Rules, model: &str) -> Option<Effort> {
+    let max = rules.max_effort.filter(|max| *max < Effort::High)?;
+    takes_effort(rules.api, model)
+        .unwrap_or(!rules.local)
+        .then_some(max)
 }
 
 fn present<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
@@ -460,15 +470,15 @@ fn anthropic(
             &["enabled", "disabled", "adaptive", "between_tools"],
         )?;
         if let Some(budget) = tokens(thinking, "budget_tokens")? {
-            body["thinking"]["budget_tokens"] = json!(budget.min(rules.max_effort.budget()));
+            body["thinking"]["budget_tokens"] = json!(budget.min(most_thinking(rules)));
         }
     }
-    if !named && state_effort(rules, model) {
+    if let Some(level) = state_effort(rules, model).filter(|_| !named) {
         let config = body.entry("output_config").or_insert_with(|| json!({}));
         if config.is_null() {
             *config = json!({});
         }
-        config["effort"] = json!(rules.max_effort.max(Effort::Low).as_str());
+        config["effort"] = json!(level.max(Effort::Low).as_str());
     }
     Ok(max)
 }
@@ -529,12 +539,12 @@ fn responses(rules: &Rules, model: &str, body: &mut Map<String, Value>) -> Res<O
             }
         }
     }
-    if !named && state_effort(rules, model) {
+    if let Some(level) = state_effort(rules, model).filter(|_| !named) {
         let reasoning = body.entry("reasoning").or_insert_with(|| json!({}));
         if reasoning.is_null() {
             *reasoning = json!({});
         }
-        reasoning["effort"] = json!(rules.max_effort.as_str());
+        reasoning["effort"] = json!(level.as_str());
     }
     // Nothing a guest asks stays in the owner's account.
     body.insert("store".into(), json!(false));
@@ -620,8 +630,8 @@ fn chat(rules: &Rules, model: &str, body: &mut Map<String, Value>) -> Res<Option
             named = true;
         }
     }
-    if !named && state_effort(rules, model) {
-        body.insert("reasoning_effort".into(), json!(rules.max_effort.as_str()));
+    if let Some(level) = state_effort(rules, model).filter(|_| !named) {
+        body.insert("reasoning_effort".into(), json!(level.as_str()));
     }
     if body.contains_key("store") {
         body.insert("store".into(), json!(false));
@@ -690,7 +700,7 @@ fn gemini(
         }
         if let Some(budget) = present(thinking, "thinkingBudget").cloned() {
             // -1 lets the model choose, up to its own limit.
-            let cap = rules.max_effort.budget();
+            let cap = most_thinking(rules);
             let budget = budget
                 .as_i64()
                 .ok_or("\"thinkingBudget\" is not a number")?;
@@ -699,12 +709,12 @@ fn gemini(
             named = true;
         }
     }
-    if !named && state_effort(rules, model) {
+    if let Some(level) = state_effort(rules, model).filter(|_| !named) {
         let thinking = config.entry("thinkingConfig").or_insert_with(|| json!({}));
         if thinking.is_null() {
             *thinking = json!({});
         }
-        let level = rules.max_effort.max(Effort::Minimal);
+        let level = level.max(Effort::Minimal);
         thinking["thinkingLevel"] = json!(level.as_str().to_ascii_uppercase());
     }
     Ok(max)

@@ -4,7 +4,7 @@ fn rules(api: Api, model: &str, max_effort: Effort) -> Rules {
     Rules {
         api,
         models: vec![model.into()],
-        max_effort,
+        max_effort: Some(max_effort),
         official: true,
         local: false,
     }
@@ -257,5 +257,30 @@ fn output_is_capped_where_each_api_reads_it() {
             Api::Gemini => "/generationConfig/maxOutputTokens",
         };
         assert_eq!(checked.body.pointer(place), Some(&json!(7)));
+    }
+}
+
+#[test]
+fn without_a_highest_level_no_level_may_be_named() {
+    for (mut rules, path, mut body, places) in cases() {
+        rules.max_effort = None;
+        assert!(send(&rules, path, body.clone()).is_err(), "{:?}", rules.api);
+        match rules.api {
+            Api::Gemini => body["generationConfig"] = json!({}),
+            Api::Chat => {
+                body.as_object_mut().unwrap().remove("reasoning_effort");
+                body.as_object_mut().unwrap().remove("reasoning");
+            }
+            Api::Anthropic => {
+                body["output_config"] = Value::Null;
+                body["messages"] = json!([]);
+            }
+            Api::Responses => {
+                body["reasoning"] = Value::Null;
+                body["input"] = json!("hi");
+            }
+        }
+        let checked = send(&rules, path, body).unwrap();
+        assert!(checked.body.pointer(places[0]).is_none(), "nothing added");
     }
 }

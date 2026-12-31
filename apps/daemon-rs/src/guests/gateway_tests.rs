@@ -59,7 +59,7 @@ fn gateway(base: &str, api: Api, model: &str, no_cost: bool, limit: Option<f64>)
         rules: Rules {
             api,
             models: vec![model.into()],
-            max_effort: Effort::Medium,
+            max_effort: Some(Effort::Medium),
             official: true,
             local: false,
         },

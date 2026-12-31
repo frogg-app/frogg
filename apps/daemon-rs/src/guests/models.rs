@@ -62,6 +62,15 @@ impl Effort {
         })
     }
 
+    /// A grant's highest level, in any provider's words.
+    pub fn limit(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::None),
+            "ultracode" => Some(Self::Max),
+            other => Self::parse(other),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -255,6 +264,17 @@ pub fn price(api: Api, model: &str) -> Option<Price> {
 /// Whether requests for the model may name an effort level. None for a model not in the table.
 pub fn takes_effort(api: Api, model: &str) -> Option<bool> {
     row(api, model).map(|r| r.2)
+}
+
+/// Claude Code's names for the newest model of a family, as version 2.1.358 lists them.
+pub fn claude_alias(model: &str) -> &str {
+    match model.strip_suffix("[1m]").unwrap_or(model) {
+        "default" | "opus" => "claude-opus-5-6",
+        "fable" => "claude-fable-5-2",
+        "sonnet" => "claude-sonnet-5-6",
+        "haiku" => "claude-haiku-5-5",
+        _ => model,
+    }
 }
 
 /// A dated snapshot counts as its model: `claude-haiku-4-5-20251001`, `gpt-5.5-2026-04-23`.

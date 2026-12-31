@@ -24,7 +24,9 @@ pub struct Grant {
     pub provider: String,
     pub account: String,
     pub models: Vec<String>,
-    pub max_effort: String,
+    /// None for models without effort levels.
+    #[serde(default)]
+    pub max_effort: Option<String>,
     pub login: Login,
 }
 
@@ -56,8 +58,12 @@ impl Record {
             .grants
             .iter()
             .map(|g| {
-                json!({ "provider": g.provider, "account": g.account, "models": g.models,
-                    "maxEffort": g.max_effort, "enforced": g.login == Login::Gateway })
+                let mut out = json!({ "provider": g.provider, "account": g.account,
+                    "models": g.models, "enforced": g.login == Login::Gateway });
+                if let Some(max) = &g.max_effort {
+                    out["maxEffort"] = json!(max);
+                }
+                out
             })
             .collect();
         let mut out = json!({

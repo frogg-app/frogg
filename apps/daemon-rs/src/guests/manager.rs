@@ -13,7 +13,7 @@ use super::accounts::{self, Cli, Secret, Source, Upstream};
 use super::container::{self, Spec};
 use super::egress::Egress;
 use super::gateway::{self, Gateway};
-use super::models::{canonical, Api, Effort};
+use super::models::{canonical, claude_alias, takes_effort, Api, Effort};
 use super::policy::Rules;
 use super::records::{private_dir, Grant, Login, Record, Records};
 use super::spend::Ledger;
@@ -360,9 +360,16 @@ impl Guests {
             if models.is_empty() {
                 return Err(format!("Choose at least one model for \"{provider}\""));
             }
-            let max_effort = text("maxEffort");
-            if !Effort::parse(&max_effort).is_some_and(|e| e >= Effort::Low) {
-                return Err("The highest effort must be low, medium, high, xhigh or max".into());
+            let max_effort = Some(text("maxEffort")).filter(|e| !e.is_empty());
+            let level = max_effort.as_deref().map(Effort::limit);
+            if level == Some(None) {
+                return Err("The highest effort is not a level this host knows".into());
+            }
+            // Every model of it runs at a level, "low" the lowest.
+            if spec.extends == "acp" && !level.flatten().is_some_and(|l| l >= Effort::Low) {
+                return Err(format!(
+                    "Choose a highest effort for \"{provider}\", low or more"
+                ));
             }
             let account = text("account");
             let source = self.resolve(&spec, &account)?;
@@ -375,6 +382,10 @@ impl Guests {
                 Source::Gateway(upstream) => {
                     for model in &models {
                         let model = api_model(&spec, model);
+                        if max_effort.is_none() && takes_effort(upstream.api, &model) == Some(true)
+                        {
+                            return Err(format!("Choose the highest effort for \"{model}\""));
+                        }
                         let unknown = gateway::price_of(upstream, &model).is_none();
                         if limit.is_some() && unknown && !upstream.no_cost {
                             return Err(format!(
@@ -497,8 +508,10 @@ impl Guests {
         for grant in &record.grants {
             let spec = self.provider(&grant.provider)?;
             let cli = Cli::of(&spec)?;
-            let mut entry = json!({ "provider": grant.provider, "models": grant.models,
-                "maxEffort": grant.max_effort });
+            let mut entry = json!({ "provider": grant.provider, "models": grant.models });
+            if let Some(max) = &grant.max_effort {
+                entry["maxEffort"] = json!(max);
+            }
             if spec.id != spec.extends && spec.id != "antigravity" {
                 entry["extends"] = json!(spec.extends);
                 entry["label"] = json!(spec.label.clone().unwrap_or_else(|| spec.id.clone()));
@@ -516,7 +529,7 @@ impl Guests {
                             grant.provider
                         ));
                     };
-                    if cli == Cli::Antigravity {
+                    if matches!(cli, Cli::Claude | Cli::Antigravity) {
                         entry["models"] = json!(gateway_names(&spec, grant));
                     }
                     entry["gatewayUrl"] = json!(format!("{GATEWAY_INSIDE}/p/{}", grant.provider));
@@ -734,6 +747,7 @@ fn random_token() -> String {
 /// The API's name for a model a provider lists.
 fn api_model(spec: &ProviderSpec, model: &str) -> String {
     let model = match spec.extends.as_str() {
+        "claude" => claude_alias(model),
         // `vendor/model`
         "opencode" | "pi" => model.split_once('/').map_or(model, |(_, m)| m),
         // `gemini-4-neon-high`
@@ -749,10 +763,12 @@ fn api_model(spec: &ProviderSpec, model: &str) -> String {
     }
 }
 
-/// Antigravity's models as its gateway mode takes them. A plain name starts at level "high", so
-/// with only "low" allowed each name carries that level; its requests then use the plain name.
+/// Models named as the gateway knows them, for a CLI that has names of its own. Antigravity's
+/// plain names start at level "high", so with less than "medium" allowed each name carries "low";
+/// its requests then use the plain name.
 fn gateway_names(spec: &ProviderSpec, grant: &Grant) -> Vec<String> {
-    let low = grant.max_effort == "low";
+    let max = grant.max_effort.as_deref().and_then(Effort::limit);
+    let low = spec.extends == "acp" && max.is_some_and(|max| max < Effort::Medium);
     let mut names: Vec<String> = Vec::new();
     for model in &grant.models {
         let name = api_model(spec, model) + if low { "-low" } else { "" };
@@ -764,10 +780,18 @@ fn gateway_names(spec: &ProviderSpec, grant: &Grant) -> Vec<String> {
 }
 
 fn rules(spec: &ProviderSpec, grant: &Grant, upstream: &Upstream) -> Res<Rules> {
+    let max = match grant.max_effort.as_deref() {
+        Some(max) => Some(Effort::limit(max).ok_or("The highest effort is not known")?),
+        None => None,
+    };
     Ok(Rules {
         api: upstream.api,
         models: grant.models.iter().map(|m| api_model(spec, m)).collect(),
-        max_effort: Effort::parse(&grant.max_effort).ok_or("The highest effort is not known")?,
+        // Anthropic has nothing below "low".
+        max_effort: match upstream.api {
+            Api::Anthropic => max.map(|max| max.max(Effort::Low)),
+            _ => max,
+        },
         official: upstream.official(),
         local: upstream.kind == accounts::AuthKind::Local,
     })

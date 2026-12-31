@@ -57,7 +57,6 @@ pub enum Cli {
     Claude,
     Codex,
     Antigravity,
-    OpenCode,
     Pi,
 }
 
@@ -74,14 +73,21 @@ impl Cli {
         Ok(match spec.extends.as_str() {
             "claude" => Self::Claude,
             "codex" => Self::Codex,
-            "opencode" => Self::OpenCode,
+            // Version 1.19.6 hangs on every request once it has a plugin, and Frogg gives each
+            // OpenCode server one (`agents/opencode/agent_env.rs`). The rest is ready for it.
+            "opencode" => {
+                return Err(
+                    "OpenCode cannot run in a sandbox yet: its current version stops answering."
+                        .into(),
+                )
+            }
             "pi" => Self::Pi,
             "acp" if program == "agy" => Self::Antigravity,
             _ => {
                 return Err(format!(
-                "\"{}\" cannot run in a sandbox. Claude, Codex, Antigravity, OpenCode and Pi can.",
-                spec.id
-            ))
+                    "\"{}\" cannot run in a sandbox. Claude, Codex, Antigravity and Pi can.",
+                    spec.id
+                ))
             }
         })
     }
@@ -91,7 +97,6 @@ impl Cli {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
-            Self::OpenCode => "opencode",
             Self::Pi => "pi",
         }
     }
@@ -101,7 +106,7 @@ impl Cli {
             Self::Claude => api == Api::Anthropic,
             Self::Codex => api == Api::Responses,
             Self::Antigravity => api == Api::Gemini,
-            Self::OpenCode | Self::Pi => true,
+            Self::Pi => true,
         }
     }
 
@@ -125,7 +130,7 @@ impl Cli {
                 "www.googleapis.com",
             ],
             // Only with API keys, through the gateway.
-            Self::OpenCode | Self::Pi => &[],
+            Self::Pi => &[],
         }
     }
 }
@@ -176,8 +181,8 @@ pub fn resolve(
     if account == GUEST_ACCOUNT {
         return match cli {
             Cli::Claude | Cli::Codex | Cli::Antigravity => Ok(Source::Guest),
-            // Their sign-ins need a terminal, and a sandbox's page has none.
-            Cli::OpenCode | Cli::Pi => Err(format!(
+            // Its sign-in needs a terminal, and a sandbox's page has none.
+            Cli::Pi => Err(format!(
                 "Nobody can sign in to {} inside a sandbox. Use an API key.",
                 cli.name()
             )),
