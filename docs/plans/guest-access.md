@@ -57,9 +57,14 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
 - It enforces the models, the highest effort and the spending limit on each request, because a
   guest can run the provider's CLI directly. Unknown paths, models and fields that raise effort are
   refused.
-- `account` is an API key account, or the guest's own sign-in inside the container (nothing stored
-  on the host). The host's Claude subscription is never offered: Anthropic's terms do not allow
-  making it available to others or routing their requests through it.
+- Works for every provider Frogg runs, not only Claude, through one adapter per API shape: Anthropic
+  Messages, OpenAI Responses and Chat Completions (Codex, OpenCode, Pi and any compatible or local
+  server) and Gemini. An adapter knows where model, effort and usage sit; without one a provider
+  cannot be offered to guests. A grant is a list of `{ provider, account, models, maxEffort }`.
+- `account` is an API key, a local model server, or the guest's own sign-in inside the container
+  (nothing stored on the host). The host's subscription sign-ins are never offered. Terms read on
+  2026-12-31: Anthropic and OpenAI forbid making an account available to anyone else, GitHub limits
+  a login to one person, and Google forbids using Gemini CLI's sign-in through other software.
 
 ### Guest daemon (same binary, `FROGG_GUEST_CONFIG=<file>`)
 
@@ -70,8 +75,8 @@ models, maxEffort }`.
 
 ### Client (`apps/client`)
 
-- Owner: "Share" in the session menu opens the create dialog (guest name and password, account,
-  models, highest effort, spending limit); Devices lists guests with their link, spend and Remove.
+- Owner: "Share" in the session menu opens the create dialog (guest name and password, then per provider
+  its account, models and highest effort, spending limit); Devices lists guests with their link, spend and Remove.
 - Guest (`server_info.guest` present): no rail, settings, host switcher or project list.
 
 ## Consequences
