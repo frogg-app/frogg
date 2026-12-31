@@ -173,7 +173,10 @@ pub fn run(header: &Header, around: &Around, out: &Out, mut input: In) -> io::Re
         fs::write(&to, data)?;
     }
     let port = proxy::start(around.net.clone())?;
-    system_proxy(port);
+    // Without a sandbox those settings are the owner's own.
+    if std::env::var_os(crate::HOST).is_none() {
+        system_proxy(port);
+    }
     let stop = work.join("stop");
     let _ = fs::remove_file(&stop);
 

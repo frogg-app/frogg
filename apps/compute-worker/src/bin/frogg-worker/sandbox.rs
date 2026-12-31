@@ -4,6 +4,8 @@ use compute_worker::{
     outbox::Outbox,
     ring::{self, Receiver},
 };
+// Only a system that can run jobs starts programs.
+#[cfg_attr(not(any(windows, feature = "dev-no-sandbox")), allow(unused_imports))]
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -38,26 +40,47 @@ pub struct Sandbox {
     broken: Broken,
     stop: Arc<AtomicBool>,
     channel: PathBuf,
+    /// What the owner asked for when it started: no sandbox at all, see [`host`].
+    bare: bool,
+}
+
+/// A development build has no sandbox to offer, whatever the owner chose.
+fn on_host(bare: bool) -> bool {
+    bare || cfg!(all(not(windows), feature = "dev-no-sandbox"))
 }
 
 /// `runtime` is shared read-only, and so is `packs` when builds or CI jobs are on. `channel` is the only folder
-/// the sandbox can write to.
+/// the sandbox can write to. With `bare` there is no sandbox: the helper runs on this PC itself, as
+/// its owner, and nothing above holds.
 pub fn start(
     runtime: &Path,
     packs: Option<&Path>,
     dir: &Path,
     memory_mb: u32,
+    bare: bool,
     abort: &AtomicBool,
 ) -> io::Result<(Sandbox, Receiver)> {
     let t = Instant::now();
     let channel = dir.join("channel");
     let _ = fs::remove_dir_all(&channel);
     fs::create_dir_all(&channel)?;
-    let id = os::start(runtime, packs, &channel, memory_mb, dir)?;
-    let mut guest = match os::guest(&id, runtime, packs, &channel) {
+    let host = on_host(bare);
+    let stop_it = |id: &str| match host {
+        true => host::stop(dir),
+        false => os::stop(id, dir),
+    };
+    let id = match host {
+        true => host::start(dir).map(|()| "host".to_string())?,
+        false => os::start(runtime, packs, &channel, memory_mb, dir)?,
+    };
+    let started = match host {
+        true => host::guest(runtime, packs, &channel),
+        false => os::guest(&id, runtime, packs, &channel),
+    };
+    let mut guest = match started {
         Ok(g) => g,
         Err(e) => {
-            os::stop(&id, dir);
+            stop_it(&id);
             return Err(e);
         }
     };
@@ -91,7 +114,8 @@ pub fn start(
                     }
                 }
             });
-            crate::say!("sandbox ready in {:.1} s", t.elapsed().as_secs_f32());
+            let what = if host { "helper" } else { "sandbox" };
+            crate::say!("{what} ready in {:.1} s", t.elapsed().as_secs_f32());
             Ok((
                 Sandbox {
                     id,
@@ -100,6 +124,7 @@ pub fn start(
                     broken,
                     stop,
                     channel,
+                    bare,
                 },
                 receiver,
             ))
@@ -107,13 +132,18 @@ pub fn start(
         Err(e) => {
             let _ = guest.kill();
             let _ = guest.wait();
-            os::stop(&id, dir);
+            stop_it(&id);
             Err(e)
         }
     }
 }
 
 impl Sandbox {
+    /// Whether it was started without a sandbox, by the owner's choice.
+    pub fn bare(&self) -> bool {
+        self.bare
+    }
+
     pub fn broken(&self) -> Broken {
         self.broken.clone()
     }
@@ -146,14 +176,21 @@ impl Sandbox {
         let said = ring::last_word(&self.channel).or(broken);
         Some(said.unwrap_or_else(|| {
             let how = status.map_or("no status".into(), |s| s.to_string());
-            format!("it gave no reason ({how}){}", os::output(&mut self.guest))
+            let output = match on_host(self.bare) {
+                true => String::new(),
+                false => os::output(&mut self.guest),
+            };
+            format!("it gave no reason ({how}){output}")
         }))
     }
 
     pub fn stop(mut self, dir: &Path) {
         self.stop.store(true, Ordering::Relaxed);
         self.outbox.close();
-        os::stop(&self.id, dir);
+        match on_host(self.bare) {
+            true => host::stop(dir),
+            false => os::stop(&self.id, dir),
+        }
         let _ = self.guest.kill();
         let _ = self.guest.wait();
         let _ = fs::remove_dir_all(&self.channel);
@@ -161,7 +198,17 @@ impl Sandbox {
     }
 }
 
-pub use os::clean_up;
+/// What a crash left behind.
+pub fn clean_up(dir: &Path) {
+    os::clean_up(dir);
+    host::stop(dir);
+}
+
+/// CPU time of all that runs without a sandbox, in 100 ns. `None` when nothing does.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn host_time() -> Option<u64> {
+    host::time()
+}
 
 #[cfg(windows)]
 mod os {
@@ -276,34 +323,129 @@ mod os {
     }
 }
 
+/// No sandbox: the helper and all it starts run on this PC, as its owner. A job object stands in for
+/// what the sandbox does by going away, which is to end every process of the jobs.
+#[cfg(windows)]
+mod host {
+    use super::*;
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The job object, as a number; 0 without one. Held while it is read, so it isn't closed meanwhile.
+    static JOB: Mutex<isize> = Mutex::new(0);
+
+    pub fn start(dir: &Path) -> io::Result<()> {
+        stop(dir);
+        crate::say!("WARNING: jobs run on this PC itself, WITHOUT a sandbox");
+        Ok(())
+    }
+
+    /// Windows ends all that is in it when the worker goes, however it goes.
+    fn contain(guest: &Child) -> io::Result<()> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                size_of_val(&info) as u32,
+            );
+            if set == 0 || AssignProcessToJobObject(job, guest.as_raw_handle() as _) == 0 {
+                let e = io::Error::last_os_error();
+                CloseHandle(job);
+                return Err(e);
+            }
+            *JOB.lock().unwrap() = job as isize;
+        }
+        Ok(())
+    }
+
+    pub fn guest(runtime: &Path, packs: Option<&Path>, channel: &Path) -> io::Result<Child> {
+        let work = channel.with_file_name("work");
+        let mut guest = Command::new(runtime.join("frogg-worker-guest.exe"))
+            .args([runtime, channel, &work, packs.unwrap_or(Path::new("none"))])
+            .env(compute_worker::HOST, "1")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // It starts nothing before it is told to, so nothing is left outside the job object.
+        if let Err(e) = contain(&guest).and_then(|()| go(&mut guest)) {
+            let _ = guest.kill();
+            let _ = guest.wait();
+            return Err(e);
+        }
+        Ok(guest)
+    }
+
+    pub fn stop(dir: &Path) {
+        let job = std::mem::take(&mut *JOB.lock().unwrap());
+        if job != 0 {
+            unsafe {
+                TerminateJobObject(job as _, 1);
+                CloseHandle(job as _);
+            }
+        }
+        // A program that just ended may hold its files a moment longer.
+        let work = dir.join("work");
+        for _ in 0..40 {
+            if fs::remove_dir_all(&work).is_ok() || !work.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        crate::say!("could not empty the jobs' folder");
+    }
+
+    pub fn time() -> Option<u64> {
+        let job = JOB.lock().unwrap();
+        if *job == 0 {
+            return None;
+        }
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                *job as _,
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then(|| (info.TotalUserTime + info.TotalKernelTime) as u64)
+    }
+}
+
 #[cfg(all(not(windows), feature = "dev-no-sandbox"))]
-mod os {
+mod host {
     use super::*;
 
-    pub fn start(_: &Path, _: Option<&Path>, _: &Path, _: u32, dir: &Path) -> io::Result<String> {
+    pub fn start(dir: &Path) -> io::Result<()> {
         let _ = fs::remove_dir_all(dir.join("work"));
         crate::say!("WARNING: development build, jobs run WITHOUT a sandbox");
-        Ok("dev".into())
+        Ok(())
     }
-    pub fn guest(
-        _: &str,
-        runtime: &Path,
-        packs: Option<&Path>,
-        channel: &Path,
-    ) -> io::Result<Child> {
+    pub fn guest(runtime: &Path, packs: Option<&Path>, channel: &Path) -> io::Result<Child> {
         let work = channel.with_file_name("work");
-        Command::new(runtime.join("frogg-worker-guest"))
+        let mut guest = Command::new(runtime.join("frogg-worker-guest"))
             .args([runtime, channel, &work, packs.unwrap_or(Path::new("none"))])
             // Marks all it starts, for `stop`.
             .env("FROGG_DEV_WORK", &work)
-            .stdin(Stdio::null())
-            .spawn()
-    }
-    pub fn output(_: &mut Child) -> String {
-        String::new()
+            .env(compute_worker::HOST, "1")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        go(&mut guest).map(|()| guest)
     }
     /// What the real sandbox does by going away: ends every process of the job and empties its folder.
-    pub fn stop(_: &str, dir: &Path) {
+    pub fn stop(dir: &Path) {
         let work = dir.join("work").to_string_lossy().into_owned();
         for p in fs::read_dir("/proc").into_iter().flatten().flatten() {
             let id = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok());
@@ -320,10 +462,12 @@ mod os {
         }
         let _ = fs::remove_dir_all(work);
     }
-    pub fn clean_up(_: &Path) {}
+    pub fn time() -> Option<u64> {
+        None
+    }
 }
 
-#[cfg(all(not(windows), not(feature = "dev-no-sandbox")))]
+#[cfg(not(windows))]
 mod os {
     use super::*;
 
@@ -343,4 +487,31 @@ mod os {
     }
     pub fn stop(_: &str, _: &Path) {}
     pub fn clean_up(_: &Path) {}
+}
+
+#[cfg(all(not(windows), not(feature = "dev-no-sandbox")))]
+mod host {
+    use super::*;
+
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::Error::other(
+            "Frogg Workers can't run jobs on this system yet",
+        ))
+    }
+    pub fn start(_: &Path) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn guest(_: &Path, _: Option<&Path>, _: &Path) -> io::Result<Child> {
+        unsupported()
+    }
+    pub fn stop(_: &Path) {}
+    pub fn time() -> Option<u64> {
+        None
+    }
+}
+
+/// Lets a helper that runs without a sandbox begin. It waits for this, see `frogg-worker-guest`.
+#[cfg(any(windows, feature = "dev-no-sandbox"))]
+fn go(guest: &mut Child) -> io::Result<()> {
+    io::Write::write_all(&mut guest.stdin.take().expect("piped"), b"go\n")
 }

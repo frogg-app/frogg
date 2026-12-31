@@ -41,6 +41,9 @@ const MAX_CONNECTIONS: usize = 32;
 const UNREAD: usize = 128 << 20;
 /// Computers waiting for an answer at once, so strangers on the network can't flood the owner.
 const MAX_WAITING: usize = 8;
+/// The oldest Frogg Worker this hub still works with. Workers and Frogg are released apart, and this
+/// is all that ties them: raise it when the hub drops what an older worker needs.
+const MIN_WORKER: &str = "0.3.0";
 
 /// Prints a line, without waiting for whoever reads them: the threads that listen to the computers say
 /// things too, and must not stand still while the plugin is busy.
@@ -57,6 +60,8 @@ fn print(line: String) {
 struct Peer {
     conn: u32,
     info: Info,
+    /// Older than [`MIN_WORKER`]: listed, with what it needs, and given no work.
+    old: bool,
     writer: Writer,
     /// Browser connections it accepts right now; 0 while paused or not approved.
     slots: usize,
@@ -321,7 +326,7 @@ impl Hub {
         let row = |code: &str, i: &Info, state: &str| {
             json!({ "code": code, "name": i.name, "os": i.os, "version": i.version, "state": state,
                     "connected": false, "slots": 0, "jobs": 0, "why": "", "builds": false, "building": false,
-                    "ci": false, "ciJob": null })
+                    "ci": false, "ciJob": null, "unsandboxed": i.unsandboxed })
         };
         let approved = self.store.approved();
         for (code, info) in &approved {
@@ -383,6 +388,7 @@ impl Hub {
             return;
         };
         let info = Info::from_hello(&data);
+        let old = store::too_old(&info.version);
         let conn = self.next.fetch_add(1, Ordering::SeqCst);
         {
             let mut all = self.peers.lock().unwrap();
@@ -392,12 +398,17 @@ impl Hub {
                 return;
             }
             let writer = link.writer.clone();
+            let why = match old {
+                true => format!("needs Frogg Worker {MIN_WORKER} or newer"),
+                false => String::new(),
+            };
             let peer = Peer {
                 conn,
                 info,
+                old,
                 writer,
                 slots: 0,
-                why: String::new(),
+                why,
                 load: None,
                 knows_usage: store::knows(&data, USAGE),
                 usage: None,
@@ -437,7 +448,8 @@ impl Hub {
         let (mut told, mut tick) = (false, 0u32);
         loop {
             let ok = self.store.approved().contains_key(code);
-            if ok && !told {
+            let old = self.peers.lock().unwrap().get(code).is_some_and(|p| p.old);
+            if ok && !told && !old {
                 told = true;
                 // An older worker takes only the exact word it knows.
                 let all = self.peers.lock().unwrap();
@@ -476,6 +488,7 @@ impl Hub {
             let Some(p) = all.get_mut(code).filter(|p| p.conn == conn) else {
                 return Ok(());
             };
+            let approved = approved && !(gated && p.old);
             match f.kind {
                 Kind::State if approved => {
                     p.slots = f.data.first().copied().unwrap_or(0) as usize;
@@ -699,6 +712,24 @@ mod tests {
             let f = link.reader.recv().unwrap();
             assert_eq!((f.kind, &f.data[..]), (Kind::Approved, word));
         }
+    }
+
+    #[test]
+    fn a_worker_older_than_the_hub_works_with_gets_no_work() {
+        assert!(store::too_old("0.2.9") && !store::too_old(MIN_WORKER));
+        assert!(!store::too_old("0.10.0") && !store::too_old(""));
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let link = worker(&hub, d.path(), r#"{"version":"0.2.0"}"#);
+        // It is approved, and still what it says about itself counts for nothing.
+        link.writer
+            .send(&Frame::new(Kind::State, 0, [4, b'x']))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let all = hub.peers.lock().unwrap();
+        let p = all.values().next().unwrap();
+        assert_eq!(p.slots, 0);
+        assert!(p.why.contains(MIN_WORKER));
     }
 
     #[test]

@@ -63,7 +63,9 @@ impl Monitor {
                 let n =
                     |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
                 // Kernel time includes idle time.
-                let now = (n(kernel) + n(user), n(idle), sandbox_time());
+                // What runs without a sandbox is measured exactly, and spares the process list.
+                let jobs = crate::sandbox::host_time().or_else(sandbox_time);
+                let now = (n(kernel) + n(user), n(idle), jobs);
                 if let Some(last) = self.last {
                     let all = now.0.saturating_sub(last.0).max(1) as f64;
                     s.cpu = 100.0 - 100.0 * now.1.saturating_sub(last.1) as f64 / all;

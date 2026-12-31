@@ -22,6 +22,8 @@ export interface Computer {
   ci?: boolean;
   /** It runs one now, and nothing else beside it. */
   ciJob?: boolean;
+  /** Its owner turned the sandbox off, so jobs run on the PC itself. Missing from older hubs. */
+  unsandboxed?: boolean;
   /** Its own reason for the current limit, e.g. "PC is in use". */
   why: string;
   /** While working: CPU use of the whole PC, of the sandbox (255 when unknown) and the limit. */
@@ -56,6 +58,8 @@ export interface Download {
   file: string;
   bytes: number;
   sha?: string;
+  /** Unknown for a zip that came with the plugin. */
+  version?: string;
 }
 
 const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
@@ -125,7 +129,7 @@ export function sameButUsage(a: Computer[], b: Computer[]): boolean {
 const RANK = { waiting: 0, approved: 1, rejected: 2 };
 
 /** Whether `a` is an older x.y.z than `b`. */
-function older(a: string, b: string): boolean {
+export function older(a: string, b: string): boolean {
   const [x, y] = [a, b].map((v) => v.split(".").map(Number));
   const i = y.findIndex((n, k) => n !== x[k]);
   return i >= 0 && (x[i] ?? 0) < y[i];
@@ -162,6 +166,7 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
         detail,
         live && c.builds && "takes builds",
         live && c.ci && "takes CI jobs",
+        live && c.unsandboxed && "no sandbox",
         cpu,
         live && older(c.version, latest) ? `update to ${latest} under Install` : null,
       ]
@@ -334,43 +339,64 @@ export function summary(all: Computer[]): string {
   return approved.map((c) => `${label(c)}: ${status(c).toLowerCase()}`).join(", ");
 }
 
-/** The download as a row with a button. */
-export function downloadItems(base: string, offer: OfferState) {
-  const { downloads, version, missing, getting, problem } = offer;
-  let mark = {};
-  if (getting !== null) mark = { badge: `Downloading, ${getting}%`, tone: "info" };
-  else if (problem) mark = { badge: "Failed", tone: "bad" };
-  if (missing)
-    return [
-      {
-        id: "get",
-        title: "Get Frogg Worker for Windows",
-        subtitle:
-          problem ??
-          `Version ${version} · ${size(Math.round(missing.bytes / 1e6))} · this host gets it once from Frogg's release and then offers it here`,
-        ...mark,
-        detail: [
-          problem && `**Could not get it:** ${problem}`,
-          `- From: ${missing.url}\n- SHA-256: \`${missing.sha}\``,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        actions:
-          getting !== null
-            ? []
-            : [{ label: problem ? "Try again" : "Download to this host", method: "worker.get" }],
-      },
-    ];
-  return downloads.map((d) => {
-    const made = Object.entries(SYSTEMS).find(([k]) => d.file.includes(k))?.[1] ?? d.file;
+/** "Windows" for windows-x64, "macOS (arm64)" for macos-arm64. */
+function platformName(platform: string): string {
+  const [os, arch] = platform.split("-");
+  const plain = arch === "x64" && os !== "macos";
+  return `${SYSTEMS[os] ?? os}${plain ? "" : ` (${arch})`}`;
+}
+
+/** The packages here, each with its link, and those this host can get, each with a button. */
+export function downloadItems(base: string, { downloads, version, missing, problem }: OfferState) {
+  const here = downloads.map((d) => {
+    const platform = /([a-z0-9]+-[a-z0-9_]+)\.zip$/.exec(d.file)?.[1];
     return {
       id: d.file,
-      title: `Download for ${made}`,
-      subtitle: `Version ${version} · ${Math.round(d.bytes / 1e6)} MB zip`,
+      title: `Download for ${platform ? platformName(platform) : d.file}`,
+      subtitle: `Version ${d.version ?? version} · ${Math.round(d.bytes / 1e6)} MB zip`,
       url: `${base}/download/${d.file}`,
       detail: d.sha && `SHA-256: \`${d.sha}\``,
     };
   });
+  const more = missing.map((m) => {
+    let mark = {};
+    if (m.getting !== null) mark = { badge: `Downloading, ${m.getting}%`, tone: "info" };
+    else if (m.problem) mark = { badge: "Failed", tone: "bad" };
+    return {
+      id: `get-${m.platform}`,
+      title: `Get Frogg Worker for ${platformName(m.platform)}`,
+      subtitle:
+        m.problem ??
+        `Version ${version} · ${size(Math.round(m.bytes / 1e6))} · this host gets it once from Frogg's release and then offers it here`,
+      ...mark,
+      detail: [
+        m.problem && `**Could not get it:** ${m.problem}`,
+        `- From: ${m.url}\n- SHA-256: \`${m.sha}\``,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      actions:
+        m.getting !== null
+          ? []
+          : [
+              {
+                label: m.problem ? "Try again" : "Download to this host",
+                method: "worker.get",
+                params: { platform: m.platform },
+              },
+            ],
+    };
+  });
+  if (version) return [...here, ...more];
+  const none = problem
+    ? {
+        id: "feed",
+        title: "Frogg Worker can't be reached yet",
+        subtitle: `This host could not read which version is current: ${problem}`,
+        actions: [{ label: "Try again", method: "worker.check" }],
+      }
+    : { id: "feed", title: "Looking for the current Frogg Worker", subtitle: "One moment" };
+  return [...here, none];
 }
 
 /** Where other computers reach this host: for the pairing link, and for downloads. */

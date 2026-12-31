@@ -420,6 +420,7 @@ impl Hub {
             json!({
                 "id": code, "name": p.info.name, "os": p.info.os, "arch": p.info.arch,
                 "version": p.info.version, "labels": labels(&p.info), "state": p.ci_state(),
+                "unsandboxed": p.info.unsandboxed,
                 "why": p.why, "tools": have.collect::<Vec<_>>(),
             })
         };

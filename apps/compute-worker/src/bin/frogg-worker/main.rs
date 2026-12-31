@@ -16,6 +16,7 @@ mod sandbox;
 #[cfg_attr(windows, path = "tray.rs")]
 #[cfg_attr(not(windows), path = "console.rs")]
 mod ui;
+mod update;
 mod usage;
 
 use app::App;
@@ -74,18 +75,9 @@ fn hand_over(dir: &Path, request: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn number(version: &str) -> Option<[u32; 3]> {
-    let parts: Vec<u32> = version
-        .trim()
-        .split('.')
-        .map(|n| n.parse().ok())
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
 /// What a start does while `running` is at work, by its version. `None` is a worker from before 0.8.1.
 fn replaces(mine: &str, running: Option<&str>) -> Ordering {
-    number(mine).cmp(&running.and_then(number))
+    update::number(mine).cmp(&running.and_then(update::number))
 }
 
 /// Has an older worker quit, which ends its jobs, and waits until it is gone.
@@ -161,6 +153,7 @@ fn run() -> io::Result<()> {
         ));
     }
     sandbox::clean_up(&dir);
+    update::clean_up(&dir);
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1)
@@ -182,6 +175,8 @@ fn run() -> io::Result<()> {
     std::thread::spawn(move || a.watch_usage());
     let a = app.clone();
     std::thread::spawn(move || a.run_network());
+    let a = app.clone();
+    std::thread::spawn(move || update::watch(&a));
     let a = app.clone();
     std::thread::spawn(move || take_requests(&a, &dir));
     ui::run(app)
@@ -210,7 +205,7 @@ mod tests {
         assert!(replaces("0.10.0", Some("0.9.9\n")).is_gt());
         assert!(replaces("0.8.1", Some("0.8.1")).is_eq());
         assert!(replaces("0.8.1", Some("0.8.2")).is_lt());
-        assert!(number(env!("CARGO_PKG_VERSION")).is_some());
+        assert!(update::number(env!("CARGO_PKG_VERSION")).is_some());
     }
 
     #[test]

@@ -396,6 +396,13 @@
           ><span>Browsers while you're away</span
           ><select data-set="idleBrowsers" data-options="0 1 2 3 4 6 8 12 16"></select
         ></label>
+        <button class="switch" role="switch" id="bare" data-do="bare">
+          <span>Run jobs without the sandbox</span><i></i>
+        </button>
+        <p class="hint" id="bareHint">
+          Much faster. Jobs then run on this PC as you: they can read and change everything you can,
+          and use your network. Only for a Frogg host whose every user and agent you trust.
+        </p>
         <label class="row"
           ><span>Sandbox memory</span
           ><select
@@ -430,6 +437,9 @@
         </button>
         <button class="switch" role="switch" id="auto" data-do="autostart">
           <span>Start with Windows</span><i></i>
+        </button>
+        <button class="switch" role="switch" id="update">
+          <span>Update automatically</span><i></i>
         </button>
       </section>
     </main>
@@ -477,6 +487,11 @@
       const on = $("battery").getAttribute("aria-checked") !== "true";
       $("battery").setAttribute("aria-checked", on);
       send(`set:runOnBattery:${+on}`);
+    });
+    $("update").addEventListener("click", () => {
+      const on = $("update").getAttribute("aria-checked") !== "true";
+      $("update").setAttribute("aria-checked", on);
+      send(`set:autoUpdate:${+on}`);
     });
     function size() {
       // Its full height, also while the window is too low for it.
@@ -550,8 +565,11 @@
       );
       $("battery").setAttribute("aria-checked", s.settings.runOnBattery);
       $("auto").setAttribute("aria-checked", s.autostart);
+      $("update").setAttribute("aria-checked", s.settings.autoUpdate);
       $("builds").setAttribute("aria-checked", s.builds);
       $("ci").setAttribute("aria-checked", s.ci);
+      $("bare").setAttribute("aria-checked", s.settings.noSandbox);
+      $("bareHint").style.color = s.settings.noSandbox ? "var(--amber)" : "";
       $("log").hidden = !s.activity.length;
       $("activity").replaceChildren(
         ...s.activity.map(([at, what]) => {

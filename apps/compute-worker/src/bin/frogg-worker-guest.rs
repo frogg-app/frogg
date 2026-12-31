@@ -182,6 +182,13 @@ fn main() {
         std::process::exit(2);
     };
     let _ = CHANNEL.set(channel.clone());
+    if std::env::var_os(compute_worker::HOST).is_some() {
+        // Without a sandbox, the worker first puts this program where it can end all it starts.
+        let mut go = String::new();
+        if io::stdin().lock().read_line(&mut go).is_err() || go != "go\n" {
+            std::process::exit(1);
+        }
+    }
     let shown = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         ring::leave_word(

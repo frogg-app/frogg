@@ -286,6 +286,11 @@ pub fn run(app: Arc<App>) -> io::Result<()> {
                     }
                 }
                 "sandbox" => crate::feature::turn_on(),
+                "bare" => {
+                    if let Err(e) = app.toggle_sandbox() {
+                        fatal(&format!("Couldn't save that: {e}"));
+                    }
+                }
                 "builds" => {
                     if let Err(e) = app.toggle_builds() {
                         fatal(&format!("Couldn't save that: {e}"));

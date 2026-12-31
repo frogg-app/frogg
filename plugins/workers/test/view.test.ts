@@ -106,8 +106,7 @@ test("the guide carries the link and the download row its address; the tool says
   const [row] = downloadItems("http://h:1", {
     downloads: files,
     version: "0.2.0",
-    missing: null,
-    getting: null,
+    missing: [],
     problem: null,
   });
   assert.equal(row.url, "http://h:1/download/frogg-worker-windows-x64.zip");
@@ -123,11 +122,26 @@ test("the guide carries the link and the download row its address; the tool says
   assert.equal(browserHelp([pc({})], "ws://x", ["1"], "a").available, true);
 });
 
+test("the download rows name each system and say when the worker can't be reached", () => {
+  const none = { downloads: [], version: null, missing: [], problem: null };
+  assert.match(downloadItems("", none)[0].title, /^Looking/);
+  const [row] = downloadItems("", { ...none, problem: "github.com answered 404" });
+  assert.match(`${row.title} ${row.subtitle}`, /can't be reached yet .*answered 404/);
+  const files = ["linux-x64", "macos-arm64", "macos-x64"];
+  const downloads = files.map((p) => ({ file: `Frogg-Worker-1.0.0-${p}.zip`, bytes: 1 }));
+  assert.deepEqual(
+    downloadItems("", { ...none, version: "1.0.0", downloads }).map((r) => r.title),
+    ["Download for Linux", "Download for macOS (arm64)", "Download for macOS (x64)"],
+  );
+});
+
 test("builds: shown per computer, one at a time, and the tool says when none are taken", () => {
   assert.equal(status(pc({ building: true })), "1 build");
   assert.equal(status(pc({ jobs: 2, building: true })), "2 browsers, 1 build");
   assert.match(panelItems([pc({ builds: true })])[0].subtitle, /takes builds/);
   assert.doesNotMatch(panelItems([pc({})])[0].subtitle, /builds/);
+  assert.match(panelItems([pc({ unsandboxed: true })])[0].subtitle, /no sandbox/);
+  assert.doesNotMatch(panelItems([pc({})])[0].subtitle, /no sandbox/);
   assert.equal(buildHelp([pc({})], "hub", 6971).available, false);
   assert.equal(buildHelp([pc({ builds: true, building: true })], "hub", 6971).available, false);
   const help = buildHelp([pc({ builds: true })], "hub", 7000);

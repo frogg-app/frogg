@@ -2,9 +2,27 @@ use super::*;
 use std::io::Write as _;
 
 /// A throwaway key made for these tests, a one-file zip and its signature by `cargo tauri signer`.
-const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI3MjY2N0Y4RjY0OTlDRDAKUldUUW5FbjIrR2NtdDZUVjFObFY5aW9IWHlYdmRPRFhvdjlFdkdTVXBJQzRHV3Blb0pKdUZKWEMK";
-const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUUW5FbjIrR2NtdDdtSGN4MjZBQ0NOYnl5Q0w1Z2E1RytTYUNJQmNFeUJzTERibnZtcXNPNnY3UUY0b29xMDdrWTVkVlZLYzVxN3hkTXM1L0U0WkpqVWV5aTczM1BIWHdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTE3NTY1CWZpbGU6RnJvZ2ctV29ya2VyLTEuOC4wLW5leHQuNDUtd2luZG93cy14NjQuemlwCkNpTFRtSUYxUFdWSCtxcmpob1BZZDdZa3ZVWXdmOHZ0NE1aZjFLRG1LVmZUTVFBalNkVjcwNU9WOXFOY2k2djNsYzBRWTl1dlI3elN3Nkp4YTRWWkN3PT0K";
+const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIzQThEQzVBMzVERkNDQzAKUldUQXpOODFXdHlvczAveFo5eUlQcndUR1R0ZjNCQjBzTkM5Uk0wK1pQTE5TTVVZb25RaDdzYmYK";
+const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUQXpOODFXdHlvcy9lZDFIbXNublNwcVllcU44VzdxZktLeXVkZkdpYk95eG5BM1NGNmVpRGlmYlU5VDNGRVNieis1T0RMNTVKU2RwVERRVUpsT0RHOG5IbFNNNldhRVEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAyNTQ5CWZpbGU6RnJvZ2ctV29ya2VyLTAuOC4zLXdpbmRvd3MteDY0LnppcApEeUhUVEhRTWpqckd2ajJ1bEVJWmJab3F1NFZtUU55b1hGbGFMNGxncGYyYmJZalh3eDhVNDhxZ2xBU3RHYmorRGg0a3RLQ1Rqd01pRnptcHNlL2VDdz09Cg==";
 const PACKAGE: &str = "UEsDBBQAAAAAAAAAIVCDFtyMAQAAAAEAAAAdAAAAZnJvZ2ctd29ya2VyL2Zyb2dnLXdvcmtlci5leGV4UEsBAhQDFAAAAAAAAAAhUIMW3IwBAAAAAQAAAB0AAAAAAAAAAAAAAIABAAAAAGZyb2dnLXdvcmtlci9mcm9nZy13b3JrZXIuZXhlUEsFBgAAAAABAAEASwAAADwAAAAAAA==";
+
+/// `frogg-worker.json` for that package, its signature, and one of the same text as `other.json`.
+const MANIFEST: &str = r#"{
+  "version": "0.8.3",
+  "packages": {
+    "windows-x64": {
+      "file": "Frogg-Worker-0.8.3-windows-x64.zip",
+      "url": "https://github.com/frogg-app/frogg/releases/download/worker-v0.8.3/Frogg-Worker-0.8.3-windows-x64.zip",
+      "sha256": "e26a72f23dabfa59802011129282ae82e210c9004dd4616888cc8bf7e07fccae",
+      "bytes": 157,
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUQXpOODFXdHlvcy9lZDFIbXNublNwcVllcU44VzdxZktLeXVkZkdpYk95eG5BM1NGNmVpRGlmYlU5VDNGRVNieis1T0RMNTVKU2RwVERRVUpsT0RHOG5IbFNNNldhRVEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAyNTQ5CWZpbGU6RnJvZ2ctV29ya2VyLTAuOC4zLXdpbmRvd3MteDY0LnppcApEeUhUVEhRTWpqckd2ajJ1bEVJWmJab3F1NFZtUU55b1hGbGFMNGxncGYyYmJZalh3eDhVNDhxZ2xBU3RHYmorRGg0a3RLQ1Rqd01pRnptcHNlL2VDdz09Cg=="
+    }
+  }
+}
+"#;
+const MANIFEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUQXpOODFXdHlvczgwWEhvUTNSdmtTb1N5TEdQY1NlZ2ZraWZUdnRBTkgvRkJvMlpacDZXVmdoNHk0czZPeFd1Ui91WnpZSU44WElSYkFVSEUzcGJxM1BjMkRnMy9JMGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAyNTQ5CWZpbGU6ZnJvZ2ctd29ya2VyLmpzb24KeDNLUGNBQ0VxTzQ0QWprd1Z2eGdLd1QvajhEV3dWMHpjMElNSHU2QWE5NXRBekJIS2lxbGxSN1hoRHhoUnJhazliRitRa0xONG5yRWk1YW1FczdFREE9PQo=";
+const OTHER_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUQXpOODFXdHlvcyt5NnJRWjl2bkJpZ3VNT3lXaEJGa1BFSE0vRzZUK1RITnN6eGxlNjlObzQyWkNHMWFUblJUdTZNb3dCVmJyT2Q0T3Z5dCtlTXM1dWZwZWdZSklkYmdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAyNTQ5CWZpbGU6b3RoZXIuanNvbgpPOXovbE9XWDU1Vm8rd3hPM1dnOC9ZbDlMbkNxWnVmQ1QxWmEyOHNpb3g2N1RiQ0VBZnhENmdXcmhJRHptK3pFUGp3SDlIQ1ducHNDUEJ4bGxXU3ZBZz09Cg==";
+const WINDOWS: &str = "windows-x64";
 
 fn package() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
@@ -12,12 +30,12 @@ fn package() -> Vec<u8> {
         .unwrap()
 }
 
-fn version(v: &str) -> semver::Version {
-    semver::Version::parse(v).unwrap()
+fn version(v: &str) -> Version {
+    Version::parse(v).unwrap()
 }
 
 fn name(v: &str) -> String {
-    package_name(&version(v))
+    package_name(&version(v), WINDOWS)
 }
 
 #[test]
@@ -65,13 +83,13 @@ fn accepts_only_exact_pairing_links() {
 
 #[test]
 fn accepts_the_signed_package_under_its_own_name() {
-    let file = name("1.8.0-next.45");
+    let file = name("0.8.3");
     assert_eq!(verify(&package(), SIGNATURE, KEY, &file), Ok(()));
 }
 
 #[test]
 fn refuses_a_tampered_package() {
-    let file = name("1.8.0-next.45");
+    let file = name("0.8.3");
     for i in [0, 60, package().len() - 1] {
         let mut bytes = package();
         bytes[i] ^= 1;
@@ -85,7 +103,7 @@ fn refuses_another_key_and_missing_signatures() {
     let conf: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     let frogg = conf["plugins"]["updater"]["pubkey"].as_str().unwrap();
-    let file = name("1.8.0-next.45");
+    let file = name("0.8.3");
     let e = verify(&package(), SIGNATURE, frogg, &file).unwrap_err();
     // The key itself must be readable: a broken one would fail this test for the wrong reason.
     assert!(e.to_lowercase().contains("key"), "{e}");
@@ -96,11 +114,11 @@ fn refuses_another_key_and_missing_signatures() {
 
 #[test]
 fn refuses_an_older_or_renamed_package() {
-    // Rightly signed, but as next.45: serving it for another version or product must fail.
+    // Rightly signed, but as 0.8.3: serving it for another version or product must fail.
     for file in [
-        name("1.8.0-next.46"),
-        name("1.8.0-next.44"),
-        "Frogg-Next-1.8.0-next.45-windows-x64.exe".into(),
+        name("0.8.4"),
+        name("0.8.2"),
+        "Frogg-Next-0.8.3-windows-x64.exe".into(),
     ] {
         assert!(verify(&package(), SIGNATURE, KEY, &file).is_err(), "{file}");
     }
@@ -112,32 +130,174 @@ fn refuses_an_edited_signed_name() {
         let b = base64::engine::general_purpose::STANDARD.decode(s).unwrap();
         String::from_utf8(b).unwrap()
     };
-    let edited = text(SIGNATURE).replace("next.45", "next.46");
+    let edited = text(SIGNATURE).replace("0.8.3", "0.8.4");
     let edited = base64::engine::general_purpose::STANDARD.encode(edited);
-    assert!(verify(&package(), &edited, KEY, &name("1.8.0-next.46")).is_err());
+    assert!(verify(&package(), &edited, KEY, &name("0.8.4")).is_err());
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, Failure>) -> &'static str {
+    result.unwrap_err().0
+}
+
+fn feed() -> Feed {
+    read_feed(MANIFEST.as_bytes(), MANIFEST_SIGNATURE, KEY, WINDOWS).unwrap()
 }
 
 #[test]
-fn never_replaces_a_newer_worker() {
-    let dir = tempfile::tempdir().unwrap();
-    let ours = version("1.8.0-next.45");
-    assert!(needs_install(dir.path(), &ours));
-    fs::write(dir.path().join(EXE), "x").unwrap();
-    assert!(needs_install(dir.path(), &ours), "no version: incomplete");
-    for (installed, replace) in [
-        ("1.8.0-next.44", true),
-        ("1.8.0-next.9", true),
-        ("1.8.0-next.45\n", false),
-        ("1.8.0-next.46", false),
-        ("1.8.0", false),
-        ("garbage", true),
+fn reads_a_signed_manifest_and_its_package() {
+    let feed = feed();
+    assert_eq!(feed.version, version("0.8.3"));
+    assert_eq!(
+        feed.url,
+        "https://github.com/frogg-app/frogg/releases/download/worker-v0.8.3/\
+         Frogg-Worker-0.8.3-windows-x64.zip"
+    );
+    assert_eq!(check(&package(), &feed, KEY), Ok(()));
+    let elsewhere = read_feed(MANIFEST.as_bytes(), MANIFEST_SIGNATURE, KEY, "linux-x64");
+    assert_eq!(code(elsewhere), "missing");
+}
+
+#[test]
+fn refuses_a_manifest_not_signed_as_the_feed() {
+    let read =
+        |text: &str, signature: &str| code(read_feed(text.as_bytes(), signature, KEY, WINDOWS));
+    // Rightly signed, but under another name.
+    assert_eq!(
+        verify(MANIFEST.as_bytes(), OTHER_SIGNATURE, KEY, "other.json"),
+        Ok(())
+    );
+    assert_eq!(read(MANIFEST, OTHER_SIGNATURE), "untrusted");
+    let edited = MANIFEST.replace("\"bytes\": 157", "\"bytes\": 158");
+    assert_ne!(edited, MANIFEST);
+    assert_eq!(read(&edited, MANIFEST_SIGNATURE), "untrusted");
+    assert_eq!(read(MANIFEST, SIGNATURE), "untrusted");
+    assert_eq!(read(MANIFEST, ""), "untrusted");
+}
+
+#[test]
+fn refuses_a_manifest_that_names_anything_else() {
+    assert!(parse_feed(MANIFEST.as_bytes(), WINDOWS).is_ok());
+    for (from, to) in [
+        ("\"version\": \"0.8.3\"", "\"version\": \"0.8.4\""),
+        ("0.8.3", "0.8.3-next.1"),
+        ("0.8.3", "0.8"),
+        ("0.8.3", " 0.8.3"),
+        ("0.8.3", "../0.8.3"),
+        ("\"file\": \"Frogg-Worker", "\"file\": \"Other"),
+        ("https://github.com", "http://github.com"),
+        ("frogg-app/frogg", "someone/frogg"),
+        ("/worker-v0.8.3/", "/worker-v0.8.2/"),
+        ("{", ""),
     ] {
-        fs::write(dir.path().join(VERSION_FILE), installed).unwrap();
-        assert_eq!(needs_install(dir.path(), &ours), replace, "{installed}");
+        let text = MANIFEST.replace(from, to);
+        assert_ne!(text, MANIFEST, "{from}");
+        let result = parse_feed(text.as_bytes(), WINDOWS);
+        assert_eq!(code(result), "untrusted", "{from} -> {to}");
     }
-    fs::write(dir.path().join(VERSION_FILE), "9.0.0").unwrap();
-    fs::remove_file(dir.path().join(EXE)).unwrap();
-    assert!(needs_install(dir.path(), &ours), "nothing to start");
+}
+
+#[test]
+fn refuses_a_package_the_manifest_does_not_describe() {
+    let (good, zip) = (feed(), package());
+    let mut other = zip.clone();
+    other[60] ^= 1;
+    let refused = |package: &[u8], feed: &Feed| match check(package, feed, KEY) {
+        Err(Failure("untrusted", why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(&other, &good).contains("checksum"));
+    assert!(refused(&zip[1..], &good).contains("bytes"));
+    let mut feed = good.clone();
+    feed.bytes += 1;
+    assert!(refused(&zip, &feed).contains("bytes"));
+    let mut feed = good.clone();
+    feed.sha256 = "0".repeat(64);
+    assert!(refused(&zip, &feed).contains("checksum"));
+    // Size and checksum are right, the package's own signature isn't.
+    let mut feed = good;
+    feed.signature = MANIFEST_SIGNATURE.into();
+    refused(&zip, &feed);
+}
+
+/// A PC's %LOCALAPPDATA%.
+struct Pc(tempfile::TempDir);
+
+impl Pc {
+    fn new() -> Self {
+        Pc(tempfile::tempdir().unwrap())
+    }
+    fn put(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.0.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+    fn installed(&self, version: &str) -> PathBuf {
+        self.put("Programs/Frogg Worker/version", version);
+        self.put("Programs/Frogg Worker/frogg-worker.exe", "x")
+    }
+    fn ran(&self, version: &str) {
+        self.put("FroggWorker/running", version);
+    }
+    fn updated(&self, version: &str) -> PathBuf {
+        self.ran(version);
+        let exe = format!("FroggWorker/versions/{version}/frogg-worker/frogg-worker.exe");
+        self.put(&exe, "x")
+    }
+    fn plan(&self, latest: &str) -> Result<Plan, Failure> {
+        plan(self.0.path(), Some(&version(latest)))
+    }
+}
+
+#[test]
+fn installs_only_a_newer_worker() {
+    let pc = Pc::new();
+    assert_eq!(pc.plan("0.8.3"), Ok(Plan::Install));
+    assert_eq!(code(plan(pc.0.path(), None)), "missing");
+    let exe = pc.installed("0.8.3\n");
+    assert_eq!(pc.plan("0.8.10"), Ok(Plan::Install));
+    assert_eq!(pc.plan("0.8.3"), Ok(Plan::Start(exe.clone())));
+    assert_eq!(pc.plan("0.8.2"), Ok(Plan::Start(exe.clone())), "downgrade");
+    assert_eq!(plan(pc.0.path(), None), Ok(Plan::Start(exe.clone())));
+    fs::remove_file(exe).unwrap();
+    assert_eq!(pc.plan("0.8.3"), Ok(Plan::Install), "nothing to start");
+}
+
+#[test]
+fn counts_the_version_a_worker_updated_itself_to() {
+    let pc = Pc::new();
+    pc.installed("0.8.3");
+    let updated = pc.updated("0.8.5");
+    assert_eq!(pc.plan("0.8.6"), Ok(Plan::Install));
+    for latest in ["0.8.5", "0.8.4"] {
+        assert_eq!(pc.plan(latest), Ok(Plan::Start(updated.clone())));
+    }
+    // Installed again later: that one is the newest.
+    let installed = pc.installed("0.8.6");
+    assert_eq!(pc.plan("0.8.6"), Ok(Plan::Start(installed)));
+}
+
+#[test]
+fn never_goes_below_a_worker_run_from_elsewhere() {
+    let pc = Pc::new();
+    pc.ran("0.8.5");
+    assert_eq!(code(pc.plan("0.8.4")), "failed");
+    assert_eq!(pc.plan("0.8.5"), Ok(Plan::Install));
+    let exe = pc.installed("0.8.3");
+    assert_eq!(pc.plan("0.8.4"), Ok(Plan::Start(exe)));
+    assert_eq!(pc.plan("0.8.5"), Ok(Plan::Install));
+}
+
+#[test]
+fn an_app_version_is_older_than_any_worker() {
+    for old in ["1.8.0-next.56", "1.8.0+1", "garbage", ""] {
+        let pc = Pc::new();
+        let exe = pc.installed(old);
+        assert_eq!(pc.plan("0.8.3"), Ok(Plan::Install), "{old:?}");
+        assert_eq!(plan(pc.0.path(), None), Ok(Plan::Start(exe)));
+        pc.ran(old);
+        assert_eq!(pc.plan("0.8.3"), Ok(Plan::Install), "{old:?}");
+    }
 }
 
 fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {

@@ -25,6 +25,11 @@ pub struct Config {
     pub accept_ci: bool,
     /// Most disk space for tools kept between builds and CI jobs.
     pub pack_cache_mb: u64,
+    /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
+    /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
+    pub no_sandbox: bool,
+    /// Get newer Frogg Workers from Frogg's releases and start them, without being asked.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -43,6 +48,8 @@ impl Default for Config {
             accept_builds: false,
             accept_ci: false,
             pack_cache_mb: 6000,
+            no_sandbox: false,
+            auto_update: true,
         }
     }
 }
@@ -66,6 +73,7 @@ impl Config {
             "packCacheMb" => self.pack_cache_mb = within(1000, 100_000).into(),
             "keepWarmMinutes" => self.keep_warm_minutes = within(1, 120).into(),
             "runOnBattery" => self.run_on_battery = value != 0,
+            "autoUpdate" => self.auto_update = value != 0,
             _ => return false,
         }
         true
@@ -137,7 +145,8 @@ mod tests {
         assert!(before.get("link").is_none());
         assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
         assert!(c.set("runOnBattery", 1) && c.run_on_battery);
-        for key in ["link", "acceptBuilds", "acceptCi", "nope"] {
+        assert_eq!(before["noSandbox"], false);
+        for key in ["link", "acceptBuilds", "acceptCi", "noSandbox", "nope"] {
             assert!(!c.set(key, 1));
         }
         assert_eq!(c.link, "secret");

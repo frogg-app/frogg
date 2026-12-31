@@ -12,6 +12,8 @@ pub struct Info {
     pub version: String,
     /// As providers name it: `x64` or `arm64`. Empty for workers before 0.4.
     pub arch: String,
+    /// Its owner turned the sandbox off: jobs run on the PC itself. Workers before 0.8.3 never do.
+    pub unsandboxed: bool,
 }
 
 /// Text from another computer, safe to show on one line.
@@ -40,7 +42,17 @@ impl Info {
                 "aarch64" => "arm64".into(),
                 a => plain(a),
             },
+            unsandboxed: i.unsandboxed,
         }
+    }
+}
+
+/// Whether a worker of this version is older than the hub works with. One that doesn't say isn't.
+pub fn too_old(version: &str) -> bool {
+    let number = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|n| n.parse().ok()).collect() };
+    match (number(version), number(MIN_WORKER)) {
+        (Some(has), Some(needs)) => has < needs,
+        _ => false,
     }
 }
 

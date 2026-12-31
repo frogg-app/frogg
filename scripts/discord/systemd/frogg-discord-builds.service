@@ -1,0 +1,9 @@
+[Unit]
+Description=Remove idle or oversized Cargo build folders from the Frogg Discord triage folder
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+WorkingDirectory=%h/.frogg/discord-triage/repo
+ExecStart=/usr/bin/env node scripts/discord/builds.mjs
