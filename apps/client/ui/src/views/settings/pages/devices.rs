@@ -147,7 +147,11 @@ pub fn list_rpc() -> config::Rpc {
 #[component]
 pub fn Devices() -> impl IntoView {
     if config::feature_untracked("userProfiles") != Some(true) {
-        return view! { <Note>"This daemon does not list devices per user yet. Update it to manage devices here."</Note> }.into_any();
+        return view! {
+            <Note>"This daemon does not list devices per user yet. Update it to manage devices here."</Note>
+            <crate::views::guests::SandboxesSection />
+        }
+        .into_any();
     }
     let devices = list_rpc();
     let v5 = config::feature_untracked("userProfilesV5") == Some(true);
@@ -189,6 +193,7 @@ pub fn Devices() -> impl IntoView {
                 }}
             </RpcStatus>
         </Section>
+        <crate::views::guests::SandboxesSection />
         <Section title="Sign out everywhere">
             <Row label="Revoke all other devices" hint="Signs out every other device you may manage and rotates their keys">
                 <Confirm label="Revoke all" confirm="Revoke all others" on_confirm=revoke_all pending=Signal::derive(move || all.busy()) />

@@ -1386,13 +1386,15 @@ pub fn Composer(
                             </button>
                             <span class="cc-k" data-k="provider"><ProviderChip session=session rows=rows compact=compact /></span>
                             <AgentControls session=session />
-                            <span class="cc-k" data-k="account"><AccountChip session=session /></span>
+                            {(!crate::state::guest::on_untracked()).then(|| view! {
+                                <span class="cc-k" data-k="account"><AccountChip session=session /></span>
+                            })}
                             <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
                     }}
                     <span class="spacer"></span>
-                    {(!side).then(|| view! { <PluginComposerActions session=session /> })}
+                    {(!side && !crate::state::guest::on_untracked()).then(|| view! { <PluginComposerActions session=session /> })}
                     <super::dictation::Dictation text=text on_auto_send=Callback::new(move |()| submit(false)) />
                     <button
                         class="icon-btn composer-expand"
@@ -1676,7 +1678,11 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
             .get()
             .or_else(|| model_def(&defs, None).and_then(|d| opt_str(d, "id")))
             .unwrap_or_default();
-        if !shown.is_empty() && !options.iter().any(|o| o.value == shown) {
+        // A sandbox lists only what it may use.
+        if !shown.is_empty()
+            && !crate::state::guest::on()
+            && !options.iter().any(|o| o.value == shown)
+        {
             options.insert(0, SelectOption::new(shown.clone(), shown.clone()));
         }
         let id = a.id.clone();

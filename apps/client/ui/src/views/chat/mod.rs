@@ -681,7 +681,7 @@ fn ChatHead(
                     let tip = full.clone();
                     view! { <span class="t-display chat-title chat-title-reveal" title=tip>{full}</span> }
                 }}
-                <devserver::DevServerChip session=session />
+                {(!crate::state::guest::on_untracked()).then(|| view! { <devserver::DevServerChip session=session /> })}
                 <usage_slot::UsageSlot session=session host=usage_slot::UsageHost::Header />
                 <session_menu::SessionMenu session=session rows=rows />
             </div>

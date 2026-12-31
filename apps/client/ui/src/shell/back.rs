@@ -91,12 +91,14 @@ fn can_back(app: AppState) -> bool {
         || ui.new_session_open.get()
         || ui.host_sheet_open.get()
         || super::modal_stack::depth() > 0
-        || if app.viewport.phone() {
+        // A sandbox is always in a chat: there is no list to go back to.
+        || (!crate::state::guest::on()
+            && (if app.viewport.phone() {
             super::layout::has_phone_detail(app)
         } else {
             ui.selected.get().is_some()
         }
-        || ui.tool.get() != Tool::Sessions
+        || ui.tool.get() != Tool::Sessions))
 }
 
 /// Closes the topmost thing; false at the root.
@@ -121,6 +123,9 @@ fn go_back(app: AppState) -> bool {
     if overlay_open() {
         send_escape();
         return true;
+    }
+    if crate::state::guest::on_untracked() {
+        return false;
     }
     if ui.tool.get_untracked() == Tool::Projects && ui.project_view.get_untracked().is_some() {
         ui.project_view.set(None);

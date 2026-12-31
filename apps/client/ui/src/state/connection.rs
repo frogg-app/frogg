@@ -201,6 +201,63 @@ fn take_web_login() -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// Signs in as the sign-in page does, and loads the page again to connect with the credential.
+/// `Err` has the refusal's status; none when the daemon can't be reached.
+pub async fn web_sign_in(username: &str, password: &str) -> Result<(), Option<u16>> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let window = web_sys::window().ok_or(None)?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    let body = serde_json::json!({ "username": username, "password": password });
+    init.set_body(&body.to_string().into());
+    let request = web_sys::Request::new_with_str_and_init("/login", &init).map_err(|_| None)?;
+    let _ = request.headers().set("Content-Type", "application/json");
+    let reply = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| None)?;
+    let reply: web_sys::Response = reply.dyn_into().map_err(|_| None)?;
+    if reply.status() != 201 {
+        return Err(Some(reply.status()));
+    }
+    let text = JsFuture::from(reply.text().map_err(|_| None)?)
+        .await
+        .ok()
+        .and_then(|t| t.as_string())
+        .ok_or(None)?;
+    if let Ok(Some(store)) = window.session_storage() {
+        let _ = store.set_item(WEB_LOGIN_KEY, &text);
+    }
+    window.location().reload().map_err(|_| None)
+}
+
+/// Whether the page comes from a sandbox: `guest` in its connection hint, else by what only a
+/// sandbox does. It has a sign-in, which a browser holding its cookie is sent past, and no
+/// pairing page.
+async fn page_is_sandbox() -> bool {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let hint = js_sys::Reflect::get(&window, &"__FROGG_INITIAL_DAEMON_CONNECTION__".into());
+    let said = hint.and_then(|h| js_sys::Reflect::get(&h, &"guest".into()));
+    if let Some(said) = said.ok().and_then(|v| v.as_bool()) {
+        return said;
+    }
+    let get = |path: &'static str| {
+        let sent = window.fetch_with_str(path);
+        async move {
+            let reply = JsFuture::from(sent).await.ok()?;
+            reply.dyn_into::<web_sys::Response>().ok()
+        }
+    };
+    match get("/login").await {
+        Some(r) if r.redirected() => get("/pair").await.is_some_and(|r| r.status() == 404),
+        _ => false,
+    }
+}
+
 /// The host a sign-in on its web client leads to.
 fn signed_in_host(served: &Served, login: &Value) -> Option<Host> {
     let text = |key: &str| {
@@ -476,6 +533,7 @@ impl Connections {
     fn adopt_served(&self, served: &Served) {
         if let Some(host) = take_web_login().and_then(|login| signed_in_host(served, &login)) {
             let host = self.hosts.upsert(host);
+            super::guest::ask(&host.id);
             self.hosts.active_id.set(Some(host.id));
             return;
         }
@@ -485,6 +543,15 @@ impl Connections {
                 .find(|h| !h.is_relay() && h.endpoint == served.endpoint)
                 .cloned()
         });
+        // Without a credential it will be refused: whether as a sandbox is found out first.
+        let ask = |host: &Host| {
+            if host.password.is_none() {
+                super::guest::ask(&host.id);
+            }
+        };
+        if let Some(host) = &known {
+            ask(host);
+        }
         match known {
             // Saved before the page said so, or by hand: a page on https cannot use plain ws.
             Some(host) if served.tls && host.tls != Some(true) => {
@@ -497,10 +564,17 @@ impl Connections {
                 let mut host = Host::new(name, served.endpoint.clone());
                 host.tls = Some(served.tls);
                 let host = self.hosts.add(host);
+                ask(&host);
                 self.hosts.active_id.set(Some(host.id));
             }
             None => {}
         }
+    }
+
+    fn is_served(&self, host_id: &str) -> bool {
+        served()
+            .zip(self.hosts.find_untracked(host_id))
+            .is_some_and(|(served, host)| served.endpoint == host.endpoint)
     }
 
     /// The active host's client, when it has one.
@@ -862,6 +936,21 @@ impl Connections {
                         c.set_reconnect_enabled(false);
                     }
                 }
+                // Refused where the page came from: a sandbox asks for its login, never to pair.
+                let refused = error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("pairing required"));
+                if refused && self.is_served(host_id) {
+                    let id = host_id.to_owned();
+                    spawn_local(async move {
+                        if super::guest::known(&id) || page_is_sandbox().await {
+                            super::guest::signed_out(&id);
+                        }
+                        super::guest::answered(&id);
+                    });
+                } else {
+                    super::guest::answered(host_id);
+                }
                 self.set_link(host_id, |l| {
                     l.conn = Conn::Offline;
                     l.error = error;
@@ -908,6 +997,7 @@ impl Connections {
             .as_ref()
             .and_then(|i| i.hostname_str())
             .map(str::to_owned);
+        super::guest::note(host_id, info.as_ref().map(|i| &i.raw));
         let server_id = info.as_ref().map(|i| i.server_id.clone());
         let version = info
             .as_ref()
