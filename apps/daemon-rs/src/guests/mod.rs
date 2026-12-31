@@ -14,6 +14,8 @@ mod clone;
 #[cfg(target_os = "linux")]
 mod container;
 #[cfg(target_os = "linux")]
+mod disk;
+#[cfg(target_os = "linux")]
 mod egress;
 #[cfg(target_os = "linux")]
 mod gateway;
@@ -49,11 +51,11 @@ pub fn claims(kind: &str) -> bool {
 
 /// Takes over the sandboxes of this home, and starts those that ran. `enabled` is the brand's
 /// `guestAccess.enabled`; nothing at run time can change it.
-pub fn init(enabled: bool, home: &Path, listen: &str) {
+pub fn init(enabled: bool, home: &Path) {
     #[cfg(target_os = "linux")]
-    manager::init(enabled, home, listen);
+    manager::init(enabled, home);
     #[cfg(not(target_os = "linux"))]
-    let _ = (enabled, home, listen);
+    let _ = (enabled, home);
 }
 
 /// Whether this daemon can run sandboxes at all (`server_info.features.guestAccess`).
@@ -69,8 +71,15 @@ pub async fn shutdown() {
     }
 }
 
-/// Answers a `guests.*` request. The caller has checked that it comes from an owner.
-pub async fn handle(message: &Value, device: Option<&str>) -> Value {
+/// Answers a `guests.*` request. `owner` is the role the caller's device has now. It is checked
+/// here as well as by the session's own gate: a sandbox holds copies of the owner's sign-ins.
+pub async fn handle(message: &Value, device: Option<&str>, owner: bool) -> Value {
+    if !owner {
+        return reply(
+            message,
+            Err("Only an owner device can manage sandboxes".into()),
+        );
+    }
     #[cfg(target_os = "linux")]
     let result = match manager::global() {
         Some(guests) => guests.handle(message, device).await,
@@ -98,4 +107,20 @@ fn reply(message: &Value, result: Result<Value, String>) -> Value {
         }
     }
     json!({ "type": crate::device_rpc::response_kind(kind), "payload": payload })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_an_owner_is_answered() {
+        for kind in TYPES {
+            let ask = json!({ "type": kind, "requestId": "r" });
+            let reply = handle(&ask, Some("crd_x"), false).await;
+            let error = reply["payload"]["error"].as_str().unwrap();
+            assert!(error.contains("owner"), "{kind}: {error}");
+            assert_eq!(reply["type"], crate::device_rpc::response_kind(kind));
+        }
+    }
 }

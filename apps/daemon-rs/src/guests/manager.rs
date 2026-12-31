@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use super::accounts::{self, Cli, Secret, Source, Upstream};
 use super::container::{self, Spec};
@@ -18,15 +19,19 @@ use super::policy::Rules;
 use super::records::{private_dir, Grant, Login, Record, Records};
 use super::spend::Ledger;
 use super::tunnel::Tunnel;
-use super::{clone, sock};
+use super::{clone, disk, sock};
 use crate::agents::provider::ProviderSpec;
 
 const MAX_SANDBOXES: usize = 8;
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
 const START_LIMIT: Duration = Duration::from_secs(90);
-/// What a sandbox may write to the host's disk, its copy of the project included.
+/// What a sandbox may keep on the host's disk, its copy of the project included. Nothing without
+/// root can stop a write, so this is looked at while it runs (`disk.rs`).
 const DISK_LIMIT: u64 = 20 << 30;
+const FILES_LIMIT: u64 = 1_000_000;
+/// Visitors' connections to one page.
+const PAGE_CONNECTIONS: usize = 64;
 /// The gateway's address inside, where `socat` passes it to the socket.
 const GATEWAY_INSIDE: &str = "http://127.0.0.1:8787";
 
@@ -36,12 +41,11 @@ pub fn global() -> Option<Arc<Guests>> {
     GLOBAL.get().cloned()
 }
 
-pub fn init(enabled: bool, home: &Path, listen: &str) {
+pub fn init(enabled: bool, home: &Path) {
     let settings = Settings {
         enabled,
         home: home.to_path_buf(),
         user_home: PathBuf::from(crate::agents::user_home()),
-        listen: listen.to_string(),
         image: crate::branding::env_value("SANDBOX_IMAGE")
             .unwrap_or_else(|| format!("frogg-sandbox:{}", env!("CARGO_PKG_VERSION"))),
         cloudflared: "cloudflared".into(),
@@ -61,8 +65,6 @@ pub struct Settings {
     pub home: PathBuf,
     /// Where the owner's CLIs keep their sign-ins.
     pub user_home: PathBuf,
-    /// The daemon's own address; pages without a tunnel answer on the same interface.
-    pub listen: String,
     pub image: String,
     pub cloudflared: String,
 }
@@ -83,6 +85,9 @@ enum State {
 struct Slot {
     state: Mutex<State>,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// One for as long as the daemon runs: a request that outlives a restart of the sandbox is
+    /// still counted where the next ones look.
+    ledger: OnceLock<Arc<Ledger>>,
 }
 
 impl Slot {
@@ -131,6 +136,7 @@ impl Guests {
     /// before has no gateway any more, so it is made again.
     async fn resume(self: Arc<Self>) {
         for record in self.records.all() {
+            Tunnel::end_leftover(&self.records.dir(&record.id));
             if let Err(error) = container::remove(&name(&record.id)).await {
                 tracing::warn!(id = %record.id, %error, "could not clear a sandbox");
             }
@@ -198,7 +204,9 @@ impl Guests {
                 let hash = password_hash(&message["password"])?;
                 self.records.update(&id, |r| r.password_hash = hash)?;
                 self.audit(device, "guest.set_password", &id);
-                // The new hash is read at the next start, which also signs every device out.
+                // The new hash is read at the next start, which also signs every device out. That is
+                // done by files inside the sandbox, so it does not hold against someone who
+                // changed those: only another sandbox does.
                 if self.records.get(&id).is_some_and(|r| r.wanted) {
                     self.slot(&id).set(State::Starting);
                     self.start_in_background(id.clone());
@@ -285,6 +293,7 @@ impl Guests {
         let (grants, files) = self.grants(&message["grants"], limit)?;
         let clis = self.clis(&grants)?;
         user_ids()?;
+        disk::room(&self.settings.home)?;
         container::ready(&self.settings.image, &clis).await?;
 
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
@@ -303,6 +312,7 @@ impl Guests {
                 grants,
                 spend_limit_usd: limit,
                 spent_usd: 0.0,
+                held_usd: 0.0,
                 tunnel,
                 created_at: crate::now_iso8601(),
                 wanted: true,
@@ -386,12 +396,9 @@ impl Guests {
                         {
                             return Err(format!("Choose the highest effort for \"{model}\""));
                         }
-                        let unknown = gateway::price_of(upstream, &model).is_none();
-                        if limit.is_some() && unknown && !upstream.no_cost {
-                            return Err(format!(
-                                "The price of \"{model}\" on this account is not known, so a spending limit cannot hold. Remove the limit or the model."
-                            ));
-                        }
+                    }
+                    if limit.is_some() {
+                        priced(&spec, &models, upstream)?;
                     }
                     Login::Gateway
                 }
@@ -472,17 +479,7 @@ impl Guests {
         self.records.update(id, |r| r.wanted = false)?;
         self.stop(id).await?;
         let dir = self.records.dir(id);
-        let gone = tokio::task::spawn_blocking(move || {
-            // A folder the sandbox made read-only would keep its files.
-            open_folders(&dir);
-            std::fs::remove_dir_all(&dir)
-        });
-        match gone.await.map_err(|e| e.to_string())? {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("The sandbox's files could not all be deleted: {e}"));
-            }
-            _ => {}
-        }
+        delete(&dir).await?;
         self.audit(device, "guest.remove", id);
         self.records.remove(id)?;
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -492,6 +489,7 @@ impl Guests {
 
     async fn run(&self, record: &Record) -> Res<(Running, String)> {
         let dir = self.records.dir(&record.id);
+        disk::room(&dir)?;
         let folder = |name: &str| -> Res<PathBuf> {
             let path = dir.join(name);
             private_dir(&path)?;
@@ -540,7 +538,12 @@ impl Guests {
                         Api::Chat => "openai-chat",
                         Api::Gemini => "gemini",
                     });
-                    let rules = rules(&spec, grant, &upstream)?;
+                    // Again: the account, or this version's prices, can have changed.
+                    if record.spend_limit_usd.is_some() {
+                        priced(&spec, &grant.models, &upstream)?;
+                    }
+                    let mut rules = rules(&spec, grant, &upstream)?;
+                    rules.limited = record.spend_limit_usd.is_some();
                     grants.insert(grant.provider.clone(), gateway::Grant { rules, upstream });
                 }
             }
@@ -564,15 +567,9 @@ impl Guests {
         let egress = Arc::new(Egress::new(hosts));
         servers.spawn(egress.serve(socket("egress.sock")?));
         if !grants.is_empty() {
-            let records = self.records.clone();
-            let id = record.id.clone();
-            let changed = Box::new(move |spent| {
-                if let Err(error) = records.update(&id, |r| r.spent_usd = spent) {
-                    tracing::error!(%error, "what a sandbox spent could not be saved");
-                }
-            });
-            let ledger = Ledger::new(record.spend_limit_usd, record.spent_usd, changed);
-            let gateway = Arc::new(Gateway::new(grants, token, Arc::new(ledger)));
+            let slot = self.slot(&record.id);
+            let ledger = slot.ledger.get_or_init(|| Arc::new(self.ledger(record)));
+            let gateway = Arc::new(Gateway::new(grants, token, ledger.clone()));
             servers.spawn(gateway.serve(socket("gateway.sock")?));
         }
 
@@ -593,20 +590,16 @@ impl Guests {
         let page = page.join("page.sock");
         self.wait_for_page(&spec.name, &page).await?;
 
-        let host = page_host(&self.settings.listen, record.tunnel);
-        let listener = self.page_listener(record, &host).await?;
+        let listener = self.page_listener(record).await?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         servers.spawn(serve_page(listener, page));
         let tunnel = match record.tunnel {
-            true => {
-                let empty = dir.join("tunnel.yml");
-                Some(Tunnel::open(&self.settings.cloudflared, port, &empty).await?)
-            }
+            true => Some(Tunnel::open(&self.settings.cloudflared, port, &dir).await?),
             false => None,
         };
         let url = match &tunnel {
             Some(tunnel) => tunnel.url.clone(),
-            None => page_url(&host, port),
+            None => page_url(&record.id, port),
         };
         let running = Running {
             _servers: servers,
@@ -616,7 +609,10 @@ impl Guests {
         Ok((running, url))
     }
 
-    async fn page_listener(&self, record: &Record, host: &str) -> Res<TcpListener> {
+    /// Only this machine reaches it: with a tunnel cloudflared is the way in, and without one a plain
+    /// address on the network would send the password in the clear.
+    async fn page_listener(&self, record: &Record) -> Res<TcpListener> {
+        let host = std::net::Ipv4Addr::LOCALHOST;
         // A tunnel left by a daemon that crashed must lead nowhere, so its port is never reused.
         if let Some(port) = record.port.filter(|_| !record.tunnel) {
             if let Ok(listener) = TcpListener::bind((host, port)).await {
@@ -629,6 +625,17 @@ impl Guests {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         self.records.update(&record.id, |r| r.port = Some(port))?;
         Ok(listener)
+    }
+
+    fn ledger(&self, record: &Record) -> Ledger {
+        let (records, id) = (self.records.clone(), record.id.clone());
+        let changed = move |spent, held| {
+            let saved = records.update(&id, |r| (r.spent_usd, r.held_usd) = (spent, held));
+            if let Err(error) = saved {
+                tracing::error!(%error, "what a sandbox spent could not be saved");
+            }
+        };
+        Ledger::new(record.spend_limit_usd, record.spent_usd, Box::new(changed))
     }
 
     async fn wait_for_page(&self, name: &str, page: &Path) -> Res<()> {
@@ -651,17 +658,26 @@ impl Guests {
     fn watch(self: &Arc<Self>, id: String, start: uuid::Uuid) {
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
-            for round in 1u64.. {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+            let mut container_due = Instant::now();
+            let mut walk_due = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(me) = me.upgrade() else { return };
                 let slot = me.slot(&id);
-                let mut why = container::stopped(&name(&id)).await;
-                if why.is_none() && round % 6 == 0 {
-                    let dir = me.records.dir(&id);
-                    let size = tokio::task::spawn_blocking(move || folder_size(&dir, DISK_LIMIT));
-                    if size.await.unwrap_or(0) > DISK_LIMIT {
-                        why = Some("The sandbox used more than 20 GB of disk".into());
-                    }
+                let dir = me.records.dir(&id);
+                let mut why = disk::room(&dir).err();
+                if why.is_none() && Instant::now() >= container_due {
+                    why = container::stopped(&name(&id)).await;
+                    container_due = Instant::now() + Duration::from_secs(10);
+                }
+                if why.is_none() && Instant::now() >= walk_due {
+                    let began = Instant::now();
+                    let walk = move || disk::within(&dir, DISK_LIMIT, FILES_LIMIT);
+                    let walk = tokio::task::spawn_blocking(walk).await;
+                    why = walk.unwrap_or(Ok(())).err();
+                    // A large folder takes a while to go through: no more than a tenth of the time.
+                    let pause = (began.elapsed() * 10).max(Duration::from_secs(15));
+                    walk_due = Instant::now() + pause;
                 }
                 let mut running = slot.running.lock().await;
                 let Some(now) = running.as_mut().filter(|r| r.start == start) else {
@@ -794,6 +810,7 @@ fn rules(spec: &ProviderSpec, grant: &Grant, upstream: &Upstream) -> Res<Rules> 
         },
         official: upstream.official(),
         local: upstream.kind == accounts::AuthKind::Local,
+        limited: false,
     })
 }
 
@@ -811,6 +828,12 @@ fn copy_sign_ins(files: &[accounts::CredentialFile], state: &Path) -> Res<()> {
                 .to_string()
                 .into_bytes();
         }
+        if file.to.ends_with(".codex/auth.json") {
+            // Codex keeps an API key beside the sign-in. That one is for the gateway only.
+            let mut all: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+            all["OPENAI_API_KEY"] = Value::Null;
+            bytes = all.to_string().into_bytes();
+        }
         let to = state.join(&file.to);
         if let Some(parent) = to.parent() {
             private_dir(parent)?;
@@ -820,40 +843,43 @@ fn copy_sign_ins(files: &[accounts::CredentialFile], state: &Path) -> Res<()> {
     Ok(())
 }
 
-/// The address a page listens on: only this machine when a tunnel leads to it.
-fn page_host(listen: &str, tunnel: bool) -> String {
-    let host = listen.rsplit_once(':').map(|(host, _)| host).unwrap_or("");
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if tunnel || host.parse::<std::net::IpAddr>().is_err() {
-        return "127.0.0.1".into();
+/// Refuses a model whose price is not known: no limit could hold.
+fn priced(spec: &ProviderSpec, models: &[String], upstream: &Upstream) -> Res<()> {
+    let known = |m: &String| gateway::price_of(upstream, &api_model(spec, m)).is_some();
+    match models.iter().find(|m| !upstream.no_cost && !known(m)) {
+        Some(model) => Err(format!(
+            "The price of \"{model}\" on this account is not known, so a spending limit cannot hold. Remove the limit or the model."
+        )),
+        None => Ok(()),
     }
-    host.into()
 }
 
-fn page_url(host: &str, port: u16) -> String {
-    let host = match host {
-        "0.0.0.0" | "::" => {
-            crate::device_store::primary_lan_ip().unwrap_or_else(|| "localhost".into())
-        }
-        host if host.contains(':') => format!("[{host}]"),
-        host => host.into(),
-    };
-    format!("http://{host}:{port}")
+/// A name of its own per sandbox, though all lead to this machine: browsers keep cookies by name
+/// and not by port, so on `localhost` every other app here would get this one's.
+fn page_url(id: &str, port: u16) -> String {
+    format!("http://{id}.localhost:{port}")
 }
 
 async fn serve_page(listener: TcpListener, page: PathBuf) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(256));
+    let slots = sock::Slots::new(PAGE_CONNECTIONS);
     loop {
-        let Ok(slot) = slots.clone().acquire_owned().await else {
-            return;
-        };
         let Ok((mut visitor, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Some(slot) = slots.take().await else {
             continue;
         };
         let page = page.clone();
         tokio::spawn(async move {
             let _slot = slot;
+            // One that says nothing holds no place inside, and none here for long.
+            let mut byte = [0u8; 1];
+            let first = visitor.peek(&mut byte);
+            let spoke = tokio::time::timeout(Duration::from_secs(20), first).await;
+            if !matches!(spoke, Ok(Ok(1))) {
+                return;
+            }
             if let Ok(mut inside) = sock::connect_untrusted(&page).await {
                 let _ = visitor.set_nodelay(true);
                 let _ = tokio::io::copy_bidirectional(&mut visitor, &mut inside).await;
@@ -877,37 +903,27 @@ async fn healthy(page: &Path) -> bool {
     matches!(answer, Ok(Some(())))
 }
 
-/// The size of a folder, without following links. Stops counting past `enough`.
-fn folder_size(dir: &Path, enough: u64) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    let mut size = 0;
-    let mut folders = vec![dir.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            size += meta.blocks() * 512;
-            if meta.is_dir() {
-                folders.push(entry.path());
-            }
-        }
-        if size > enough {
-            break;
-        }
+/// Deletes a sandbox's files, the copied sign-ins before all else.
+async fn delete(dir: &Path) -> Res<()> {
+    for place in [".claude", ".codex", ".gemini"] {
+        let _ = std::fs::remove_dir_all(dir.join("state").join(place));
     }
-    size
-}
-
-/// Gives the owner's permissions back to every folder, so all of it can be deleted.
-fn open_folders(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mut folders = vec![dir.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                folders.push(entry.path());
-            }
-        }
+    // `rm` manages what the sandbox can leave to get in the way: folders nested past any path
+    // length, and folders without permissions, which are given back first.
+    for (program, args) in [
+        ("chmod", ["-R", "u+rwX", "--"].as_slice()),
+        ("rm", ["-rf", "--"].as_slice()),
+    ] {
+        let mut command = crate::command::tool(program);
+        command.args(args).arg(dir);
+        command.stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::null());
+        command.stderr(std::process::Stdio::null());
+        let _ = command.status().await;
+    }
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("The sandbox's files could not all be deleted".into()),
     }
 }
 

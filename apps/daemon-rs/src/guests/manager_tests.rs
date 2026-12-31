@@ -55,7 +55,6 @@ fn host(enabled: bool) -> Host {
         enabled,
         home,
         user_home: user,
-        listen: "127.0.0.1:0".into(),
         image: "frogg-sandbox:does-not-exist".into(),
         cloudflared: "/nonexistent".into(),
     });
@@ -307,6 +306,7 @@ fn a_record_on_the_wire_says_what_is_enforced_and_holds_no_hash() {
         ],
         spend_limit_usd: Some(5.0),
         spent_usd: 1.5,
+        held_usd: 0.0,
         tunnel: false,
         created_at: "now".into(),
         wanted: true,
@@ -339,6 +339,7 @@ async fn the_list_is_private_and_survives_a_restart() {
         grants: vec![grant],
         spend_limit_usd: None,
         spent_usd: 0.0,
+        held_usd: 0.0,
         tunnel: false,
         created_at: "now".into(),
         wanted: false,
@@ -347,7 +348,7 @@ async fn the_list_is_private_and_survives_a_restart() {
     host.guests.records.add(record).unwrap();
     host.guests
         .records
-        .update("x", |r| r.spent_usd = 2.0)
+        .update("x", |r| (r.spent_usd, r.held_usd) = (2.0, 0.5))
         .unwrap();
     let file = host.home().join("guests/guests.json");
     let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
@@ -359,7 +360,8 @@ async fn the_list_is_private_and_survives_a_restart() {
             .get("x")
             .unwrap()
             .spent_usd,
-        2.0
+        2.5,
+        "what was on its way when the daemon crashed counts"
     );
     std::fs::write(&file, "{").unwrap();
     assert!(Records::open(host.home()).is_err());
@@ -390,10 +392,49 @@ fn names_and_addresses() {
     );
     assert_eq!(folder("My app/../x"), "My-app-..-x");
     assert_eq!(folder(".."), "project");
-    assert_eq!(page_host("0.0.0.0:9999", false), "0.0.0.0");
-    assert_eq!(page_host("0.0.0.0:9999", true), "127.0.0.1");
-    assert_eq!(page_host("unix:/x", false), "127.0.0.1");
-    assert_eq!(page_url("192.168.1.2", 5), "http://192.168.1.2:5");
+    // A name of its own: cookies of other apps on this machine stay out.
+    assert_eq!(page_url("abc", 5), "http://abc.localhost:5");
+}
+
+#[test]
+fn a_codex_sign_in_is_copied_without_its_api_key() {
+    let host = host(true);
+    let from = host.dir.join("auth.json");
+    write(
+        &from,
+        r#"{"OPENAI_API_KEY":"sk-HOSTKEY","tokens":{"refresh_token":"FAKE"},"last_refresh":"t"}"#,
+    );
+    let state = host.dir.join("state");
+    let to = PathBuf::from(".codex/auth.json");
+    let file = accounts::CredentialFile {
+        from,
+        to: to.clone(),
+    };
+    copy_sign_ins(&[file], &state).unwrap();
+    let copied: Value = serde_json::from_slice(&std::fs::read(state.join(to)).unwrap()).unwrap();
+    assert_eq!(copied["OPENAI_API_KEY"], Value::Null);
+    assert_eq!(copied["tokens"]["refresh_token"], "FAKE");
+    assert_eq!(copied["last_refresh"], "t");
+}
+
+#[tokio::test]
+async fn files_left_to_get_in_the_way_are_deleted_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = host(true);
+    let dir = host.dir.join("sandbox");
+    std::fs::create_dir_all(dir.join("state/.claude")).unwrap();
+    write(&dir.join("state/.claude/.credentials.json"), "FAKE");
+    // Folders nested past any path length, then one that is closed.
+    let nest = std::process::Command::new("bash")
+        .args(["-c", "n=$(printf 'd%.0s' {1..200}); for i in $(seq 200); do mkdir $n; cd $n; done; touch end"])
+        .current_dir(&dir)
+        .status();
+    assert!(nest.unwrap().success());
+    write(&dir.join("shut/file"), "x");
+    std::fs::set_permissions(dir.join("shut"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    delete(&dir).await.unwrap();
+    assert!(!dir.exists());
+    delete(&dir).await.unwrap();
 }
 
 // The real container run is `container_run.rs`-style and ignored by default; see its comment.

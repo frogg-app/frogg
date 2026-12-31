@@ -73,6 +73,37 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
   out are the model gateway and an allow-listed egress proxy. Host, LAN and metadata are blocked.
 - No Docker, or any isolation step fails: the guest does not start.
 
+Built (`feat/guest-host`), where it differs from or adds to the above:
+
+- **No network at all** (`--network none`) instead of an internal one: on an internal network the host
+  still answers on the bridge's address. The gateway, the egress proxy and the page are unix sockets,
+  joined to loopback ports inside by `socat`. The root filesystem is read-only, and the container is
+  read back from Docker and compared before it starts.
+- The egress proxy opens port 443 of listed package registries, plus a provider's own hosts for a
+  sandbox that holds its sign-in. Every address of a name must be public, and the connection goes to
+  an address that was checked.
+- The clone is of the checked-out branch only, made without `--local`, so amended or stashed commits
+  stay out.
+- A page without a tunnel is `http://<id>.localhost:<port>`, on the host itself only.
+- `account` is `key:<provider>` (`agents.providers.<id>.env` in `config.json`), a sign-in account's id,
+  or `guest`. `provider.account.list.request` with `includeKeyAccounts: true` lists the keys;
+  `authKind` is `apiKey`, `local` or `subscription`. `params.noCost: true` marks a free local server and
+  `params.api` (`anthropic`, `responses`, `chat`, `gemini`) settles a provider with several keys.
+- With a spending limit: the price must be known, web search and linked files are off, and each
+  request holds the most it can cost before it is sent.
+- The daemon needs Linux, Docker, a user that is not root, 4 GB of free disk and the image
+  `frogg-sandbox:<version>` from `deploy/docker/sandbox/build.sh` (`FROGG_SANDBOX_IMAGE` names another).
+- OpenCode is refused for now: version 1.19.6 stops answering once it has a plugin, and Frogg gives
+  every OpenCode server one.
+
+Known limits:
+
+- No disk quota without root. Free space is checked every second and the files every 15 seconds or
+  more; a sandbox can still fill the disk between two checks, until it is stopped and removed.
+- Whoever prompts the agent can change everything the sandbox writes: its chats, its device list and
+  the page itself. A new password does not hold against someone who did; a new sandbox does.
+- Registries and a provider's hosts can carry data out. The kernel is the host's.
+
 ### Model gateway
 
 - One per guest, outside the container. It holds the real key; the container gets a random token
@@ -118,8 +149,18 @@ The config file (JSON; an unknown key, or anything that cannot be held to, stops
       "gatewayUrl": "http://gateway:8080",
       "gatewayToken": "..."
     },
-    { "provider": "codex", "models": ["gpt-6"], "maxEffort": "high", "login": "copied" },
-    { "provider": "antigravity", "models": ["gemini-4-pro"], "maxEffort": "low", "login": "guest" }
+    {
+      "provider": "codex",
+      "models": ["gpt-6"],
+      "maxEffort": "high",
+      "login": "copied"
+    },
+    {
+      "provider": "antigravity",
+      "models": ["gemini-4-pro"],
+      "maxEffort": "low",
+      "login": "guest"
+    }
   ]
 }
 ```

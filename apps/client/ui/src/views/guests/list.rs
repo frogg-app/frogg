@@ -197,7 +197,7 @@ fn SandboxRow(guest: Memo<Guest>, reload: Callback<()>) -> impl IntoView {
             <Show when=move || changing.get()>
                 <div class="gst-edit m-enter">
                     <PasswordField value=password />
-                    <span class="gst-hint">"Copy it first: it isn't shown again. Saving restarts the sandbox and signs every browser out."</span>
+                    <span class="gst-hint">"Copy it first: it isn't shown again. Saving restarts the sandbox and signs every browser out. If the wrong person was in it, remove it and make a new one instead: they may have changed it from inside."</span>
                     <div class="set-acts end">
                         <Button label="Cancel" on_press=Callback::new(move |_| forget()) />
                         <Button

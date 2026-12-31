@@ -40,6 +40,31 @@ pub struct Spec {
     pub tunnel: bool,
 }
 
+/// Where the egress proxy answers inside. Set here and not only in the image: Docker's CLI adds
+/// the owner's own proxies from `~/.docker/config.json`, password included, unless they are.
+const PROXY: &str = "http://127.0.0.1:3128";
+const LOCAL: &str = "127.0.0.1,localhost";
+
+fn environment(tunnel: bool) -> Vec<String> {
+    let mut all = Vec::new();
+    for (name, value) in [
+        ("HTTP_PROXY", PROXY),
+        ("HTTPS_PROXY", PROXY),
+        ("FTP_PROXY", PROXY),
+        ("ALL_PROXY", ""),
+        ("NO_PROXY", LOCAL),
+    ] {
+        all.push(format!("{name}={value}"));
+        all.push(format!("{}={value}", name.to_lowercase()));
+    }
+    if tunnel {
+        // cloudflared adds the visitor's address, and sign-in failures count by address. Without
+        // a tunnel nobody vouches for that header, so all visitors count as one.
+        all.push("FROGG_TRUSTED_PROXIES=loopback".into());
+    }
+    all
+}
+
 const STATE: &str = "/home/guest";
 const CONFIG: &str = "/etc/frogg-guest";
 const OUT: &str = "/run/frogg/out";
@@ -70,6 +95,8 @@ impl Spec {
             "--hostname=sandbox",
             "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
             "--ulimit=core=0",
+            // No single file over 8 GB.
+            "--ulimit=fsize=8589934592:8589934592",
             "--ulimit=nofile=8192:8192",
             "--log-driver=local",
             "--log-opt=max-size=5m",
@@ -95,17 +122,33 @@ impl Spec {
             let mode = if writable { "" } else { ",readonly" };
             args.push(format!("--mount=type=bind,src={from},dst={to}{mode}"));
         }
-        if self.tunnel {
-            // cloudflared adds the visitor's address, and sign-in failures count by address.
-            // Without a tunnel nobody vouches for that header, so all visitors count as one.
-            args.push("--env=FROGG_TRUSTED_PROXIES=loopback".into());
-        }
+        args.extend(
+            environment(self.tunnel)
+                .iter()
+                .map(|e| format!("--env={e}")),
+        );
         args.push(self.image.clone());
         Ok(args)
     }
 
-    /// Compares what Docker made with what was asked.
-    fn verify(&self, made: &Value) -> Result<(), String> {
+    /// Whether the container has exactly the image's variables and the ones set here.
+    fn environment_fits(&self, made: &Value, image: &[String]) -> bool {
+        let ours = environment(self.tunnel);
+        let name = |e: &str| e.split('=').next().unwrap_or("").to_string();
+        let set: Vec<String> = ours.iter().map(|e| name(e)).collect();
+        let Some(all) = made["Config"]["Env"].as_array() else {
+            return false;
+        };
+        let has = |e: &String| all.iter().any(|v| v == e.as_str());
+        ours.iter().all(has)
+            && all.iter().filter_map(Value::as_str).all(|e| {
+                ours.iter().any(|o| o == e)
+                    || (!set.contains(&name(e)) && image.iter().any(|i| i == e))
+            })
+    }
+
+    /// Compares what Docker made with what was asked. `image` is the image's own environment.
+    fn verify(&self, made: &Value, image: &[String]) -> Result<(), String> {
         let host = &made["HostConfig"];
         let empty = |v: &Value| match v {
             Value::Null => true,
@@ -153,6 +196,7 @@ impl Spec {
             ("user space", host["UsernsMode"] == ""),
             ("message space", host["IpcMode"] == "private"),
             ("folders", self.mounts_match(made)),
+            ("environment", self.environment_fits(made, image)),
         ];
         match checks.iter().find(|(_, ok)| !ok) {
             Some((what, _)) => Err(format!("Docker did not apply the sandbox's {what}")),
@@ -182,7 +226,10 @@ impl Spec {
         let started = async {
             let made = docker(&["inspect", "--type=container", &self.name], QUICK).await?;
             let made: Value = serde_json::from_str(&made).map_err(|e| e.to_string())?;
-            self.verify(&made[0])?;
+            let format = "--format={{json .Config.Env}}";
+            let image = docker(&["image", "inspect", format, &self.image], QUICK).await?;
+            let image: Vec<String> = serde_json::from_str(&image).unwrap_or_default();
+            self.verify(&made[0], &image)?;
             docker(&["start", &self.name], QUICK).await.map(|_| ())
         };
         let started = started.await;
@@ -279,10 +326,15 @@ mod tests {
         }
     }
 
+    fn image() -> Vec<String> {
+        vec!["PATH=/bin".into(), "HOME=/home/guest".into()]
+    }
+
     fn made() -> Value {
+        let env = [environment(false), image()].concat();
         let mount = |s: &str, d: &str, rw: bool| json!({ "Type": "bind", "Source": s, "Destination": d, "RW": rw });
         json!({
-            "Config": { "User": "1000:1000" },
+            "Config": { "User": "1000:1000", "Env": env },
             "HostConfig": { "NetworkMode": "none", "Privileged": false, "CapDrop": ["ALL"], "CapAdd": null,
                 "SecurityOpt": ["no-new-privileges:true"], "ReadonlyRootfs": true, "Memory": MEMORY,
                 "MemorySwap": MEMORY, "NanoCpus": 2_000_000_000u64, "PidsLimit": PIDS, "Devices": [],
@@ -295,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_container_that_is_not_what_was_asked_is_refused() {
-        assert_eq!(spec().verify(&made()), Ok(()));
+        assert_eq!(spec().verify(&made(), &image()), Ok(()));
         for (place, value) in [
             ("/HostConfig/NetworkMode", json!("bridge")),
             ("/HostConfig/Privileged", json!(true)),
@@ -316,14 +368,14 @@ mod tests {
         ] {
             let mut changed = made();
             *changed.pointer_mut(place).unwrap() = value;
-            assert!(spec().verify(&changed).is_err(), "{place}");
+            assert!(spec().verify(&changed, &image()).is_err(), "{place}");
         }
         let mut extra = made();
         extra["Mounts"].as_array_mut().unwrap().push(
             json!({ "Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/d", "RW": true }),
         );
-        assert!(spec().verify(&extra).is_err());
-        assert!(spec().verify(&json!({})).is_err());
+        assert!(spec().verify(&extra, &image()).is_err());
+        assert!(spec().verify(&json!({}), &image()).is_err());
     }
 
     #[test]
@@ -331,5 +383,21 @@ mod tests {
         let mut spec = spec();
         spec.state = "/g/a,dst=/x".into();
         assert!(spec.create_args().is_err());
+    }
+
+    #[test]
+    fn the_owners_docker_proxies_stay_out() {
+        for extra in [
+            "HTTP_PROXY=http://me:secret@proxy:8080",
+            "http_proxy=http://me:secret@proxy:8080",
+            "SOCKS_PROXY=x",
+            "PATH=/evil",
+        ] {
+            let mut changed = made();
+            let env = changed["Config"]["Env"].as_array_mut().unwrap();
+            env.push(json!(extra));
+            let error = spec().verify(&changed, &image()).unwrap_err();
+            assert!(error.contains("environment") && !error.contains("secret"));
+        }
     }
 }

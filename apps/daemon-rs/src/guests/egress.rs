@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
-use tokio::sync::Semaphore;
+
+use super::sock::Slots;
 
 const REGISTRIES: &[&str] = &[
     "crates.io",
@@ -26,7 +27,7 @@ const REGISTRIES: &[&str] = &[
 ];
 
 const MAX_HEAD: usize = 8 * 1024;
-const MAX_CONNECTIONS: usize = 128;
+const MAX_CONNECTIONS: usize = 32;
 
 pub struct Egress {
     hosts: Vec<&'static str>,
@@ -45,13 +46,13 @@ impl Egress {
     }
 
     pub async fn serve(self: Arc<Self>, listener: UnixListener) {
-        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let slots = Slots::new(MAX_CONNECTIONS);
         loop {
-            let Ok(slot) = slots.clone().acquire_owned().await else {
-                return;
-            };
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    let Some(slot) = slots.take().await else {
+                        continue;
+                    };
                     let me = self.clone();
                     tokio::spawn(async move {
                         let _slot = slot;

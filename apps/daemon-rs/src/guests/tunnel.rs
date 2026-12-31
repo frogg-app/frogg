@@ -1,7 +1,7 @@
 //! An optional public address: a cloudflared quick tunnel to a sandbox's page, for as long as the
 //! sandbox runs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -12,13 +12,43 @@ use tokio::process::Child;
 pub struct Tunnel {
     pub url: String,
     child: Child,
+    pid_file: PathBuf,
+}
+
+const CONFIG: &str = "tunnel.yml";
+const PID: &str = "tunnel.pid";
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.pid_file);
+    }
 }
 
 impl Tunnel {
-    /// `empty` is a file to write: a quick tunnel answers 404 to everything when it finds the
-    /// owner's own cloudflared config, so it gets an empty one.
-    pub async fn open(program: &str, port: u16, empty: &Path) -> Result<Self, String> {
-        std::fs::write(empty, "").map_err(|e| format!("Cannot write the tunnel's config: {e}"))?;
+    /// Ends the tunnel a daemon that crashed left open. Its number can belong to another program
+    /// by now, so the program has to be one started with this sandbox's config.
+    pub fn end_leftover(dir: &Path) {
+        let Ok(text) = std::fs::read_to_string(dir.join(PID)) else {
+            return;
+        };
+        let _ = std::fs::remove_file(dir.join(PID));
+        let Some(pid) = text.trim().parse::<i32>().ok().filter(|pid| *pid > 1) else {
+            return;
+        };
+        let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let config = dir.join(CONFIG);
+        let config = config.as_os_str().as_encoded_bytes();
+        if args.split(|b| *b == 0).any(|arg| arg == config) {
+            // SAFETY: only sends a signal.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+
+    /// `dir` is the sandbox's folder on the host. A quick tunnel answers 404 to everything when it
+    /// finds the owner's own cloudflared config, so it gets an empty one there.
+    pub async fn open(program: &str, port: u16, dir: &Path) -> Result<Self, String> {
+        let empty = dir.join(CONFIG);
+        std::fs::write(&empty, "").map_err(|e| format!("Cannot write the tunnel's config: {e}"))?;
         let mut command = crate::command::tool(program);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("TUNNEL_") {
@@ -29,7 +59,7 @@ impl Tunnel {
         let mut child = command
             .arg("tunnel")
             .arg("--config")
-            .arg(empty)
+            .arg(&empty)
             .args([
                 "--no-autoupdate",
                 "--url",
@@ -41,6 +71,9 @@ impl Tunnel {
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| "cloudflared is not installed on this host".to_string())?;
+        let pid_file = dir.join(PID);
+        let pid = child.id().unwrap_or(0).to_string();
+        std::fs::write(&pid_file, pid).map_err(|e| format!("Cannot note the tunnel: {e}"))?;
         let mut lines = BufReader::new(child.stderr.take().expect("piped")).lines();
         let find = async {
             while let Ok(Some(line)) = lines.next_line().await {
@@ -56,7 +89,11 @@ impl Tunnel {
         };
         // Keep reading, or cloudflared stops when the pipe is full.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        Ok(Self { url, child })
+        Ok(Self {
+            url,
+            child,
+            pid_file,
+        })
     }
 
     pub fn ended(&mut self) -> bool {
@@ -102,8 +139,8 @@ mod tests {
         );
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let empty = dir.join("empty.yml");
-        let mut tunnel = Tunnel::open(program.to_str().unwrap(), 4567, &empty)
+        let empty = dir.join(CONFIG);
+        let mut tunnel = Tunnel::open(program.to_str().unwrap(), 4567, &dir)
             .await
             .unwrap();
         assert_eq!(tunnel.url, "https://x-y.trycloudflare.com");
@@ -130,6 +167,29 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(gone());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_leftover_is_ended_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("frogg-tunnel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = |arg: &Path| {
+            let mut command = crate::command::tool("sh");
+            command.args(["-c", "sleep 60; :", "sh"]).arg(arg);
+            command.kill_on_drop(true).spawn().unwrap()
+        };
+        let mut other = start(Path::new("/elsewhere/tunnel.yml"));
+        std::fs::write(dir.join(PID), other.id().unwrap().to_string()).unwrap();
+        Tunnel::end_leftover(&dir);
+        assert!(matches!(other.try_wait(), Ok(None)), "not ours");
+        let mut ours = start(&dir.join(CONFIG));
+        std::fs::write(dir.join(PID), ours.id().unwrap().to_string()).unwrap();
+        // The arguments are there once the program runs.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Tunnel::end_leftover(&dir);
+        let ended = tokio::time::timeout(Duration::from_secs(5), ours.wait()).await;
+        assert!(ended.is_ok() && !dir.join(PID).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

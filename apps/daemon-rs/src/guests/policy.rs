@@ -21,6 +21,8 @@ pub struct Rules {
     pub official: bool,
     /// A server the owner runs: it may not know the effort field, so none is added.
     pub local: bool,
+    /// There is a spending limit: what a request costs has to follow from its size.
+    pub limited: bool,
 }
 
 /// A checked request.
@@ -35,6 +37,10 @@ pub struct Checked {
     pub billable: bool,
     /// The output tokens asked for, when the request says.
     pub max_output: Option<u64>,
+    /// Input tokens its pictures and documents can make, apart from its size.
+    pub media_tokens: u64,
+    /// It writes to the long-lived cache, at the dearer rate.
+    pub long_cache: bool,
     /// `anthropic-beta`, only what is known to be harmless.
     pub beta: Option<String>,
 }
@@ -243,6 +249,13 @@ pub fn check(
         Api::Chat => chat(rules, &model, &mut body)?,
         Api::Gemini => gemini(rules, &model, &mut body, route.billable)?,
     };
+    let mut media_tokens = 0;
+    for part in ["system", "messages", "input", "contents"] {
+        if let Some(content) = body.get(part) {
+            media_tokens += media(content, rules.limited)?;
+        }
+    }
+    let long_cache = rules.api == Api::Anthropic && has_long_cache(&body);
     let stream = route.stream || body.get("stream") == Some(&Value::Bool(true));
     Ok(Checked {
         path: route.upstream,
@@ -251,8 +264,86 @@ pub fn check(
         stream,
         billable: route.billable,
         max_output,
+        media_tokens,
+        long_cache,
         beta: beta.filter(|_| rules.api == Api::Anthropic).and_then(betas),
     })
+}
+
+/// The most tokens a picture makes on any of the APIs, rounded up.
+const PICTURE: u64 = 6_000;
+/// A document, a recording or a film can fill the whole context window from a few bytes.
+const DOCUMENT: u64 = 1_000_000;
+
+/// Counts what `content` holds besides text. With a spending limit, anything the provider would
+/// fetch or look up is refused: nobody here knows its size.
+fn media(content: &Value, limited: bool) -> Res<u64> {
+    let elsewhere = || {
+        Err("With a spending limit, pictures and files have to be sent along, not linked to".into())
+    };
+    match content {
+        Value::Array(items) => items.iter().map(|item| media(item, limited)).sum(),
+        Value::Object(item) => {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            let picture = match item.get("image_url") {
+                Some(Value::String(url)) => Some(url.as_str()),
+                Some(image) => image["url"].as_str(),
+                None => None,
+            };
+            let named = ["file_id", "file_url", "fileData"];
+            // Gemini reads both spellings; OpenAI's `file_data` is the file itself.
+            let google = item.get("file_data").is_some_and(Value::is_object);
+            let linked = kind == "url"
+                || google
+                || named.iter().any(|k| present(item, k).is_some())
+                || picture.is_some_and(|url| !url.starts_with("data:"));
+            if linked && limited {
+                return elsewhere();
+            }
+            let inline = item
+                .get("inlineData")
+                .or_else(|| item.get("inline_data"))
+                .map(|d| {
+                    d["mimeType"]
+                        .as_str()
+                        .or(d["mime_type"].as_str())
+                        .unwrap_or("")
+                });
+            let own = match kind {
+                "image" | "input_image" | "image_url" | "computer_screenshot" => PICTURE,
+                "document" | "input_file" | "file" | "input_audio" | "audio" | "video" => DOCUMENT,
+                _ => match inline {
+                    Some(mime) if mime.starts_with("image/") => PICTURE,
+                    Some(_) => DOCUMENT,
+                    None => 0,
+                },
+            };
+            let mut sum = own;
+            for (key, value) in item {
+                // What a tool was called with, or answered as data, is text to the model.
+                let data = ["input", "args", "response", "input_schema", "parameters"];
+                if !data.contains(&key.as_str()) {
+                    sum += media(value, limited)?;
+                }
+            }
+            Ok(sum)
+        }
+        _ => Ok(0),
+    }
+}
+
+fn has_long_cache(body: &Map<String, Value>) -> bool {
+    fn any(value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(any),
+            Value::Object(item) => {
+                item.get("cache_control").is_some_and(|c| c["ttl"] == "1h")
+                    || item.values().any(any)
+            }
+            _ => false,
+        }
+    }
+    body.get("cache_control").is_some_and(|c| c["ttl"] == "1h") || body.values().any(any)
 }
 
 struct Route {
@@ -433,6 +524,9 @@ fn anthropic(
                 clip(kind)
             ));
         }
+        if rules.limited && kind.starts_with("web_") {
+            return Err("Web search and fetch are off in a sandbox with a spending limit".into());
+        }
         if kind != "custom" && tool.contains_key("model") {
             return Err("A tool may not name a model".into());
         }
@@ -500,7 +594,18 @@ fn output_config(rules: &Rules, config: &Value) -> Res<bool> {
 fn responses(rules: &Rules, model: &str, body: &mut Map<String, Value>) -> Res<Option<u64>> {
     known(body, RESPONSES_FIELDS, "The field")?;
     openai_tier(rules, body)?;
-    response_tools(body.get("tools"))?;
+    if rules.limited {
+        // What a search reads is billed on top, unseen. Codex offers the tool with every request,
+        // so it is taken out instead of refused.
+        if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+            tools.retain(|t| {
+                !t["type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("web_search"))
+            });
+        }
+    }
+    response_tools(body.get("tools"), rules.limited)?;
     let named = match present(body, "reasoning") {
         Some(reasoning) => reasoning_object(rules, reasoning)?,
         None => false,
@@ -532,7 +637,7 @@ fn responses(rules: &Rules, model: &str, body: &mut Map<String, Value>) -> Res<O
                         }
                     }
                     "additional_tools" | "tool_search_output" => {
-                        response_tools(item.get("tools"))?;
+                        response_tools(item.get("tools"), rules.limited)?;
                     }
                     _ => {}
                 }
@@ -567,19 +672,14 @@ fn reasoning_object(rules: &Rules, reasoning: &Value) -> Res<bool> {
 
 /// Tools that run in the CLI, plus web search. The rest run other models, cost extra or reach
 /// into the owner's account.
-fn response_tools(tools: Option<&Value>) -> Res<()> {
+fn response_tools(tools: Option<&Value>, limited: bool) -> Res<()> {
     for tool in list(tools, "tools")? {
         let tool = object(tool, "tools")?;
         let kind = tool.get("type").and_then(Value::as_str).unwrap_or("?");
         match kind {
-            "function"
-            | "custom"
-            | "local_shell"
-            | "apply_patch"
-            | "tool_search"
-            | "web_search"
-            | "web_search_2025_08_26" => {}
-            "namespace" => response_tools(tool.get("tools"))?,
+            "function" | "custom" | "local_shell" | "apply_patch" | "tool_search" => {}
+            "web_search" | "web_search_2025_08_26" if !limited => {}
+            "namespace" => response_tools(tool.get("tools"), limited)?,
             _ => {
                 return Err(format!(
                     "The tool \"{}\" is not allowed for guests",

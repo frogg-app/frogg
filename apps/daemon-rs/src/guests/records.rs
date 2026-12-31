@@ -42,6 +42,10 @@ pub struct Record {
     pub grants: Vec<Grant>,
     pub spend_limit_usd: Option<f64>,
     pub spent_usd: f64,
+    /// What requests now on their way can cost at most. Left over when the daemon crashed, it is
+    /// counted as spent: nobody knows what they cost.
+    #[serde(default)]
+    pub held_usd: f64,
     pub tunnel: bool,
     pub created_at: String,
     /// Whether it runs whenever the daemon does.
@@ -88,12 +92,15 @@ impl Records {
     pub fn open(home: &Path) -> Result<Self, String> {
         let root = home.join("guests");
         let file = root.join("guests.json");
-        let all = match std::fs::read(&file) {
+        let mut all: Vec<Record> = match std::fs::read(&file) {
             Ok(text) => serde_json::from_slice(&text)
                 .map_err(|e| format!("{} cannot be read: line {}", file.display(), e.line()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("{} cannot be read: {e}", file.display())),
         };
+        for record in &mut all {
+            record.spent_usd += std::mem::take(&mut record.held_usd);
+        }
         Ok(Self {
             root,
             all: Mutex::new(all),

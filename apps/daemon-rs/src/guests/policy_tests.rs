@@ -7,6 +7,7 @@ fn rules(api: Api, model: &str, max_effort: Effort) -> Rules {
         max_effort: Some(max_effort),
         official: true,
         local: false,
+        limited: false,
     }
 }
 
@@ -283,4 +284,87 @@ fn without_a_highest_level_no_level_may_be_named() {
         let checked = send(&rules, path, body).unwrap();
         assert!(checked.body.pointer(places[0]).is_none(), "nothing added");
     }
+}
+
+#[test]
+fn with_a_limit_nothing_of_unknown_size_is_sent() {
+    let refused = |api, model: &str, path: &str, body: Value| {
+        let mut rules = rules(api, model, Effort::Max);
+        let fine = send(&rules, path, body.clone());
+        assert!(fine.is_ok(), "without a limit: {fine:?}");
+        rules.limited = true;
+        assert!(send(&rules, path, body.clone()).is_err(), "{body}");
+    };
+    let claude = |content: Value| {
+        json!({ "model": "claude-opus-5-6", "max_tokens": 9,
+            "messages": [{ "role": "user", "content": [content] }] })
+    };
+    for source in [
+        json!({ "type": "url", "url": "https://x/y.pdf" }),
+        json!({ "type": "file", "file_id": "file_1" }),
+    ] {
+        for kind in ["image", "document"] {
+            let nested = json!({ "type": "tool_result", "tool_use_id": "t",
+                "content": [{ "type": kind, "source": source }] });
+            for block in [json!({ "type": kind, "source": source }), nested] {
+                let body = claude(block);
+                refused(Api::Anthropic, "claude-opus-5-6", "/v1/messages", body);
+            }
+        }
+    }
+    let mut search = claude(json!({ "type": "text", "text": "x" }));
+    search["tools"] = json!([{ "type": "web_fetch_20260318", "name": "web_fetch" }]);
+    refused(Api::Anthropic, "claude-opus-5-6", "/v1/messages", search);
+    for item in [
+        json!({ "type": "input_image", "image_url": "https://x/y.png" }),
+        json!({ "type": "input_file", "file_url": "https://x/y.pdf" }),
+        json!({ "type": "input_file", "file_id": "file_1" }),
+    ] {
+        let body = json!({ "model": "gpt-5.5", "input": [{ "role": "user", "content": [item] }] });
+        refused(Api::Responses, "gpt-5.5", "/v1/responses", body);
+    }
+    let picture = json!({ "type": "image_url", "image_url": { "url": "https://x/y.png" } });
+    let body =
+        json!({ "model": "gpt-5.5", "messages": [{ "role": "user", "content": [picture] }] });
+    refused(Api::Chat, "gpt-5.5", "/v1/chat/completions", body);
+    for part in [
+        json!({ "fileData": { "fileUri": "https://x" } }),
+        json!({ "file_data": { "file_uri": "https://x" } }),
+    ] {
+        let body = json!({ "contents": [{ "parts": [part] }] });
+        let path = "/v1beta/models/gemini-4-neon:generateContent";
+        refused(Api::Gemini, "gemini-4-neon", path, body);
+    }
+}
+
+#[test]
+fn with_a_limit_codex_loses_its_search_tool() {
+    let mut rules = rules(Api::Responses, "gpt-5.5", Effort::Max);
+    let body = json!({ "model": "gpt-5.5", "input": "x",
+        "tools": [{ "type": "web_search" }, { "type": "function", "name": "f" }] });
+    let count = |c: Checked| c.body["tools"].as_array().unwrap().len();
+    let path = "/v1/responses";
+    assert_eq!(count(send(&rules, path, body.clone()).unwrap()), 2);
+    rules.limited = true;
+    assert_eq!(count(send(&rules, path, body).unwrap()), 1);
+    let hidden = json!({ "model": "gpt-5.5", "input": [
+        { "type": "additional_tools", "tools": [{ "type": "web_search" }] }] });
+    assert!(send(&rules, path, hidden).is_err());
+}
+
+#[test]
+fn pictures_and_documents_sent_along_are_counted() {
+    let mut rules = rules(Api::Anthropic, "claude-opus-5-6", Effort::Max);
+    rules.limited = true;
+    let data = |kind: &str| json!({ "type": kind, "source": { "type": "base64", "data": "AA" } });
+    // A tool may well take an argument called file_id.
+    let call = json!({ "type": "tool_use", "id": "t", "name": "n", "input": { "file_id": "x" } });
+    let body = json!({ "model": "claude-opus-5-6", "max_tokens": 9, "messages": [
+            { "role": "user", "content": [data("image"), data("document")] },
+            { "role": "assistant", "content": [call] } ],
+        "system": [{ "type": "text", "text": "x",
+            "cache_control": { "type": "ephemeral", "ttl": "1h" } }] });
+    let checked = send(&rules, "/v1/messages", body).unwrap();
+    assert_eq!(checked.media_tokens, PICTURE + DOCUMENT);
+    assert!(checked.long_cache);
 }

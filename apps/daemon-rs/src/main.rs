@@ -450,7 +450,7 @@ async fn run() -> anyhow::Result<()> {
         .as_deref()
         .filter(|_| for_owner && !state.expects_upstream)
     {
-        guests::init(branding::GUEST_ACCESS_ENABLED, home, &state.listen);
+        guests::init(branding::GUEST_ACCESS_ENABLED, home);
     }
     if let (Some(hub), Some(home), true) = (state.agents.as_ref(), home.as_deref(), for_owner) {
         hubexec::install(
@@ -4009,8 +4009,19 @@ async fn handle_text(
                         let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         if guests::claims(kind) {
                             let device = session.device_id.clone();
+                            let auth = app.auth.current();
+                            let owner = device_rpc::Ctx {
+                                devices: app.devices.as_deref(),
+                                home,
+                                auth: &auth,
+                                caller: device.as_deref(),
+                                role: role.unwrap_or(auth::Role::Viewer),
+                            }
+                            .caller_role()
+                                == "owner";
                             let answer = async move {
-                                let reply = guests::handle(&message, device.as_deref()).await;
+                                let reply =
+                                    guests::handle(&message, device.as_deref(), owner).await;
                                 json!({ "type": "session", "message": reply }).to_string()
                             };
                             let tx = files_native

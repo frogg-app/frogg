@@ -62,6 +62,7 @@ fn gateway(base: &str, api: Api, model: &str, no_cost: bool, limit: Option<f64>)
             max_effort: Some(Effort::Medium),
             official: true,
             local: false,
+            limited: false,
         },
         upstream: Upstream {
             api,
@@ -72,7 +73,7 @@ fn gateway(base: &str, api: Api, model: &str, no_cost: bool, limit: Option<f64>)
             no_cost,
         },
     };
-    let ledger = Arc::new(Ledger::new(limit, 0.0, Box::new(|_| {})));
+    let ledger = Arc::new(Ledger::new(limit, 0.0, Box::new(|_, _| {})));
     let grants = HashMap::from([("p".to_string(), grant)]);
     let gateway = Arc::new(Gateway::new(grants, Secret::new("TOKEN"), ledger.clone()));
     let listener = crate::guests::sock::listen(&socket).unwrap();
@@ -179,7 +180,7 @@ fn an_answer_cut_short_has_no_usage() {
 
 #[test]
 fn an_unsettled_bill_costs_what_was_held() {
-    let ledger = Arc::new(Ledger::new(Some(9.0), 0.0, Box::new(|_| {})));
+    let ledger = Arc::new(Ledger::new(Some(9.0), 0.0, Box::new(|_, _| {})));
     drop(Bill {
         ledger: ledger.clone(),
         price: models::price(Api::Chat, "gpt-5.5").unwrap(),
@@ -276,4 +277,56 @@ fn only_the_makers_own_address_has_known_prices() {
     assert!(price_of(&upstream, "gpt-unknown").is_none());
     upstream.base = "https://openrouter.ai/api".into();
     assert!(price_of(&upstream, "gpt-5.5").is_none());
+}
+
+#[tokio::test]
+async fn a_silent_connection_is_closed_and_many_do_not_pile_up() {
+    let setup = gateway("http://127.0.0.1:1", Api::Chat, "gpt-5.5", true, None);
+    let mut open = Vec::new();
+    for _ in 0..MAX_CONNECTIONS * 3 {
+        let stream = tokio::net::UnixStream::connect(&setup.socket).await;
+        open.push(stream.unwrap());
+    }
+    let mut byte = [0u8; 1];
+    let closed = tokio::time::timeout(HEAD_LIMIT * 2, open[0].read(&mut byte)).await;
+    assert!(closed.is_ok(), "one that says nothing stays open");
+}
+
+#[tokio::test]
+async fn a_large_or_unmeasured_body_is_refused_before_it_is_read() {
+    let setup = gateway("http://127.0.0.1:1", Api::Chat, "gpt-5.5", true, None);
+    for (length, want) in [
+        (format!("content-length: {}", MAX_REQUEST + 1), "413"),
+        ("transfer-encoding: chunked".to_string(), "411"),
+    ] {
+        let stream = tokio::net::UnixStream::connect(&setup.socket).await;
+        let mut stream = stream.unwrap();
+        let head =
+            format!("POST /p/p/v1/chat/completions HTTP/1.1\r\nhost: x\r\n{TOKEN}{length}\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = [0u8; 12];
+        stream.read_exact(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert!(answer.ends_with(want), "{length}: {answer}");
+    }
+}
+
+#[test]
+fn bodies_in_flight_share_a_fixed_room() {
+    const { assert!(MAX_REQUEST / 1024 < MAX_BODIES && MAX_BODIES < MAX_BODIES_ALL) };
+    const { assert!(MAX_BODIES_ALL <= 32 * 1024) };
+}
+
+#[test]
+fn a_long_answer_is_read_without_keeping_it() {
+    let filler = "x".repeat(2 << 20);
+    let event = json!({ "type": "response.completed", "response": { "instructions": filler,
+        "tools": [{ "type": "function" }], "output": [{ "type": "web_search_call" }],
+        "usage": { "input_tokens": 7, "output_tokens": 3 } } });
+    let mut meter = Meter::new(Api::Responses, true);
+    for chunk in format!("data: {event}\n").as_bytes().chunks(16_384) {
+        meter.feed(chunk);
+    }
+    let usage = meter.finish().unwrap();
+    assert_eq!((usage.input, usage.output, usage.searches), (7, 3, 1));
 }

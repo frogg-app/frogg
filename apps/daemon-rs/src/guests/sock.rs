@@ -6,7 +6,34 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use std::sync::Arc;
+
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Connections of every sandbox together. Each costs the daemon up to two descriptors, and it may
+/// have no more than 1,024 for everything it does.
+static ALL: std::sync::LazyLock<Arc<Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(Semaphore::new(192)));
+
+/// How many connections one server of a sandbox may have open.
+pub struct Slots(Arc<Semaphore>);
+
+pub type Slot = (OwnedSemaphorePermit, OwnedSemaphorePermit);
+
+impl Slots {
+    pub fn new(own: usize) -> Self {
+        Self(Arc::new(Semaphore::new(own)))
+    }
+
+    /// Waits for a place among its own; None when all sandboxes together have too many open, and
+    /// the connection is to be dropped.
+    pub async fn take(&self) -> Option<Slot> {
+        let own = self.0.clone().acquire_owned().await.ok()?;
+        let shared = ALL.clone().try_acquire_owned().ok()?;
+        Some((own, shared))
+    }
+}
 
 /// Listens on `path`, in a directory only the host writes to.
 pub fn listen(path: &Path) -> std::io::Result<UnixListener> {

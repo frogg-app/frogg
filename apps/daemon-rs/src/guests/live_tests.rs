@@ -109,14 +109,13 @@ async fn live_escape_checks() {
     providers["codex"] =
         json!({ "params": free, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
     // Pi again under another name, for the Chat Completions adapter.
-    providers["chat"] = json!({ "extends": "pi", "label": "Chat", "params": free, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
+    providers["chat"] = json!({ "extends": "pi", "label": "Chat", "params": { "noCost": true, "api": "chat" }, "env": { "OPENAI_API_KEY": "HOSTKEY", "OPENAI_BASE_URL": local } });
     providers["pi"] = json!({ "params": free, "env": { "GEMINI_API_KEY": "HOSTKEY", "GOOGLE_GEMINI_BASE_URL": local } });
     std::fs::write(&config, value.to_string()).unwrap();
     let guests = Guests::open(Settings {
         enabled: true,
         home: host.home().to_path_buf(),
         user_home: host.guests.settings.user_home.clone(),
-        listen: "127.0.0.1:0".into(),
         image,
         cloudflared: "/nonexistent".into(),
     });

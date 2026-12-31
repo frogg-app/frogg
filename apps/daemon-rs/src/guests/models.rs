@@ -277,24 +277,15 @@ pub fn claude_alias(model: &str) -> &str {
     }
 }
 
-/// A dated snapshot counts as its model: `claude-haiku-4-5-20251001`, `gpt-5.5-2026-04-23`.
+/// Dated names that are the same model at the same price. Any other dated name is a model of its
+/// own: snapshots have been sold at other prices than the name without the date.
+const DATED: &[(&str, &str)] = &[("claude-haiku-4-5-20251001", "claude-haiku-4-5")];
+
+/// The one name a model is known by here.
 pub fn canonical(model: &str) -> String {
     let base = model.strip_suffix("[1m]").unwrap_or(model);
-    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
-    if let Some((head, tail)) = base.rsplit_once('-') {
-        if digits(tail, 8) && tail.starts_with("20") {
-            return head.to_string();
-        }
-    }
-    let mut parts = base.rsplitn(4, '-');
-    if let (Some(d), Some(m), Some(y), Some(head)) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    {
-        if digits(d, 2) && digits(m, 2) && digits(y, 4) {
-            return head.to_string();
-        }
-    }
-    base.to_string()
+    let known = DATED.iter().find(|(dated, _)| *dated == base);
+    known.map_or(base, |(_, name)| name).to_string()
 }
 
 /// Tokens one answer used. `input` leaves out the cached part.
@@ -436,16 +427,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn snapshots_count_as_their_model() {
+    fn only_known_snapshots_count_as_their_model() {
         for (given, want) in [
             ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
             ("claude-opus-5-6[1m]", "claude-opus-5-6"),
-            ("gpt-5.5-2026-04-23", "gpt-5.5"),
+            ("gpt-4o-2024-05-13", "gpt-4o-2024-05-13"),
+            ("claude-opus-5-6-20990101", "claude-opus-5-6-20990101"),
             ("claude-opus-5-6", "claude-opus-5-6"),
             ("gemini-4-neon", "gemini-4-neon"),
         ] {
             assert_eq!(canonical(given), want);
         }
+        assert_eq!(price(Api::Chat, &canonical("gpt-4o-2024-05-13")), None);
     }
 
     #[test]

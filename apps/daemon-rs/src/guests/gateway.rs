@@ -18,22 +18,35 @@ use hyper::header::{HeaderMap, HeaderValue};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
 use tokio::net::UnixListener;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
 use super::accounts::{Secret, Upstream};
 use super::models::{self, Api, Price, Usage};
 use super::policy::{self, Checked, Rules};
+use super::sock::Slots;
 use super::spend::Ledger;
 
-/// What the APIs take at most.
-const MAX_REQUEST: usize = 32 * 1024 * 1024;
-/// What is kept of an answer to find its usage in.
-const MAX_KEPT: usize = 32 * 1024 * 1024;
+/// A long conversation with a few pictures. The APIs take 32 MB.
+const MAX_REQUEST: usize = 10 * 1024 * 1024;
+/// Request bodies held at once, for one sandbox and for all of them, in KiB. Parsed, a body can
+/// take some 25 times its size.
+const MAX_BODIES: usize = 12 * 1024;
+const MAX_BODIES_ALL: usize = 24 * 1024;
+/// What is kept of an answer to find its usage in. An answer can repeat the request.
+const MAX_KEPT: usize = 12 * 1024 * 1024;
 const MAX_REQUESTS: usize = 16;
+const MAX_CONNECTIONS: usize = 32;
+/// For the head of a request, the first one included.
+const HEAD_LIMIT: Duration = Duration::from_secs(20);
+const BODY_LIMIT: Duration = Duration::from_secs(60);
 const ANSWER_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+static ALL_BODIES: std::sync::LazyLock<Arc<Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(Semaphore::new(MAX_BODIES_ALL)));
 
 type Https = hyper_rustls::HttpsConnector<HttpConnector>;
 
@@ -49,6 +62,7 @@ pub struct Gateway {
     ledger: Arc<Ledger>,
     client: Client<Https, Full<Bytes>>,
     slots: Arc<Semaphore>,
+    bodies: Arc<Semaphore>,
 }
 
 impl Gateway {
@@ -70,24 +84,56 @@ impl Gateway {
             ledger,
             client: Client::builder(TokioExecutor::new()).build(https),
             slots: Arc::new(Semaphore::new(MAX_REQUESTS)),
+            bodies: Arc::new(Semaphore::new(MAX_BODIES)),
+        }
+    }
+
+    /// Room for a request body: it has to say its size, and waits for others to finish.
+    async fn room(&self, body: &Incoming) -> Result<[OwnedSemaphorePermit; 2], Refused> {
+        let Some(size) = body.size_hint().exact() else {
+            return Err((
+                StatusCode::LENGTH_REQUIRED,
+                "The request does not say its length".into(),
+            ));
+        };
+        if size > MAX_REQUEST as u64 {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The request is larger than 10 MB".into(),
+            ));
+        }
+        let kib = (size / 1024 + 1) as u32;
+        let wait = async {
+            let own = self.bodies.clone().acquire_many_owned(kib).await.ok()?;
+            let all = ALL_BODIES.clone().acquire_many_owned(kib).await.ok()?;
+            Some([own, all])
+        };
+        match tokio::time::timeout(BODY_LIMIT, wait).await {
+            Ok(Some(room)) => Ok(room),
+            _ => Err(busy()),
         }
     }
 
     pub async fn serve(self: Arc<Self>, listener: UnixListener) {
+        let slots = Slots::new(MAX_CONNECTIONS);
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             };
+            let Some(place) = slots.take().await else {
+                continue;
+            };
             let me = self.clone();
             tokio::spawn(async move {
+                let _place = place;
                 let service = hyper::service::service_fn(move |request| {
                     let me = me.clone();
                     async move { Ok::<_, Infallible>(me.answer(request).await) }
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
-                    .header_read_timeout(Duration::from_secs(60))
+                    .header_read_timeout(HEAD_LIMIT)
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
             });
@@ -133,22 +179,20 @@ impl Gateway {
             .ok_or_else(unknown)?;
         let path = format!("/{path}");
         let grant = self.grants.get(provider).ok_or_else(unknown)?;
-        let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many requests at once".into(),
-            )
-        })?;
-        let bytes = Limited::new(body, MAX_REQUEST)
-            .collect()
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "The request is too large".into(),
-                )
-            })?
-            .to_bytes();
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| busy())?;
+        let room = self.room(&body).await?;
+        let read = Limited::new(body, MAX_REQUEST).collect();
+        let bytes = match tokio::time::timeout(BODY_LIMIT, read).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Err(_)) => {
+                let why = "The request could not be read";
+                return Err((StatusCode::BAD_REQUEST, why.into()));
+            }
+            Err(_) => {
+                let why = "The request took too long to arrive";
+                return Err((StatusCode::REQUEST_TIMEOUT, why.into()));
+            }
+        };
         let beta = parts.headers.get("anthropic-beta");
         let mut checked = policy::check(
             &grant.rules,
@@ -182,11 +226,13 @@ impl Gateway {
                 "The provider could not be asked".into(),
             )
         })?;
-        let api = grant.upstream.api;
+        // Parsed and as it came: only what is sent on stays, until the provider has it.
+        let (api, stream) = (grant.upstream.api, checked.stream);
+        drop((checked, bytes));
         let me = self.clone();
         // On its own: an answer the sandbox stopped waiting for is billed all the same.
         let sent =
-            tokio::spawn(async move { me.send(request, api, checked.stream, bill, slot).await });
+            tokio::spawn(async move { me.send(request, api, stream, bill, slot, room).await });
         sent.await
             .unwrap_or_else(|_| Err((StatusCode::BAD_GATEWAY, "The gateway failed".into())))
     }
@@ -197,7 +243,8 @@ impl Gateway {
         api: Api,
         stream: bool,
         mut bill: Option<Bill>,
-        slot: tokio::sync::OwnedSemaphorePermit,
+        slot: OwnedSemaphorePermit,
+        room: [OwnedSemaphorePermit; 2],
     ) -> Result<Response<Answer>, (StatusCode, String)> {
         let silent = || {
             (
@@ -212,6 +259,7 @@ impl Gateway {
         if let Some(bill) = bill.as_mut().filter(|_| failed) {
             bill.cost = 0.0;
         }
+        drop(room);
         let response = response.map_err(|_| silent())?;
         let status = response.status();
         // An error about the key can repeat part of it.
@@ -235,6 +283,13 @@ impl Gateway {
         });
         Ok(answer.body(Answer(rx)).expect("valid answer"))
     }
+}
+
+type Refused = (StatusCode, String);
+
+fn busy() -> Refused {
+    let why = "Too many requests at once. Try again in a moment.";
+    (StatusCode::TOO_MANY_REQUESTS, why.into())
 }
 
 /// None when the owner's server costs nothing, or when nobody knows; `guests.create` refuses the
@@ -318,6 +373,51 @@ fn outgoing(
         .map_err(|_| ())
 }
 
+/// What the meter reads of an answer. The rest is skipped, not kept: it can repeat the request.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Event {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    usage: Option<Value>,
+    output: Option<Vec<Item>>,
+    message: Option<Answered>,
+    response: Option<Answered>,
+    #[serde(rename = "usageMetadata")]
+    metadata: Option<Value>,
+    candidates: Option<Vec<Candidate>>,
+    #[serde(rename = "promptFeedback")]
+    feedback: Option<Feedback>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Answered {
+    usage: Option<Value>,
+    output: Option<Vec<Item>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Candidate {
+    #[serde(rename = "finishReason")]
+    reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Feedback {
+    #[serde(rename = "blockReason")]
+    reason: Option<String>,
+}
+
 /// Reads an answer's usage as it passes.
 struct Meter {
     api: Api,
@@ -362,52 +462,54 @@ impl Meter {
         let Some(data) = line.strip_prefix(b"data:") else {
             return;
         };
-        if let Ok(event) = serde_json::from_slice::<Value>(data) {
-            self.event(&event);
+        if let Ok(event) = serde_json::from_slice::<Event>(data) {
+            self.event(event);
         }
     }
 
-    fn event(&mut self, event: &Value) {
-        let kind = event["type"].as_str().unwrap_or("");
+    fn event(&mut self, event: Event) {
+        let kind = event.kind.unwrap_or_default();
         let (usage, last) = match self.api {
-            Api::Anthropic => match kind {
-                "message_start" => (&event["message"]["usage"], false),
-                "message_delta" => (&event["usage"], true),
-                "message" => (&event["usage"], true),
+            Api::Anthropic => match kind.as_str() {
+                "message_start" => (event.message.and_then(|m| m.usage), false),
+                "message_delta" | "message" => (event.usage, true),
                 _ => return,
             },
             Api::Responses => {
-                if !self.stream {
-                    self.searches(event);
-                    (&event["usage"], true)
-                } else if matches!(
-                    kind,
-                    "response.completed" | "response.incomplete" | "response.failed"
-                ) {
-                    self.searches(&event["response"]);
-                    (&event["response"]["usage"], true)
-                } else {
-                    return;
-                }
+                let ends = [
+                    "response.completed",
+                    "response.incomplete",
+                    "response.failed",
+                ];
+                let answer = match (self.stream, ends.contains(&kind.as_str())) {
+                    (true, false) => return,
+                    (true, true) => event.response.unwrap_or_default(),
+                    (false, _) => Answered {
+                        usage: event.usage,
+                        output: event.output,
+                    },
+                };
+                // OpenAI bills searches apart from the tokens; the answer lists each one.
+                let items = answer.output.unwrap_or_default();
+                let searches = items.iter().filter(|i| i.kind == "web_search_call").count();
+                self.usage.searches = self.usage.searches.max(searches as u64);
+                (answer.usage, true)
             }
-            Api::Chat => (&event["usage"], true),
-            Api::Gemini => (
-                &event["usageMetadata"],
-                event["candidates"][0]["finishReason"].is_string()
-                    || event["promptFeedback"]["blockReason"].is_string(),
-            ),
+            Api::Chat => (event.usage, true),
+            Api::Gemini => {
+                let last = event
+                    .candidates
+                    .iter()
+                    .flatten()
+                    .any(|c| c.reason.is_some())
+                    || event.feedback.is_some_and(|f| f.reason.is_some());
+                (event.metadata, last)
+            }
         };
-        if usage.is_object() {
-            self.usage = self.usage.max(Usage::read(self.api, usage));
+        if let Some(usage) = usage.filter(Value::is_object) {
+            self.usage = self.usage.max(Usage::read(self.api, &usage));
             self.done |= last;
         }
-    }
-
-    /// OpenAI bills searches apart from the tokens; the answer lists each one.
-    fn searches(&mut self, response: &Value) {
-        let calls = response["output"].as_array().into_iter().flatten();
-        let count = calls.filter(|i| i["type"] == "web_search_call").count();
-        self.usage.searches = self.usage.searches.max(count as u64);
     }
 
     /// The usage, when the answer came to an end that says it.
@@ -415,8 +517,8 @@ impl Meter {
         let rest = std::mem::take(&mut self.kept);
         if self.stream {
             self.line(&rest);
-        } else if let Ok(answer) = serde_json::from_slice::<Value>(&rest) {
-            self.event(&answer);
+        } else if let Ok(answer) = serde_json::from_slice::<Event>(&rest) {
+            self.event(answer);
         }
         (self.done && !self.overflow).then_some(self.usage)
     }

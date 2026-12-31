@@ -502,7 +502,7 @@ pub fn SandboxDialog() -> impl IntoView {
             <div class="gst-row">
                 <div class="gst-row-t">
                     <span>"Public link"</span>
-                    <span class="gst-hint">"Opens from anywhere, behind the name and password. Off: only from networks that reach this host."</span>
+                    <span class="gst-hint">"Opens from anywhere, behind the name and password. Off: only in a browser on the host itself."</span>
                 </div>
                 <Switch value=public on_change=Callback::new(move |v| public.set(v)) aria_label="Public link" />
             </div>
