@@ -295,6 +295,7 @@ jobs:
           retention-days: 14
           path: |
             ${{ steps.target.outputs.dir }}/release/bundle/deb/*.deb
+            ${{ steps.target.outputs.dir }}/release/bundle/deb/*.deb.sig
             ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage
             ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage.sig
             ${{ steps.target.outputs.dir }}/release/bundle/nsis/*.exe

@@ -457,6 +457,16 @@ fn failure(
     })
 }
 
+/// Whether this device may check and update a connected host: the daemon answers
+/// `daemon.update.*` for owners only. An older daemon reports no role and acts as owner.
+fn may_update(app: crate::state::AppState, id: &str) -> bool {
+    app.conn
+        .client_of(id)
+        .and_then(|c| c.server_info())
+        .and_then(|i| i.caller_role)
+        .is_none_or(|r| r == "owner")
+}
+
 #[component]
 fn HostUpdates() -> impl IntoView {
     let app = crate::state::get();
@@ -468,7 +478,7 @@ fn HostUpdates() -> impl IntoView {
             .hosts
             .get()
             .iter()
-            .any(|h| app.conn.link(&h.id).conn == Conn::Online)
+            .any(|h| app.conn.link(&h.id).conn == Conn::Online && may_update(app, &h.id))
     });
     let busy = move || checking.with(|c| !c.is_empty());
     view! {
@@ -536,10 +546,13 @@ fn HostUpdateRow(
                 .cloned()
         })
     });
+    let owner = move || may_update(app, &id.get_value());
     let runs = move || {
-        app.conn
-            .client_of(&id.get_value())
-            .is_some_and(|c| c.has_feature("daemonUpdateRuns"))
+        owner()
+            && app
+                .conn
+                .client_of(&id.get_value())
+                .is_some_and(|c| c.has_feature("daemonUpdateRuns"))
     };
     let read = move || {
         let Some(c) = id.try_get_value().and_then(|id| app.conn.client_of(&id)) else {
@@ -649,13 +662,18 @@ fn HostUpdateRow(
     let is_checking = move || checking.with(|c| c.contains(&id.get_value()));
     let hint = Signal::derive(move || {
         let (on, version) = link.get();
-        host_line(
+        let line = host_line(
             version.as_deref(),
             on,
             is_checking(),
             check.get().as_ref(),
             run.get().as_ref(),
-        )
+        );
+        if on && !owner() {
+            format!("{line} · only an owner device can update this host")
+        } else {
+            line
+        }
     });
     let failed = move || {
         let (from, before) = ran.get()?;
@@ -678,7 +696,7 @@ fn HostUpdateRow(
     };
     view! {
         <Row label=name hint=hint>
-            {move || (online.get() && run.get().is_none()).then(|| {
+            {move || (online.get() && owner() && run.get().is_none()).then(|| {
                 let offer = check.get().as_ref().and_then(available);
                 view! {
                     {offer.map(|to| {

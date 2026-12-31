@@ -37,7 +37,7 @@ export const rustClientChecksumsName = (version) => `${RUST_CLIENT_PREFIX}-${ver
  * the updater installs, the Tauri platform keys of the feed (`<os>-<arch>` and the installer form).
  */
 const KINDS = [
-  { suffix: ".deb", name: "linux-x86_64.deb" },
+  { suffix: ".deb", name: "linux-x86_64.deb", feed: ["linux-x86_64-deb"] },
   {
     suffix: ".AppImage",
     name: "linux-x64.AppImage",

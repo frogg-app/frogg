@@ -95,7 +95,7 @@ Bundles (the `desktop` and `android` jobs):
 
 | Runner      | Bundles                                                           |
 | ----------- | ----------------------------------------------------------------- |
-| linux-x64   | `deb`, `appimage` (+ `.AppImage.sig` when signed)                 |
+| linux-x64   | `deb`, `appimage` (+ `.deb.sig`, `.AppImage.sig` when signed)     |
 | windows-x64 | `nsis` (+ `.exe.sig`); never MSI (prerelease versions break it)   |
 | macos-arm64 | `app`, `dmg` (+ `.app.tar.gz` and `.sig`)                         |
 | android     | universal release APK, `versionCode` from the existing stamp step |

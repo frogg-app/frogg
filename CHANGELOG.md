@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The Linux .deb app updates itself (Frogg Next).** It downloads the update and installs it on
+  restart, after asking for your administrator password, instead of opening the GitHub release page.
+  The version you have now needs one last manual download.
+- **No authorization error for hosts you don't own (Frogg Next).** Settings › Updates showed "Session
+  is not authorized for daemon.update.check.request" on a host where this device isn't an owner. It
+  now says that only an owner device can update that host.
 - **Times on every part of a chat (Frogg Next).** Agent replies show when they were sent, and anything
   from another day shows its date. Hover a tool call, thinking or a reply inside a long turn to see its
   time. Settings › Chat has **Times** (Off, Messages, Steps on hover, Always) and **Time format**
