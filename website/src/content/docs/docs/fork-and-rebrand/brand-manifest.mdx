@@ -380,6 +380,17 @@ would scan it — though `<cliName> pair --qr` still forces one. `--json` and `-
 never print a QR, so provisioning scripts are unaffected. See
 [provisioning](/docs/self-hosting/provisioning/).
 
+## Guest access
+
+| Key       | Rule    | Default | Meaning |
+| --------- | ------- | ------- | ------- |
+| `enabled` | boolean | `false` | Whether this build has guest access: sharing one project with someone who signs in to a sandboxed daemon of their own |
+
+Set it as `"guestAccess": { "enabled": true }`. It is off for every brand, `frogg` included. The
+feature is still being built and has not had its security review, so leave it off. This is a lock:
+no `config.json` key and no environment variable can turn it on in a build whose manifest does
+not.
+
 ## Plugins
 
 Controls where plugins come from and what users may do with them. The daemon enforces it.
