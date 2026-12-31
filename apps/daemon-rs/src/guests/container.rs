@@ -262,9 +262,15 @@ async fn docker<S: AsRef<std::ffi::OsStr>>(args: &[S], limit: Duration) -> Resul
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Whether Docker works here. After a restart of the host it can take a while to.
+pub async fn answers() -> Result<(), String> {
+    let version = docker(&["version", "--format={{.Server.Version}}"], QUICK);
+    version.await.map(|_| ())
+}
+
 /// Whether Docker works here and has the image with these CLIs.
 pub async fn ready(image: &str, providers: &[&str]) -> Result<(), String> {
-    docker(&["version", "--format={{.Server.Version}}"], QUICK).await?;
+    answers().await?;
     let format = format!("--format={{{{index .Config.Labels \"{PROVIDERS_LABEL}\"}}}}");
     let has = docker(&["image", "inspect", &format, image], QUICK)
         .await
@@ -278,6 +284,27 @@ pub async fn ready(image: &str, providers: &[&str]) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+/// The image to run: `wanted`, or without it the newest sandbox image here that has these CLIs.
+/// After an update of the daemon its own image may not be built yet, and an older one still runs.
+pub async fn choose(wanted: &str, providers: &[&str]) -> Result<String, String> {
+    let Err(error) = ready(wanted, providers).await else {
+        return Ok(wanted.to_string());
+    };
+    let Some((name, _)) = wanted.rsplit_once(':') else {
+        return Err(error);
+    };
+    let args = ["image", "ls", "--format={{.Repository}}:{{.Tag}}", name];
+    // Newest first.
+    for other in docker(&args, QUICK).await.unwrap_or_default().lines() {
+        let other = other.trim();
+        if other != wanted && !other.ends_with(":<none>") && ready(other, providers).await.is_ok() {
+            tracing::info!(%wanted, image = %other, "a sandbox runs on an older image");
+            return Ok(other.to_string());
+        }
+    }
+    Err(error)
 }
 
 /// Removes the container if there is one. An error means it may still be running.

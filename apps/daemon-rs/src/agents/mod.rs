@@ -4587,8 +4587,20 @@ impl Hub {
     }
 
     /// `appendSystemErrorTimelineMessage`: a failure stays readable in the chat, also once a
-    /// queued prompt has replaced the status.
+    /// queued prompt has replaced the status. Once: some CLIs answer with the error itself first.
     fn append_error(&self, agent: &mut Agent, id: &str, turn_id: &str, event: &Value) {
+        let error = event
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let last = agent.timeline.rows.last().map(|r| &r.item);
+        let said = last
+            .filter(|item| item["type"] == "assistant_message")
+            .and_then(|item| item["text"].as_str());
+        if !error.is_empty() && said.is_some_and(|text| text.trim() == error) {
+            return;
+        }
         let text = format!("[System Error] {}", failure_text(event));
         let item = json!({ "type": "assistant_message", "text": text });
         if agent.timeline.rows.last().map(|r| &r.item) == Some(&item) {

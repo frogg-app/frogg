@@ -53,6 +53,9 @@ pub struct Record {
     /// The page's port, kept so the address stays the same.
     #[serde(default)]
     pub port: Option<u16>,
+    /// The fixed address, on the owner's own domain.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 impl Record {
@@ -74,6 +77,10 @@ impl Record {
             "id": self.id, "username": self.username, "projectName": self.project_name,
             "grants": grants, "spentUsd": self.spent_usd, "createdAt": self.created_at,
         });
+        out["public"] = json!(self.tunnel);
+        if let Some(address) = &self.address {
+            out["address"] = json!(address);
+        }
         if let Some(limit) = self.spend_limit_usd {
             out["spendLimitUsd"] = json!(limit);
         }

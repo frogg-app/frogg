@@ -57,6 +57,8 @@ fn host(enabled: bool) -> Host {
         user_home: user,
         image: "frogg-sandbox:does-not-exist".into(),
         cloudflared: "/nonexistent".into(),
+        api: None,
+        edge: None,
     });
     Host {
         dir,
@@ -311,6 +313,7 @@ fn a_record_on_the_wire_says_what_is_enforced_and_holds_no_hash() {
         created_at: "now".into(),
         wanted: true,
         port: None,
+        address: None,
     };
     let wire = record.to_wire();
     let enforced: Vec<_> = wire["grants"]
@@ -344,6 +347,7 @@ async fn the_list_is_private_and_survives_a_restart() {
         created_at: "now".into(),
         wanted: false,
         port: None,
+        address: None,
     };
     host.guests.records.add(record).unwrap();
     host.guests
@@ -435,6 +439,26 @@ async fn files_left_to_get_in_the_way_are_deleted_too() {
     delete(&dir).await.unwrap();
     assert!(!dir.exists());
     delete(&dir).await.unwrap();
+}
+
+#[test]
+fn only_what_can_pass_is_tried_again_and_less_and_less_often() {
+    for passing in [
+        "Docker: Cannot connect to the Docker daemon",
+        "The tunnel did not open",
+    ] {
+        assert!(Failure::from(passing).again, "{passing}");
+    }
+    for lasting in [
+        "Docker is not installed on this host",
+        "cloudflared is not installed on this host",
+        "Docker did not apply the sandbox's network",
+        "This sandbox's address is lost. Make a new sandbox.",
+    ] {
+        assert!(!Failure::from(lasting).again, "{lasting}");
+    }
+    let waits: Vec<u64> = (0..5).map(|n| pause(n).as_secs()).collect();
+    assert_eq!(waits, [5, 15, 60, 300, 300]);
 }
 
 // The real container run is `container_run.rs`-style and ignored by default; see its comment.

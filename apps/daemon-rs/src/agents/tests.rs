@@ -4506,6 +4506,18 @@ async fn a_failure_stays_in_the_chat_and_is_the_answer_to_a_wait() {
     assert_eq!(done["payload"]["lastMessage"], Value::Null);
     assert_eq!(last_texts(&hub, &id), ["[System Error] boom\n\ncode: 3"]);
 
+    // A CLI that already answered with the error does not get it twice.
+    {
+        let mut state = hub.state.lock().unwrap();
+        let agent = state.agents.get_mut(&id).unwrap();
+        let said = json!({ "type": "assistant_message", "text": "No such model.\n" });
+        hub.append_row(agent, &id, said, None);
+        let failed = json!({ "type": "turn_failed", "error": "No such model.", "code": "404" });
+        hub.append_error(agent, &id, "", &failed);
+    }
+    let texts = last_texts(&hub, &id);
+    assert_eq!(texts[1..], ["No such model.\n"]);
+
     // The session dies between turns.
     hub.state
         .lock()
@@ -4523,7 +4535,7 @@ async fn a_failure_stays_in_the_chat_and_is_the_answer_to_a_wait() {
     sink.send(died(&id)).ok().unwrap();
     until_status(&hub, &id, "error").await;
     let texts = last_texts(&hub, &id);
-    assert_eq!(texts[1], "[System Error] Claude stopped unexpectedly");
+    assert_eq!(texts[2], "[System Error] Claude stopped unexpectedly");
     let state = hub.state.lock().unwrap();
     let record = &state.agents[&id].record;
     assert_eq!(record["lastError"], "Claude stopped unexpectedly");

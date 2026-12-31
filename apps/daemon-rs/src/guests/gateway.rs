@@ -65,24 +65,30 @@ pub struct Gateway {
     bodies: Arc<Semaphore>,
 }
 
+/// TLS over `http`, trusting the usual authorities.
+pub fn https<R>(http: HttpConnector<R>) -> hyper_rustls::HttpsConnector<HttpConnector<R>> {
+    // As elsewhere in the daemon (`workspaces/https.rs`).
+    #[allow(deprecated)]
+    let builder = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .expect("TLS setup");
+    builder.https_or_http().enable_http1().wrap_connector(http)
+}
+
+pub fn https_client() -> Client<Https, Full<Bytes>> {
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    http.set_connect_timeout(Some(Duration::from_secs(10)));
+    Client::builder(TokioExecutor::new()).build(https(http))
+}
+
 impl Gateway {
     pub fn new(grants: HashMap<String, Grant>, token: Secret, ledger: Arc<Ledger>) -> Self {
-        let mut http = HttpConnector::new();
-        http.enforce_http(false);
-        http.set_connect_timeout(Some(Duration::from_secs(10)));
-        // As elsewhere in the daemon (`workspaces/https.rs`).
-        #[allow(deprecated)]
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
-            .expect("TLS setup")
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(http);
         Self {
             grants,
             token,
             ledger,
-            client: Client::builder(TokioExecutor::new()).build(https),
+            client: https_client(),
             slots: Arc::new(Semaphore::new(MAX_REQUESTS)),
             bodies: Arc::new(Semaphore::new(MAX_BODIES)),
         }

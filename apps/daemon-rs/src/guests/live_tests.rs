@@ -118,6 +118,8 @@ async fn live_escape_checks() {
         user_home: host.guests.settings.user_home.clone(),
         image,
         cloudflared: "/nonexistent".into(),
+        api: None,
+        edge: None,
     });
     host.guests = Arc::new(guests.unwrap());
 
@@ -144,7 +146,7 @@ async fn live_escape_checks() {
     let url = loop {
         match host.guests.slot(&id).get() {
             State::Running { url } => break url,
-            State::Error(e) => {
+            State::Error { why: e, .. } => {
                 let _ = container::remove(&name(&id)).await;
                 panic!("{e}");
             }

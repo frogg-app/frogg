@@ -1,10 +1,12 @@
-//! An optional public address: a cloudflared quick tunnel to a sandbox's page, for as long as the
-//! sandbox runs.
+//! The public way to a sandbox's page, for as long as it runs: cloudflared, on a quick address or
+//! on a fixed one (`cloudflare.rs`).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 
@@ -44,40 +46,71 @@ impl Tunnel {
         }
     }
 
-    /// `dir` is the sandbox's folder on the host. A quick tunnel answers 404 to everything when it
-    /// finds the owner's own cloudflared config, so it gets an empty one there.
-    pub async fn open(program: &str, port: u16, dir: &Path) -> Result<Self, String> {
-        let empty = dir.join(CONFIG);
-        std::fs::write(&empty, "").map_err(|e| format!("Cannot write the tunnel's config: {e}"))?;
-        let mut command = crate::command::tool(program);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("TUNNEL_") {
-                command.env_remove(key);
-            }
-        }
-        crate::command::without_daemon_env(&mut command);
-        let mut child = command
-            .arg("tunnel")
-            .arg("--config")
-            .arg(&empty)
-            .args([
-                "--no-autoupdate",
-                "--url",
-                &format!("http://127.0.0.1:{port}"),
-            ])
-            .stdin(Stdio::null())
+    /// A quick tunnel, with a new address each time. `dir` is the sandbox's folder on the host.
+    /// It answers 404 to everything when it finds a config of the owner's, so it gets an empty one,
+    /// and a `home` where there is none.
+    pub async fn open(program: &str, port: u16, dir: &Path, home: &Path) -> Result<Self, String> {
+        let local = format!("http://127.0.0.1:{port}");
+        let args = ["--url", &local].map(OsStr::new);
+        let found = Self::start(program, "", dir, home, &args, |line| quick_url(line)).await;
+        found.map_err(|e| e.unwrap_or_else(|| "The tunnel did not open".into()))
+    }
+
+    /// The tunnel of a fixed address, with that tunnel's own credentials and nothing else.
+    pub async fn fixed(
+        program: &str,
+        port: u16,
+        dir: &Path,
+        home: &Path,
+        (id, hostname, credentials): (&str, &str, &Path),
+    ) -> Result<Self, String> {
+        let config = json!({ "tunnel": id, "credentials-file": credentials, "ingress": [
+            { "hostname": hostname, "service": format!("http://127.0.0.1:{port}") },
+            { "service": "http_status:404" } ] });
+        let url = format!("https://{hostname}");
+        let up = |line: &str| {
+            line.contains("Registered tunnel connection")
+                .then(|| url.clone())
+        };
+        let args = ["run", id].map(OsStr::new);
+        // JSON is YAML too, and needs no care with quotes.
+        let found = Self::start(program, &config.to_string(), dir, home, &args, up).await;
+        found.map_err(|e| {
+            e.unwrap_or_else(|| {
+                "Cloudflare did not accept the tunnel of this address. It may have been deleted there."
+                    .into()
+            })
+        })
+    }
+
+    /// Runs cloudflared until `ready` finds the address in what it says. None is said when it
+    /// ended or took too long.
+    async fn start(
+        program: &str,
+        config: &str,
+        dir: &Path,
+        home: &Path,
+        args: &[&OsStr],
+        ready: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, Option<String>> {
+        let file = dir.join(CONFIG);
+        crate::store::atomic::write_private_atomic(&file, config.as_bytes())
+            .map_err(|e| Some(format!("Cannot write the tunnel's config: {e}")))?;
+        let mut child = super::cloudflare::cloudflared(program, home)
+            .args(["tunnel", "--no-autoupdate", "--config"])
+            .arg(&file)
+            .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
-            .map_err(|_| "cloudflared is not installed on this host".to_string())?;
+            .map_err(|_| Some("cloudflared is not installed on this host".to_string()))?;
         let pid_file = dir.join(PID);
         let pid = child.id().unwrap_or(0).to_string();
-        std::fs::write(&pid_file, pid).map_err(|e| format!("Cannot note the tunnel: {e}"))?;
+        std::fs::write(&pid_file, pid).map_err(|e| Some(format!("Cannot note the tunnel: {e}")))?;
         let mut lines = BufReader::new(child.stderr.take().expect("piped")).lines();
         let find = async {
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(url) = quick_url(&line) {
+                if let Some(url) = ready(&line) {
                     return Some(url);
                 }
             }
@@ -85,7 +118,7 @@ impl Tunnel {
         };
         let found = tokio::time::timeout(Duration::from_secs(40), find).await;
         let Ok(Some(url)) = found else {
-            return Err("The tunnel did not open".into());
+            return Err(None);
         };
         // Keep reading, or cloudflared stops when the pipe is full.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
@@ -140,7 +173,7 @@ mod tests {
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let empty = dir.join(CONFIG);
-        let mut tunnel = Tunnel::open(program.to_str().unwrap(), 4567, &dir)
+        let mut tunnel = Tunnel::open(program.to_str().unwrap(), 4567, &dir, &dir.join("home"))
             .await
             .unwrap();
         assert_eq!(tunnel.url, "https://x-y.trycloudflare.com");

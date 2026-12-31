@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::accounts::{self, Cli, Secret, Source, Upstream};
+use super::cloudflare::{self, Cloudflare, Login as SignIn, Refused};
 use super::container::{self, Spec};
 use super::egress::Egress;
 use super::gateway::{self, Gateway};
@@ -19,13 +21,15 @@ use super::policy::Rules;
 use super::records::{private_dir, Grant, Login, Record, Records};
 use super::spend::Ledger;
 use super::tunnel::Tunnel;
-use super::{clone, disk, sock};
+use super::{clone, disk, probe, sock};
 use crate::agents::provider::ProviderSpec;
 
 const MAX_SANDBOXES: usize = 8;
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
 const START_LIMIT: Duration = Duration::from_secs(90);
+/// For its public address to answer, once cloudflared says the tunnel is there.
+const PUBLIC_LIMIT: Duration = Duration::from_secs(90);
 /// What a sandbox may keep on the host's disk, its copy of the project included. Nothing without
 /// root can stop a write, so this is looked at while it runs (`disk.rs`).
 const DISK_LIMIT: u64 = 20 << 30;
@@ -49,6 +53,8 @@ pub fn init(enabled: bool, home: &Path) {
         image: crate::branding::env_value("SANDBOX_IMAGE")
             .unwrap_or_else(|| format!("frogg-sandbox:{}", env!("CARGO_PKG_VERSION"))),
         cloudflared: "cloudflared".into(),
+        api: test_value("SANDBOX_TEST_API"),
+        edge: test_value("SANDBOX_TEST_EDGE").and_then(|v| v.parse().ok()),
     };
     match Guests::open(settings) {
         Ok(guests) => {
@@ -60,6 +66,11 @@ pub fn init(enabled: bool, home: &Path) {
     }
 }
 
+/// Points a debug build at stand-ins for Cloudflare. A release build has no such thing.
+fn test_value(name: &str) -> Option<String> {
+    crate::branding::env_value(name).filter(|_| cfg!(debug_assertions))
+}
+
 pub struct Settings {
     pub enabled: bool,
     pub home: PathBuf,
@@ -67,6 +78,9 @@ pub struct Settings {
     pub user_home: PathBuf,
     pub image: String,
     pub cloudflared: String,
+    /// Cloudflare's API and its edge, when tests stand in for them.
+    pub api: Option<String>,
+    pub edge: Option<std::net::SocketAddr>,
 }
 
 #[derive(Clone, Default)]
@@ -77,7 +91,39 @@ enum State {
     },
     #[default]
     Stopped,
-    Error(String),
+    Error {
+        why: String,
+        /// Whether it is started again by itself.
+        again: bool,
+    },
+}
+
+/// Why a sandbox does not run.
+struct Failure {
+    why: String,
+    /// Not for what only the owner can put right, nor when it filled the disk: it would again.
+    again: bool,
+}
+
+impl Failure {
+    fn lasting(why: String) -> Self {
+        Self { why, again: false }
+    }
+}
+
+impl From<String> for Failure {
+    /// Most of what goes wrong on the way is Docker or the network not being there yet.
+    fn from(why: String) -> Self {
+        let lasting = ["is not installed", "did not apply", "is lost"];
+        let again = !lasting.iter().any(|what| why.contains(what));
+        Self { why, again }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
 }
 
 /// One sandbox while the daemon runs. The lock is held through every change of it.
@@ -88,6 +134,8 @@ struct Slot {
     /// One for as long as the daemon runs: a request that outlives a restart of the sandbox is
     /// still counted where the next ones look.
     ledger: OnceLock<Arc<Ledger>>,
+    /// How often it failed since it last ran for a while.
+    failures: AtomicU32,
 }
 
 impl Slot {
@@ -112,6 +160,7 @@ pub struct Guests {
     records: Arc<Records>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     creating: tokio::sync::Mutex<()>,
+    cloudflare: Arc<Cloudflare>,
 }
 
 type Res<T> = Result<T, String>;
@@ -119,7 +168,10 @@ type Res<T> = Result<T, String>;
 impl Guests {
     pub fn open(settings: Settings) -> Res<Self> {
         let records = Arc::new(Records::open(&settings.home)?);
+        let api = settings.api.clone();
+        let cloudflare = Cloudflare::new(&settings.cloudflared, records.root(), api);
         Ok(Self {
+            cloudflare: Arc::new(cloudflare),
             settings,
             records,
             slots: Mutex::default(),
@@ -144,6 +196,8 @@ impl Guests {
                 self.start_in_background(record.id);
             }
         }
+        let there = |id: &str| self.records.get(id).is_some_and(|r| r.address.is_some());
+        self.cloudflare.sweep(there).await;
     }
 
     pub async fn shutdown(&self) {
@@ -181,10 +235,23 @@ impl Guests {
                 let all: Vec<Value> = self.records.all().iter().map(|r| self.wire(r)).collect();
                 return Ok(json!({ "guests": all }));
             }
-            "guests.create.request" => self.create(message, device).await?,
+            kind if kind.starts_with("guests.domain.") => {
+                return self.domain_request(kind, device).await;
+            }
+            "guests.create.request" => match self.create(message, device).await? {
+                Created::Made(id) => id,
+                Created::Taken {
+                    address,
+                    suggestion,
+                } => {
+                    let taken = json!({ "address": address, "suggestion": suggestion });
+                    return Ok(json!({ "guest": null, "taken": taken }));
+                }
+            },
             "guests.start.request" => {
                 let id = id()?;
                 self.records.update(&id, |r| r.wanted = true)?;
+                self.slot(&id).failures.store(0, Ordering::Relaxed);
                 if !matches!(
                     self.slot(&id).get(),
                     State::Starting | State::Running { .. }
@@ -215,8 +282,8 @@ impl Guests {
             }
             "guests.remove.request" => {
                 let id = id()?;
-                self.remove(&id, device).await?;
-                return Ok(json!({ "id": id }));
+                let left = self.remove(&id, device).await?;
+                return Ok(json!({ "id": id, "left": left }));
             }
             _ => return Err("Unknown request".into()),
         };
@@ -233,20 +300,25 @@ impl Guests {
                 out["url"] = json!(url);
                 "running"
             }
-            State::Error(error) => {
-                out["error"] = json!(error);
+            State::Error { why, again } => {
+                out["error"] = json!(why);
+                out["retrying"] = json!(again && record.wanted);
                 "error"
             }
         });
         out
     }
 
-    fn audit(&self, device: Option<&str>, action: &str, id: &str) {
+    fn audit_as(&self, device: Option<&str>, action: &str, id: Option<&str>, detail: Value) {
         let Some(store) = crate::identity::IdentityStore::shared(&self.settings.home) else {
             return;
         };
-        let record = self.records.get(id);
         let user = device.and_then(|d| store.device(d)).and_then(|d| d.user_id);
+        store.append_audit(user.as_deref(), device, action, id, detail);
+    }
+
+    fn audit(&self, device: Option<&str>, action: &str, id: &str) {
+        let record = self.records.get(id);
         let detail = record.as_ref().map(|r| {
             let grants: Vec<Value> = r
                 .grants
@@ -254,20 +326,14 @@ impl Guests {
                 .map(|g| json!({ "provider": g.provider, "account": g.account }))
                 .collect();
             json!({ "username": r.username, "project": r.project_name, "grants": grants,
-                "tunnel": r.tunnel })
+                "tunnel": r.tunnel, "address": r.address })
         });
-        store.append_audit(
-            user.as_deref(),
-            device,
-            action,
-            Some(id),
-            detail.unwrap_or(Value::Null),
-        );
+        self.audit_as(device, action, Some(id), detail.unwrap_or(Value::Null));
     }
 
     // ----- create -----
 
-    async fn create(self: &Arc<Self>, message: &Value, device: Option<&str>) -> Res<String> {
+    async fn create(self: &Arc<Self>, message: &Value, device: Option<&str>) -> Res<Created> {
         // One at a time, so two requests cannot both take the last place or the same name.
         let _one = self.creating.lock().await;
         let username = username(&message["username"])?;
@@ -289,12 +355,21 @@ impl Guests {
             ),
         };
         let tunnel = message["tunnel"] == true;
+        let label = match message["address"].as_str().filter(|a| !a.trim().is_empty()) {
+            Some(address) => address.to_string(),
+            None => username.replace(['.', '_'], "-"),
+        };
+        // Without a domain there is only the quick kind, whatever was asked.
+        let label = match tunnel && self.cloudflare.connected() {
+            true => Some(cloudflare::label(&label)?),
+            false => None,
+        };
         let project = self.project(message["projectPath"].as_str().unwrap_or(""))?;
         let (grants, files) = self.grants(&message["grants"], limit)?;
         let clis = self.clis(&grants)?;
         user_ids()?;
         disk::room(&self.settings.home)?;
-        container::ready(&self.settings.image, &clis).await?;
+        container::choose(&self.settings.image, &clis).await?;
 
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let dir = self.records.dir(&id);
@@ -303,7 +378,21 @@ impl Guests {
             private_dir(&dir)?;
             clone::clone(&project.path, &dir.join("project"), &username).await?;
             copy_sign_ins(&files, &dir.join("state"))?;
-            self.records.add(Record {
+            let address = match &label {
+                Some(label) => match self.cloudflare.allocate(&id, label).await {
+                    Ok(made) => made.hostname,
+                    Err(Refused::Taken(address)) => {
+                        let suggestion = cloudflare::suggestion(label);
+                        return Ok(Some(Created::Taken {
+                            address,
+                            suggestion,
+                        }));
+                    }
+                    Err(Refused::Other(error)) => return Err(error),
+                },
+                None => None,
+            };
+            let added = self.records.add(Record {
                 id: id.clone(),
                 username,
                 password_hash: hash,
@@ -317,16 +406,108 @@ impl Guests {
                 created_at: crate::now_iso8601(),
                 wanted: true,
                 port: None,
-            })
+                address,
+            });
+            if added.is_err() {
+                self.cloudflare.release(&id).await;
+            }
+            added.map(|()| None)
         };
-        if let Err(error) = made.await {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(error);
+        match made.await {
+            Ok(None) => {}
+            ended => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return ended.map(|taken| taken.expect("handled"));
+            }
         }
         self.audit(device, "guest.create", &id);
         self.slot(&id).set(State::Starting);
         self.start_in_background(id.clone());
-        Ok(id)
+        Ok(Created::Made(id))
+    }
+
+    // ----- the owner's domain -----
+
+    async fn domain_request(self: &Arc<Self>, kind: &str, device: Option<&str>) -> Res<Value> {
+        let mut left = Vec::new();
+        match kind {
+            "guests.domain.get.request" => {}
+            "guests.domain.connect.request" => {
+                let (me, device) = (self.clone(), device.map(str::to_string));
+                let done = move || {
+                    let detail = json!({ "domain": me.cloudflare.domain() });
+                    me.audit_as(device.as_deref(), "guest.domain_connect", None, detail);
+                };
+                self.cloudflare.connect(done).await?;
+            }
+            "guests.domain.cancel.request" => self.cloudflare.cancel(),
+            "guests.domain.disconnect.request" => left = self.disconnect(device).await?,
+            _ => return Err("Unknown request".into()),
+        }
+        let mut out = self.domain_wire();
+        out["left"] = json!(left);
+        Ok(out)
+    }
+
+    fn domain_wire(&self) -> Value {
+        let mut out = json!({ "state": "none", "domain": self.cloudflare.domain() });
+        if self.cloudflare.connected() && self.cloudflare.login() == SignIn::Idle {
+            out["state"] = json!("connected");
+            return out;
+        }
+        match self.cloudflare.login() {
+            SignIn::Idle => {}
+            SignIn::Waiting(link) => {
+                out["state"] = json!("waiting");
+                // Only here, to the owner: with it anyone can fetch the certificate.
+                out["link"] = json!(link.expose());
+            }
+            SignIn::Failed(why) => {
+                out["state"] = json!("failed");
+                out["reason"] = json!(why);
+            }
+        }
+        out
+    }
+
+    /// Gives every fixed address back and forgets the certificate. The sandboxes go on with quick
+    /// links. Returns what is left at Cloudflare.
+    async fn disconnect(self: &Arc<Self>, device: Option<&str>) -> Res<Vec<String>> {
+        // No sandbox gets an address meanwhile.
+        let _one = self.creating.lock().await;
+        let domain = self.cloudflare.domain();
+        let mut left = Vec::new();
+        let mut again = Vec::new();
+        for record in self.records.all() {
+            if record.address.is_none() {
+                continue;
+            }
+            self.stop(&record.id).await?;
+            left.extend(self.cloudflare.release(&record.id).await);
+            self.records.update(&record.id, |r| r.address = None)?;
+            if record.wanted {
+                again.push(record.id);
+            }
+        }
+        // Of sandboxes removed earlier.
+        for made in self.cloudflare.made() {
+            if !again.contains(&made.sandbox) {
+                left.extend(self.cloudflare.release(&made.sandbox).await);
+            }
+        }
+        left.dedup();
+        self.cloudflare.forget()?;
+        self.audit_as(
+            device,
+            "guest.domain_disconnect",
+            None,
+            json!({ "domain": domain }),
+        );
+        for id in again {
+            self.slot(&id).set(State::Starting);
+            self.start_in_background(id);
+        }
+        Ok(left)
     }
 
     /// The registered project at `path`: a request cannot copy any other folder.
@@ -457,12 +638,34 @@ impl Guests {
                 *running = Some(now);
                 slot.set(State::Running { url });
             }
-            Err(error) => {
-                tracing::warn!(%id, %error, "a sandbox did not start");
-                let _ = container::remove(&name(id)).await;
-                slot.set(State::Error(error));
+            Err(why) => {
+                tracing::warn!(%id, error = %why.why, "a sandbox did not start");
+                self.failed(id, &slot, why).await;
             }
         }
+    }
+
+    /// Clears a sandbox that does not run any more, and has it started again after a while: after
+    /// a restart of the host Docker or the network can come later than the daemon.
+    async fn failed(self: &Arc<Self>, id: &str, slot: &Slot, failure: Failure) {
+        let _ = container::remove(&name(id)).await;
+        let Failure { why, again } = failure;
+        slot.set(State::Error { why, again });
+        if !again {
+            return;
+        }
+        let failures = slot.failures.fetch_add(1, Ordering::Relaxed);
+        let (me, id) = (Arc::downgrade(self), id.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(pause(failures)).await;
+            let Some(me) = me.upgrade() else { return };
+            // Started, stopped or removed by hand meanwhile, it is left alone.
+            if me.records.get(&id).is_some()
+                && matches!(me.slot(&id).get(), State::Error { again: true, .. })
+            {
+                me.start_in_background(id);
+            }
+        });
     }
 
     async fn stop(&self, id: &str) -> Res<()> {
@@ -474,32 +677,23 @@ impl Guests {
         Ok(())
     }
 
-    /// Deletes everything: the project's copy, the chats and the copied sign-ins.
-    async fn remove(&self, id: &str, device: Option<&str>) -> Res<()> {
+    /// Deletes everything: the project's copy, the chats, the copied sign-ins and the address.
+    /// Returns what is left at Cloudflare.
+    async fn remove(&self, id: &str, device: Option<&str>) -> Res<Vec<String>> {
         self.records.update(id, |r| r.wanted = false)?;
         self.stop(id).await?;
         let dir = self.records.dir(id);
         delete(&dir).await?;
+        let left = self.cloudflare.release(id).await;
         self.audit(device, "guest.remove", id);
         self.records.remove(id)?;
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots.remove(id);
-        Ok(())
+        Ok(left)
     }
 
-    async fn run(&self, record: &Record) -> Res<(Running, String)> {
-        let dir = self.records.dir(&record.id);
-        disk::room(&dir)?;
-        let folder = |name: &str| -> Res<PathBuf> {
-            let path = dir.join(name);
-            private_dir(&path)?;
-            Ok(path)
-        };
-        let (config, out, page) = (folder("config")?, folder("out")?, folder("page")?);
-        let state = folder("state")?;
-        let _ = std::fs::remove_file(page.join("page.sock"));
-
-        let token = Secret::new(random_token());
+    /// What the sandbox is told, and what the gateway and the way out allow it.
+    fn prepare(&self, record: &Record, token: &Secret) -> Res<Prepared> {
         let mut grants = HashMap::new();
         let mut hosts = Vec::new();
         let mut written = Vec::new();
@@ -554,6 +748,33 @@ impl Guests {
         }
         let file = json!({ "username": record.username, "passwordHash": record.password_hash,
             "projectPath": record.project_inside, "grants": written });
+        Ok(Prepared {
+            grants,
+            hosts,
+            file,
+        })
+    }
+
+    async fn run(&self, record: &Record) -> Result<(Running, String), Failure> {
+        let dir = self.records.dir(&record.id);
+        disk::room(&dir).map_err(|why| Failure { why, again: true })?;
+        let folder = |name: &str| -> Res<PathBuf> {
+            let path = dir.join(name);
+            private_dir(&path)?;
+            Ok(path)
+        };
+        let (config, out, page) = (folder("config")?, folder("out")?, folder("page")?);
+        let state = folder("state")?;
+        let _ = std::fs::remove_file(page.join("page.sock"));
+
+        let token = Secret::new(random_token());
+        // An account that is gone or a price nobody knows stays that way.
+        let Prepared {
+            grants,
+            hosts,
+            file,
+        } = self.prepare(record, &token).map_err(Failure::lasting)?;
+        let clis = self.clis(&record.grants).map_err(Failure::lasting)?;
         crate::store::atomic::write_private_atomic(
             &config.join("guest.json"),
             file.to_string().as_bytes(),
@@ -573,10 +794,12 @@ impl Guests {
             servers.spawn(gateway.serve(socket("gateway.sock")?));
         }
 
+        container::answers().await?;
+        let image = container::choose(&self.settings.image, &clis).await;
         let spec = Spec {
             name: name(&record.id),
             id: record.id.clone(),
-            image: self.settings.image.clone(),
+            image: image.map_err(Failure::lasting)?,
             user: user_ids()?,
             project: dir.join("project"),
             project_inside: record.project_inside.clone(),
@@ -594,11 +817,21 @@ impl Guests {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         servers.spawn(serve_page(listener, page));
         let tunnel = match record.tunnel {
-            true => Some(Tunnel::open(&self.settings.cloudflared, port, &dir).await?),
+            true => Some(self.tunnel(record, port, &dir).await?),
             false => None,
         };
         let url = match &tunnel {
-            Some(tunnel) => tunnel.url.clone(),
+            Some(tunnel) => {
+                let host = tunnel.url.trim_start_matches("https://");
+                if !probe::wait(host, self.settings.edge, PUBLIC_LIMIT).await {
+                    return Err(format!(
+                        "The sandbox runs, but {} has not answered. A new address can take a few minutes.",
+                        tunnel.url
+                    )
+                    .into());
+                }
+                tunnel.url.clone()
+            }
             None => page_url(&record.id, port),
         };
         let running = Running {
@@ -607,6 +840,19 @@ impl Guests {
             start: uuid::Uuid::new_v4(),
         };
         Ok((running, url))
+    }
+
+    async fn tunnel(&self, record: &Record, port: u16, dir: &Path) -> Res<Tunnel> {
+        let program = &self.settings.cloudflared;
+        let home = self.cloudflare.home();
+        let Some(address) = &record.address else {
+            return Tunnel::open(program, port, dir, &home).await;
+        };
+        let made = self.cloudflare.of(&record.id);
+        let id = made.and_then(|m| m.tunnel_id);
+        let id = id.ok_or("This sandbox's address is lost. Make a new sandbox.")?;
+        let credentials = self.cloudflare.credentials(&record.id);
+        Tunnel::fixed(program, port, dir, &home, (&id, address, &credentials)).await
     }
 
     /// Only this machine reaches it: with a tunnel cloudflared is the way in, and without one a plain
@@ -657,6 +903,7 @@ impl Guests {
     /// Notices a sandbox that stopped by itself, lost its tunnel or fills the disk.
     fn watch(self: &Arc<Self>, id: String, start: uuid::Uuid) {
         let me = Arc::downgrade(self);
+        let began = Instant::now();
         tokio::spawn(async move {
             let mut container_due = Instant::now();
             let mut walk_due = Instant::now();
@@ -665,18 +912,19 @@ impl Guests {
                 let Some(me) = me.upgrade() else { return };
                 let slot = me.slot(&id);
                 let dir = me.records.dir(&id);
-                let mut why = disk::room(&dir).err();
+                let full = |why| Failure { why, again: false };
+                let mut why = disk::room(&dir).err().map(full);
                 if why.is_none() && Instant::now() >= container_due {
-                    why = container::stopped(&name(&id)).await;
+                    why = container::stopped(&name(&id)).await.map(Failure::from);
                     container_due = Instant::now() + Duration::from_secs(10);
                 }
                 if why.is_none() && Instant::now() >= walk_due {
-                    let began = Instant::now();
+                    let walking = Instant::now();
                     let walk = move || disk::within(&dir, DISK_LIMIT, FILES_LIMIT);
                     let walk = tokio::task::spawn_blocking(walk).await;
-                    why = walk.unwrap_or(Ok(())).err();
+                    why = walk.unwrap_or(Ok(())).err().map(full);
                     // A large folder takes a while to go through: no more than a tenth of the time.
-                    let pause = (began.elapsed() * 10).max(Duration::from_secs(15));
+                    let pause = (walking.elapsed() * 10).max(Duration::from_secs(15));
                     walk_due = Instant::now() + pause;
                 }
                 let mut running = slot.running.lock().await;
@@ -684,17 +932,39 @@ impl Guests {
                     return;
                 };
                 if why.is_none() && now.tunnel.as_mut().is_some_and(Tunnel::ended) {
-                    why = Some("The tunnel closed".into());
+                    why = Some("The tunnel closed".to_string().into());
                 }
-                if let Some(why) = why {
+                if began.elapsed() > Duration::from_secs(600) {
+                    slot.failures.store(0, Ordering::Relaxed);
+                }
+                if let Some(failure) = why {
                     *running = None;
-                    let _ = container::remove(&name(&id)).await;
-                    slot.set(State::Error(why));
+                    me.failed(&id, &slot, failure).await;
                     return;
                 }
             }
         });
     }
+}
+
+struct Prepared {
+    grants: HashMap<String, gateway::Grant>,
+    hosts: Vec<&'static str>,
+    file: Value,
+}
+
+enum Created {
+    Made(String),
+    /// Nothing was made: the address belongs to something else.
+    Taken {
+        address: String,
+        suggestion: String,
+    },
+}
+
+/// How long to wait before a sandbox that failed is started again.
+fn pause(failures: u32) -> Duration {
+    Duration::from_secs([5, 15, 60].get(failures as usize).copied().unwrap_or(300))
 }
 
 struct Project {

@@ -12,6 +12,8 @@ pub mod models;
 #[cfg(target_os = "linux")]
 mod clone;
 #[cfg(target_os = "linux")]
+mod cloudflare;
+#[cfg(target_os = "linux")]
 mod container;
 #[cfg(target_os = "linux")]
 mod disk;
@@ -23,6 +25,8 @@ mod gateway;
 mod manager;
 #[cfg(target_os = "linux")]
 mod policy;
+#[cfg(target_os = "linux")]
+mod probe;
 #[cfg(target_os = "linux")]
 mod records;
 #[cfg(target_os = "linux")]
@@ -38,6 +42,10 @@ use serde_json::{json, Value};
 
 const TYPES: &[&str] = &[
     "guests.create.request",
+    "guests.domain.cancel.request",
+    "guests.domain.connect.request",
+    "guests.domain.disconnect.request",
+    "guests.domain.get.request",
     "guests.list.request",
     "guests.remove.request",
     "guests.set_password.request",
