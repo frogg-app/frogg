@@ -354,7 +354,8 @@ fn plain_file(path: &Path, write: bool) -> io::Result<File> {
     let mut o = OpenOptions::new();
     o.read(true).write(write);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
+    // Opening a pipe in its place would wait for ever.
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(
         &mut o,

@@ -2,6 +2,12 @@
 //! Windows' own tool, which asks for an administrator. The worker itself never runs as one.
 use std::sync::Mutex;
 
+pub const OFF: &str = if cfg!(windows) {
+    "Windows Sandbox is off"
+} else {
+    "the sandbox can't start"
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     On,
@@ -20,6 +26,10 @@ impl Feature {
     pub fn problem(self) -> Option<(&'static str, String)> {
         let (title, detail) = match self {
             Self::On => return None,
+            _ if cfg!(not(windows)) => (
+                "One more step",
+                "Jobs only run in a sandbox. Run frogg-worker --check to see what it needs".into(),
+            ),
             Self::Off => (
                 "One more step",
                 "Turn on Windows Sandbox. Jobs only ever run inside it".into(),
@@ -139,11 +149,31 @@ mod os {
     }
 }
 
-/// Elsewhere the sandbox isn't an optional part of the system.
 #[cfg(not(windows))]
 mod os {
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    /// Asked every second, and finding out starts programs.
     pub fn present() -> bool {
-        true
+        if cfg!(feature = "dev-no-sandbox") {
+            return true;
+        }
+        static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if let Some((at, yes)) = *last {
+            if yes || at.elapsed() < Duration::from_secs(15) {
+                return yes;
+            }
+        }
+        let found = crate::sandbox::probe();
+        if let (Err(e), None) = (&found, *last) {
+            crate::say!("can't run jobs: {e}");
+        }
+        *last = Some((Instant::now(), found.is_ok()));
+        found.is_ok()
     }
     pub fn turn_on() -> Option<u32> {
         None
@@ -161,10 +191,12 @@ mod tests {
         assert!(Feature::from_exit(5).can_turn_on());
         assert!(!Feature::Missing.can_turn_on() && !Feature::TurningOn.can_turn_on());
         assert!(Feature::On.problem().is_none());
-        assert!(Feature::Failed(5)
-            .problem()
-            .unwrap()
-            .1
-            .contains("0x00000005"));
+        let said = Feature::Failed(5).problem().unwrap().1;
+        let next = if cfg!(windows) {
+            "0x00000005"
+        } else {
+            "--check"
+        };
+        assert!(said.contains(next));
     }
 }

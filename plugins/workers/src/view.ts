@@ -415,10 +415,10 @@ export function reach(setting: string, port: number, found: string) {
 /** Apps that can install the worker themselves look for the pairing link in this text. */
 export function addGuide(link: string, web = false): string {
   return [
-    "On the computer you want to lend, with Windows 11 Pro:",
+    "On the computer you want to lend, with Windows 11 Pro or Linux on x64:",
     [
-      "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**.",
-      "2. Copy this link, then press **Pair** in Frogg Worker:",
+      "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**. On Linux, run **./install.sh** in a terminal instead.",
+      "2. Copy this link, then press **Pair** in Frogg Worker. On Linux: `frogg-worker --pair` and the link:",
     ].join("\n"),
     `\`\`\`\n${link}\n\`\`\``,
     ...(web ? ["This link works over the internet and needs Frogg Worker 0.7 or newer."] : []),

@@ -25,13 +25,50 @@ impl Meter {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub fn read(&mut self, cpu: f64) -> Usage {
+        let mb = |b: u64| u32::try_from(b >> 20).unwrap_or(u32::MAX);
+        Usage {
+            cpu: cpu.round() as u8,
+            gpu: gpu_busy(),
+            memory: crate::pc::memory().map(|(free, all)| [all.saturating_sub(free), all]),
+            disk: crate::sandbox::disk(&crate::config::dir())
+                .map(|(free, all)| [mb(all.saturating_sub(free)), mb(all)]),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn read(&mut self, cpu: f64) -> Usage {
         Usage {
             cpu: cpu.round() as u8,
             ..Usage::default()
         }
     }
+}
+
+/// AMD's driver says it in a file, NVIDIA's through its own tool. Intel's needs an administrator.
+#[cfg(target_os = "linux")]
+fn gpu_busy() -> Option<u8> {
+    let cards = std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let amd = cards
+        .filter_map(|c| std::fs::read_to_string(c.path().join("device/gpu_busy_percent")).ok())
+        .filter_map(|t| t.trim().parse().ok())
+        .max();
+    if amd.is_some() || !std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        return amd;
+    }
+    let o = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    text.lines().filter_map(|l| l.trim().parse().ok()).max()
 }
 
 #[cfg(windows)]

@@ -271,7 +271,34 @@ themselves: install 0.8.3 or newer once, from the app or the plugin's Install pa
 
 Code: `apps/client/src-tauri/src/worker_install.rs` and
 `apps/client/ui/src/views/panels/worker_install.rs`. Missing: a Start menu entry and an uninstaller,
-macOS and Linux, and a first run on a real PC.
+macOS, and a first run on a real PC.
+
+## Linux
+
+x64, with systemd and control groups v2: Ubuntu 24.04, Debian 12, Fedora and the like. `install.sh` in the package
+installs it for one user, as a systemd user service. There is no window; `frogg-worker --help` lists the commands.
+
+- **What a job sees:** Bubblewrap gives it its own processes, users and a network with only loopback. `/usr` and a few
+  named parts of `/etc` are there read-only. The owner's files, `/run`, D-Bus and the screen aren't there at all.
+- **What it can use:** a systemd scope limits CPU, memory and processes from outside, where a job can't undo it. The worker
+  refuses to run jobs when the system doesn't apply those limits. Running out of memory ends the program that did.
+- **The kernel is shared**, which makes this a weaker boundary than Windows Sandbox, a virtual machine. A filter takes away
+  the calls most often used to break out (`bpf`, `io_uring`, `userfaultfd`, new namespaces, mounts) and odd sockets.
+- **Graphics card:** only its render nodes, not those that control the screen.
+- **Disk:** jobs write to `work` in the settings folder, emptied when the sandbox ends. There is no quota: a job can't start
+  with under 10 GB free, and is stopped at 4 GB.
+- **Ubuntu 23.10 and newer** let only listed programs make sandboxes. The installer asks before it adds an AppArmor rule
+  for Bubblewrap, which any other program on the PC can then use too.
+- **Someone at the PC:** GNOME says how long there was no input, elsewhere logind says when the desktop calls itself idle. A
+  PC with nobody signed in to a desktop is idle. Only games that use GameMode count as fullscreen.
+- **Tools:** GitHub's runner, Node and a Rust pack exist for Linux; builds also find what is installed in `/usr`.
+- **Updates:** the worker becomes the new version in the same process, since systemd would end one started beside it. At the
+  next start, the installed one goes on to the newest in `versions`.
+- **No** arm64 package and no way to run without the sandbox yet.
+
+Code: `linux.rs` and `linux_pc.rs` in `src/bin/frogg-worker`, `linux/install.sh`. Tried on 2026-12-31 in a fresh Ubuntu 24.04
+VM: install, pairing, browsers, builds, the limits, and a worker that was killed. **Not yet tried:** a real desktop, a
+graphics card, CI jobs, other distributions.
 
 ## Build jobs
 

@@ -131,11 +131,17 @@ fn sandbox_time() -> Option<u64> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux_pc.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{memory, Monitor};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[derive(Default)]
 pub struct Monitor {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Monitor {
     pub fn read(&mut self) -> Snapshot {
         Snapshot::default()
@@ -153,7 +159,11 @@ pub fn memory_mb() -> u32 {
     }
     (m.ullTotalPhys >> 20) as u32
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn memory_mb() -> u32 {
+    memory().map_or(0, |m| m.1)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_mb() -> u32 {
     0
 }

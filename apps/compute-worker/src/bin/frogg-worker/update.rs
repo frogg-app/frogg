@@ -236,6 +236,50 @@ pub fn clean_up(dir: &Path) {
     }
 }
 
+#[cfg(windows)]
+fn start(_: &App, version: &str, exe: &Path) {
+    match hidden(&mut Command::new(exe)).stderr(Stdio::null()).spawn() {
+        Ok(_) => say!("started Frogg Worker {version}, which takes over"),
+        Err(e) => say!("couldn't start Frogg Worker {version}: {e}"),
+    }
+}
+
+/// Becomes the new worker, in the same process: systemd would end one started beside it, together
+/// with this one.
+#[cfg(unix)]
+fn start(app: &App, version: &str, exe: &Path) {
+    say!("starting Frogg Worker {version}");
+    app.stop_sandbox("the worker is updating");
+    let e = std::os::unix::process::CommandExt::exec(&mut Command::new(exe));
+    say!("couldn't start Frogg Worker {version}: {e}");
+}
+
+/// The newest whole version in `versions`, when it is newer than this one.
+#[cfg(unix)]
+fn newest(dir: &Path) -> Option<PathBuf> {
+    let all = fs::read_dir(dir.join("versions"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    all.filter_map(|e| Some((number(e.file_name().to_str()?)?, e.path())))
+        .filter(|(n, p)| {
+            Some(*n) > number(env!("CARGO_PKG_VERSION")) && p.join("complete").is_file()
+        })
+        .max()
+        .map(|(_, p)| program(&p))
+}
+
+/// Autostart runs the version that was installed. Becomes the one it was updated to, if any.
+#[cfg(unix)]
+pub fn forward(dir: &Path) {
+    if let Some(exe) = newest(dir) {
+        let mut c = Command::new(&exe);
+        c.args(std::env::args_os().skip(1));
+        let e = std::os::unix::process::CommandExt::exec(&mut c);
+        say!("couldn't start {}: {e}", exe.display());
+    }
+}
+
 /// Looks for a newer worker now and then, for as long as the program runs.
 pub fn watch(app: &App) {
     let dir = config::dir();
@@ -250,13 +294,7 @@ pub fn watch(app: &App) {
                         std::thread::sleep(Duration::from_secs(20));
                     }
                     if app.config.lock().unwrap().auto_update {
-                        match hidden(&mut Command::new(&exe))
-                            .stderr(Stdio::null())
-                            .spawn()
-                        {
-                            Ok(_) => say!("started Frogg Worker {version}, which takes over"),
-                            Err(e) => say!("couldn't start Frogg Worker {version}: {e}"),
-                        }
+                        start(app, &version, &exe);
                     }
                 }
                 Ok(None) => {}
@@ -321,6 +359,21 @@ mod tests {
         assert!(number("0.10.0") > number("0.9.9"));
         assert_eq!(number("1.8.0-next.56"), None);
         assert!(platform().contains('-'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn autostart_goes_on_to_the_newest_whole_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |v: &str| dir.path().join("versions").join(v);
+        assert_eq!(newest(dir.path()), None);
+        for v in ["0.0.1", "999.0.0", "999.0.10", "999.1.0"] {
+            fs::create_dir_all(at(v)).unwrap();
+            if v != "999.1.0" {
+                fs::write(at(v).join("complete"), v).unwrap();
+            }
+        }
+        assert_eq!(newest(dir.path()), Some(program(&at("999.0.10"))));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Starts and stops the sandbox, and opens the channel into it.
 use compute_worker::{
-    frame::Frame,
+    frame::{Frame, Kind},
     outbox::Outbox,
     ring::{self, Receiver},
 };
@@ -51,16 +51,18 @@ fn on_host(bare: bool) -> bool {
 
 /// `runtime` is shared read-only, and so is `packs` when builds or CI jobs are on. `channel` is the only folder
 /// the sandbox can write to. With `bare` there is no sandbox: the helper runs on this PC itself, as
-/// its owner, and nothing above holds.
+/// its owner, and nothing above holds. `cpu` is the limit to start with, where it is set from outside.
 pub fn start(
     runtime: &Path,
     packs: Option<&Path>,
     dir: &Path,
     memory_mb: u32,
+    cpu: u8,
     bare: bool,
     abort: &AtomicBool,
 ) -> io::Result<(Sandbox, Receiver)> {
     let t = Instant::now();
+    let _ = cpu;
     let channel = dir.join("channel");
     let _ = fs::remove_dir_all(&channel);
     fs::create_dir_all(&channel)?;
@@ -75,7 +77,11 @@ pub fn start(
     };
     let started = match host {
         true => host::guest(runtime, packs, &channel),
-        false => os::guest(&id, runtime, packs, &channel),
+        false => {
+            #[cfg(target_os = "linux")]
+            os::start_at(cpu);
+            os::guest(&id, runtime, packs, &channel)
+        }
     };
     let mut guest = match started {
         Ok(g) => g,
@@ -100,7 +106,8 @@ pub fn start(
     let stop = Arc::new(AtomicBool::new(false));
     let opened = match failed {
         Some(e) => Err(io::Error::other(e)),
-        None => ring::open(&channel, stop.clone()),
+        None if host => ring::open(&channel, stop.clone()),
+        None => os::ready(&guest).and_then(|()| ring::open(&channel, stop.clone())),
     };
     match opened {
         Ok((mut sender, receiver)) => {
@@ -164,8 +171,21 @@ impl Sandbox {
         self.stop.clone()
     }
 
+    /// Like `push`, never waits for the sandbox. On Linux the limit is also set from outside.
+    pub fn limit_cpu(&self, percent: u8) -> io::Result<()> {
+        if !on_host(self.bare) {
+            os::limit_cpu(percent)?;
+        }
+        self.push(Frame::new(Kind::Cpu, 0, [percent]))
+    }
+
     /// Why it can't go on; `None` while it can.
     pub fn ended(&mut self) -> Option<String> {
+        if !on_host(self.bare) {
+            if let Some(why) = os::trouble(&self.channel) {
+                return Some(why);
+            }
+        }
         let broken = self.broken.get();
         let status = match self.guest.try_wait() {
             Ok(None) if broken.is_none() => return None,
@@ -200,7 +220,9 @@ impl Sandbox {
 
 /// What a crash left behind.
 pub fn clean_up(dir: &Path) {
-    os::clean_up(dir);
+    if !on_host(false) {
+        os::clean_up(dir);
+    }
     host::stop(dir);
 }
 
@@ -210,8 +232,43 @@ pub fn host_time() -> Option<u64> {
     host::time()
 }
 
+#[cfg(target_os = "linux")]
+pub use os::cpu_time;
+#[cfg(not(windows))]
+pub use os::probe;
+
+/// What only the Linux sandbox does.
+#[cfg(not(target_os = "linux"))]
+mod plain {
+    use super::*;
+
+    pub fn ready(_: &Child) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn limit_cpu(_: u8) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn trouble(_: &Path) -> Option<String> {
+        None
+    }
+}
+
+/// Free and all, in bytes, on the disk that holds `path`.
+#[cfg(target_os = "linux")]
+pub fn disk(path: &Path) -> Option<(u64, u64)> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0)
+        .then(|| (s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
+}
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod os;
+
 #[cfg(windows)]
 mod os {
+    pub use super::plain::*;
     use super::*;
     use std::os::windows::process::CommandExt;
 
@@ -467,9 +524,14 @@ mod host {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod os {
+    pub use super::plain::*;
     use super::*;
+
+    pub fn probe() -> Result<(), String> {
+        Err("Frogg Workers can't run jobs on this system yet".into())
+    }
 
     fn unsupported<T>() -> io::Result<T> {
         Err(io::Error::other(

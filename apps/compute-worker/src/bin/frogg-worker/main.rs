@@ -116,9 +116,15 @@ fn take_requests(app: &App, dir: &Path) {
 }
 
 fn run() -> io::Result<()> {
+    #[cfg(not(windows))]
+    if let Some(done) = ui::command() {
+        return done;
+    }
     let dir = config::dir();
     fs::create_dir_all(&dir)?;
     log::open(&dir);
+    #[cfg(unix)]
+    update::forward(&dir);
     let request = asked(std::env::args().skip(1))?;
     if !ui::only_one() {
         let running = fs::read_to_string(dir.join(RUNNING)).ok();

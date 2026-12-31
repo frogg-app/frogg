@@ -547,13 +547,14 @@ impl App {
                 packs.as_deref(),
                 &config::dir(),
                 config.sandbox_memory(pc::memory_mb()),
+                cpu,
                 config.no_sandbox,
                 &self.halt,
             )?;
             let broken = s.broken();
             job.project = None;
             *self.stopper.lock().unwrap() = Some(s.stopper());
-            let sent = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
+            let sent = s.limit_cpu(cpu);
             job.sandbox = Some(s);
             sent?;
             let app = self.clone();
@@ -695,7 +696,7 @@ impl App {
             let mut verdict =
                 policy.decide(&config, &now, self.owner_paused.load(Ordering::Relaxed));
             if !config.no_sandbox && feature::read() != feature::Feature::On {
-                verdict = Verdict::Pause("Windows Sandbox is off");
+                verdict = Verdict::Pause(feature::OFF);
             }
             if config.no_sandbox != bare {
                 bare = config.no_sandbox;
@@ -745,7 +746,9 @@ impl App {
                         }
                         if told_cpu != cpu {
                             told_cpu = cpu;
-                            let _ = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
+                            if let Err(e) = s.limit_cpu(cpu) {
+                                say!("could not set the CPU limit: {e}");
+                            }
                         }
                         if s.bare() != config.no_sandbox {
                             // One that was still starting when the setting changed.

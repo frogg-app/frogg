@@ -410,8 +410,12 @@ mod cpu {
         pub fn add(&self, _: &std::process::Child) -> std::io::Result<()> {
             Ok(())
         }
+        /// The worker limits the sandbox from outside.
         pub fn set(&self, _: u8) -> std::io::Result<()> {
-            Err(std::io::Error::other("not built for this system yet"))
+            match cfg!(all(target_os = "linux", not(feature = "dev-no-sandbox"))) {
+                true => Ok(()),
+                false => Err(std::io::Error::other("not built for this system yet")),
+            }
         }
     }
 }
