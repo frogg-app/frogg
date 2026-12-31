@@ -497,7 +497,7 @@ async function ownerWalk(phone: boolean) {
   await sheet.locator(".sheet-body").evaluate((e) => e.scrollTo(0, 420));
   await shot(page, "dialog-providers", phone);
 
-  await sheet.locator(".gst-prov").filter({ hasText: "Pi" }).getByRole("switch").click();
+  await sheet.getByRole("switch", { name: "Pi", exact: true }).click();
   await sheet.locator(".gst-prov").filter({ hasText: "Antigravity" }).getByRole("switch").click();
   check(
     await sheet.getByText("Spending limit", { exact: true }).isVisible(),

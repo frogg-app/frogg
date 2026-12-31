@@ -6,16 +6,20 @@
 #
 # Nothing secret goes in: accounts reach a sandbox when it starts, never through the image.
 
-FROM node:22-trixie-slim
+# Everything from outside is pinned. To move a version, change it here and build again.
+FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298
 
 # Which CLIs to install, and their versions. The label is what the daemon checks before it makes a
 # sandbox, so it lists only what was installed.
 ARG PROVIDERS="claude codex antigravity pi"
-ARG CLAUDE_VERSION=latest
-ARG CODEX_VERSION=latest
-ARG OPENCODE_VERSION=latest
+ARG CLAUDE_VERSION=2.1.358
+ARG CODEX_VERSION=0.180.0
 ARG PI_PACKAGE=@earendil-works/pi-coding-agent
-ARG PI_VERSION=latest
+ARG PI_VERSION=1.12.0
+# From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json
+ARG AGY_RELEASE=1.6.7-6098544143237120
+ARG AGY_SHA512_AMD64=2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b
+ARG AGY_SHA512_ARM64=07912ba513449f8804faf28dccf258482a104121f1c661f517f61dba1518533abcccef3451ef7b0463648a7260745ef2f088964a1c2de82d9727aacbab57eddd
 
 RUN set -eux; \
     apt-get update; \
@@ -28,12 +32,16 @@ RUN set -eux; \
       case "$provider" in \
         claude) npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"; claude --version ;; \
         codex) npm install -g "@openai/codex@${CODEX_VERSION}"; codex --version ;; \
-        opencode) npm install -g "opencode-ai@${OPENCODE_VERSION}"; opencode --version ;; \
         pi) npm install -g "${PI_PACKAGE}@${PI_VERSION}"; pi --version ;; \
         antigravity) \
-          curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy.sh; \
-          HOME=/tmp/agy bash /tmp/agy.sh; \
-          install -m 0755 "$(readlink -f /tmp/agy/.local/bin/agy)" /usr/local/bin/agy; \
+          case "$(dpkg --print-architecture)" in \
+            amd64) file=linux-x64/cli_linux_x64; sum="${AGY_SHA512_AMD64}" ;; \
+            arm64) file=linux-arm/cli_linux_arm64; sum="${AGY_SHA512_ARM64}" ;; \
+          esac; \
+          curl -fsSL -o /tmp/agy.tar.gz "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_RELEASE}/${file}.tar.gz"; \
+          echo "${sum}  /tmp/agy.tar.gz" | sha512sum -c -; \
+          tar -xzf /tmp/agy.tar.gz -C /tmp antigravity; \
+          install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
           agy --version ;; \
         *) echo "unknown provider: $provider" >&2; exit 1 ;; \
       esac; \
