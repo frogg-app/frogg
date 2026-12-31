@@ -12,6 +12,8 @@ pub struct Info {
     pub version: String,
     /// As providers name it: `x64` or `arm64`. Empty for workers before 0.4.
     pub arch: String,
+    /// Its owner turned the sandbox off: jobs run on the PC itself. Workers before 0.8.3 never do.
+    pub unsandboxed: bool,
 }
 
 /// Text from another computer, safe to show on one line.
@@ -40,6 +42,7 @@ impl Info {
                 "aarch64" => "arm64".into(),
                 a => plain(a),
             },
+            unsandboxed: i.unsandboxed,
         }
     }
 }

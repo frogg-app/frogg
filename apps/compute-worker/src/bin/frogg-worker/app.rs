@@ -201,9 +201,22 @@ impl App {
             }
             Stage::Approved => {}
         }
-        if let Some((title, detail)) = feature::read().problem() {
+        let bare = self.config.lock().unwrap().no_sandbox;
+        if let Some((title, detail)) = feature::read().problem().filter(|_| !bare) {
             return (Look::Attention, title, detail);
         }
+        let (look, title, detail) = self.working();
+        // Said wherever the state is, so that it can't be forgotten.
+        let detail = if bare {
+            detail + ", no sandbox"
+        } else {
+            detail
+        };
+        (look, title, detail)
+    }
+
+    /// The state of a PC that may run jobs.
+    fn working(&self) -> (Look, &'static str, String) {
         // Busy starting the sandbox when locked.
         let (jobs, build) = self
             .job
@@ -261,7 +274,8 @@ impl App {
             "host": host, "cpu": now.cpu.round(), "worker": now.sandbox_cpu.map(f64::round),
             "limit": limit, "jobs": self.job.try_lock().ok().map(|j| j.streams.len()), "most": most,
             "builds": config.accept_builds, "ci": config.accept_ci,
-            "ciJob": self.ci.lock().unwrap().clone(), "turnOn": feature::read().can_turn_on(),
+            "ciJob": self.ci.lock().unwrap().clone(),
+            "turnOn": !config.no_sandbox && feature::read().can_turn_on(),
             "settings": config.shown(pc::memory_mb()), "activity": crate::log::recent(),
         })
     }
@@ -301,6 +315,19 @@ impl App {
         say!(
             "CI jobs turned {}",
             if config.accept_ci { "on" } else { "off" }
+        );
+        Ok(())
+    }
+
+    /// Turns the sandbox off or on again, from the status window. `watch_pc` ends what runs the old way.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn toggle_sandbox(&self) -> io::Result<()> {
+        let mut config = self.config.lock().unwrap();
+        config.no_sandbox = !config.no_sandbox;
+        config::save(&config)?;
+        say!(
+            "the sandbox was turned {}",
+            if config.no_sandbox { "OFF" } else { "on" }
         );
         Ok(())
     }
@@ -386,6 +413,8 @@ impl App {
         let hello = serde_json::json!({
             "name": pc_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
             "arch": std::env::consts::ARCH, "features": [CI, USAGE],
+            // Frogg shows it, so nobody sends a job here thinking it is contained.
+            "unsandboxed": self.config.lock().unwrap().no_sandbox,
             "playwright": compute_worker::playwright::versions(&self.runtime)
                 .into_iter().map(|(v, _)| v).collect::<Vec<_>>(),
         });
@@ -495,8 +524,15 @@ impl App {
     /// Does nothing when it already runs.
     pub fn start_sandbox(self: &Arc<Self>, job: &mut Job, cpu: u8) -> io::Result<()> {
         if job.sandbox.is_none() {
-            say!("starting the sandbox");
             let config = self.config.lock().unwrap().clone();
+            say!(
+                "starting {}",
+                if config.no_sandbox {
+                    "without a sandbox"
+                } else {
+                    "the sandbox"
+                }
+            );
             let packs = (config.accept_builds || config.accept_ci).then(builds::packs_dir);
             if let Some(p) = &packs {
                 fs::create_dir_all(p)?;
@@ -506,6 +542,7 @@ impl App {
                 packs.as_deref(),
                 &config::dir(),
                 config.sandbox_memory(pc::memory_mb()),
+                config.no_sandbox,
                 &self.halt,
             )?;
             let broken = s.broken();
@@ -640,6 +677,7 @@ impl App {
     pub fn watch_pc(&self) {
         let (mut monitor, mut policy) = (pc::Monitor::default(), Policy::default());
         let (mut told_cpu, mut told) = (0, (false, false));
+        let mut bare = self.config.lock().unwrap().no_sandbox;
         monitor.read();
         for tick in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
@@ -651,8 +689,16 @@ impl App {
             *self.now.lock().unwrap() = now;
             let mut verdict =
                 policy.decide(&config, &now, self.owner_paused.load(Ordering::Relaxed));
-            if feature::read() != feature::Feature::On {
+            if !config.no_sandbox && feature::read() != feature::Feature::On {
                 verdict = Verdict::Pause("Windows Sandbox is off");
+            }
+            if config.no_sandbox != bare {
+                bare = config.no_sandbox;
+                // Nothing goes on the old way, and Frogg hears which way it is now.
+                self.stop_sandbox("the sandbox setting changed on this PC");
+                if let Some(w) = self.link.lock().unwrap().take() {
+                    w.close();
+                }
             }
             let changed =
                 std::mem::replace(&mut *self.verdict.lock().unwrap(), verdict.clone()) != verdict;
@@ -696,7 +742,10 @@ impl App {
                             told_cpu = cpu;
                             let _ = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
                         }
-                        if let Some(said) = s.ended() {
+                        if s.bare() != config.no_sandbox {
+                            // One that was still starting when the setting changed.
+                            stop = Some("the sandbox setting changed on this PC".into());
+                        } else if let Some(said) = s.ended() {
                             stop = Some(format!("the sandbox failed: {said}"));
                         } else if policy.over_limit(&now, cpu) {
                             stop = Some("a job went over the CPU limit".into());

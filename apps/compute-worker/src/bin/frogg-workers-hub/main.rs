@@ -321,7 +321,7 @@ impl Hub {
         let row = |code: &str, i: &Info, state: &str| {
             json!({ "code": code, "name": i.name, "os": i.os, "version": i.version, "state": state,
                     "connected": false, "slots": 0, "jobs": 0, "why": "", "builds": false, "building": false,
-                    "ci": false, "ciJob": null })
+                    "ci": false, "ciJob": null, "unsandboxed": i.unsandboxed })
         };
         let approved = self.store.approved();
         for (code, info) in &approved {

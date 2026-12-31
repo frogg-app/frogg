@@ -396,6 +396,13 @@
           ><span>Browsers while you're away</span
           ><select data-set="idleBrowsers" data-options="0 1 2 3 4 6 8 12 16"></select
         ></label>
+        <button class="switch" role="switch" id="bare" data-do="bare">
+          <span>Run jobs without the sandbox</span><i></i>
+        </button>
+        <p class="hint" id="bareHint">
+          Much faster. Jobs then run on this PC as you: they can read and change everything you can,
+          and use your network. Only for a Frogg host whose every user and agent you trust.
+        </p>
         <label class="row"
           ><span>Sandbox memory</span
           ><select
@@ -552,6 +559,8 @@
       $("auto").setAttribute("aria-checked", s.autostart);
       $("builds").setAttribute("aria-checked", s.builds);
       $("ci").setAttribute("aria-checked", s.ci);
+      $("bare").setAttribute("aria-checked", s.settings.noSandbox);
+      $("bareHint").style.color = s.settings.noSandbox ? "var(--amber)" : "";
       $("log").hidden = !s.activity.length;
       $("activity").replaceChildren(
         ...s.activity.map(([at, what]) => {

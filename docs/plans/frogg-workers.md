@@ -114,10 +114,34 @@ user returns.
   connection. Either side can revoke it.
 - **Browser control counts as code execution.** It can open local files and write downloads, so
   browsers only ever run inside the sandbox.
+- **No sandbox, by the owner's choice (0.8.3).** **Run jobs without the sandbox** in the worker's settings
+  (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. Only the PC can turn
+  it on, never the daemon. It is off by default, the worker's status says "no sandbox", and Frogg shows it
+  on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
 - **Updates:** signed, and never pushed by the daemon.
 - **CI:** no pull request jobs. One-job runner registrations. CI caches and sandboxes are separate
   from agent jobs, so an agent can't tamper with a release build.
+
+### Without the sandbox
+
+Jobs in Windows Sandbox ran several times slower than on the PC itself, so its owner can turn the sandbox off.
+Then:
+
+- Browsers, builds and CI jobs run as the owner. They can read and change all the owner can, and use the PC's
+  network directly. The proxy variables are still set for CI jobs, but nothing makes a job use them, and the
+  PC's own proxy settings are left alone.
+- CI jobs are no longer apart from agent jobs: an agent's job can change the tools kept between jobs, or leave
+  something running. Don't build releases on such a PC unless every agent on the host is trusted.
+- A job object takes the sandbox's place for ending things: all the helper starts is in it, and Windows ends
+  it when the worker stops the helper, quits or crashes. The jobs' folder (`work` in the settings folder) is
+  emptied then, and before each CI job. CPU use is read from that job object.
+- Jobs keep a home and temp folder of their own in `work`, so they don't write to the owner's profile unless
+  they mean to.
+- Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
+
+Code: `host` in `src/bin/frogg-worker/sandbox.rs`. Tested on Linux through the development build, which runs
+the same way. **Not yet run on a real Windows PC.**
 
 ## Phases
 

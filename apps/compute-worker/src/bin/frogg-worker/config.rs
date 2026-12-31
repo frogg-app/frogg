@@ -25,6 +25,9 @@ pub struct Config {
     pub accept_ci: bool,
     /// Most disk space for tools kept between builds and CI jobs.
     pub pack_cache_mb: u64,
+    /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
+    /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
+    pub no_sandbox: bool,
 }
 
 impl Default for Config {
@@ -43,6 +46,7 @@ impl Default for Config {
             accept_builds: false,
             accept_ci: false,
             pack_cache_mb: 6000,
+            no_sandbox: false,
         }
     }
 }
@@ -137,7 +141,8 @@ mod tests {
         assert!(before.get("link").is_none());
         assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
         assert!(c.set("runOnBattery", 1) && c.run_on_battery);
-        for key in ["link", "acceptBuilds", "acceptCi", "nope"] {
+        assert_eq!(before["noSandbox"], false);
+        for key in ["link", "acceptBuilds", "acceptCi", "noSandbox", "nope"] {
             assert!(!c.set(key, 1));
         }
         assert_eq!(c.link, "secret");

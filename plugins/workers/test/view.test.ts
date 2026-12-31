@@ -128,6 +128,8 @@ test("builds: shown per computer, one at a time, and the tool says when none are
   assert.equal(status(pc({ jobs: 2, building: true })), "2 browsers, 1 build");
   assert.match(panelItems([pc({ builds: true })])[0].subtitle, /takes builds/);
   assert.doesNotMatch(panelItems([pc({})])[0].subtitle, /builds/);
+  assert.match(panelItems([pc({ unsandboxed: true })])[0].subtitle, /no sandbox/);
+  assert.doesNotMatch(panelItems([pc({})])[0].subtitle, /no sandbox/);
   assert.equal(buildHelp([pc({})], "hub", 6971).available, false);
   assert.equal(buildHelp([pc({ builds: true, building: true })], "hub", 6971).available, false);
   const help = buildHelp([pc({ builds: true })], "hub", 7000);

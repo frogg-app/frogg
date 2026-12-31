@@ -22,6 +22,8 @@ export interface Computer {
   ci?: boolean;
   /** It runs one now, and nothing else beside it. */
   ciJob?: boolean;
+  /** Its owner turned the sandbox off, so jobs run on the PC itself. Missing from older hubs. */
+  unsandboxed?: boolean;
   /** Its own reason for the current limit, e.g. "PC is in use". */
   why: string;
   /** While working: CPU use of the whole PC, of the sandbox (255 when unknown) and the limit. */
@@ -162,6 +164,7 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
         detail,
         live && c.builds && "takes builds",
         live && c.ci && "takes CI jobs",
+        live && c.unsandboxed && "no sandbox",
         cpu,
         live && older(c.version, latest) ? `update to ${latest} under Install` : null,
       ]
