@@ -155,7 +155,8 @@ function updating(c: Computer, latest: string | null): string | null {
   if (!latest) return null;
   if (c.update) return c.update;
   // Those that can't be asked still look by themselves, since 0.8.3.
-  if (c.canUpdate || !older(c.version, "0.8.3")) return `${latest} is out`;
+  if (c.canUpdate) return `${latest} is out`;
+  if (!older(c.version, "0.8.3")) return `updates itself to ${latest} within 6 hours`;
   return `update to ${latest} under Install`;
 }
 
@@ -215,7 +216,8 @@ export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: stri
     const cpu = live && !c.usage && worker !== 255 ? `CPU ${worker}% of ${limit}% allowed` : null;
     return {
       id: c.code,
-      title: label(c),
+      // What an offline one runs now isn't known: the host remembers what it had when it was approved.
+      title: live && c.version ? `${label(c)} · ${c.version}` : label(c),
       subtitle: [
         system(c),
         `code ${c.code}`,

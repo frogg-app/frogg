@@ -1,7 +1,7 @@
 {
   "id": "frogg.workers",
   "name": "Frogg Workers",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "apiVersion": 2,
   "scope": "daemon",
   "description": "Lend a computer's idle CPU and GPU to this host. Browser tests, and builds and CI jobs if its owner allows them, run in a sandbox on that computer, and its owner sets the limits. This host has to run Linux on x64.",

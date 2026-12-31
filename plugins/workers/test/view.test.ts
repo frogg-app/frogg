@@ -157,6 +157,9 @@ test("only an older worker that can be asked has an Update button", () => {
   assert.match(row(old).subtitle, /0\.8\.8 is out/);
   assert.match(row({ ...old, update: "Getting the update" }).subtitle, /Getting the update/);
   assert.deepEqual(labels({ ...old, canUpdate: false }), ["Remove"]);
+  assert.match(row({ ...old, canUpdate: false }).subtitle, /updates itself to 0\.8\.8/);
+  assert.equal(row(old).title, "DESK · 0.8.7");
+  assert.equal(row({ ...old, connected: false }).title, "DESK");
   assert.deepEqual(labels({ ...old, connected: false }), ["Remove"]);
   assert.deepEqual(labels({ version: "0.8.8", canUpdate: true }), ["Remove"]);
   assert.doesNotMatch(row({ version: "0.8.8", update: "Up to date" }).subtitle, /date/);
