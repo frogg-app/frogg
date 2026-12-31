@@ -116,12 +116,13 @@ jobs:
         with:
           pattern: frogg-worker-*-*
           merge-multiple: true
-          path: packages
+          # Not `packages`, which the repository has.
+          path: worker-packages
       - name: Write the feed
         run: |
-          rm -f packages/*.exe
-          ls -l packages
-          node scripts/ci/worker-feed.mjs "$VERSION" packages "$GITHUB_REPOSITORY" > frogg-worker.json
+          rm -f worker-packages/*.exe
+          ls -l worker-packages
+          node scripts/ci/worker-feed.mjs "$VERSION" worker-packages "$GITHUB_REPOSITORY" > frogg-worker.json
           cat frogg-worker.json
       - uses: taiki-e/install-action@v2
         with:
@@ -144,7 +145,7 @@ jobs:
           gh release create "worker-v$VERSION" --target "$GITHUB_SHA" --latest=false \
             --title "Frogg Worker $VERSION" \
             --notes "Frogg Worker $VERSION. Workers update themselves; Frogg offers it under Plugins, Frogg Workers." \
-            packages/*
+            worker-packages/*
       - name: Offer it
         run: |
           gh release view worker-feed >/dev/null 2>&1 ||
