@@ -486,6 +486,19 @@ read limit for the first messages was cleared on one copy of the socket and stay
 Windows each copy has its own. The tests in `ws.rs` keep a connection quiet for longer than the limit, but only fail on
 Windows, where CI doesn't run them. The hub pings every 4 s, so older workers stay connected too.
 
+### Why the sandbox channel got stuck (2026-12-31, changed in worker 0.8.5)
+
+From TUNA's `worker.log`: 27 sandboxes ended with "the other side of the sandbox channel stopped reading", up to several an
+hour under load. Both sides were alive: about 10 of the sandbox's 12 GB were free, and in some cases its jobs kept using 80% CPU
+throughout. Only the channel stood still, for the 120 s after which a side gives up.
+
+- **What the code allowed:** each message and each confirmation was written to the shared folder once. One write that never
+  shows up on the other side stopped the channel for good; opening the file again doesn't help then.
+- **Now:** a side confirms again every second, and writes messages again that weren't confirmed for 3 s. `worker.log` counts them
+  ("messages written again"). Tests in `ring.rs` lose a message and a confirmation; both got stuck before.
+- **Not proven:** that lost writes are what happened on that PC. Windows Sandbox can't run in CI. The count will tell.
+- **Open:** that PC locked up on 2026-12-30 after 17:26 UTC. Its log just stops, and Windows recorded no crash or cause.
+
 ### Offering a worker for CI
 
 `plugins/workers/src/ci-offer.ts`: when a worker that takes CI jobs is connected, Frogg asks whether to use it for the GitHub

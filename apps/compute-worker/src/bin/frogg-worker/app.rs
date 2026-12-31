@@ -559,12 +559,17 @@ impl App {
             sent?;
             let app = self.clone();
             std::thread::spawn(move || {
+                let mut repeats = 0;
                 loop {
                     let f = match from.recv() {
                         Ok(f) => f,
                         // Also when the sandbox was stopped, which nobody asks about then.
                         Err(e) => return broken.set(&format!("reading from it: {e}")),
                     };
+                    if from.repeats() != repeats {
+                        repeats = from.repeats();
+                        say!("sandbox channel: {repeats} messages written again so far");
+                    }
                     match f.kind {
                         Kind::Data => app.reply(&f),
                         Kind::Net if app.may_connect() => app.reply(&f),

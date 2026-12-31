@@ -5,15 +5,19 @@
 //! files up front, and each file has exactly one writer. Every slot carries a sequence number and a
 //! checksum, so nothing depends on the order in which writes become visible.
 //!
+//! A write can also never show up on the other side. So what isn't confirmed is written again, and so is
+//! the confirmation: without that, one lost write stops the channel for good while both sides are fine.
+//!
 //! File layout: one page holding "how far I have read the other file", then `SLOTS` slots.
 use crate::frame::{Frame, MAX_DATA};
 use std::{
+    collections::VecDeque,
     fs::{File, OpenOptions},
     io,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -33,6 +37,12 @@ const REOPEN_QUIET: Duration = Duration::from_secs(3);
 /// Windows can keep showing one side an old copy of the other's file. Opening it again helps, so do
 /// that when nothing new has shown up for this long.
 const REOPEN: Duration = Duration::from_secs(1);
+/// How often to look for messages that weren't confirmed, and to confirm again.
+const TEND: Duration = Duration::from_secs(1);
+/// Unconfirmed for this long: write it again. Longer than reading usually takes.
+const REPEAT: Duration = Duration::from_secs(3);
+/// The oldest few at a time. The other side needs them in order.
+const REPEAT_AT_ONCE: usize = 8;
 pub const TO_GUEST: &str = "to-guest";
 pub const TO_HOST: &str = "to-host";
 pub const READY: &str = "ready";
@@ -152,24 +162,72 @@ impl Patience {
     }
 }
 
+/// Messages the other side hasn't confirmed. Both threads of a side use it: the receiving one never waits
+/// for long, so it sees to repeats also while nothing is sent.
+struct Sent {
+    slots: VecDeque<(u64, Instant, Vec<u8>)>,
+    acked: u64,
+}
+
+struct Mine {
+    file: File,
+    /// Held while writing slots, so that a repeat can't land on a newer message in the same slot.
+    sent: Mutex<Sent>,
+    repeats: AtomicU32,
+}
+
+impl Mine {
+    fn confirm(&self, head: &[u8; HEAD]) -> bool {
+        let ack = u64::from_le_bytes(head[..8].try_into().unwrap());
+        let ok = u32::from_le_bytes(head[8..12].try_into().unwrap()) == sum(ack, &[]);
+        let mut sent = self.sent.lock().unwrap();
+        let newest = sent.slots.back().map_or(0, |s| s.0);
+        if !ok || ack <= sent.acked || ack > newest {
+            return false;
+        }
+        sent.acked = ack;
+        while sent.slots.front().is_some_and(|s| s.0 <= ack) {
+            sent.slots.pop_front();
+        }
+        true
+    }
+
+    fn acked(&self) -> u64 {
+        self.sent.lock().unwrap().acked
+    }
+
+    fn repeat(&self) -> io::Result<()> {
+        let mut sent = self.sent.lock().unwrap();
+        for (seq, written, slot) in sent.slots.iter_mut().take(REPEAT_AT_ONCE) {
+            if written.elapsed() < REPEAT {
+                break;
+            }
+            write_at(&self.file, slot, at(*seq))?;
+            *written = Instant::now();
+            self.repeats.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
 pub struct Sender {
-    mine: Arc<File>,
+    mine: Arc<Mine>,
     patience: Patience,
     theirs: Theirs,
     seq: u64,
-    acked: u64,
     /// Times opening the file again got a waiting send moving.
     pub rescued: u32,
     stop: Arc<AtomicBool>,
 }
 
 pub struct Receiver {
-    mine: Arc<File>,
+    mine: Arc<Mine>,
     patience: Patience,
     theirs: Theirs,
     seq: u64,
     acked: u64,
     last: Instant,
+    tended: Instant,
     stop: Arc<AtomicBool>,
 }
 
@@ -179,7 +237,7 @@ impl Sender {
         let wait = Backoff(Instant::now());
         let mut reopened = false;
         // Sequence numbers start at 1, so an empty slot never looks valid.
-        while self.seq - self.acked >= SLOTS {
+        while self.seq - self.mine.acked() >= SLOTS {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(gone());
             }
@@ -199,15 +257,14 @@ impl Sender {
                 continue;
             };
             reopened |= again;
-            let ack = u64::from_le_bytes(b[..8].try_into().unwrap());
-            let ok = u32::from_le_bytes(b[8..12].try_into().unwrap()) == sum(ack, &[]);
-            if ok && ack > self.acked && ack <= self.seq {
-                self.acked = ack;
+            if self.mine.confirm(&b) {
                 if reopened {
                     self.rescued += 1;
                     reopened = false;
                 }
             } else {
+                // Trouble that lasts shows in reading, above.
+                let _ = self.mine.repeat();
                 wait.wait();
             }
         }
@@ -218,9 +275,15 @@ impl Sender {
         slot.extend_from_slice(&(body.len() as u32).to_le_bytes());
         slot.extend_from_slice(&sum(self.seq, &body).to_le_bytes());
         slot.extend_from_slice(&body);
+        let mut sent = self.mine.sent.lock().unwrap();
+        sent.slots
+            .push_back((self.seq, Instant::now(), slot.clone()));
+        drop(sent);
         loop {
             // Writing it again does no harm: it is the same.
-            let done = write_at(&self.mine, &slot, at(self.seq));
+            let sent = self.mine.sent.lock().unwrap();
+            let done = write_at(&self.mine.file, &slot, at(self.seq));
+            drop(sent);
             if self.patience.hold(done)?.is_some() {
                 return Ok(());
             }
@@ -236,9 +299,24 @@ impl Receiver {
         let mut b = [0; HEAD];
         b[..8].copy_from_slice(&self.seq.to_le_bytes());
         b[8..12].copy_from_slice(&sum(self.seq, &[]).to_le_bytes());
-        write_at(&self.mine, &b, 0)?;
+        write_at(&self.mine.file, &b, 0)?;
         self.acked = self.seq;
         Ok(())
+    }
+
+    /// Both ways of getting stuck on a lost write, once in a while.
+    fn tend(&mut self) -> io::Result<()> {
+        let mut b = [0; HEAD];
+        if read_at(&self.theirs.file, &mut b, 0)? == HEAD {
+            self.mine.confirm(&b);
+        }
+        self.mine.repeat()?;
+        self.ack()
+    }
+
+    /// Messages of this side that had to be written again.
+    pub fn repeats(&self) -> u32 {
+        self.mine.repeats.load(Ordering::Relaxed)
     }
 
     fn poll(&self) -> io::Result<Option<Frame>> {
@@ -280,6 +358,13 @@ impl Receiver {
                     continue;
                 }
             }
+            if self.tended.elapsed() > TEND {
+                self.tended = Instant::now();
+                let done = self.tend();
+                if self.patience.hold(done)?.is_none() {
+                    continue;
+                }
+            }
             let got = self.poll();
             let Some(got) = self.patience.hold(got)? else {
                 continue;
@@ -303,14 +388,20 @@ impl Receiver {
 }
 
 fn pair(mine: File, theirs: Open, stop: Arc<AtomicBool>) -> io::Result<(Sender, Receiver)> {
-    let mine = Arc::new(mine);
+    let mine = Arc::new(Mine {
+        file: mine,
+        sent: Mutex::new(Sent {
+            slots: VecDeque::new(),
+            acked: 0,
+        }),
+        repeats: AtomicU32::new(0),
+    });
     Ok((
         Sender {
             mine: mine.clone(),
             patience: Patience::default(),
             theirs: Theirs::new(theirs.clone())?,
             seq: 0,
-            acked: 0,
             rescued: 0,
             stop: stop.clone(),
         },
@@ -321,6 +412,7 @@ fn pair(mine: File, theirs: Open, stop: Arc<AtomicBool>) -> io::Result<(Sender, 
             seq: 0,
             acked: 0,
             last: Instant::now(),
+            tended: Instant::now(),
             stop,
         },
     ))
@@ -445,6 +537,50 @@ mod tests {
         });
         assert_eq!(gr.recv().unwrap().stream, 5);
         back.join().unwrap();
+    }
+
+    fn lose(dir: &Path, name: &str, at: u64, len: usize) {
+        let f = OpenOptions::new().write(true).open(dir.join(name)).unwrap();
+        write_at(&f, &vec![0; len], at).unwrap();
+    }
+
+    /// `f` on a thread of its own, or a panic when it takes too long.
+    fn soon<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx.recv_timeout(Duration::from_secs(20)).expect("stuck")
+    }
+
+    #[test]
+    fn a_lost_message_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut gs, mut gr) = create(dir.path()).unwrap();
+        let (_hs, mut hr) = open(dir.path(), Arc::default()).unwrap();
+        gs.send(&Frame::new(Kind::Data, 7, vec![1; 5000])).unwrap();
+        lose(dir.path(), TO_HOST, at(1), 6000);
+        // Nothing more is sent. The guest only listens.
+        std::thread::spawn(move || gr.recv());
+        assert_eq!(soon(move || hr.recv().unwrap().stream), 7);
+    }
+
+    #[test]
+    fn a_lost_confirmation_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut gs, _gr) = create(dir.path()).unwrap();
+        let (_hs, mut hr) = open(dir.path(), Arc::default()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(f) = hr.recv() {
+                let _ = tx.send(f.stream);
+            }
+        });
+        let ping = |i| Frame::new(Kind::Data, i, []);
+        (0..SLOTS as u32).for_each(|i| gs.send(&ping(i)).unwrap());
+        (0..SLOTS as u32).for_each(|i| assert_eq!(rx.recv().unwrap(), i));
+        std::thread::sleep(Duration::from_millis(200));
+        lose(dir.path(), TO_GUEST, 0, HEAD);
+        soon(move || gs.send(&ping(64)).unwrap());
+        assert_eq!(rx.recv().unwrap(), 64);
     }
 
     #[test]
