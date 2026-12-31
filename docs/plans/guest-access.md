@@ -1,4 +1,4 @@
-# Guest access: one session, in a sandbox
+# Sandboxes: Frogg away from home, and guest access
 
 Asked for in #frogg-app (2026-12-31). A guest signs in to the web client with a username and
 password, sees one session or project, and can chat with its agent. Status: plan, nothing built.
@@ -20,13 +20,35 @@ password, sees one session or project, and can chat with its agent. Status: plan
    granted session or project. Anything new is refused until it is added.
 3. A guest never prompts an agent that runs outside a sandbox. If the sandbox cannot start, the
    session does not start; there is no fallback to the host.
-4. No reusable secret goes into the sandbox: anyone who can prompt the agent can have it print
-   whatever it can read.
+4. The sandbox gets only the sign-ins the owner picked for it. Anyone who can prompt its agent can
+   read them, so the create dialog says so in red, with a warning that letting others use a
+   subscription probably breaks the provider's terms. What the owner does then is their decision.
 5. Off in every custom brand unless its manifest turns it on: `guestAccess.enabled` in `brand.json`,
    default `false`, set to `true` only in `brands/frogg/brand.json`. When off, the daemon refuses
    guest accounts, guest sign-in and the tunnel, and the client shows none of it. Neither
    `config.json` nor an environment variable can turn it on. A test builds the example brand and
    checks this.
+
+## Main use (decided 2026-12-31, replaces anything below that disagrees)
+
+The owner using their own Frogg and their own accounts from elsewhere. Giving someone else the login
+is possible and left to the owner.
+
+- Creating a sandbox picks the project, the providers, an account for each, and the models and
+  highest effort allowed.
+- **Sign-ins are copied in.** A chosen subscription account's credentials are copied from the host
+  into the sandbox, where the provider's own unmodified CLI uses them. No provider sign-in there.
+  They never go through the gateway, which stays API keys only.
+- **One login.** Username and password on the web page is everything: it also registers the browser,
+  so there is no pairing step, approval or second prompt.
+- Two copies of a sign-in can log each other out when a provider replaces its refresh token on use.
+  The host stays the only one that refreshes: it copies in a sign-in without the refresh token where
+  the CLI accepts that, and copies again whenever the host's changes or is about to expire. A
+  provider where this cannot work is reported, not shipped with random sign-outs.
+- Model and effort limits on a copied sign-in are applied by the sandbox daemon, not the gateway, so
+  someone running the CLI directly there can get round them (`enforced: false`).
+- Removing a sandbox deletes the copies. A provider's sign-in may stay valid elsewhere until it
+  expires, so the app says to sign out everywhere if the wrong person had access.
 
 ## Design: a guest gets a daemon of their own
 
@@ -62,7 +84,7 @@ error?, url?, createdAt }`. Passwords and keys are never returned or logged.
   server) and Gemini. An adapter knows where model, effort and usage sit; without one a provider
   cannot be offered to guests. A grant is a list of `{ provider, account, models, maxEffort }`.
 - `account` is an API key, a local model server, or the guest's own sign-in inside the container
-  (nothing stored on the host). The host's subscription sign-ins are never offered. Terms read on
+  (nothing stored on the host). A copied host sign-in is the third kind (see Main use). Terms read on
   2026-12-31: Anthropic and OpenAI forbid making an account available to anyone else, GitHub limits
   a login to one person, and Google forbids using Gemini CLI's sign-in through other software.
 
