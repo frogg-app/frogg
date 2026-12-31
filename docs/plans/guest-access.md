@@ -28,28 +28,51 @@ password, sees one session or project, and can chat with its agent. Status: plan
    `config.json` nor an environment variable can turn it on. A test builds the example brand and
    checks this.
 
-## Parts
+## Design: a guest gets a daemon of their own
 
-1. **Guest accounts.** Username, scrypt password hash, grant (session or project), optional
-   expiry, revoked flag. Sign-in mints a device with a new `guest` role, tied to that account and
-   named after the username. Removing the guest revokes its devices and closes live connections.
-   Keep the existing failed-attempt limiter, keyed by username as well as address: behind a
-   tunnel many visitors may share one address.
-2. **Scope checks.** Filter inbound requests, replies (lists, search, history) and every outbound
-   stream, including the native broadcasts. Files, terminals, settings, plugins, companion, other
-   sessions and HTTP file routes are refused. Test every message type against a guest.
-3. **Sandbox.** A container per guest project on Linux: non-root, no added capabilities, no Docker
-   socket, memory, CPU, process and disk limits. It holds a clone of the project, never the
-   original checkout, a git worktree (those point back into the main repository) or the daemon
-   home. The owner reviews and merges the result. Bubblewrap is on the test host, but AppArmor
-   blocks its network isolation there, so it cannot be the only option. macOS and Windows later.
-4. **Network.** Block the host, the LAN and cloud metadata addresses; allow the model provider and
-   a chosen list such as package registries.
-5. **Model access.** A proxy outside the sandbox adds the key. Per-guest spending limit.
-6. **Guest view.** No rail, settings, host switcher or project list: the session, its composer and
-   a sign-out. The owner sees guests under Devices.
-7. **Tunnel.** Page and daemon behind one address, then start and stop `cloudflared` from Frogg.
-   The tunnel ends when the last guest is removed.
+Scoping one daemon would mean checking every request, reply and broadcast in it. Instead each guest
+project runs in its own container with its own Frogg daemon, web client and a clone of the project.
+The guest signs in to that daemon; nothing they reach has a path to the host's. This replaces
+per-session scope checks. The owner adds the guest daemon as another host to chat alongside.
+
+### Host side (`apps/daemon-rs/src/guests/`)
+
+- Owner-only RPCs, each refused when the brand switch is off:
+  `guests.list.request`, `guests.create.request`, `guests.remove.request`,
+  `guests.set_password.request`, `guests.start.request`, `guests.stop.request`.
+- `create` takes `{ username, password, projectPath, account, models: [..], maxEffort,
+spendLimitUsd?, tunnel: bool }`. A guest is reported as `{ id, username, projectName, account,
+models, maxEffort, spendLimitUsd, spentUsd, state: "starting"|"running"|"stopped"|"error",
+error?, url?, createdAt }`. Passwords and keys are never returned or logged.
+- Clone with `git clone --no-hardlinks` of committed work only; strip remotes and credentials.
+- Docker: non-root, `--cap-drop ALL`, `no-new-privileges`, memory, CPU and pid limits, no Docker
+  socket, no host paths except the clone and the guest's own state. Internal network: the only ways
+  out are the model gateway and an allow-listed egress proxy. Host, LAN and metadata are blocked.
+- No Docker, or any isolation step fails: the guest does not start.
+
+### Model gateway
+
+- One per guest, outside the container. It holds the real key; the container gets a random token
+  that only works on that gateway.
+- It enforces the models, the highest effort and the spending limit on each request, because a
+  guest can run the provider's CLI directly. Unknown paths, models and fields that raise effort are
+  refused.
+- `account` is an API key account, or the guest's own sign-in inside the container (nothing stored
+  on the host). The host's Claude subscription is never offered: Anthropic's terms do not allow
+  making it available to others or routing their requests through it.
+
+### Guest daemon (same binary, `FROGG_GUEST_CONFIG=<file>`)
+
+- Sign-in takes a username and password. The device is named after the username and gets the
+  `developer` role, never `owner`; the username is reported in `server_info.guest = { username,
+models, maxEffort }`.
+- Model and effort lists show only what is allowed. Page and daemon share one port, for the tunnel.
+
+### Client (`apps/client`)
+
+- Owner: "Share" in the session menu opens the create dialog (guest name and password, account,
+  models, highest effort, spending limit); Devices lists guests with their link, spend and Remove.
+- Guest (`server_info.guest` present): no rail, settings, host switcher or project list.
 
 ## Consequences
 
@@ -60,11 +83,5 @@ password, sees one session or project, and can chat with its agent. Status: plan
 
 ## Order
 
-The brand switch first, then scope checks and guest accounts, then the guest view (view-only sharing works here), then sandbox,
-network and model proxy (chat works here), then the tunnel button. Chat stays off until the
-sandbox parts and a security review are done.
-
-## Open
-
-- Whose model account guests use: a separate API key with a spending limit (recommended), or the
-  host's signed-in subscription, which the provider's terms may not allow to be shared.
+Brand switch, guest sign-in, host lifecycle and gateway, client, then the tunnel button. The switch
+stays off for Frogg too until a security review has passed.
