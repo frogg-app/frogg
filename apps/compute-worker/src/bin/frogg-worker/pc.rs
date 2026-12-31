@@ -13,6 +13,11 @@ pub struct Snapshot {
     pub cpu: f64,
     /// Part of `cpu` used by the sandbox, if it can be measured.
     pub sandbox_cpu: Option<f64>,
+    /// Percent in use, of memory and of the graphics card. Not every PC says.
+    pub memory: Option<u8>,
+    pub gpu: Option<u8>,
+    /// A sandbox is up or starting, and part of `memory` and `gpu` is its own.
+    pub working: bool,
 }
 
 #[cfg(windows)]

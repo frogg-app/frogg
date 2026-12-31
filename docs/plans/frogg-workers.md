@@ -103,6 +103,10 @@ no match, or when the worker pauses for too long, the job runs on the daemon as 
 | In use, low CPU and GPU load             | 50%                            |
 | Fullscreen app, game, high load, battery | Pause; free memory if it lasts |
 
+"High load" is more than 50% CPU by other programs, 80% of memory or 50% of the graphics card, for 10 s. The owner can
+change each. CPU also stops running work. Memory and graphics card only keep new work from starting, since the
+sandbox's own part can't be told apart. A paused PC counts as not free, so CI jobs that choose their runner go to GitHub's.
+
 Memory limits are enforced. CPU limits are set inside the sandbox and checked from outside; a job
 that goes over is stopped. Windows has no dependable GPU percentage limit, so GPU use is
 limited by the number of parallel pages and by pausing. Work drops to low priority as soon as the

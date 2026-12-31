@@ -452,6 +452,27 @@
             max="100"
             step="5"
         /></label>
+        <label
+          ><span class="row"><span>Start nothing when memory is over</span><span></span></span
+          ><input
+            type="range"
+            data-set="busyMemoryPercent"
+            data-unit="% used"
+            min="10"
+            max="100"
+            step="5"
+        /></label>
+        <label
+          ><span class="row"
+            ><span>Start nothing when the graphics card is over</span><span></span></span
+          ><input
+            type="range"
+            data-set="busyGpuPercent"
+            data-unit="% busy"
+            min="10"
+            max="100"
+            step="5"
+        /></label>
         <label class="row"
           ><span>Close the sandbox when unused for</span
           ><select data-set="keepWarmMinutes" data-options="1 5 10 30 60"></select

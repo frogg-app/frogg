@@ -70,6 +70,8 @@ pub struct App {
     stage: Mutex<Stage>,
     /// The latest look at the PC.
     now: Mutex<pc::Snapshot>,
+    /// Percent of memory and graphics card in use, from `watch_usage`.
+    load: Mutex<(Option<u8>, Option<u8>)>,
     pub verdict: Mutex<Verdict>,
     /// The hub knows about builds. An older one would hang up on a message it doesn't know.
     hub_builds: AtomicBool,
@@ -179,6 +181,7 @@ impl App {
             link: Mutex::new(None),
             stage: Mutex::new(Stage::Offline),
             now: Mutex::default(),
+            load: Mutex::default(),
             verdict: Mutex::new(Verdict::Pause("starting")),
             hub_builds: AtomicBool::new(false),
             hub_ci: AtomicBool::new(false),
@@ -761,18 +764,24 @@ impl App {
         job.sandbox.take().map(|s| s.stop(&config::dir())).is_some()
     }
 
-    /// Tells the hub how busy this PC is. Apart from `watch_pc`, which must not wait for Windows'
+    /// Measures how busy this PC is, for `watch_pc` and for the hub. Apart from `watch_pc`, which must not wait for Windows'
     /// performance counters.
     pub fn watch_usage(&self) {
         let mut meter = crate::usage::Meter::default();
         loop {
             std::thread::sleep(Duration::from_secs(5));
-            // Off until an approving hub asks for it, and again once the link is lost.
-            if self.link.lock().unwrap().is_none() || !self.hub_usage.load(Ordering::Relaxed) {
+            // No work comes without a link.
+            if self.link.lock().unwrap().is_none() {
                 continue;
             }
             let cpu = self.now.lock().unwrap().cpu;
-            let now = serde_json::to_vec(&meter.read(cpu)).unwrap_or_default();
+            let usage = meter.read(cpu);
+            *self.load.lock().unwrap() = (usage.memory_percent(), usage.gpu);
+            // Off until an approving hub asks for it, and again once the link is lost.
+            if !self.hub_usage.load(Ordering::Relaxed) {
+                continue;
+            }
+            let now = serde_json::to_vec(&usage).unwrap_or_default();
             self.reply(&Frame::new(Kind::Usage, 0, now));
         }
     }
@@ -788,7 +797,10 @@ impl App {
                 self.reload_settings();
             }
             let config = self.config.lock().unwrap().clone();
-            let now = monitor.read();
+            let mut now = monitor.read();
+            (now.memory, now.gpu) = *self.load.lock().unwrap();
+            // Locked while a job starts.
+            now.working = self.job.try_lock().map_or(true, |j| j.sandbox.is_some());
             *self.now.lock().unwrap() = now;
             let mut verdict =
                 policy.decide(&config, &now, self.owner_paused.load(Ordering::Relaxed));
