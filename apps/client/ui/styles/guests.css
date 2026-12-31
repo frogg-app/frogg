@@ -361,6 +361,9 @@ a.gst-link-t:hover {
 .gst-domain > .set-acts {
   flex: none;
 }
+.gst-domain + .gst-err {
+  padding: 0 16px 12px;
+}
 .gst-suffix {
   color: var(--muted);
   overflow-wrap: anywhere;

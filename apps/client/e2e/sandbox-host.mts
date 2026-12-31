@@ -1,6 +1,6 @@
 // What the live sandbox tests share: a provider played here, a daemon of its own with a project,
 // the owner's client, and browsers. Importing it starts all but the daemon.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   cpSync,
   mkdirSync,
@@ -195,9 +195,10 @@ export async function finish() {
   for (const line of names.toString().split("\n")) {
     const [name, image] = line.split(" ");
     if (name.startsWith("frogg-sandbox-") && image === need("IMAGE"))
-      execFileSync("docker", ["rm", "-f", name]);
+      // The daemon may be removing it at this moment.
+      spawnSync("docker", ["rm", "-f", name]);
   }
-  cpSync(path.join(root, "daemon.log"), path.join(shots, "daemon.log"));
+  cpSync(path.join(root, "home/daemon.log"), path.join(shots, "daemon.log"));
   rmSync(root, { recursive: true, force: true });
 }
 

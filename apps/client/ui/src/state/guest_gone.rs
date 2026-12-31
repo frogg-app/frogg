@@ -28,7 +28,13 @@ pub enum Gone {
 }
 
 thread_local! {
-    static GONE: RwSignal<Option<Gone>> = super::app_root().with(|| RwSignal::new(None));
+    static GONE: RwSignal<Option<Gone>> = {
+        // A root of its own, kept forever: without it the signal is gone at once.
+        let owner = super::app_root();
+        let gone = owner.with(|| RwSignal::new(None));
+        std::mem::forget(owner);
+        gone
+    };
     /// Counts what is asked, so an older round ends when a new one starts.
     static ROUND: Cell<u32> = const { Cell::new(0) };
 }

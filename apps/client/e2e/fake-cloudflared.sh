@@ -39,7 +39,7 @@ case "$*" in
     while :; do sleep 1 & wait; done ;;
   *" --url "*)
     host="quick-$RANDOM$RANDOM.trycloudflare.com"
-    answer "$host" "${*##*:}"
+    answer "$host" "$(echo "$*" | sed 's/.*://')"
     echo "INF |  https://$host  |" >&2
     while :; do sleep 1 & wait; done ;;
 esac

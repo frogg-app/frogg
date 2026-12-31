@@ -120,16 +120,15 @@ async function signIn(page: Page, username: string, password: string) {
   await page.locator(".guest-bar").waitFor();
 }
 
-async function newChat(page: Page, text: string, phone = false) {
+async function newChat(page: Page, text: string) {
   const note = page.locator(".guest-note").getByRole("button", { name: "New chat" });
   await note
     .or(page.locator(".guest-bar").getByRole("button", { name: "New chat" }))
     .first()
     .click();
-  const box = page.locator("textarea, [contenteditable=true]").filter({ visible: true }).first();
-  await box.fill(text);
-  if (phone) await page.getByRole("button", { name: "Start chat" }).click();
-  else await page.keyboard.press("Enter");
+  await page.getByPlaceholder("What should the agent do?").fill(text);
+  // Waits until the dialog knows its models, which Enter would not.
+  await page.getByRole("button", { name: "Start chat" }).click();
 }
 
 /** Makes a sandbox in the open dialog; returns its link and password. */
@@ -222,33 +221,26 @@ async function run() {
   };
   await back("started again, it carries on, signed in, at the same address");
 
-  const lives = async () => {
-    for (let i = 0; i < 180; i++) {
-      const port = Number(read("edge/shop.example.com").trim());
-      const ok =
-        port > 0 &&
-        (await fetch(`http://127.0.0.1:${port}/api/health`).then(
-          (r) => r.ok,
-          () => false,
-        ));
-      if (ok) return true;
+  /** Restarts the daemon and waits for the sandbox's new tunnel, not the one of before. */
+  const running = () =>
+    execFileSync("ps", ["-eo", "args"])
+      .toString()
+      .split("\n")
+      .filter((l) => l.includes(cloud) && l.includes(" run ")).length;
+  const again = async (signal: NodeJS.Signals, image = host.need("IMAGE")) => {
+    await host.stopDaemon(signal);
+    if (signal === "SIGTERM") check(running() === 0, "a stopped daemon leaves no tunnel");
+    writeFileSync(file("edge/shop.example.com"), "0");
+    await host.startDaemon(settings(image), cloud);
+    for (let i = 0; i < 180 && !Number(read("edge/shop.example.com")); i++)
       await new Promise((r) => setTimeout(r, 1_000));
-    }
-    return false;
+    check(running() === 1, "one tunnel runs");
   };
-  await host.stopDaemon();
-  check(list("edge").length === 0, "a stopped daemon leaves no tunnel");
-  await host.startDaemon(settings(), cloud);
-  await lives();
+  await again("SIGTERM");
   await back("after a restart of the daemon the sandbox is back by itself, and still signed in");
-  await host.stopDaemon("SIGKILL");
-  await host.startDaemon(settings(), cloud);
-  await lives();
+  await again("SIGKILL");
   await back("after a crash too");
-  await host.stopDaemon();
-  const image = host.need("IMAGE");
-  await host.startDaemon(settings(`${image.split(":")[0]}:next-version`), cloud);
-  await lives();
+  await again("SIGTERM", `${host.need("IMAGE").split(":")[0]}:next-version`);
   await back("after an update without its image, on the older one");
   check(
     sandboxes()[0].address === "shop.example.com" && list("cloud").length === 1,
@@ -300,7 +292,7 @@ async function run() {
   const phone = await open(true);
   await phone.goto(reach(second.link));
   await signIn(phone, "web-shop-2", second.password);
-  await newChat(phone, "Is the total right?", true);
+  await newChat(phone, "Is the total right?");
   await phone.getByText(ANSWER).first().waitFor();
   const mine = small.locator(".gst").filter({ hasText: "web-shop-2" }).first();
   await mine.scrollIntoViewIfNeeded();

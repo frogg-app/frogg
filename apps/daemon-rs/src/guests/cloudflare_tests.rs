@@ -106,10 +106,7 @@ async fn api(
             let (status, body) = if !(allowed && right) {
                 ("403 Forbidden", serde_json::json!({ "success": false }))
             } else if line.starts_with("DELETE") {
-                let id = line
-                    .split(['/', ' '])
-                    .filter(|p| p.starts_with("rec"))
-                    .next_back();
+                let id = line.split(['/', ' ']).rfind(|p| p.starts_with("rec"));
                 records.lock().unwrap().retain(|r| Some(r.0.as_str()) != id);
                 ("200 OK", serde_json::json!({ "result": {} }))
             } else if line.contains("dns_records") {
@@ -380,4 +377,16 @@ fn names_and_what_cloudflared_says() {
     let said = "2026 INF shop.example.com is already configured to route to your tunnel";
     assert_eq!(routed(said).as_deref(), Some("shop.example.com"));
     assert_eq!(routed("Added CNAME x;y which"), None);
+}
+
+#[test]
+fn it_is_found_on_the_path_and_knows_only_froggs_home() {
+    let command = cloudflared("cloudflared", Path::new("/frogg/home"));
+    let of = |name: &str| {
+        let mut all = command.as_std().get_envs();
+        all.find(|(k, _)| *k == name).and_then(|(_, v)| v)
+    };
+    assert_eq!(of("PATH"), std::env::var_os("PATH").as_deref());
+    assert_eq!(of("HOME"), Some(std::ffi::OsStr::new("/frogg/home")));
+    assert!(of("CARGO_MANIFEST_DIR").is_none());
 }

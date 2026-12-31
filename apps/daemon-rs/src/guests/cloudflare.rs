@@ -505,6 +505,8 @@ pub fn cloudflared(program: &str, home: &Path) -> Command {
         .filter(|(name, _)| {
             let name = name.to_string_lossy().to_uppercase();
             [
+                // Where it is looked up, too.
+                "PATH",
                 "HTTP_PROXY",
                 "HTTPS_PROXY",
                 "NO_PROXY",

@@ -55,7 +55,7 @@ fn host(enabled: bool) -> Host {
         enabled,
         home,
         user_home: user,
-        image: "frogg-sandbox:does-not-exist".into(),
+        image: "frogg-no-such-image:test".into(),
         cloudflared: "/nonexistent".into(),
         api: None,
         edge: None,

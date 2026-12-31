@@ -52,7 +52,7 @@ impl Tunnel {
     pub async fn open(program: &str, port: u16, dir: &Path, home: &Path) -> Result<Self, String> {
         let local = format!("http://127.0.0.1:{port}");
         let args = ["--url", &local].map(OsStr::new);
-        let found = Self::start(program, "", dir, home, &args, |line| quick_url(line)).await;
+        let found = Self::start(program, "", dir, home, &args, quick_url).await;
         found.map_err(|e| e.unwrap_or_else(|| "The tunnel did not open".into()))
     }
 
