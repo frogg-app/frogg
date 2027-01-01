@@ -1,5 +1,5 @@
-//! Archive: an archived session's chat, read only, without unarchiving it. Reads the
-//! daemon's minimal transcripts (user and assistant messages only).
+//! Archive: an archived session's chat, read only, without unarchiving it, and Restore to
+//! carry on with it. Reads the daemon's minimal transcripts (user and assistant messages only).
 //!
 //! Data: `archive.chats.search` (debounced as you type) and `archive.chats.get_transcript`,
 //! gated on `server_info.features.archivedChats`.
@@ -8,18 +8,19 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use super::super::chat::{ArchivedHead, ArchivedTimeline};
+use super::super::chat::{ArchivedHead, ArchivedHeader, ArchivedTimeline};
+use crate::components::{Button, ButtonKind, Ico};
 use crate::shell::toast::{Toast, ToastKind};
+use crate::state::archive::{online, store, Entry, RowOp};
 use crate::state::timeline;
 use crate::state::{self};
+use crate::theme::layout::FormFactor;
 
-/// What the Archive list hands the reader: the workspace to show and its heading.
+/// What the Archive list hands the reader: the session to show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Open {
     pub host: String,
-    pub workspace_id: String,
-    pub title: String,
-    pub sub: String,
+    pub entry: Entry,
 }
 
 /// Seqs one agent's chat may take, so those of a workspace's several keep their order.
@@ -67,8 +68,8 @@ impl Reader {
     }
 }
 
-/// One archived session: its header metadata, its last entries, and the rest of it.
-type Session = (ArchivedHead, Vec<Value>, Reader);
+/// One archived session: its last entries, and the rest of it.
+type Session = (Vec<Value>, Reader);
 
 /// An archived session's chat, read only, through the live chat's own header and rows. A
 /// workspace with several agents reads as one chat: sessions ordered by when they began,
@@ -78,13 +79,20 @@ type Session = (ArchivedHead, Vec<Value>, Reader);
 pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
     let app = state::get();
     let result = RwSignal::new(None::<Result<Session, String>>);
+    let about = RwSignal::new(ArchivedHead {
+        title: open.entry.title.clone(),
+        ..Default::default()
+    });
+    // The chat the header is about, which is the one Restore opens.
+    let first_agent = RwSignal::new(None::<String>);
     let supported = app
         .conn
         .client_of(&open.host)
         .is_some_and(|c| c.has_feature("archivedChats"));
     if let Some(c) = app.conn.client_of(&open.host).filter(|_| supported) {
-        let wid = open.workspace_id.clone();
-        let fallback_title = open.title.clone();
+        let wid = open.entry.workspace_id.clone();
+        let fallback_title = open.entry.title.clone();
+        let project = open.entry.project_name.clone();
         let host = open.host.clone();
         spawn_local(async move {
             let res = async {
@@ -122,13 +130,20 @@ pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
                         head.model = s("model");
                         head.status = s("status").unwrap_or_default();
                         head.branch = s("branch");
-                        head.project = s("workspaceTitle").unwrap_or_default();
+                        head.project = project
+                            .clone()
+                            .or_else(|| s("workspaceTitle"))
+                            .unwrap_or_default();
                         if let Some(t) = s("title").filter(|t| !t.trim().is_empty()) {
                             head.title = t;
                         }
                     }
                     agents.push(agent.to_owned());
                 }
+                if about.try_set(head).is_some() {
+                    return Err(String::new()); // closed meanwhile
+                }
+                first_agent.set(agents.first().cloned());
                 let mut reader = Reader {
                     host,
                     workspace_id: wid,
@@ -136,10 +151,10 @@ pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
                     before: None,
                 };
                 let last = reader.page(timeline::TAIL_LIMIT).await?;
-                Ok((head, last, reader))
+                Ok((last, reader))
             }
             .await;
-            result.set(Some(res));
+            let _ = result.try_set(Some(res));
         });
     } else {
         result.set(Some(Err(
@@ -147,27 +162,91 @@ pub fn ArchivedChat(open: Open, on_back: Callback<()>) -> impl IntoView {
         )));
     }
     let host = open.host.clone();
-    let wid = open.workspace_id.clone();
-    let back = Callback::new(move |_| on_back.run(()));
-    move || {
-        match result.get() {
-        None => view! {
-            <div class="ac-reader"><div class="ac-empty t-mono">"Opening…"</div></div>
+    let wid = open.entry.workspace_id.clone();
+    let body = move || match result.get() {
+        None => view! { <div class="ac-empty t-mono">"Opening…"</div> }.into_any(),
+        Some(Err(e)) => view! { <div class="ac-empty">{e}</div> }.into_any(),
+        Some(Ok((m, _))) if m.is_empty() => {
+            view! { <div class="ac-empty">"No chat was saved for this session."</div> }.into_any()
         }
-        .into_any(),
-        Some(Err(e)) => view! { <div class="ac-reader"><div class="ac-empty">{e}</div></div> }.into_any(),
-        Some(Ok((_, m, _))) if m.is_empty() => view! {
-            <div class="ac-reader"><div class="ac-empty">"No chat was saved for this session."</div></div>
-        }
-        .into_any(),
-        Some(Ok((head, entries, reader))) => {
+        Some(Ok((entries, reader))) => {
             let tl = timeline::get(&host, &format!("archive:{wid}"));
             tl.reset_with(&json!({ "entries": entries, "hasOlder": !reader.agents.is_empty() }));
             tl.loading_older.set(false);
-            view! { <ArchivedTimeline tl=tl.clone() head=head on_back=back on_earlier=earlier(tl, reader) /> }
+            let provider = about.with_untracked(|h| h.provider.clone());
+            view! { <ArchivedTimeline tl=tl.clone() provider=provider on_earlier=earlier(tl, reader) /> }
                 .into_any()
         }
-    }
+    };
+
+    // The row in the list and this page show the same progress and error.
+    let archive = store();
+    let op = {
+        let (host, wid) = (open.host.clone(), open.entry.workspace_id.clone());
+        Memo::new(move |_| archive.op(&host, &wid))
+    };
+    let host = open.host.clone();
+    let up = Memo::new(move |_| online(&host));
+    let busy = Signal::derive(move || matches!(op.get(), Some(RowOp::Restoring(_))));
+    let blocked = Signal::derive(move || {
+        !up.get() || matches!(op.get(), Some(RowOp::Pending(_) | RowOp::Running(_)))
+    });
+    let restore = move |_| {
+        if busy.get_untracked() || blocked.get_untracked() {
+            return;
+        }
+        let open = open.clone();
+        let agent = first_agent.get_untracked();
+        spawn_local(async move {
+            let restored = archive
+                .restore_now(&open.host, &open.entry, agent.as_deref())
+                .await;
+            // Whoever went elsewhere meanwhile stays there.
+            let here = first_agent.try_get_untracked().is_some();
+            match restored {
+                Ok(Some(chat)) if here => {
+                    app.conn.activate(&open.host);
+                    app.ui.open_chat(chat);
+                }
+                Ok(_) => {
+                    let title = format!("Restored {}", open.entry.title);
+                    app.toasts.push(Toast::new(ToastKind::Ok, title));
+                    if here {
+                        on_back.run(());
+                    }
+                }
+                Err(e) if !here => {
+                    let title = format!("Could not restore {}", open.entry.title);
+                    app.toasts
+                        .push(Toast::new(ToastKind::Error, title).detail(e));
+                }
+                Err(_) => {}
+            }
+        });
+    };
+    let phone = app.viewport.form_factor.get_untracked() == FormFactor::Phone;
+    view! {
+        <div class="chat archived" class:phone=phone>
+            <ArchivedHeader head=about on_back=on_back>
+                <span class="ac-restore" title=move || (!up.get()).then_some("The host is not connected.")>
+                    <Button
+                        label=Signal::derive(move || if busy.get() { "Restoring…" } else { "Restore" }.to_string())
+                        kind=ButtonKind::Primary
+                        icon=Ico::RotateCcw
+                        busy=busy
+                        disabled=blocked
+                        on_press=Callback::new(restore)
+                    />
+                </span>
+            </ArchivedHeader>
+            {move || match op.get() {
+                Some(RowOp::Failed(e)) => Some(view! {
+                    <div class="ac-fail" role="alert">{e}</div>
+                }),
+                _ => None,
+            }}
+            {body}
+        </div>
     }
 }
 

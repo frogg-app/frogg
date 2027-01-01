@@ -1,5 +1,6 @@
 // An archived chat opened from Search can be read and unarchived after its worktree was removed. With
 // a branch on record the worktree is recreated; without one the client says why it cannot be.
+// The Archive does the same with Restore, and sorts its sessions, last active first.
 // Seeds a scratch FROGG_HOME and HOME, runs the Rust daemon on them. Never touches the user's daemons.
 //
 //   (cd apps/daemon-rs && cargo build) && (cd apps/client/ui && trunk build)
@@ -42,7 +43,7 @@ const git = (...args: string[]) =>
   });
 git("init", "-q", "-b", "main");
 git("commit", "-q", "--allow-empty", "-m", "init");
-git("branch", "checkout");
+for (const branch of ["checkout", "sidebar", "sizes"]) git("branch", branch);
 
 const at = (minutes: number) =>
   new Date(Date.parse("2026-12-19T09:00:00.000Z") + minutes * 60_000).toISOString();
@@ -50,21 +51,57 @@ const stamps = { createdAt: at(0), updatedAt: at(300), archivedAt: at(300) };
 // `short_hash` in the daemon's worktrees.rs: where a repository's worktrees live.
 const digest = createHash("sha256").update(repo).digest().readBigUInt64BE();
 const hash = digest.toString(36).padStart(13, "0").slice(0, 8);
+// `used` and `archived` are days ago; the Archive's default order is that of `used`.
 const chats = [
-  { key: "kept", title: "Checkout page with a branch", branch: "checkout" },
-  { key: "lost", title: "Checkout page without a branch", branch: null },
-].map(({ key, title, branch }, i) => ({
+  { key: "kept", title: "Checkout page with a branch", branch: "checkout", used: 9, archived: 8 },
+  { key: "lost", title: "Checkout page without a branch", branch: null, used: 3, archived: 1 },
+  { key: "bar", title: "Sidebar keeps its order", branch: "sidebar", used: 0.01, archived: 0 },
+  {
+    key: "sizes",
+    title: "A very long title about text sizes in the settings page on small phones",
+    branch: "sizes",
+    used: 1.5,
+    archived: 1.4,
+  },
+].map(({ key, title, branch, used, archived }, i) => ({
   key,
   title,
   branch,
+  used: new Date(Date.now() - used * 86_400_000).toISOString(),
+  archivedAt: new Date(Date.now() - archived * 86_400_000).toISOString(),
   cwd: path.join(froggHome, "worktrees", hash, key),
   session: `${i + 1}0000000-0000-4000-8000-000000000000`,
 }));
 for (const c of chats) {
+  const archive = path.join(froggHome, "archives", `wks_${c.key}`);
+  mkdirSync(archive, { recursive: true });
+  await writeFile(
+    path.join(archive, "transcript.json"),
+    JSON.stringify({
+      version: 1,
+      workspaceId: `wks_${c.key}`,
+      archivedAt: c.archivedAt,
+      workspace: { cwd: c.cwd, branch: c.branch, title: c.title },
+      sessions: [
+        {
+          agentId: `agent-${c.key}`,
+          title: c.title,
+          provider: "claude",
+          model: null,
+          status: "idle",
+          createdAt: at(0),
+          messages: [
+            { role: "user", text: "Build the page", timestamp: c.used },
+            { role: "assistant", text: "The page is up.", timestamp: c.used },
+          ],
+        },
+      ],
+    }),
+  );
   const claude = path.join(userHome, ".claude/projects", c.cwd.replace(/[^a-zA-Z0-9]/g, "-"));
   const agents = path.join(froggHome, "agents", c.key);
   for (const dir of [claude, agents]) mkdirSync(dir, { recursive: true });
-  const base = { sessionId: c.session, cwd: c.cwd, timestamp: at(1) };
+  const base = { sessionId: c.session, cwd: c.cwd, timestamp: c.used };
   const said = [
     {
       ...base,
@@ -96,6 +133,7 @@ for (const c of chats) {
       title: c.title,
       workspaceId: `wks_${c.key}`,
       ...stamps,
+      archivedAt: c.archivedAt,
       lastUserMessageAt: at(1),
       lastStatus: "idle",
       labels: {},
@@ -137,6 +175,7 @@ await writeFile(
       isFroggOwnedWorktree: true,
       mainRepoRoot: repo,
       ...stamps,
+      archivedAt: c.archivedAt,
     })),
   ),
 );
@@ -221,6 +260,128 @@ async function check(page: Page, name: string) {
   await page.screenshot({ path: path.join(shots, `${name}-unarchived.png`) });
 }
 
+async function openArchive(page: Page) {
+  const rail = page.locator('[aria-label="Archive"]').filter({ visible: true });
+  await page.locator('[aria-label="Archive"], .tab').filter({ visible: true }).first().waitFor();
+  if (await rail.count()) await rail.first().click();
+  else {
+    await page
+      .locator(".tab")
+      .filter({ hasText: /More|Tools/ })
+      .first()
+      .click();
+    await page.getByText("Archive", { exact: true }).filter({ visible: true }).first().click();
+  }
+  await page.locator(".av-title").first().waitFor();
+}
+
+async function expectOrder(page: Page, keys: string[]) {
+  const wanted = keys.map((k) => chats.find((c) => c.key === k)?.title).join("\n");
+  const titles = () => page.locator(".av-row .av-title").allInnerTexts();
+  const deadline = Date.now() + 5_000;
+  while ((await titles()).join("\n") !== wanted) {
+    if (Date.now() > deadline) throw new Error(`wanted ${keys}, got: ${await titles()}`);
+    await page.waitForTimeout(100);
+  }
+}
+
+async function sortBy(page: Page, label: string) {
+  await page.locator(".av-sort .select").click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
+
+/** Nothing reaches past the page's right edge. */
+async function fits(page: Page, selector: string) {
+  const width = page.viewportSize()?.width ?? 0;
+  for (const el of await page.locator(selector).filter({ visible: true }).all()) {
+    const box = await el.boundingBox();
+    if (box && box.x + box.width > width + 1) throw new Error(`${selector} is cut off`);
+  }
+}
+
+/** The session list's own list of archived chats, which the daemon sorts. */
+async function walkHistory(page: Page, name: string, restored: string) {
+  const tab = page.locator('[aria-label="Sessions"], .tab:has-text("Sessions")');
+  await tab.filter({ visible: true }).first().click();
+  await page.getByRole("button", { name: "Switch scope" }).click();
+  await page.getByText("History", { exact: true }).filter({ visible: true }).last().click();
+  await page.locator(".history .select").click();
+  await page.getByRole("option", { name: "Name", exact: true }).click();
+  await page.locator(".history .sgroup-head").first().waitFor({ state: "detached" });
+  await page.waitForTimeout(600);
+  const titles = await page.locator(".history-row .srow2-title").allInnerTexts();
+  const wanted = titles.toSorted((a, b) => a.localeCompare(b));
+  if (titles.length < 2 || titles.join() !== wanted.join()) throw new Error(`history: ${titles}`);
+  if (titles.includes(restored)) throw new Error("the restored chat is still in History");
+  await page.locator(".history .select").click();
+  await page.getByRole("option", { name: "Last active", exact: true }).click();
+  await page.locator(".history .sgroup-head").first().waitFor();
+  await fits(page, ".history .select, .history-row");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(shots, `${name}-history.png`) });
+}
+
+/** `restored` is the chat this device brings back, `left` those in the Archive before it. */
+async function walkArchive(page: Page, name: string, left: string[], restored: string) {
+  const shot = (what: string) =>
+    page.screenshot({ path: path.join(shots, `${name}-archive-${what}.png`) });
+  const title = (key: string) => chats.find((c) => c.key === key)?.title ?? "";
+  const row = (key: string) => page.locator(".av-row").filter({ hasText: title(key) });
+  await openArchive(page);
+  await expectOrder(page, left);
+  await page.waitForTimeout(600);
+  await fits(page, ".av-row, .av-when, .av-sort, .av-search");
+  await shot("list");
+  await page.locator(".av-sort .select").click();
+  await page.getByRole("option", { name: "Project", exact: true }).waitFor();
+  await shot("sort");
+  await page.keyboard.press("Escape");
+  await sortBy(page, "Name");
+  const byName = left.toSorted((a, b) => title(a).localeCompare(title(b)));
+  await expectOrder(page, byName);
+  // Remembered.
+  await page.reload();
+  await openArchive(page);
+  await expectOrder(page, byName);
+  await sortBy(page, "Last active");
+
+  // One that cannot be restored says so, and can still be read and left.
+  await row("lost").click();
+  await page.locator(".chat-body").getByText("The page is up.").waitFor();
+  await page.waitForTimeout(600);
+  await fits(page, ".ac-restore .btn");
+  await shot("read");
+  const restore = page.locator(".ac-restore .btn");
+  await restore.click();
+  await page.locator(".ac-fail").getByText("no branch was recorded").waitFor();
+  await shot("lost");
+  await page.getByRole("button", { name: "Back to the archive" }).click();
+  await expectOrder(page, left);
+
+  await row(restored).click();
+  await page.locator(".chat-body").getByText("The page is up.").waitFor();
+  await restore.click();
+  await page.locator(".ac-restore .btn.busy").waitFor();
+  await shot("restoring");
+  // The live chat: no longer the reader, and it takes a prompt.
+  await page.locator(".chat.archived").waitFor({ state: "detached" });
+  await page.locator(".chat:not(.archived) textarea").first().waitFor();
+  await page.locator(".chat-body").getByText("The page is up.").waitFor();
+  if (await page.getByText("This session is archived").count()) throw new Error("still archived");
+  const folder = chats.find((c) => c.key === restored)?.cwd ?? "";
+  if (!existsSync(folder)) throw new Error("the worktree was not recreated");
+  await page.waitForTimeout(600);
+  await shot("restored");
+  const back = page.getByRole("button", { name: "Back", exact: true }).filter({ visible: true });
+  if (await back.count()) await back.first().click();
+  await openArchive(page);
+  await expectOrder(
+    page,
+    left.filter((k) => k !== restored),
+  );
+  await walkHistory(page, name, title(restored));
+}
+
 let failed = false;
 const browser = await chromium.launch();
 try {
@@ -273,9 +434,11 @@ try {
   await page.locator(".ob-state.ok").first().waitFor();
   await page.getByRole("button", { name: "Skip setup" }).click();
   await page.locator(".ob-title").waitFor({ state: "detached" });
+  await walkArchive(page, "desktop", ["bar", "sizes", "lost", "kept"], "bar");
   await check(page, "desktop");
   const state = await desktop.storageState();
   const small = await open(await browser.newContext({ ...phone, storageState: state }));
+  await walkArchive(small, "phone", ["sizes", "lost", "kept"], "sizes");
   await check(small, "phone");
   if (problems.length) throw new Error(problems.join("\n"));
   console.log(`passed; screenshots in ${shots}`);

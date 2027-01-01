@@ -13,6 +13,12 @@ Short notes for each Frogg Next release, newest first.
 - The sidebar layout, which Claude uses, lists Sessions, Archive and Inbox instead of hiding them.
   The Command palette layout has a menu of all tools.
 - The changes and terminals pane shows only beside a conversation, no longer beside Settings.
+- An archived session opened from Archive has a Restore button. It brings the session back, checkout
+  included, and opens it ready to carry on.
+- Archive lists the sessions you used last first, and can sort by when they were archived, oldest
+  first, name, project or size. Shelved ones are in the same list.
+- History in the session list shows its sessions again in the Clean list look, which left them blank,
+  and can be sorted too.
 - Frogg Workers can pair a PC with a short code: type the host's address and the code in Frogg Worker.
   That also approves the PC. Needs Frogg Worker 0.8.8.
 - Workers have an Update button when a newer Frogg Worker is out, from 0.8.8 on. They still update by

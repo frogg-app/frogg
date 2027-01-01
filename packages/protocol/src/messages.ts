@@ -3247,6 +3247,9 @@ export const WorkspaceArchiveEntrySchema = z.object({
   hasSnapshot: z.boolean(),
   merged: z.boolean(),
   eligible: z.boolean(),
+  projectName: z.string().optional(),
+  // When the newest message of its chats was written; absent when none was saved.
+  lastActivityAt: z.string().optional(),
 });
 
 export const WorkspaceArchiveListResponseSchema = z.object({

@@ -13616,6 +13616,10 @@ if(typeof __o_4893["unpushedCommits"]!=="number"){_e.push({code:"invalid_type",e
 if(typeof __o_4893["hasSnapshot"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4893["hasSnapshot"],path:["message"].concat("payload").concat("entries").concat(__i_4892).concat("hasSnapshot")});}
 if(typeof __o_4893["merged"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4893["merged"],path:["message"].concat("payload").concat("entries").concat(__i_4892).concat("merged")});}
 if(typeof __o_4893["eligible"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4893["eligible"],path:["message"].concat("payload").concat("entries").concat(__i_4892).concat("eligible")});}
+if(__o_4893["projectName"]!==undefined){if(typeof __o_4893["projectName"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_4893["projectName"],path:["message"].concat("payload").concat("entries").concat(__i_4892).concat("projectName")});}
+}
+if(__o_4893["lastActivityAt"]!==undefined){if(typeof __o_4893["lastActivityAt"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_4893["lastActivityAt"],path:["message"].concat("payload").concat("entries").concat(__i_4892).concat("lastActivityAt")});}
+}
 }
 }}
 if(__o_4891["error"]!==null){if(typeof __o_4891["error"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_4891["error"],path:["message"].concat("payload").concat("error")});}

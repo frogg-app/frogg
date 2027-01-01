@@ -99,6 +99,8 @@ pub fn defaults() -> Map<String, Value> {
         "terminalListHidden": false,
         "terminalsAllHosts": true,
         "allHosts": false,
+        "archiveSort": "recent",
+        "historySort": "recent",
         "sessionsWithTerminals": false,
         "autoPinTabs": false,
         "scmGraph": true,

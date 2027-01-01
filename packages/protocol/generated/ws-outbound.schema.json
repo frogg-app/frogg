@@ -47479,6 +47479,12 @@
                           },
                           "eligible": {
                             "type": "boolean"
+                          },
+                          "projectName": {
+                            "type": "string"
+                          },
+                          "lastActivityAt": {
+                            "type": "string"
                           }
                         },
                         "required": [

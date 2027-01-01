@@ -736,23 +736,76 @@ pub struct ArchivedHead {
     pub model: Option<String>,
 }
 
+/// An archived chat's header: the way back, the title, and what it was. `children` are its
+/// actions, at the end of the title row. Only the title shows until the rest is read.
+#[component]
+pub fn ArchivedHeader(
+    #[prop(into)] head: Signal<ArchivedHead>,
+    on_back: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    let crumb = move || {
+        let h = head.get();
+        [Some(h.project), h.branch]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    let title = move || head.with(|h| h.title.clone());
+    let sub = move || {
+        let h = head.get();
+        if h.provider.is_empty() {
+            return view! { <span class="chat-sub-t">"read only"</span> }.into_any();
+        }
+        let bucket = match h.status.as_str() {
+            "error" | "failed" => Bucket::Failed,
+            "running" | "initializing" => Bucket::Working,
+            _ => Bucket::Review,
+        };
+        let model = h.model.filter(|m| !m.is_empty() && m != "default");
+        view! {
+            <StatusGlyph bucket=bucket size=7.0 />
+            <span class=format!("chat-bucket b-{}", bucket.id())>{bucket_text(bucket)}</span>
+            <span class="faint">"·"</span>
+            <span class="chat-sub-t">{provider_label(&h.provider)}</span>
+            {model.map(|m| view! {
+                <span class="faint">"·"</span>
+                <span class="chat-sub-t">{m}</span>
+            })}
+            <span class="faint">"·"</span>
+            <span class="chat-sub-t">"read only"</span>
+        }
+        .into_any()
+    };
+    view! {
+        <div class="chat-head">
+            <div class="chat-crumbs"><span class="t-mono chat-crumb">{crumb}</span></div>
+            <div class="chat-title-row">
+                <button class="icon-btn ac-back" aria-label="Back to the archive" title="Back to the archive · esc" on:click=move |_| on_back.run(())>
+                    <Icon ico=Ico::ArrowLeft size=18.0 />
+                </button>
+                <span class="t-display chat-title" title=title>{title}</span>
+                {children()}
+            </div>
+            <div class="chat-sub">{sub}</div>
+        </div>
+    }
+}
+
 /// An archived session's saved timeline (`entries`: `{seq, timestamp, item}` in conversation
-/// order), read only, through the same header and rows as the live [`Chat`]: user cards with
-/// their sender, tool rows, and clean cuts in place, expandable to their summary.
+/// order), read only, through the same rows as the live [`Chat`]: user cards with their
+/// sender, tool rows, and clean cuts in place, expandable to their summary.
 #[component]
 pub fn ArchivedTimeline(
     tl: timeline::Timeline,
-    head: ArchivedHead,
-    on_back: Callback<()>,
+    /// The provider's id.
+    provider: String,
     /// Loads the page before the first row (`Timeline::prepend`).
     on_earlier: Callback<()>,
 ) -> impl IntoView {
-    let provider = provider_label(&head.provider);
-    let bucket = match head.status.as_str() {
-        "error" | "failed" => Bucket::Failed,
-        "running" | "initializing" => Bucket::Working,
-        _ => Bucket::Review,
-    };
+    let provider = provider_label(&provider);
     let rows = tl.rows.clone();
     let rows_all = tl.rows.clone();
     let shared = Memo::new(move |_| {
@@ -782,68 +835,33 @@ pub fn ArchivedTimeline(
     }
     let has_older = tl.has_older.clone();
     let loading_older = tl.loading_older.clone();
-    let crumb = [Some(head.project.clone()), head.branch.clone()]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
     let provider_sig = Signal::derive({
         let p = provider.clone();
         move || p.clone()
     });
-    let status_text = bucket_text(bucket);
-    let model = head
-        .model
-        .clone()
-        .filter(|m| !m.is_empty() && m != "default");
-    let title = head.title.clone();
     view! {
-        <div class="chat archived">
-            <div class="chat-head">
-                <div class="chat-crumbs"><span class="t-mono chat-crumb">{crumb}</span></div>
-                <div class="chat-title-row">
-                    <button class="icon-btn" aria-label="Back to the archive" title="Back to the archive · esc" on:click=move |_| on_back.run(())>
-                        <Icon ico=Ico::ArrowLeft size=18.0 />
-                    </button>
-                    <span class="t-display chat-title" title=title.clone()>{title.clone()}</span>
-                </div>
-                <div class="chat-sub">
-                    <StatusGlyph bucket=bucket size=7.0 />
-                    <span class=format!("chat-bucket b-{}", bucket.id())>{status_text}</span>
-                    <span class="faint">"·"</span>
-                    <span class="chat-sub-t">{provider}</span>
-                    {model.map(|m| view! {
-                        <span class="faint">"·"</span>
-                        <span class="chat-sub-t">{m}</span>
-                    })}
-                    <span class="faint">"·"</span>
-                    <span class="chat-sub-t">"read only"</span>
-                </div>
-            </div>
-            <div class="chat-main">
-                <div class="chat-scroll-wrap">
-                    <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
-                        <div class="chat-body" on:click=lightbox::on_image_click>
-                            <Show when=move || has_older.get()>
-                                <button class="tl-earlier t-mono" on:click=move |_| {
-                                    lock.keep_place();
-                                    on_earlier.run(());
-                                }>
-                                    {
-                                        let loading_older = loading_older.clone();
-                                        move || if loading_older.get() { "Loading…" } else { "Show earlier messages" }
-                                    }
-                                </button>
-                            </Show>
-                            <For
-                                each=move || rows.get()
-                                key=|r| r.uid
-                                children=move |r| {
-                                    view! { <TimelineItem entry=r.entry provider=provider_sig streaming=false uid=r.uid /> }
+        <div class="chat-main">
+            <div class="chat-scroll-wrap">
+                <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
+                    <div class="chat-body" on:click=lightbox::on_image_click>
+                        <Show when=move || has_older.get()>
+                            <button class="tl-earlier t-mono" on:click=move |_| {
+                                lock.keep_place();
+                                on_earlier.run(());
+                            }>
+                                {
+                                    let loading_older = loading_older.clone();
+                                    move || if loading_older.get() { "Loading…" } else { "Show earlier messages" }
                                 }
-                            />
-                        </div>
+                            </button>
+                        </Show>
+                        <For
+                            each=move || rows.get()
+                            key=|r| r.uid
+                            children=move |r| {
+                                view! { <TimelineItem entry=r.entry provider=provider_sig streaming=false uid=r.uid /> }
+                            }
+                        />
                     </div>
                 </div>
             </div>

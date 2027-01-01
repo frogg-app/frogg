@@ -10567,6 +10567,10 @@ pub struct WorkspaceArchiveListResponsePayloadEntriesItem {
     pub has_snapshot: bool,
     pub merged: bool,
     pub eligible: bool,
+    #[serde(rename = "projectName", skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(rename = "lastActivityAt", skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
