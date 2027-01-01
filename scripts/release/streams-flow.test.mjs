@@ -212,6 +212,11 @@ test("CI cuts the commit it tested even after frogg-next moves on", { timeout: 1
     assert.equal(tip.version, "1.5.0-next.1");
     assert.equal(git(work, "show", "origin/frogg-next:later.txt"), "b");
 
+    // The merge that took A's cut holds B, which nothing tested or shipped: it is not a mere cut.
+    const merged = git(work, "rev-parse", "origin/frogg-next");
+    assert.equal(streams(work, "needs-tests", merged), "true");
+    assert.equal(streams(work, "tested-source", merged), merged);
+
     // A rerun of A finds it shipped; B cuts next.2 on the tip.
     assert.match(streams(work, "cut-next", "--tested", tested, "--skip-check"), /already ships/);
     streams(work, "cut-next", "--tested", later, "--skip-check");
@@ -233,6 +238,39 @@ test("CI cuts the commit it tested even after frogg-next moves on", { timeout: 1
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "CI cuts the merge of an earlier cut when it holds unshipped code",
+  { timeout: 120_000 },
+  () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "streams-cut-merge-"));
+    try {
+      const { work } = scaffold(root, "product");
+      git(work, "switch", "-q", "-c", "frogg-next");
+      const tested = commit(work, "next.txt", "a\n", "feat: tested by run A");
+      const later = commit(work, "later.txt", "b\n", "feat: pushed while run A ran [skip ci]");
+      git(work, "push", "-q", "origin", "frogg-next");
+      streams(work, "cut-next", "--tested", tested, "--skip-check");
+
+      // Nothing was pushed after A's cut, so a new run tests the merge itself.
+      git(work, "fetch", "-q", "origin", "--tags");
+      const merged = git(work, "rev-parse", "origin/frogg-next");
+      assert.match(streams(work, "cut-next", "--tested", merged, "--skip-check"), /fast-forward/);
+      git(work, "fetch", "-q", "origin", "--tags");
+      assert.equal(git(work, "rev-parse", "v1.5.0-next.2^"), merged);
+      git(work, "merge-base", "--is-ancestor", later, "v1.5.0-next.2");
+
+      // That cut is only a version: no more tests, nothing new to ship.
+      assert.equal(streams(work, "needs-tests", "v1.5.0-next.2"), "false");
+      assert.match(
+        streams(work, "cut-next", "--tested", "v1.5.0-next.2", "--skip-check"),
+        /nothing new to ship/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("a fork syncs upstream releases and contributes changes back", { timeout: 120_000 }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "streams-fork-"));
