@@ -1054,14 +1054,28 @@ pub fn DesignOptions() -> impl IntoView {
 }
 
 /// Per-provider override of "Expand reasoning" (#145): shows the effective state, so an
-/// untouched provider reads Expanded while the global toggle is on.
+/// untouched provider reads Expanded while the global toggle is on. Only the providers the active
+/// host has, and any already set: the choice is the device's, for all its hosts.
 #[component]
 fn ReasoningOverrides() -> impl IntoView {
     let prefs = crate::state::get().prefs;
-    crate::state::prefs::REASONING_PROVIDERS
-        .iter()
-        .map(|&p| {
-            view! {
+    let cfg = crate::state::config::get();
+    let shown = Memo::new(move |_| {
+        crate::state::prefs::REASONING_PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| {
+                cfg.providers
+                    .with(|s| crate::state::config::on_host(s.as_ref(), p))
+                    || !prefs.reasoning_override(p).is_empty()
+            })
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <For
+            each=move || shown.get()
+            key=|p| *p
+            children=move |p| view! {
                 <Row label=format!("Reasoning · {}", crate::views::chat::provider_label(p))>
                     <Seg
                         options=opts(&[("open", "Expanded"), ("closed", "Collapsed")])
@@ -1070,6 +1084,6 @@ fn ReasoningOverrides() -> impl IntoView {
                     />
                 </Row>
             }
-        })
-        .collect_view()
+        />
+    }
 }

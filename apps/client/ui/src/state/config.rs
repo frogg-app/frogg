@@ -90,6 +90,22 @@ pub async fn settled_snapshot(client: &DaemonClient) -> Answer {
     }
 }
 
+/// Whether a providers snapshot has this provider on and its CLI on the host. Nothing is ruled out
+/// before the snapshot has been read.
+pub fn on_host(snapshot: Option<&Value>, provider: &str) -> bool {
+    let Some(entries) = snapshot.and_then(|s| s["entries"].as_array()) else {
+        return true;
+    };
+    entries
+        .iter()
+        .any(|e| e["provider"] == provider && entry_on_host(e))
+}
+
+/// [`on_host`] for one entry of the snapshot.
+pub fn entry_on_host(entry: &Value) -> bool {
+    entry["enabled"] != false && entry["status"] != "unavailable"
+}
+
 /// The active host's client, or the error a page shows when there is none.
 pub fn need() -> Result<DaemonClient, String> {
     super::get()
@@ -593,6 +609,20 @@ pub fn provider_label(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn providers_the_host_lacks_are_not_on_it() {
+        let snap = json!({ "entries": [
+            { "provider": "claude", "enabled": true, "status": "ready" },
+            { "provider": "codex", "enabled": true, "status": "loading" },
+            { "provider": "cursor", "enabled": true, "status": "unavailable" },
+            { "provider": "omp", "enabled": false, "status": "ready" },
+        ] });
+        let on = |p: &str| on_host(Some(&snap), p);
+        assert!(on("claude") && on("codex"));
+        assert!(!on("cursor") && !on("omp") && !on("amp"));
+        assert!(on_host(None, "cursor") && on_host(Some(&Value::Null), "cursor"));
+    }
 
     #[test]
     fn merges_nested() {
