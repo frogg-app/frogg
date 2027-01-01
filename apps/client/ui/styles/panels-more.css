@@ -1283,6 +1283,18 @@
 .pl-card:focus-visible {
   border-color: var(--line2);
 }
+/* Needs the owner: the one amber card in the grid, as the rail's badge is amber. An outline, as
+   some themes draw cards with no border. */
+.pl-card.attention {
+  outline: 1px solid color-mix(in srgb, var(--amber) 60%, transparent);
+  outline-offset: -1px;
+}
+.pl-card.attention:hover {
+  outline-color: var(--amber);
+}
+.pl-card.attention:focus-visible {
+  outline: 2px solid var(--amber);
+}
 .pl-card.pl-static {
   cursor: default;
 }
@@ -1374,6 +1386,11 @@
 .pl-chip.warn {
   color: var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.pl-chip.needs,
+.pl-chip.needs:hover {
+  color: var(--on-warn);
+  background: var(--amber);
 }
 .pl-chip.bad {
   color: var(--coral);

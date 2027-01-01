@@ -352,6 +352,7 @@ await run(
       await says(card(page, "Fixture fx.bot").locator(".pl-chip"), "5 sessions");
       // j opened the failed one, which counts no more.
       await says(card(page, "Fixture fx.bot").locator(".pl-chip"), "2 need attention");
+      check((await page.locator(".pl-card.attention").count()) === 1, "one card stands out");
       check(!/session/i.test(await card(page, "Fixture fx.plain").innerText()), "fx.plain counts");
       await shot(page, "cards-desktop");
       await card(page, "Fixture fx.plain").click();
