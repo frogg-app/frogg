@@ -4,6 +4,7 @@
 pub mod index;
 pub mod kit;
 pub mod pages;
+pub mod studio;
 
 use leptos::prelude::*;
 

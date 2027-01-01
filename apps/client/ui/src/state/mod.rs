@@ -41,6 +41,7 @@ pub mod pairing;
 pub mod plugin_contrib;
 pub mod plugin_sessions;
 pub mod prefs;
+pub mod preview;
 pub mod processes;
 pub mod profile;
 pub mod projects;
@@ -133,9 +134,11 @@ pub fn init() -> AppState {
     signin::init();
     look::init();
     crate::views::panels::plugins::init_plugin_themes();
-    // Client plugins installed on this device (#184) start with the app.
-    crate::plugins::runtime::load();
-    crate::plugins::dev::init();
+    // Client plugins installed on this device (#184) start with the app, not with a theme preview.
+    if !preview::on() {
+        crate::plugins::runtime::load();
+        crate::plugins::dev::init();
+    }
     app
 }
 

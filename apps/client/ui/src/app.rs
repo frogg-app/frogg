@@ -30,6 +30,15 @@ pub fn App() -> impl IntoView {
             }
         }
     });
+    if state::preview::on() {
+        state::preview::start(app);
+        return view! {
+            <Shell />
+            <Palette />
+            <ToastHost />
+        }
+        .into_any();
+    }
     keys::install();
     crate::shell::back::install();
     crate::shell::nav_history::install();
@@ -107,6 +116,7 @@ fn Full() -> impl IntoView {
         <crate::views::settings::pages::changelog::UpdateNotesSheet />
         <crate::views::panels::hosts::service_url::ServiceUrlDialog />
         <crate::views::guests::SandboxDialog />
+        <crate::views::settings::studio::ThemeStudio />
     }
 }
 

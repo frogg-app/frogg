@@ -1,0 +1,363 @@
+/* The theme studio (views/settings/studio) and the layout drawings in Settings → Appearance. */
+
+.studio {
+  position: fixed;
+  inset: var(--title-h, 0px) 0 0;
+  z-index: 62;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+.studio-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 14px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.studio-title {
+  font-size: calc(15px * var(--text-scale));
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.studio-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--faint);
+}
+.studio-side {
+  display: none;
+}
+.studio-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.studio-edit {
+  flex: none;
+  width: 348px;
+  overflow-y: auto;
+  border-right: var(--bw) solid var(--line);
+  background: var(--bg2);
+}
+.studio-card {
+  padding: 16px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.studio-card .set-section-t {
+  margin: 0 0 10px;
+}
+.studio-ask .set-area {
+  min-height: 76px;
+}
+.studio-ask-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-note {
+  margin: 10px 0 0;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.studio-note.bad {
+  color: var(--coral);
+}
+.studio-checks {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: var(--bw) solid var(--line);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--text);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.studio-checks.ok {
+  background: none;
+  color: var(--mint);
+}
+.studio-checks ul {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.45;
+}
+.studio-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+}
+.studio-line-t {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(13px * var(--text-scale));
+  color: var(--muted);
+}
+.studio-line-c {
+  flex: none;
+  width: 190px;
+  min-width: 0;
+}
+.studio-line-c > * {
+  max-width: 100%;
+}
+.studio-range {
+  width: 100%;
+  accent-color: var(--cyan);
+}
+.studio-colours {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+}
+.studio-colour {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.25;
+  color: var(--muted);
+  cursor: pointer;
+}
+.studio-colour:hover {
+  color: var(--text);
+}
+.studio-look {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.studio-look-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px 0;
+}
+.studio-stage {
+  flex: 1;
+  min-height: 0;
+  margin: 16px 20px 20px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.studio-screen {
+  position: relative;
+  overflow: hidden;
+  outline: 1px solid var(--line2);
+  box-shadow: 0 10px 40px color-mix(in srgb, var(--shadow) 35%, transparent);
+}
+.studio-screen iframe {
+  display: block;
+  border: 0;
+  transform-origin: 0 0;
+}
+.studio-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg2);
+}
+@media (max-width: 860px) {
+  .studio-head .studio-sub {
+    display: none;
+  }
+  .studio-side {
+    display: block;
+  }
+  .studio-edit {
+    width: auto;
+    flex: 1;
+    border-right: 0;
+  }
+  .studio-body {
+    position: relative;
+  }
+  .studio[data-side-shown="look"] .studio-edit {
+    display: none;
+  }
+  /* Kept laid out while out of sight: the page in it is what the checks measure. */
+  .studio[data-side-shown="edit"] .studio-look {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+  }
+  .studio-stage {
+    margin: 12px;
+  }
+  .studio-look-head {
+    padding: 12px 12px 0;
+  }
+}
+@media (max-width: 560px) {
+  .studio-title {
+    display: none;
+  }
+}
+
+/* ---- Layout cards: each layout drawn from its own values ---- */
+.layout-card-wrap {
+  position: relative;
+  display: flex;
+}
+.layout-card-wrap > .theme-card {
+  flex: 1;
+}
+.layout-card-x {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+}
+.ld {
+  position: relative;
+  height: 84px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: var(--bw) solid var(--line2);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.ld i {
+  display: block;
+  flex: none;
+}
+.ld-top {
+  height: 9px;
+  background: color-mix(in srgb, var(--cyan) 45%, var(--bg));
+}
+.ld-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.ld.right .ld-row {
+  flex-direction: row-reverse;
+}
+.ld.islands .ld-row {
+  gap: 4px;
+  padding: 4px;
+}
+.ld-rail {
+  width: 9px;
+  background: color-mix(in srgb, var(--cyan) 45%, var(--bg));
+}
+.ld-col {
+  flex: none;
+  width: 42px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 5px;
+  background: var(--raise);
+}
+.ld-col.wide {
+  width: 62px;
+}
+.ld-col > i {
+  height: 4px;
+  background: var(--line2);
+}
+.ld-col > .ld-nav {
+  height: 14px;
+  background: color-mix(in srgb, var(--cyan) 45%, var(--bg));
+}
+.ld-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.ld-main.stacked {
+  flex-direction: column;
+}
+.ld-chat {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg2);
+}
+.ld-line {
+  width: 62%;
+  height: 4px;
+  margin-top: 4px;
+  background: var(--line2);
+}
+.ld-line.short {
+  width: 48%;
+  margin-top: 0;
+}
+.ld-box {
+  width: 100%;
+  height: 11px;
+  margin-top: auto;
+  background: var(--raise);
+  border-top: 1px solid var(--line2);
+}
+.ld-box.float {
+  width: 70%;
+  margin-bottom: 5px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+}
+.ld-tabs {
+  align-self: stretch;
+  display: flex;
+  gap: 2px;
+  padding: 2px 3px 0;
+  background: var(--bg);
+}
+.ld-tabs > i {
+  width: 24px;
+  height: 7px;
+  background: var(--line2);
+}
+.ld-tabs > i:first-child {
+  background: color-mix(in srgb, var(--cyan) 45%, var(--bg));
+}
+.ld-aside {
+  width: 32px;
+  background: var(--raise);
+  border-left: 1px solid var(--line2);
+}
+.ld-main.stacked > .ld-aside {
+  width: auto;
+  height: 20px;
+  border-left: 0;
+  border-top: 1px solid var(--line2);
+}
+.ld-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 56px;
+  height: 8px;
+  transform: translateX(-50%);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--cyan) 45%, var(--bg));
+}
+.ld:has(> .ld-dock) .ld-row {
+  padding-bottom: 14px;
+}

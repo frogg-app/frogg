@@ -749,6 +749,10 @@ impl Connections {
     }
 
     fn open(&self, host: &Host) {
+        // A theme preview's host is made up.
+        if super::preview::on() {
+            return;
+        }
         let client = new_client();
         let host_id = host.id.clone();
         let this = *self;

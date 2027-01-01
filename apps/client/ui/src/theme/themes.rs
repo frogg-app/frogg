@@ -1516,16 +1516,23 @@ pub fn export_spec(choice: &ThemeChoice) -> ThemeSpec {
     for (k, v) in choice.overrides.iter().filter(|(_, v)| is_hex(v)) {
         colors.insert(k.clone(), v.clone());
         // Washes and tints pinned for the old colour would be wrong for the new one.
-        for (derived, from) in DERIVED_FROM {
-            if from == k {
-                colors.remove(*derived);
-            }
-        }
+        drop_derived(&mut colors, k);
     }
     let name = def.id.rsplit('.').next().unwrap_or(def.id);
+    // The user's own theme exports as itself; any other as a copy.
+    let own = def.id.starts_with(&format!("{USER_OWNER}."));
+    let own_name = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
     ThemeSpec {
-        id: format!("my-{name}"),
-        label: format!("My {}", def.label),
+        id: if own {
+            name.to_owned()
+        } else {
+            format!("my-{name}")
+        },
+        label: if own {
+            def.label.to_owned()
+        } else {
+            format!("My {}", def.label)
+        },
         description: def.description.to_owned(),
         scheme: Some(def.scheme.to_owned()),
         extends: THEMES
@@ -1542,8 +1549,16 @@ pub fn export_spec(choice: &ThemeChoice) -> ThemeSpec {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
-        layouts: def.look.layouts.iter().map(|l| (*l).to_owned()).collect(),
+        layouts: def.look.layouts.iter().map(|l| own_name(l)).collect(),
         density: Some(def.look.density.as_str().to_owned()),
+        custom_layouts: def
+            .look
+            .layouts
+            .iter()
+            .filter(|l| !super::layouts::LAYOUTS.iter().any(|b| b.id == **l))
+            .filter_map(|l| super::layouts::find_layout(l))
+            .map(super::layouts::to_spec)
+            .collect(),
     }
 }
 
@@ -1628,10 +1643,15 @@ pub struct ThemeSpec {
     /// Base density (`compact` | `comfortable` | `airy`); the user's pref still wins.
     #[serde(default)]
     pub density: Option<String>,
+    /// Layouts a user's theme brings along; `layouts` names them by their own id. Plugins declare
+    /// theirs in `contributes.layouts` instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_layouts: Vec<super::layouts::LayoutSpec>,
 }
 
-/// The look for a contributed theme: `base`'s, with the spec's valid choices over it.
-pub fn spec_look(base: Look, spec: &ThemeSpec) -> Look {
+/// The look for a contributed theme: `base`'s, with the spec's valid choices over it. A layout of
+/// the same `owner` is named by its own id.
+pub fn spec_look(base: Look, owner: &str, spec: &ThemeSpec) -> Look {
     let mut components = base.components;
     for (k, v) in &spec.components {
         components.set(k, v);
@@ -1639,7 +1659,10 @@ pub fn spec_look(base: Look, spec: &ThemeSpec) -> Look {
     let layouts: Vec<&'static str> = spec
         .layouts
         .iter()
-        .filter_map(|l| super::layouts::find_layout(l))
+        .filter_map(|l| {
+            super::layouts::find_layout(&format!("{owner}.{l}"))
+                .or_else(|| super::layouts::find_layout(l))
+        })
         .map(|l| l.id)
         .fold(Vec::new(), |mut acc, id| {
             if !acc.contains(&id) {
@@ -1665,7 +1688,7 @@ pub fn spec_look(base: Look, spec: &ThemeSpec) -> Look {
 /// Max raw CSS a contributed theme may carry.
 pub const MAX_THEME_CSS: usize = 64 * 1024;
 
-fn safe_name(k: &str) -> bool {
+pub(crate) fn safe_name(k: &str) -> bool {
     !k.is_empty()
         && k.len() <= 48
         && k.chars()
@@ -1677,7 +1700,7 @@ fn safe_value(v: &str) -> bool {
     v.len() <= 400 && !v.contains([';', '{', '}', '<'])
 }
 
-fn leak(s: &str) -> &'static str {
+pub(crate) fn leak(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
 
@@ -1696,6 +1719,15 @@ const DERIVED_FROM: &[(&str, &str)] = &[
     ("cyanDim", "cyan"),
     ("mintDim", "mint"),
 ];
+
+/// Drops the washes and tints set for an earlier value of `key`, so they follow the new one.
+pub fn drop_derived(colors: &mut BTreeMap<String, String>, key: &str) {
+    for (derived, from) in DERIVED_FROM {
+        if *from == key {
+            colors.remove(*derived);
+        }
+    }
+}
 
 /// A contributed theme's palette: `base`'s with `colors` over it. A derived value the base pins
 /// (Material's accent washes) is dropped when the theme changes the colour it came from without
@@ -1726,6 +1758,15 @@ fn merge(base: Pairs, extra: &BTreeMap<String, String>) -> Pairs {
     Box::leak(out.into_boxed_slice())
 }
 
+/// The built-in theme a spec builds on: the one it extends, else the default of its scheme.
+pub fn base_of(spec: &ThemeSpec) -> &'static ThemeDef {
+    let light = spec.scheme.as_deref() == Some("light");
+    spec.extends
+        .as_deref()
+        .and_then(|b| THEMES.iter().copied().find(|t| t.id == b))
+        .unwrap_or(if light { &MATERIAL_LIGHT } else { &MATERIAL })
+}
+
 /// Registers a contributed theme under `<owner>.<id>`; returns the full id. Re-registering the
 /// same spec is free; a changed spec replaces the old entry. Leaks the strings it keeps (a few
 /// KB per distinct spec).
@@ -1742,15 +1783,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         Some("light") => "light",
         _ => "dark",
     };
-    let base = spec
-        .extends
-        .as_deref()
-        .and_then(|b| THEMES.iter().copied().find(|t| t.id == b))
-        .unwrap_or(if scheme == "light" {
-            &MATERIAL_LIGHT
-        } else {
-            &MATERIAL
-        });
+    let base = base_of(spec);
     let css = if spec.css.len() <= MAX_THEME_CSS {
         leak(&spec.css)
     } else {
@@ -1772,7 +1805,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
             css
         },
         peer: base.peer,
-        look: spec_look(base.look, spec),
+        look: spec_look(base.look, owner, spec),
     }));
     EXTRA.with(|e| {
         let mut e = e.borrow_mut();
@@ -1998,6 +2031,7 @@ mod tests {
             components: BTreeMap::new(),
             layouts: Vec::new(),
             density: None,
+            custom_layouts: Vec::new(),
         };
         let id = register("acme", &spec).unwrap();
         assert_eq!(id, "acme.paper");
@@ -2103,7 +2137,7 @@ mod tests {
             "density": "airy"
         }))
         .unwrap();
-        let look = spec_look(CLAUDE.look, &spec);
+        let look = spec_look(CLAUDE.look, "acme", &spec);
         assert_eq!(look.components.button, ButtonVariant::Ghost);
         // Invalid values fall back to the extended theme's.
         assert_eq!(look.components.tool_row, ToolRow::Compact);
@@ -2111,7 +2145,7 @@ mod tests {
         assert_eq!(look.density, Density::Airy);
         let bare: ThemeSpec =
             serde_json::from_value(serde_json::json!({ "id": "x", "label": "X" })).unwrap();
-        assert_eq!(spec_look(MATERIAL.look, &bare), MATERIAL.look);
+        assert_eq!(spec_look(MATERIAL.look, "acme", &bare), MATERIAL.look);
     }
 
     #[test]
@@ -2143,44 +2177,12 @@ mod tests {
         }
     }
 
-    fn lum(hex: &str) -> f64 {
-        let c = |i: usize| {
-            let v = u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f64 / 255.0;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5)
-    }
-
     #[test]
     fn builtin_themes_keep_text_contrast() {
-        let ratio = |a: &str, b: &str| {
-            let (a, b) = (lum(a), lum(b));
-            (a.max(b) + 0.05) / (a.min(b) + 0.05)
-        };
         for t in THEMES {
-            let get = |k: &str| t.palette.iter().find(|(n, _)| *n == k).unwrap().1;
-            for fg in ["text", "muted", "faint"] {
-                for bg in ["bg", "bg2", "panel", "raise"] {
-                    let r = ratio(get(fg), get(bg));
-                    assert!(r >= 4.5, "{} {fg} on {bg}: {r:.2}", t.id);
-                }
-            }
-            // Status and accent colours carry icons and short labels: 3:1 on every surface.
-            for fg in ["cyan", "cyan2", "mint", "amber", "coral", "violet"] {
-                for bg in ["bg", "panel", "raise"] {
-                    let r = ratio(get(fg), get(bg));
-                    assert!(r >= 3.0, "{} {fg} on {bg}: {r:.2}", t.id);
-                }
-            }
-            // Button labels (bold, 13px and up) on their fills.
-            for (fg, bg) in [("onAccent", "cyan"), ("onWarn", "amber")] {
-                let r = ratio(get(fg), get(bg));
-                assert!(r >= 3.0, "{} {fg} on {bg}: {r:.2}", t.id);
-            }
+            let get = |k: &str| t.palette.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+            let bad = super::super::checks::contrast(get);
+            assert!(bad.is_empty(), "{}: {bad:?}", t.id);
         }
     }
 

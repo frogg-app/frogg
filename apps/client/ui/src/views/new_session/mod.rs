@@ -145,8 +145,8 @@ const PROVIDER_POLL_MS: i32 = 1_000;
 /// The providers to offer, and what is still missing: the host answers while it is still
 /// asking some of them.
 #[derive(Debug, Default)]
-struct Offered {
-    ready: Vec<ProviderEntry>,
+pub(crate) struct Offered {
+    pub ready: Vec<ProviderEntry>,
     /// A provider is still being asked.
     loading: bool,
     /// One listed ahead of the first ready one is, so the default pick may still change.
@@ -176,7 +176,7 @@ fn offered(snapshot: &Value) -> Offered {
     out
 }
 
-async fn read_providers(c: &DaemonClient) -> Result<Offered, String> {
+pub(crate) async fn read_providers(c: &DaemonClient) -> Result<Offered, String> {
     let snap = c.get_providers_snapshot(None, None).await.map_err(err)?;
     // A sandbox offers what its owner allowed; it is always the active host.
     Ok(offered(&crate::state::guest::limit(conv(&snap)?)))

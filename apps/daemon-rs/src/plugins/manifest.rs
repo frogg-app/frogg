@@ -106,7 +106,44 @@ const LISTS: &[(&str, usize, &str, Fields)] = &[
             ),
         ],
     ),
+    (
+        "layouts",
+        10,
+        "id",
+        &[
+            ID,
+            ("!label", |v| text(v, 1, 120), "must be 1 to 120 characters"),
+            (
+                "description",
+                |v| text(v, 0, 200),
+                "must be at most 200 characters",
+            ),
+            (
+                "extends",
+                |v| text(v, 0, 64),
+                "must be at most 64 characters",
+            ),
+            ("nav", layout_place, LAYOUT_PLACE),
+            ("sessions", layout_place, LAYOUT_PLACE),
+            ("side", layout_place, LAYOUT_PLACE),
+            ("header", layout_place, LAYOUT_PLACE),
+            ("composer", layout_place, LAYOUT_PLACE),
+            ("usage", layout_place, LAYOUT_PLACE),
+            ("surface", layout_place, LAYOUT_PLACE),
+            ("asidePlace", layout_place, LAYOUT_PLACE),
+            ("aside", Value::is_boolean, "must be true or false"),
+            ("columnSearch", Value::is_boolean, "must be true or false"),
+            ("statusInColumn", Value::is_boolean, "must be true or false"),
+            ("columnWidth", layout_size, LAYOUT_SIZE),
+            ("railWidth", layout_size, LAYOUT_SIZE),
+            ("timelineWidth", layout_size, LAYOUT_SIZE),
+            ("gutter", layout_size, LAYOUT_SIZE),
+            ("asideWidth", layout_size, LAYOUT_SIZE),
+        ],
+    ),
 ];
+const LAYOUT_PLACE: &str = "must be at most 32 characters";
+const LAYOUT_SIZE: &str = "must be a number from 0 to 4000";
 /// Tabs of a plugin's page that `contributes.tabs` can place (`PLUGIN_BUILTIN_TABS`).
 const BUILTIN_TABS: [&str; 7] = [
     "overview",
@@ -255,6 +292,16 @@ fn map_of(v: &Value, test: Test) -> bool {
     v.as_object().is_some_and(|o| o.iter().all(entry))
 }
 
+/// A placement by name. The client ignores the ones it does not know, so a plugin written for a
+/// newer app still installs.
+fn layout_place(v: &Value) -> bool {
+    text(v, 0, 32)
+}
+
+fn layout_size(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| (0.0..=4000.0).contains(&n))
+}
+
 fn theme_values(v: &Value) -> bool {
     map_of(v, |v| {
         text(v, 0, 400)
@@ -362,7 +409,7 @@ pub fn issues(manifest: &Value) -> Vec<String> {
             continue;
         }
         let needs = match name {
-            "themes" => "ui.contribute",
+            "themes" | "layouts" => "ui.contribute",
             "views" => "ui.view",
             "settings" => "settings.store",
             _ => "rpc",
@@ -481,6 +528,8 @@ mod tests {
                     "inputSchema": { "type": "object" } }],
                 "settings": [{ "key": "Token", "title": "Token", "type": "secret", "default": null }],
                 "themes": [{ "id": "night", "label": "Night", "colors": { "accent": "#fff" } }],
+                "layouts": [{ "id": "wide", "label": "Wide", "extends": "tabs", "nav": "dock",
+                    "aside": true, "columnWidth": 320 }],
                 "features": ["companion"],
                 "tabs": [{ "id": "p", "title": "P", "panels": ["p"],
                     "commands": ["acme.jira-links.open"] }, "view:v", "settings"],
@@ -532,6 +581,16 @@ mod tests {
                 "contributes.themes.0.colors",
             ),
             (
+                "/contributes/layouts/0/columnWidth",
+                json!("320px"),
+                "contributes.layouts.0.columnWidth",
+            ),
+            (
+                "/contributes/layouts/0/label",
+                json!(""),
+                "contributes.layouts.0.label",
+            ),
+            (
                 "/contributes/features",
                 json!(["other"]),
                 "contributes.features",
@@ -578,6 +637,6 @@ mod tests {
         );
         let mut bare = valid();
         bare["capabilities"] = json!([]);
-        assert_eq!(issues(&bare).len(), 8, "{:?}", issues(&bare));
+        assert_eq!(issues(&bare).len(), 9, "{:?}", issues(&bare));
     }
 }

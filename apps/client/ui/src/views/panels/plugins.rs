@@ -1229,7 +1229,8 @@ pub fn init_plugin_themes() {
                 return;
             }
             applied.set_value(turn);
-            app.theme.set_contributed(&contributed_themes(&v));
+            app.theme
+                .set_contributed(&contributed_themes(&v), &contributed_layouts(&v));
             crate::state::plugin_contrib::sync_notices(&v);
             crate::state::plugin_contrib::set_host(crate::state::plugin_contrib::parse(&v));
         });
@@ -1257,7 +1258,7 @@ pub fn init_plugin_themes() {
                     reload();
                 }
                 None if had.is_some() => {
-                    app.theme.set_contributed(&[]);
+                    app.theme.set_contributed(&[], &[]);
                     crate::state::plugin_contrib::sync_notices(&Value::Null);
                     crate::state::plugin_contrib::set_host(Default::default());
                 }
@@ -1270,18 +1271,27 @@ pub fn init_plugin_themes() {
 
 /// `(pluginId, spec)` for every theme in a `plugins.get_contributions` payload.
 pub fn contributed_themes(v: &Value) -> Vec<(String, crate::theme::ThemeSpec)> {
+    contributed(v, "themes")
+}
+
+/// `(pluginId, spec)` for every layout in it.
+pub fn contributed_layouts(v: &Value) -> Vec<(String, crate::theme::LayoutSpec)> {
+    contributed(v, "layouts")
+}
+
+fn contributed<T: serde::de::DeserializeOwned>(v: &Value, kind: &str) -> Vec<(String, T)> {
     v["contributions"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|c| {
             let owner = c["pluginId"].as_str().unwrap_or_default().to_owned();
-            c["themes"]
+            c[kind]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(move |t| {
-                    serde_json::from_value::<crate::theme::ThemeSpec>(t.clone())
+                    serde_json::from_value::<T>(t.clone())
                         .ok()
                         .map(|s| (owner.clone(), s))
                 })

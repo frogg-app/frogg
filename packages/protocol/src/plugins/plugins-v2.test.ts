@@ -153,3 +153,28 @@ describe("plugin index v2", () => {
     expect(pluginIndexV2Url("https://x.github.io/repo/plugins.json")).toBeNull();
   });
 });
+
+describe("layout contributions", () => {
+  const manifest = (layout: unknown, capabilities: string[]) => ({
+    id: "acme.looks",
+    name: "Looks",
+    version: "1.0.0",
+    apiVersion: 2,
+    scope: "client",
+    entry: { client: "dist/client.js" },
+    capabilities,
+    contributes: { layouts: [layout] },
+  });
+
+  it("takes a layout with the ui.contribute capability", () => {
+    const layout = { id: "wide", label: "Wide", extends: "tabs", nav: "dock", columnWidth: 320 };
+    const parsed = PluginManifestSchema.parse(manifest(layout, ["ui.contribute"]));
+    expect(parsed.contributes?.layouts).toEqual([layout]);
+    expect(PluginManifestSchema.safeParse(manifest(layout, [])).success).toBe(false);
+  });
+
+  it("refuses sizes that are not numbers", () => {
+    const layout = { id: "wide", label: "Wide", columnWidth: "320px" };
+    expect(PluginManifestSchema.safeParse(manifest(layout, ["ui.contribute"])).success).toBe(false);
+  });
+});

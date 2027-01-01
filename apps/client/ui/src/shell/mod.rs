@@ -14,6 +14,7 @@ pub mod keys;
 pub mod layout;
 pub mod modal_stack;
 pub mod nav_history;
+pub mod navs;
 pub mod palette;
 pub mod panel_head;
 pub mod phone_tabs;

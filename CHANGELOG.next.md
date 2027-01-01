@@ -4,6 +4,15 @@ Short notes for each Frogg Next release, newest first.
 
 ## Unreleased
 
+- Theme studio (Settings → Appearance → Create a theme): describe a theme and an agent on your host
+  makes it, or set colours, shapes and layout by hand. You see it on a separate page with sample
+  data, in desktop, tablet and phone size, and your app changes only when you choose Use this theme.
+- Seven new layouts: Top bar, Session tabs, Workbench, Control room, Islands, Dock and Right hand.
+  Every theme can use every layout, and Settings shows a drawing of each.
+- You can make your own layouts in the studio, and plugins can add layouts as well as themes.
+- The sidebar layout, which Claude uses, lists Sessions, Archive and Inbox instead of hiding them.
+  The Command palette layout has a menu of all tools.
+- The changes and terminals pane shows only beside a conversation, no longer beside Settings.
 - Frogg Workers can pair a PC with a short code: type the host's address and the code in Frogg Worker.
   That also approves the PC. Needs Frogg Worker 0.8.8.
 - Workers have an Update button when a newer Frogg Worker is out, from 0.8.8 on. They still update by

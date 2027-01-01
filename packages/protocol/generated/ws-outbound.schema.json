@@ -2573,6 +2573,103 @@
                               "additionalProperties": false
                             }
                           },
+                          "layouts": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "maxLength": 200
+                                },
+                                "extends": {
+                                  "type": "string",
+                                  "maxLength": 64
+                                },
+                                "nav": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "sessions": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "side": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "header": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "composer": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "usage": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "surface": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "aside": {
+                                  "type": "boolean"
+                                },
+                                "asidePlace": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "columnSearch": {
+                                  "type": "boolean"
+                                },
+                                "statusInColumn": {
+                                  "type": "boolean"
+                                },
+                                "columnWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "railWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "timelineWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "gutter": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "asideWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
                           "badges": {
                             "type": "object",
                             "propertyNames": {

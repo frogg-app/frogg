@@ -10,7 +10,7 @@ use crate::theme::themes::{find_theme, is_hex, OVERRIDABLE};
 use crate::theme::{resolve, ThemeChoice};
 use crate::views::settings::kit::*;
 
-fn token_hint(key: &str) -> &'static str {
+pub fn token_hint(key: &str) -> &'static str {
     match key {
         "bg" => "App background",
         "bg2" => "Sidebars and the rail",
@@ -155,34 +155,86 @@ fn SessionListSettings() -> impl IntoView {
     }
 }
 
-/// The active theme's layouts (contract v2). The choice is kept per theme.
+/// Every layout as a small drawing of itself, the active theme's own first. The choice is kept
+/// per theme.
 #[component]
 fn LayoutSettings() -> impl IntoView {
     let theme = crate::state::get().theme;
+    let mine = format!("{}.", crate::theme::themes::USER_OWNER);
+    let mine = StoredValue::new(mine);
     view! {
-        {move || {
-            let layouts = theme.layouts();
-            (layouts.len() > 1).then(|| {
-                let options = layouts
-                    .iter()
-                    .map(|l| (l.id.to_owned(), l.label.to_owned()))
-                    .collect::<Vec<_>>();
-                view! {
-                    <Section title="Layout">
-                        <Row
-                            label="Arrangement"
-                            hint=Signal::derive(move || theme.layout.get().description.to_owned())
-                        >
-                            <Seg
-                                options=options
-                                value=Signal::derive(move || theme.layout.get().id.to_owned())
-                                on_change=Callback::new(move |v: String| theme.set_layout(&v))
-                            />
-                        </Row>
-                    </Section>
-                }
-            })
-        }}
+        <Section title="Layout">
+            <div class="theme-cards layout-cards" role="radiogroup" aria-label="Layout">
+                {move || theme.layouts().into_iter().map(|l| {
+                    let id = l.id;
+                    let on = move || theme.layout.get().id == id;
+                    view! {
+                        <div class="layout-card-wrap">
+                            <button
+                                class="theme-card"
+                                class:on=on
+                                role="radio"
+                                aria-checked=move || on().to_string()
+                                on:click=move |_| theme.set_layout(id)
+                            >
+                                <LayoutDrawing layout=l />
+                                <span class="theme-card-text">
+                                    <span class="theme-card-t">{l.label}</span>
+                                    {move || on().then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                                </span>
+                                <span class="theme-card-d">{l.description}</span>
+                            </button>
+                            {mine.with_value(|m| id.starts_with(m)).then(|| view! {
+                                <button
+                                    class="icon-btn danger layout-card-x"
+                                    aria-label=format!("Remove {}", l.label)
+                                    on:click=move |_| theme.remove_user_layout(id)
+                                >
+                                    <Icon ico=Ico::Trash2 size=13.0 />
+                                </button>
+                            })}
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+        </Section>
+    }
+}
+
+/// Where a layout puts things, from its own values.
+#[component]
+fn LayoutDrawing(layout: &'static crate::theme::layouts::LayoutDef) -> impl IntoView {
+    use crate::theme::layouts::{AsidePlace, Composer, Frame, Side, Surface};
+    let f = Frame::of(layout, true);
+    let wide = layout.column_w >= 400;
+    view! {
+        <span
+            class="ld"
+            class:right=layout.side == Side::Right
+            class:islands=layout.surface == Surface::Islands
+            aria-hidden="true"
+        >
+            {f.top_nav.then(|| view! { <i class="ld-top"></i> })}
+            <span class="ld-row">
+                {f.rail.then(|| view! { <i class="ld-rail"></i> })}
+                {f.column.then(|| view! {
+                    <span class="ld-col" class:wide=wide>
+                        {f.column_nav.then(|| view! { <i class="ld-nav"></i> })}
+                        <i></i><i></i><i></i>
+                    </span>
+                })}
+                <span class="ld-main" class:stacked=layout.aside_place == AsidePlace::Bottom>
+                    <span class="ld-chat">
+                        {f.tabs.then(|| view! { <span class="ld-tabs"><i></i><i></i><i></i></span> })}
+                        <i class="ld-line"></i>
+                        <i class="ld-line short"></i>
+                        <i class="ld-box" class:float=layout.composer == Composer::Floating></i>
+                    </span>
+                    {f.aside.then(|| view! { <i class="ld-aside"></i> })}
+                </span>
+            </span>
+            {f.dock.then(|| view! { <i class="ld-dock"></i> })}
+        </span>
     }
 }
 
@@ -293,6 +345,14 @@ fn ThemeSettings() -> impl IntoView {
     });
     view! {
         <Section title="Theme">
+            <Row label="Make your own" hint="Describe it or set it by hand, and try it on sample data before your app changes">
+                <Button
+                    kind=ButtonKind::Primary
+                    icon=Ico::Palette
+                    label="Create a theme"
+                    on_press=Callback::new(move |_| crate::views::settings::studio::open())
+                />
+            </Row>
             <div class="theme-cards">
                 {move || theme
                     .list()
@@ -446,6 +506,13 @@ fn YourThemes() -> impl IntoView {
                 let id = t.id;
                 view! {
                     <Row label=t.label hint=t.description>
+                        <button
+                            class="icon-btn"
+                            aria-label=format!("Edit {}", t.label)
+                            on:click=move |_| crate::views::settings::studio::edit(id)
+                        >
+                            <Icon ico=Ico::Pencil size=13.0 />
+                        </button>
                         <button
                             class="icon-btn danger"
                             aria-label=format!("Remove {}", t.label)

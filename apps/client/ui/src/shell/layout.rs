@@ -1,13 +1,14 @@
 //! The shell (ui-next `app/index.tsx` `Shell`). On desktop and tablet the active layout
 //! (`theme::layouts`, chosen per theme) decides which parts mount around the shared panels: an
 //! icon rail, the tool's panel as a column (with the sidebar's tool switcher, a palette search
-//! and the status foot when the layout asks) or as a drawer over the main pane, and the status
-//! bar. Every layout composes the same panels; none reimplements one. Phones show one tab's
+//! and the status foot when the layout asks) or as a drawer over the main pane, tools along the
+//! top or in a dock, session tabs, and the status bar. Every layout composes the same panels; none reimplements one. Phones show one tab's
 //! panel at a time with a detail view pushed over it and bottom tabs.
 
 use leptos::prelude::*;
 
 use super::home::Home;
+use super::navs::{Dock, SessionTabs, ToolSwitch, TopNav};
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
 use super::side_nav::{Aside, AsideReturn, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
@@ -413,31 +414,50 @@ pub fn Shell() -> impl IntoView {
             provide_context(views::settings::TabsHoisted(hoisted));
             // The layout decides which parts mount around the shared panels (theme::layouts).
             let parts = move |f: Frame, inner: AnyView| {
+                let bare = !f.column_nav && !f.rail && !f.top_nav && !f.dock;
                 view! {
                     {f.column_nav.then(|| view! { <SideNav /> })}
+                    {bare.then(|| view! { <ToolSwitch /> })}
                     {f.column_search.then(|| view! { <ColumnSearch /> })}
                     {inner}
                     {f.status_in_column.then(|| view! { <ColumnFoot /> })}
                 }
             };
+            // The changes / terminals pane goes with a conversation, not with Settings or Hosts.
+            let chatting =
+                Memo::new(move |_| tool.get().is_chat_tool() || in_plugin.get().is_some());
+            let main = move |f: Frame, inner: AnyView| {
+                view! {
+                    <div class="fill main-split" class:stacked=f.aside_bottom>
+                        <div class="fill main rel">
+                            {f.tabs.then(|| view! { <SessionTabs /> })}
+                            {inner}
+                        </div>
+                        {move || (f.aside && chatting.get()).then(|| view! { <Aside /> })}
+                    </div>
+                }
+            };
             view! {
                 <div class="root">
-                    <div class="row fill">
+                    {move || frame.get().top_nav.then(|| view! { <TopNav /> })}
+                    <div class="row fill shell-row">
                         {move || frame.get().rail.then(|| view! { <Rail /> })}
                         {move || {
                             let f = frame.get();
+                            // The tools are on screen whatever the column does.
+                            let outside = f.rail || f.top_nav || f.dock;
                             if full.get() {
                                 // A full-window tool keeps the layout's way out: the rail, else
                                 // the column's nav (with no panel), else the drawer toggle.
                                 let nav_only = move || view! { <div class="fill"></div> }.into_any();
                                 view! {
-                                    {(!f.rail && f.column).then(|| view! {
+                                    {(!outside && f.column).then(|| view! {
                                         <div class="side" class:tablet=tablet>{parts(f, nav_only())}</div>
                                     })}
                                     <div class="fill full rel">
-                                        {(!f.rail && !f.column).then(|| view! { <DrawerToggle /> })}
+                                        {(!outside && !f.column).then(|| view! { <DrawerToggle /> })}
                                         {side}
-                                        {move || (!f.rail && !f.column && ui.list_open.get()).then(|| view! {
+                                        {move || (!outside && !f.column && ui.list_open.get()).then(|| view! {
                                             <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div>
                                             <div class="side drawer">{parts(f, nav_only())}</div>
                                         })}
@@ -453,8 +473,7 @@ pub fn Shell() -> impl IntoView {
                                             <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
                                                 {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
                                             </div>
-                                            <div class="fill main">{detail}</div>
-                                            {f.aside.then(|| view! { <Aside /> })}
+                                            {main(f, detail.into_any())}
                                         </div>
                                     </div>
                                 }
@@ -462,10 +481,13 @@ pub fn Shell() -> impl IntoView {
                             } else {
                                 // Not docked (portrait tablet, a focus layout, a folded sidebar):
                                 // the column slides over the main pane as a drawer.
+                                let inner = view! {
+                                    {(!f.rail && !f.tabs).then(|| view! { <DrawerToggle /> })}
+                                    {detail}
+                                };
                                 view! {
-                                    <div class="fill main rel">
-                                        {(!f.rail).then(|| view! { <DrawerToggle /> })}
-                                        {detail}
+                                    <div class="fill row rel drawer-host">
+                                        {main(f, inner.into_any())}
                                         {move || {
                                             let has = has_detail(app);
                                             (ui.list_open.get() || !has).then(|| view! {
@@ -479,6 +501,7 @@ pub fn Shell() -> impl IntoView {
                             }
                         }}
                     </div>
+                    {move || frame.get().dock.then(|| view! { <Dock /> })}
                     {move || frame.get().status_bar.then(|| view! { <StatusBar /> })}
                 </div>
             }

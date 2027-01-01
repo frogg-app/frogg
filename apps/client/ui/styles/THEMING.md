@@ -138,8 +138,8 @@ not as a square inset shadow.
 ## Layouts
 
 A layout is a registered unit, separate from palette and tokens: an id, a label, a description
-and where the slots go. A theme lists the layouts it supports in `look.layouts`, default first;
-the user switches between them in Settings → Appearance → Layout and the choice is kept per
+and where the slots go. Every theme works with every layout; `look.layouts` names the ones listed first for a theme, its
+default at the front. The user switches between them in Settings → Appearance → Layout and the choice is kept per
 theme (`frogg.next.layouts`).
 
 Slots are the shared panels: `nav` (tool switcher), `sessions` (sessions list), `panels` (the
@@ -147,27 +147,40 @@ other tools' panels), `header`, `timeline`, `composer`, `status` and `usage` (th
 it never reimplements one. The shell builds its tree from `layouts::Frame` and a test checks that
 every registered layout mounts every slot (`every_layout_mounts_every_required_slot`).
 
-| Id        | Label           | nav       | sessions  | header       | composer   | Used by                       |
-| --------- | --------------- | --------- | --------- | ------------ | ---------- | ----------------------------- |
-| `classic` | Rail and panel  | `rail`    | `column`  | `bar`        | `docked`   | Material, Graphite, Blue Tech |
-| `sidebar` | Sidebar         | `sidebar` | `column`  | `centered`   | `floating` | Claude (default)              |
-| `focus`   | Focus           | `sidebar` | `overlay` | `centered`   | `floating` | Claude                        |
-| `rail`    | Icon rail       | `rail`    | `column`  | `breadcrumb` | `inline`   | Clean (default)               |
-| `palette` | Command palette | `palette` | `column`  | `breadcrumb` | `inline`   | Clean                         |
+| Id          | Label           | nav       | sessions  | header       | composer   | Also                        |
+| ----------- | --------------- | --------- | --------- | ------------ | ---------- | --------------------------- |
+| `classic`   | Rail and panel  | `rail`    | `column`  | `bar`        | `docked`   | default of most themes      |
+| `sidebar`   | Sidebar         | `sidebar` | `column`  | `centered`   | `floating` | Claude, Midnight, Dawn      |
+| `topbar`    | Top bar         | `top`     | `column`  | `breadcrumb` | `docked`   |                             |
+| `tabs`      | Session tabs    | `rail`    | `tabs`    | `breadcrumb` | `docked`   |                             |
+| `workbench` | Workbench       | `rail`    | `column`  | `breadcrumb` | `docked`   | `aside` at the `bottom`     |
+| `split`     | Split           | `rail`    | `column`  | `breadcrumb` | `docked`   | `aside` at the `right`      |
+| `control`   | Control room    | `top`     | `column`  | `breadcrumb` | `docked`   | wide list, `aside` at right |
+| `islands`   | Islands         | `rail`    | `column`  | `centered`   | `floating` | `surface: islands`          |
+| `dock`      | Dock            | `dock`    | `overlay` | `centered`   | `floating` |                             |
+| `mirror`    | Right hand      | `rail`    | `column`  | `breadcrumb` | `docked`   | `side: right`               |
+| `rail`      | Icon rail       | `rail`    | `column`  | `breadcrumb` | `inline`   | Clean                       |
+| `focus`     | Focus           | `sidebar` | `overlay` | `centered`   | `floating` |                             |
+| `palette`   | Command palette | `palette` | `column`  | `breadcrumb` | `inline`   |                             |
 
-On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `palette`), `data-sessions`
-(`column` | `overlay`), `data-side`, `data-header` (`bar` | `breadcrumb` | `centered`) and
+On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `top` | `dock` | `palette`), `data-sessions`
+(`column` | `overlay` | `tabs`), `data-side` (`left` | `right`), `data-surface` (`flush` | `islands`),
+`data-aside` (`on` | `off`), `data-aside-place` (`right` | `bottom`), `data-header` (`bar` | `breadcrumb` | `centered`) and
 `data-composer` (`docked` | `floating` | `inline`), `data-usage` (`header` | `composer`); widths as `--rail-w`, `--side-w`, `--tl-w`
 (timeline column, gutters included) and `--tl-gutter`. A layout may also move the phone, docked
 and desktop breakpoints (default 700, 900, 1100 px). Phones always use the tab layout.
+Style by these values, not by `data-layout`: a custom layout has an id of its own. Derived for that:
+`data-rail` (`slim` | `wide`), `data-col-search` and `data-list` (`quiet` | `full`).
 
 What each value mounts:
 
 - `nav: rail`: the icon rail. `sidebar`: the column's head lists New session and the tools
-  (more under More), and can fold the column into a drawer. `palette`: tools only through the
-  command palette (Ctrl+K) and the column's search box.
+  (more under More), and can fold the column into a drawer. `top`: tools by name along the
+  top. `dock`: a dock under the main pane. `palette`: a tool menu at the head of the column, and the
+  command palette (Ctrl+K).
 - `sessions: column`: the tool's panel beside the main pane. `overlay`: a drawer over it, opened
   from the top-left button. Narrow windows use the drawer whatever the layout.
+- `sessions: tabs`: recent sessions as tabs over the main pane; the full list is the drawer.
 - Status: the bottom bar, or the column's foot (the same `StatusBar`, restacked).
 - `usage: header | composer`: the usage meter (context window, session tokens and cost, the
   provider account's 5-hour and weekly limits, with a detail popover) at the right of the
@@ -175,6 +188,30 @@ What each value mounts:
   Gauges carry `data-tone` (`ok` | `warn` | `crit` | `none`, from the Settings → Usage
   thresholds); theme them through `--um-ok`, `--um-warn`, `--um-crit`, `--um-none` and
   `--um-track`.
+
+### Your own layouts
+
+A `LayoutSpec` (`src/theme/layouts.rs`) is a layout as data: a plugin's `contributes.layouts[]`, or a
+user's from the theme studio. `id` and `label` are required, the rest comes from `extends` (a
+built-in id, default `classic`).
+
+| Field                                              | Values                                      |
+| -------------------------------------------------- | ------------------------------------------- |
+| `nav`                                              | `rail`, `sidebar`, `top`, `dock`, `palette` |
+| `sessions`                                         | `column`, `overlay`, `tabs`                 |
+| `side`                                             | `left`, `right`                             |
+| `header`                                           | `bar`, `breadcrumb`, `centered`             |
+| `composer`                                         | `docked`, `floating`, `inline`              |
+| `usage`                                            | `composer`, `header`                        |
+| `surface`                                          | `flush`, `islands`                          |
+| `aside`, `asidePlace`                              | `true` / `false`; `right`, `bottom`         |
+| `columnSearch`, `statusInColumn`                   | `true` / `false`                            |
+| `columnWidth`, `railWidth`, `gutter`, `asideWidth` | px, held to 220-520, 48-80, 12-64, 200-640  |
+| `timelineWidth`                                    | px, held to 560-1600; `0` fills the pane    |
+
+Unknown names and values are ignored. Any combination mounts every required slot (tested), and the
+width where the column docks follows from the sizes. The id becomes `<owner>.<id>`; a theme of the
+same owner names it by its own id in `layouts`.
 
 ## Class contract
 
@@ -227,8 +264,8 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
 - The client reads them from `plugins.get_contributions` when a host comes online and on every
   `plugins.changed`, and lists them in Settings → You → Theme. When the plugin goes away the
   stored choice falls back to Material and returns when the plugin does.
-- `components`: variant per attribute (kebab or camelCase names). `layouts`: registered layout
-  ids, default first; plugins pick from these and cannot add new arrangements. `density`:
+- `components`: variant per attribute (kebab or camelCase names). `layouts`: layout ids,
+  default first: built-in ones, or the plugin's own from `contributes.layouts`. `density`:
   `compact` | `comfortable` | `airy`. Every value is validated against the enums: an unknown
   name or value is ignored and the `extends` theme's choice stands; no valid layout leaves the
   `extends` theme's layouts.
@@ -247,6 +284,11 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
   theme pins.
 - Every built-in palette is tested for contrast (`builtin_themes_keep_text_contrast`): text,
   muted and faint at 4.5:1 on every surface, accent and status colours at 3:1.
+
+- A user's theme may carry `customLayouts` (layout specs); adding it saves them as the user's layouts
+  (`frogg.next.userLayouts`, at most 24).
+- The theme studio (`src/views/settings/studio`) edits a theme and its layout against a preview
+  frame, `?preview=theme` (`src/state/preview.rs`).
 
 ## Default theme
 

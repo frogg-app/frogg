@@ -84,6 +84,10 @@ extern "C" {
 
 /// True inside the Tauri shell (desktop or Android).
 pub fn is_tauri() -> bool {
+    // A theme preview is a page with sample data: it never reaches the desktop shell.
+    if crate::state::preview::on() {
+        return false;
+    }
     web_sys::window()
         .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("__TAURI_INTERNALS__")).ok())
         .is_some_and(|v| v.is_object())
@@ -371,6 +375,9 @@ pub struct WindowTheme {
 
 /// Saves the colours for the next launch's window and splash, and repaints open windows.
 pub fn set_window_theme(theme: &WindowTheme) {
+    if crate::state::preview::on() {
+        return;
+    }
     if let (Some(storage), Ok(json)) = (
         web_sys::window().and_then(|w| w.local_storage().ok().flatten()),
         serde_json::to_string(theme),

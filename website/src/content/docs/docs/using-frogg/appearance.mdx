@@ -1,12 +1,12 @@
 ---
 title: Themes and colours
-description: Pick a theme in Frogg Next, override its colours and add themes of your own.
+description: Pick a theme and a layout in Frogg Next, or make your own in the theme studio.
 sidebar:
   order: 12
 ---
 
 Frogg Next has themes, set per device under **Settings → Appearance**. A theme sets colours,
-corner shapes, fonts, how buttons, tabs and tool calls look, and which layouts it offers.
+corner shapes, fonts, how buttons, tabs and tool calls look, and the layout it starts in.
 
 | Theme           | Look                                                                  |
 | --------------- | --------------------------------------------------------------------- |
@@ -32,6 +32,47 @@ every built-in theme meets WCAG AA contrast.
 Under **Colour overrides**, click a swatch to pick a colour or type a `#rrggbb` value. Hover
 tints and washes follow the colour you set. Overrides belong to the theme they were set on:
 switch themes and they are set aside, switch back and they return.
+
+## Layouts
+
+A layout says where things go. Every theme works with every layout; **Settings → Appearance →
+Layout** draws each one, with the theme's own first. Your choice is kept per theme. Phones always
+use tabs along the bottom.
+
+| Layout          | Arrangement                                                                    |
+| --------------- | ------------------------------------------------------------------------------ |
+| Rail and panel  | Icon rail, the open tool's list, the conversation, a status bar.               |
+| Sidebar         | One sidebar with the tools by name and your sessions.                          |
+| Top bar         | Tools by name along the top, the list at the left.                             |
+| Session tabs    | Recent sessions as tabs, like a browser. The full list opens as a drawer.      |
+| Workbench       | Like a code editor: changes or terminals under the conversation.               |
+| Split           | Changes or terminals beside the conversation.                                  |
+| Control room    | Tools on top, a wide list and changes beside the conversation.                 |
+| Islands         | The list and the conversation as separate cards.                               |
+| Dock            | Tools in a dock at the bottom, the list as a drawer.                           |
+| Right hand      | Rail and list at the right.                                                    |
+| Icon rail       | A slim rail, a narrow list and an inline message box.                          |
+| Focus           | Only the conversation. The sidebar opens over it.                              |
+| Command palette | No rail. A menu over the list has the tools, and so does the command palette.  |
+
+## Make a theme
+
+**Settings → Appearance → Create a theme** opens the theme studio. It starts from the theme you
+use. Your app keeps its look until you choose **Use this theme**.
+
+- **Describe it**: say what you want, such as "a calm forest at dusk, tools along the top". An
+  agent on the connected host answers with a theme, and a layout if you asked for one. Describe a
+  change to adjust it. This uses your provider like any short session; the agent is deleted once it
+  has answered. It needs a host with a project.
+- **By hand**: name, colours, corners, component styles and layout. This works without a host.
+- **Preview**: a separate page with sample sessions, in desktop, tablet or phone size. It connects
+  to nothing and saves nothing, so you can click through it freely.
+- **Checks**: the studio says when text is hard to read or a part of the app can't be reached.
+  **Fix colours** moves only the colours that are too faint.
+
+**Undo** steps back, and **Copy as JSON** copies the theme with its layout to share. Saved themes
+are under **Your themes**, where you can edit or remove them. A layout you made is listed under
+**Layout** and works with other themes too.
 
 ## Your themes
 
