@@ -61,11 +61,12 @@ pub fn image_name(name: &str, ext: &str) -> String {
 }
 
 /// Gives an untyped pick the image type its bytes declare.
-pub fn fix_type(f: &mut PickedFile) {
+pub async fn fix_type(f: &mut PickedFile) {
     if !untyped(&f.mime) {
         return;
     }
-    if let Some((mime, ext)) = sniff_image(&f.bytes[..f.bytes.len().min(12)]) {
+    let head = f.read(0, 12).await.unwrap_or_default();
+    if let Some((mime, ext)) = sniff_image(&head) {
         f.mime = mime.to_owned();
         f.name = image_name(&f.name, ext);
     }

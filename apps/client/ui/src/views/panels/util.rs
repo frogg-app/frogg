@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::{Button, ButtonKind, TextInput};
+use crate::native::PickedFile;
 
 /// What a confirm dialog asks. It holds its closures itself: a `Callback` would go with whatever
 /// asked, such as a menu that closes.
@@ -207,29 +208,15 @@ pub fn download_bytes(name: &str, mime: &str, bytes: &[u8]) -> Result<(), String
     Ok(())
 }
 
-/// A dropped or picked file, read whole.
-pub struct LocalFile {
-    pub name: String,
-    pub mime: String,
-    pub bytes: Vec<u8>,
-}
-
-/// Reads every file of a drop.
-pub async fn dropped_files(dt: web_sys::DataTransfer) -> Vec<LocalFile> {
-    let mut out = Vec::new();
-    let Some(list) = dt.files() else { return out };
-    for i in 0..list.length() {
-        let Some(f) = list.get(i) else { continue };
-        let Ok(buf) = wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await else {
-            continue;
-        };
-        out.push(LocalFile {
-            name: f.name(),
-            mime: f.type_(),
-            bytes: js_sys::Uint8Array::new(&buf).to_vec(),
-        });
-    }
-    out
+/// The files of a drop.
+pub fn dropped_files(dt: &web_sys::DataTransfer) -> Vec<PickedFile> {
+    let Some(list) = dt.files() else {
+        return Vec::new();
+    };
+    (0..list.length())
+        .filter_map(|i| list.get(i))
+        .map(PickedFile::from_web)
+        .collect()
 }
 
 /// A host path as typed into a shell (ui-next `terminalDrop.ts`).

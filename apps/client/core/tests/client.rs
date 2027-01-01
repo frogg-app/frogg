@@ -1050,7 +1050,8 @@ fn upload_cancel_ends_the_stream_short() {
             let read = |a: u64, b: u64| {
                 // Cancel once the first chunk has been read.
                 flag.set(true);
-                data[a as usize..b as usize].to_vec()
+                let part = data[a as usize..b as usize].to_vec();
+                Box::pin(async move { Ok(part) }) as futures::future::LocalBoxFuture<_>
             };
             c.upload_file_stream_cancellable(
                 FileUploadInput {
@@ -1083,4 +1084,45 @@ fn upload_cancel_ends_the_stream_short() {
     assert!(matches!(frames[0], FileFrame::Begin { .. }));
     assert!(matches!(&frames[1], FileFrame::Chunk { payload, .. } if payload.len() == 4));
     assert!(matches!(frames[2], FileFrame::End { .. }));
+}
+
+#[test]
+fn upload_read_failure_ends_the_stream_short() {
+    use frogg_client_core::binary::{decode_file_frame, FileFrame};
+    let mut h = harness();
+    h.open_and_greet();
+    let r = {
+        let c = h.client.clone();
+        h.spawn(async move {
+            let read = |a: u64, b: u64| {
+                let part = if a == 0 {
+                    Ok(vec![7u8; b as usize])
+                } else {
+                    Err("disk gone".to_owned())
+                };
+                Box::pin(async move { part }) as futures::future::LocalBoxFuture<_>
+            };
+            c.upload_file_stream(FileUploadInput {
+                file_name: "a.bin".into(),
+                mime_type: "application/octet-stream".into(),
+                size: 10,
+                modified_at: None,
+                chunk_size: Some(4),
+                read: &read,
+                on_progress: None,
+            })
+            .await
+        })
+    };
+    h.pool.run_until_stalled();
+    assert!(matches!(
+        r.borrow_mut().take().unwrap(),
+        Err(Error::Send(e)) if e == "disk gone"
+    ));
+    let binary = h.socket().binary.borrow().clone();
+    assert_eq!(binary.len(), 3);
+    assert!(matches!(
+        decode_file_frame(&binary[2]).unwrap(),
+        FileFrame::End { .. }
+    ));
 }

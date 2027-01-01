@@ -45,6 +45,7 @@ pub fn defaults() -> Map<String, Value> {
         "textReveal": "fade",
         "headingReveal": "stagger",
         "busyEnter": "steer",
+        "attachmentLimitMb": "0",
         "toolCalls": "full",
         "expandReasoning": true,
         "reasoningByProvider": {},

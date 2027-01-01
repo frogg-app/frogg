@@ -426,7 +426,10 @@ fn ScanRow(
                     return;
                 }
             };
-            let r = scan::decode_image(&file.bytes, &file.mime).await;
+            let r = match file.bytes(25 * 1024 * 1024).await {
+                Ok(bytes) => scan::decode_image(&bytes, &file.mime).await,
+                Err(e) => Err(e),
+            };
             busy.set(false);
             match r {
                 Ok(Some(c)) => take(c),

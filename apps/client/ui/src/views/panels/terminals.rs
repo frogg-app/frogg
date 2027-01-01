@@ -5,9 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use crate::native::picked::check_limit;
 use frogg_client_core::binary::TerminalResize;
 use frogg_client_core::{FileUploadInput, TerminalInput, TerminalStreamEvent};
 use frogg_render::{Terminal, TerminalHandle, TerminalSnapshot};
+use futures::FutureExt as _;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -514,7 +516,14 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
         let Some(dt) = e.data_transfer() else { return };
         let Some(c) = client.get_value() else { return };
         spawn_local(async move {
-            let files = dropped_files(dt).await;
+            let mut files = dropped_files(&dt);
+            files.retain(|f| match check_limit(&f.name, f.size) {
+                Ok(()) => true,
+                Err(e) => {
+                    upload_failed(&f.name, e);
+                    false
+                }
+            });
             let batch: Vec<(u64, String)> = files
                 .iter()
                 .map(|f| {
@@ -534,8 +543,7 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
                 if is_cancelled() {
                     continue;
                 }
-                let bytes = f.bytes;
-                let read = |from: u64, to: u64| bytes[from as usize..to as usize].to_vec();
+                let read = |from, to| f.read(from, to).boxed_local();
                 let res = c
                     .upload_file_stream_cancellable(
                         FileUploadInput {
@@ -543,9 +551,9 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
                             mime_type: if f.mime.is_empty() {
                                 "application/octet-stream".into()
                             } else {
-                                f.mime
+                                f.mime.clone()
                             },
-                            size: bytes.len() as u64,
+                            size: f.size,
                             modified_at: None,
                             chunk_size: None,
                             read: &read,

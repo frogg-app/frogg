@@ -77,6 +77,7 @@ pub const ENTRIES: &[Entry] = &[
     // You · Chat & composer
     e("chat", "While the agent is working, ⏎", "", "enter send queue busy"),
     e("chat", "Tool calls", "", "transcript collapse"),
+    e("chat", "Largest attachment", "Files over this are refused on this device", "upload file size limit cap mb"),
     t("chat", "Expand reasoning", "", "expandReasoning"),
     t("chat", "Sender in solo chats", "Show the device each message came from", "senderInSolo"),
     e("chat", "Times", "When each message was sent, and each step of a turn", "timestamps time hover date clock"),

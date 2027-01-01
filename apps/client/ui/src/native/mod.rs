@@ -28,7 +28,7 @@
 //! native::open_external("https://…");          // system browser (http/https/mailto)
 //! native::open_session_window(id, Some(host)); // pop-out window; web: a new tab
 //! native::notify("Agent finished", Some("…")); // OS notification; web: Notification API
-//! let files = native::pick_files(true).await;  // Vec<PickedFile { name, mime, size, bytes }>
+//! let files = native::pick_files(true).await;  // Vec<PickedFile { name, mime, size }>, read in ranges
 //! native::clipboard_write("text").await;
 //! let text = native::clipboard_read().await;
 //!
@@ -50,6 +50,7 @@ pub mod alerts;
 pub mod copy_image;
 pub mod desktop;
 pub mod mic;
+pub mod picked;
 pub mod save_image;
 pub mod scan;
 pub mod sniff;
@@ -57,6 +58,7 @@ pub mod ssh;
 pub mod worker;
 
 pub use copy_image::copy_image;
+pub use picked::PickedFile;
 pub use save_image::{save_image, Saved};
 
 use leptos::task::spawn_local;
@@ -500,34 +502,20 @@ pub fn notify_with(title: &str, body: Option<&str>, sound: bool) {
 
 // ----- files ----------------------------------------------------------------------------------
 
-/// A file the user picked, read into memory (25 MB cap in the shell).
-#[derive(Clone, Debug, PartialEq)]
-pub struct PickedFile {
-    pub name: String,
-    pub mime: String,
-    pub size: u64,
-    pub bytes: Vec<u8>,
-}
-
 #[derive(Deserialize)]
 struct WirePickedFile {
+    id: u32,
     name: String,
     mime: String,
     size: u64,
-    base64: String,
-}
-
-fn decode_base64(data: &str) -> Vec<u8> {
-    web_sys::window()
-        .and_then(|w| w.atob(data).ok())
-        .map(|s| s.chars().map(|c| c as u32 as u8).collect())
-        .unwrap_or_default()
 }
 
 /// Opens the file picker. An empty list means cancelled.
 pub async fn pick_files(multiple: bool) -> Result<Vec<PickedFile>, String> {
     let mut files = pick_files_raw(multiple).await?;
-    files.iter_mut().for_each(sniff::fix_type);
+    for f in &mut files {
+        sniff::fix_type(f).await;
+    }
     Ok(files)
 }
 
@@ -537,12 +525,7 @@ async fn pick_files_raw(multiple: bool) -> Result<Vec<PickedFile>, String> {
             invoke("pick_files", serde_json::json!({ "multiple": multiple })).await?;
         return Ok(files
             .into_iter()
-            .map(|f| PickedFile {
-                bytes: decode_base64(&f.base64),
-                name: f.name,
-                mime: f.mime,
-                size: f.size,
-            })
+            .map(|f| PickedFile::from_shell(f.id, f.name, f.mime, f.size))
             .collect());
     }
     pick_files_web(multiple).await.map_err(js_error)
@@ -566,14 +549,7 @@ async fn pick_files_web(multiple: bool) -> Result<Vec<PickedFile>, JsValue> {
         return Ok(out);
     };
     for i in 0..list.length() {
-        let Some(file) = list.get(i) else { continue };
-        let buffer = JsFuture::from(file.array_buffer()).await?;
-        out.push(PickedFile {
-            name: file.name(),
-            mime: file.type_(),
-            size: file.size() as u64,
-            bytes: js_sys::Uint8Array::new(&buffer).to_vec(),
-        });
+        out.extend(list.get(i).map(PickedFile::from_web));
     }
     Ok(out)
 }

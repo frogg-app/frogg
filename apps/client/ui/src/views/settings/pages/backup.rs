@@ -192,10 +192,16 @@ fn Import() -> impl IntoView {
         spawn_local(async move {
             match native::pick_files(false).await {
                 Ok(files) => {
-                    if let Some(f) = files.into_iter().next() {
-                        text.set(String::from_utf8_lossy(&f.bytes).into_owned());
-                        opened.set(None);
-                        error.set(None);
+                    let Some(f) = files.into_iter().next() else {
+                        return;
+                    };
+                    match f.bytes(25 * 1024 * 1024).await {
+                        Ok(bytes) => {
+                            text.set(String::from_utf8_lossy(&bytes).into_owned());
+                            opened.set(None);
+                            error.set(None);
+                        }
+                        Err(e) => error.set(Some(format!("Couldn't open the file: {e}"))),
                     }
                 }
                 Err(e) => error.set(Some(format!("Couldn't open the file: {e}"))),

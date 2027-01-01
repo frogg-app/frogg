@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use frogg_client_core::protocol::inbound;
 use frogg_client_core::{CreateTerminalOptions, DaemonClient, FileUploadInput};
+use futures::FutureExt as _;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
@@ -18,7 +19,8 @@ use crate::components::{
     use_presence, Button, ButtonKind, Ico, Icon, ModelPicker, Seg, Select, SelectOption,
     ThinkingSwitch,
 };
-use crate::native::{self, PickedFile};
+use crate::native;
+use crate::native::picked::{check_limit, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
 use crate::state::sessions::provider_label;
 use crate::state::{Conn, Tool};
@@ -486,7 +488,10 @@ pub fn parse_flags(text: &str) -> Result<BTreeMap<String, Option<String>>, Strin
 
 // ---- attachments ----
 
-#[derive(Clone, Debug, PartialEq)]
+/// Pictures up to this size go to the model inline.
+const INLINE_IMAGE_MAX: u64 = 5 * 1024 * 1024;
+
+#[derive(Clone)]
 struct Draft {
     id: u32,
     file: PickedFile,
@@ -495,7 +500,7 @@ struct Draft {
 impl Draft {
     /// Small images go to the model inline; everything else is uploaded as a file.
     fn inline_image(&self) -> bool {
-        self.file.mime.starts_with("image/") && self.file.size <= 5 * 1024 * 1024
+        self.file.mime.starts_with("image/") && self.file.size <= INLINE_IMAGE_MAX
     }
 }
 
@@ -534,15 +539,11 @@ async fn prepare(c: &DaemonClient, drafts: &[Draft]) -> Result<(Vec<Value>, Vec<
     let mut attachments = Vec::new();
     for d in drafts {
         if d.inline_image() {
-            images.push(json!({ "data": base64(&d.file.bytes), "mimeType": d.file.mime }));
+            let bytes = d.file.bytes(INLINE_IMAGE_MAX).await?;
+            images.push(json!({ "data": base64(&bytes), "mimeType": d.file.mime }));
             continue;
         }
-        let bytes = d.file.bytes.clone();
-        let read = move |start: u64, end: u64| {
-            let s = (start as usize).min(bytes.len());
-            let e = (end as usize).min(bytes.len());
-            bytes[s..e].to_vec()
-        };
+        let read = |start, end| d.file.read(start, end).boxed_local();
         let res = c
             .upload_file_stream(FileUploadInput {
                 file_name: d.file.name.clone(),
@@ -1468,10 +1469,21 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
             }
         });
     };
+    // Drops the files over the device's limit, saying why.
+    let within_limit = move |mut files: Vec<PickedFile>| {
+        files.retain(|x| match check_limit(&x.name, x.size) {
+            Ok(()) => true,
+            Err(e) => {
+                f.error.set(Some(e));
+                false
+            }
+        });
+        files
+    };
     // Pasted or dropped pictures and files join the drafts (ui-next 268ce86e).
     let add_drafts = move |files: Vec<web_sys::File>| {
         spawn_local(async move {
-            let files = crate::views::chat::composer::read_files(files).await;
+            let files = within_limit(crate::views::chat::composer::read_files(files).await);
             f.drafts.update(|d| {
                 let base = d.iter().map(|x| x.id).max().unwrap_or(0);
                 for (next, file) in (base + 1..).zip(files) {
@@ -1490,7 +1502,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
             match native::pick_files(true).await {
                 Ok(files) => f.drafts.update(|d| {
                     let base = d.iter().map(|x| x.id).max().unwrap_or(0);
-                    for (next, file) in (base + 1..).zip(files) {
+                    for (next, file) in (base + 1..).zip(within_limit(files)) {
                         d.push(Draft { id: next, file });
                     }
                 }),

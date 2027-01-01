@@ -602,6 +602,9 @@ pub fn ChatComposer() -> impl IntoView {
             <Row label="While the agent is working, ⏎" hint=crate::state::kbd::kbd("⌘⏎") + " does the other one">
                 <PrefSeg key="busyEnter" options=&[("steer", "Steer"), ("queue", "Queue"), ("interrupt", "Interrupt")] />
             </Row>
+            <Row label="Largest attachment" hint="Files over this are refused on this device. Hosts accept up to 4 GB a file">
+                <PrefSeg key="attachmentLimitMb" options=&[("0", "No limit"), ("1024", "1 GB"), ("100", "100 MB"), ("25", "25 MB")] />
+            </Row>
         </Section>
         <Section title="Transcript">
             <Row label="Tool calls"><PrefSeg key="toolCalls" options=&[("full", "Full detail"), ("summary", "Summary")] /></Row>
