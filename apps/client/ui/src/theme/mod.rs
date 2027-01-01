@@ -19,6 +19,10 @@ const KEY: &str = "frogg.next.theme";
 const SHELL_KEY: &str = "frogg.next.chrome";
 /// The layout chosen per theme: `{ themeId: layoutId }`.
 const LAYOUT_KEY: &str = "frogg.next.layouts";
+/// Colour overrides of the themes not active now: `{ themeId: { key: "#rrggbb" } }`.
+const OVERRIDES_KEY: &str = "frogg.next.themeOverrides";
+/// Themes the user imported: a list of `ThemeSpec`.
+const USER_THEMES_KEY: &str = "frogg.next.userThemes";
 
 /// Glide: sliding selection indicators (tabs, segments), ms on the `--ease` curve.
 pub const GLIDE_MS: u32 = 200;
@@ -30,6 +34,33 @@ pub const OVERLAY_OUT_MS: u32 = 150;
 pub const TOAST_IN_MS: u32 = 200;
 pub const TOAST_OUT_MS: u32 = 150;
 pub const TOAST_LIFE_MS: u32 = 4200;
+
+thread_local! {
+    /// The themes plugins contribute now, kept so the user's own can be registered beside them.
+    static PLUGIN_THEMES: std::cell::RefCell<Vec<(String, ThemeSpec)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Themes the user imported, oldest first.
+pub fn user_themes() -> Vec<ThemeSpec> {
+    storage::get_json(USER_THEMES_KEY).unwrap_or_default()
+}
+
+/// Registers the plugins' themes and the user's, and drops every other registered theme.
+fn register_all() {
+    let mut all = PLUGIN_THEMES.with(|p| p.borrow().clone());
+    // No plugin may register under the user's owner id.
+    all.retain(|(owner, _)| owner != themes::USER_OWNER);
+    all.extend(
+        user_themes()
+            .into_iter()
+            .map(|spec| (themes::USER_OWNER.to_owned(), spec)),
+    );
+    let ids: Vec<String> = all
+        .iter()
+        .filter_map(|(owner, spec)| themes::register(owner, spec))
+        .collect();
+    themes::retain_registered(&ids);
+}
 
 thread_local! {
     /// Settings → Appearance "Syntax colours": a theme id whose syntax palette replaces the
@@ -133,6 +164,7 @@ pub fn layout_for(theme_id: &str) -> &'static layouts::LayoutDef {
 
 impl ThemeStore {
     pub fn init() -> Self {
+        register_all();
         let mut choice = read_stored();
         // `?theme=<id>` and `?layout=<id>` (demos, links): switch and remember, as Settings would.
         let (q_theme, q_layout) = url_choice();
@@ -170,11 +202,13 @@ impl ThemeStore {
     /// theme that is not (yet) available falls back to Material without being forgotten, so it
     /// comes back when its plugin does.
     pub fn set_contributed(&self, contributed: &[(String, ThemeSpec)]) {
-        let ids: Vec<String> = contributed
-            .iter()
-            .filter_map(|(owner, spec)| themes::register(owner, spec))
-            .collect();
-        themes::retain_registered(&ids);
+        PLUGIN_THEMES.with(|p| *p.borrow_mut() = contributed.to_vec());
+        self.refresh_catalog();
+    }
+
+    /// Re-registers the plugins' and the user's themes and re-applies the choice.
+    fn refresh_catalog(&self) {
+        register_all();
         self.catalog.update(|n| *n += 1);
         let choice = self.choice.get_untracked();
         apply(&choice);
@@ -186,6 +220,51 @@ impl ThemeStore {
         apply(&choice);
         self.layout.set(layout_for(&choice.id));
         self.choice.set(choice);
+    }
+
+    /// Switches to theme `id`. Colour overrides stay with the theme they were made on.
+    pub fn pick(&self, id: &str) {
+        let mut stash: themes::OverrideStash = storage::get_json(OVERRIDES_KEY).unwrap_or_default();
+        let next = themes::switch_theme(&self.choice.get_untracked(), id, &mut stash);
+        storage::set_json(OVERRIDES_KEY, &stash);
+        self.set(next);
+    }
+
+    /// Adds a theme from pasted JSON (`themes::parse_user_theme`), replacing the user's theme of
+    /// the same id, and switches to it. Returns its label.
+    pub fn import_theme(&self, json: &str) -> Result<String, String> {
+        let spec = themes::parse_user_theme(json)?;
+        let mut mine = user_themes();
+        mine.retain(|t| t.id != spec.id);
+        if mine.len() >= themes::MAX_USER_THEMES {
+            return Err(format!(
+                "You already have {} themes of your own; remove one first.",
+                themes::MAX_USER_THEMES
+            ));
+        }
+        let id = format!("{}.{}", themes::USER_OWNER, spec.id);
+        let label = spec.label.trim().to_owned();
+        mine.push(spec);
+        storage::set_json(USER_THEMES_KEY, &mine);
+        self.refresh_catalog();
+        self.pick(&id);
+        Ok(label)
+    }
+
+    /// Removes one of the user's themes by its full id (`user.<id>`); the choice falls back to
+    /// the default theme if it was active.
+    pub fn remove_user_theme(&self, full_id: &str) {
+        let prefix = format!("{}.", themes::USER_OWNER);
+        let Some(id) = full_id.strip_prefix(&prefix) else {
+            return;
+        };
+        let mut mine = user_themes();
+        mine.retain(|t| t.id != id);
+        storage::set_json(USER_THEMES_KEY, &mine);
+        if self.choice.with_untracked(|c| c.id == full_id) {
+            self.pick(themes::DEFAULT_THEME_ID);
+        }
+        self.refresh_catalog();
     }
 
     /// Layouts the active theme offers, in its order. Tracks the choice and catalog.

@@ -1,23 +1,45 @@
 ---
 title: Themes and colours
-description: Pick a colour theme in Frogg Next and override individual colours.
+description: Pick a theme in Frogg Next, override its colours and add themes of your own.
 sidebar:
   order: 12
 ---
 
-Frogg Next has colour themes, set per device under **Settings → Appearance**. The layout is the
-same in every theme; only colours change.
+Frogg Next has themes, set per device under **Settings → Appearance**. A theme sets colours,
+corner shapes, fonts, how buttons, tabs and tool calls look, and which layouts it offers.
 
-| Theme          | Look                                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| Clean          | Quiet neutral surfaces, plain headers and an icon rail.                    |
-| Clean Light    | Clean on light surfaces.                                                   |
-| Material       | Neutral graphite surfaces with one calm blue accent. The default.          |
-| Material Light | Material on light surfaces; text meets WCAG AA contrast.                   |
-| Blue Tech      | The original deep-teal look with cyan glow and the Tech session list.      |
+| Theme           | Look                                                                  |
+| --------------- | --------------------------------------------------------------------- |
+| Material        | Rounded and quiet: neutral greys with one cyan accent. The default.   |
+| Material Light  | Material on light surfaces.                                           |
+| High Tech       | Cut corners on neutral graphite with a calm blue accent.              |
+| High Tech Light | High Tech on light surfaces.                                          |
+| Blue Tech       | The original deep-teal look with cyan glow and the Tech session list. |
+| Clean           | Monochrome near-black, hairline borders and an icon rail.             |
+| Clean Light     | Clean on white.                                                       |
+| Claude          | Warm charcoal, a terracotta accent, a sidebar and serif replies.      |
+| Claude Light    | Claude on warm paper.                                                 |
+| Midnight        | Deep indigo with a violet accent, raised cards and a sidebar.         |
+| Forest          | Green-black with a leaf-green accent and hairline controls.           |
+| Dawn            | Rose-tinted light surfaces with a plum accent and pill controls.      |
+| Phosphor        | An amber terminal: warm black, cut corners, the code font everywhere. |
 
-New installs start on Material. A theme you already use, Clean included, stays until you
-pick another.
+New installs start on Material. A theme you already use stays until you pick another. Text in
+every built-in theme meets WCAG AA contrast.
+
+## Colour overrides
+
+Under **Colour overrides**, click a swatch to pick a colour or type a `#rrggbb` value. Hover
+tints and washes follow the colour you set. Overrides belong to the theme they were set on:
+switch themes and they are set aside, switch back and they return.
+
+## Your themes
+
+**Copy JSON** copies the active theme, with your overrides, as JSON: colours, radii, fonts,
+component styles, layouts and density. Edit it, give it a new `id` and `label`, paste it into
+the box and choose **Add theme**. It then appears with the other themes on this device. The
+fields are those of a [plugin theme](/docs/contributing/modular-ui/); raw `css` in pasted JSON
+is ignored, and the theme keeps the CSS of the one it `extends`.
 
 ## Session list
 

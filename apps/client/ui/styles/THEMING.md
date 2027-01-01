@@ -112,6 +112,7 @@ it somewhere (a test checks this):
   `tool-row: compact`, density `compact`; shapes stay `cut`.
 - Blue Tech: the Bracket HUD as is, plus `select-menu: cards`.
 - Clean and Claude: see `CLEAN_LOOK` / `CLAUDE_LOOK` in `src/theme/themes.rs`.
+- Midnight, Forest, Dawn and Phosphor: `MIDNIGHT_LOOK`, `FOREST_LOOK`, `DAWN_LOOK`, `PHOSPHOR_LOOK`.
 
 `button: hairline` under `shape: cut` draws its ring along the chamfer (`.cut-stroke` polygon),
 not as a square inset shadow.
@@ -232,6 +233,20 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
   name or value is ignored and the `extends` theme's choice stands; no valid layout leaves the
   `extends` theme's layouts.
 - Theme CSS is trusted like the plugin itself: it can restyle anything and load `url()`s.
+
+## User themes and overrides
+
+- Settings → Appearance → Your themes copies the active theme as a `ThemeSpec` (the JSON above,
+  `themes::export_spec`) and adds pasted ones under `user.<id>` (`frogg.next.userThemes`, at
+  most 24). A pasted theme's `css` is dropped; with `extends` it keeps that theme's CSS.
+- Colour overrides (`ThemeChoice.overrides`, `#rrggbb`) belong to the theme they were set on:
+  `ThemeStore::pick` sets them aside per theme id (`frogg.next.themeOverrides`) and restores
+  them on return. Look overrides (session list) follow the user across themes.
+- A contributed theme that changes `ink`, `bg`, `cyan`, `coral` or `mint` gets fresh washes and
+  tints derived from it, unless it sets those itself; it does not keep the ones its `extends`
+  theme pins.
+- Every built-in palette is tested for contrast (`builtin_themes_keep_text_contrast`): text,
+  muted and faint at 4.5:1 on every surface, accent and status colours at 3:1.
 
 ## Default theme
 

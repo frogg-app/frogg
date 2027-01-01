@@ -285,13 +285,7 @@ fn ThemeSettings() -> impl IntoView {
             id
         }
     });
-    let pick = move |id: &'static str| {
-        let overrides = theme.choice.with_untracked(|c| c.overrides.clone());
-        theme.set(ThemeChoice {
-            id: id.to_owned(),
-            overrides,
-        });
-    };
+    let pick = move |id: &'static str| theme.pick(id);
     let count = Memo::new(move |_| {
         theme
             .choice
@@ -355,7 +349,7 @@ fn ThemeSettings() -> impl IntoView {
             {OVERRIDABLE.iter().map(|k| view! { <TokenRow key=k /> }).collect_view()}
         </Section>
         <Note>
-            "Overrides take a #rrggbb colour and sit on top of whichever theme is active; washes and hover tints follow the token they come from."
+            "Pick a colour or type a #rrggbb value. Overrides belong to the theme they were set on and come back when you return to it; washes and hover tints follow the colour they come from."
             {move || (count.get() > 0).then(|| format!(" {} set.", count.get()))}
         </Note>
         <Show when=move || count.get() != 0>
@@ -371,6 +365,98 @@ fn ThemeSettings() -> impl IntoView {
                 />
             </div>
         </Show>
+        <YourThemes />
+    }
+}
+
+/// The active theme as editable JSON, and themes added from such JSON (kept on this device).
+#[component]
+fn YourThemes() -> impl IntoView {
+    use crate::shell::toast::{Toast, ToastKind};
+    let app = crate::state::get();
+    let theme = app.theme;
+    let text = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let toast = move |kind: ToastKind, t: String| {
+        app.toasts.push(Toast::new(kind, t));
+    };
+    let copy = Callback::new(move |_| {
+        let spec = crate::theme::themes::export_spec(&theme.choice.get_untracked());
+        let json = serde_json::to_string_pretty(&spec).unwrap_or_default();
+        leptos::task::spawn_local(async move {
+            match crate::native::clipboard_write(&json).await {
+                Ok(()) => toast(ToastKind::Ok, "Copied the theme".to_owned()),
+                Err(_) => {
+                    // No clipboard here: leave it in the box to copy by hand.
+                    text.set(json);
+                }
+            }
+        });
+    });
+    let add = Callback::new(move |_| match theme.import_theme(&text.get_untracked()) {
+        Ok(label) => {
+            text.set(String::new());
+            error.set(None);
+            toast(ToastKind::Ok, format!("Added {label}"));
+        }
+        Err(e) => error.set(Some(e)),
+    });
+    let mine = move || {
+        let prefix = format!("{}.", crate::theme::themes::USER_OWNER);
+        theme
+            .list()
+            .into_iter()
+            .filter(|t| t.id.starts_with(&prefix))
+            .collect::<Vec<_>>()
+    };
+    view! {
+        <Section title="Your themes">
+            <Row
+                label="Copy this theme"
+                hint="The active theme with your colour overrides, as JSON: colours, radii, fonts, component styles and layouts. Edit it, then add it below or share it"
+            >
+                <Button icon=Ico::Copy label="Copy JSON" on_press=copy />
+            </Row>
+            <Block>
+                <textarea
+                    class="set-area t-mono"
+                    aria-label="Theme JSON"
+                    placeholder="Paste a theme's JSON here to add it"
+                    spellcheck="false"
+                    prop:value=move || text.get()
+                    on:input=move |ev| {
+                        text.set(event_target_value(&ev));
+                        error.set(None);
+                    }
+                ></textarea>
+            </Block>
+            <Row
+                label="Add theme"
+                hint=Signal::derive(move || error.get().unwrap_or_else(|| "Give it a new \"id\" and \"label\" to keep it beside the one it came from".to_owned()))
+                bad=Signal::derive(move || error.get().is_some())
+            >
+                <Button
+                    icon=Ico::Plus
+                    label="Add theme"
+                    disabled=Signal::derive(move || text.with(|t| t.trim().is_empty()))
+                    on_press=add
+                />
+            </Row>
+            {move || mine().into_iter().map(|t| {
+                let id = t.id;
+                view! {
+                    <Row label=t.label hint=t.description>
+                        <button
+                            class="icon-btn danger"
+                            aria-label=format!("Remove {}", t.label)
+                            on:click=move |_| theme.remove_user_theme(id)
+                        >
+                            <Icon ico=Ico::Trash2 size=13.0 />
+                        </button>
+                    </Row>
+                }
+            }).collect_view()}
+        </Section>
     }
 }
 
@@ -408,11 +494,17 @@ fn TokenRow(key: &'static str) -> impl IntoView {
     let _ = find_theme;
     view! {
         <Row
-            label=key
-            hint=Signal::derive(move || if bad.get() { "Use a #rrggbb colour.".to_owned() } else { token_hint(key).to_owned() })
+            label=token_hint(key)
+            hint=Signal::derive(move || if bad.get() { "Use a #rrggbb colour.".to_owned() } else { key.to_owned() })
             bad=bad
         >
-            <span class="swatch" style=move || format!("background:{}", value.get())></span>
+            <input
+                type="color"
+                class="swatch"
+                aria-label=format!("Pick {}", token_hint(key).to_lowercase())
+                prop:value=move || value.get()
+                on:input=move |ev| change.run(event_target_value(&ev))
+            />
             <TextField
                 value=Signal::derive(move || if overridden.get() { value.get() } else { String::new() })
                 placeholder=Signal::derive(move || value.get())

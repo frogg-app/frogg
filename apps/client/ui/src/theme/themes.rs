@@ -113,7 +113,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
         ("raise", "#25292d"),
         ("text", "#eceff1"),
         ("muted", "#a3abb2"),
-        ("faint", "#6c757d"),
+        ("faint", "#879098"),
         ("cyan", "#82aaff"),
         ("cyan2", "#b0c9ff"),
         ("deep", "#3f5fa8"),
@@ -400,7 +400,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
         ("raise", "#212329"),
         ("text", "#e3e4e8"),
         ("muted", "#a8acb4"),
-        ("faint", "#7a7f88"),
+        ("faint", "#858a93"),
         ("cyan", "#4fc8d8"),
         ("cyan2", "#8ee3ee"),
         ("deep", "#004f58"),
@@ -420,9 +420,9 @@ pub const MATERIAL: ThemeDef = ThemeDef {
         ("wash2", "rgba(227,228,232,0.08)"),
         ("wash3", "rgba(227,228,232,0.12)"),
         ("scrim", "rgba(0,0,0,0.5)"),
-        ("cyanWash", "rgba(76,125,255,0.08)"),
-        ("cyanWash2", "rgba(76,125,255,0.12)"),
-        ("cyanWash3", "rgba(76,125,255,0.2)"),
+        ("cyanWash", "rgba(79,200,216,0.08)"),
+        ("cyanWash2", "rgba(79,200,216,0.12)"),
+        ("cyanWash3", "rgba(79,200,216,0.2)"),
     ],
     label_tint: None,
     syntax: &[
@@ -484,7 +484,7 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
         ("raise", "#eef0f3"),
         ("text", "#1b1d21"),
         ("muted", "#4f545c"),
-        ("faint", "#6f747d"),
+        ("faint", "#686d76"),
         ("cyan", "#007a85"),
         ("cyan2", "#00626b"),
         ("deep", "#002f34"),
@@ -504,9 +504,9 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
         ("wash2", "rgba(27,29,33,0.08)"),
         ("wash3", "rgba(27,29,33,0.12)"),
         ("scrim", "rgba(20,22,26,0.32)"),
-        ("cyanWash", "rgba(31,90,230,0.08)"),
-        ("cyanWash2", "rgba(31,90,230,0.12)"),
-        ("cyanWash3", "rgba(31,90,230,0.2)"),
+        ("cyanWash", "rgba(0,122,133,0.08)"),
+        ("cyanWash2", "rgba(0,122,133,0.12)"),
+        ("cyanWash3", "rgba(0,122,133,0.2)"),
     ],
     label_tint: GRAPHITE_LIGHT.label_tint,
     syntax: GRAPHITE_LIGHT.syntax,
@@ -537,7 +537,7 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
         ("raise", "#131b20"),
         ("text", "#f2f6f7"),
         ("muted", "#9aa6a9"),
-        ("faint", "#5f6b6e"),
+        ("faint", "#788487"),
         ("cyan", "#25b5c8"),
         ("cyan2", "#7fd9e6"),
         ("deep", "#045b9d"),
@@ -1000,6 +1000,422 @@ pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
     look: CLAUDE_LOOK,
 };
 
+/// The details the rounded accent themes share: no stripes, tonal selection, a ring for focus.
+macro_rules! soft_css {
+    ($id:literal) => {
+        concat!(
+            ":root[data-theme=\"", $id, "\"] .btn-bar .btn-stripe { display: none; }\n",
+            ":root[data-theme=\"", $id, "\"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }\n",
+            ":root[data-theme=\"", $id, "\"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }\n",
+            ":root[data-theme=\"", $id, "\"] .seg-pill { box-shadow: none; border-radius: var(--r-chip); background: var(--accent-container); }\n",
+            ":root[data-theme=\"", $id, "\"] .seg-opt.on { color: var(--on-accent-container); }\n",
+            ":root[data-theme=\"", $id, "\"] .ri.on, :root[data-theme=\"", $id, "\"] .ri.on .ri-label { color: var(--on-accent-container); }\n",
+            ":root[data-theme=\"", $id, "\"] .rail-glide { width: 3px; border-radius: 0 3px 3px 0; }\n",
+            ":root[data-theme=\"", $id, "\"] button:focus-visible, :root[data-theme=\"", $id, "\"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--cyan); }\n",
+        )
+    };
+}
+
+const SOFT_E1: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 22%, transparent)";
+const SOFT_E2: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 20%, transparent), 0 4px 14px color-mix(in srgb, var(--shadow) 18%, transparent)";
+const SOFT_E3: &str = "0 2px 4px color-mix(in srgb, var(--shadow) 20%, transparent), 0 12px 32px color-mix(in srgb, var(--shadow) 28%, transparent)";
+
+/// Midnight structure: filled rounded controls, raised cards, user bubbles, grouped tool cards;
+/// a sidebar first.
+const MIDNIGHT_LOOK: Look = Look {
+    components: Components {
+        shape: Shape::Round,
+        select: SelectVariant::InlineText,
+        card: CardVariant::Raised,
+        chip: ChipVariant::Soft,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Bubble,
+        tool_row: ToolRow::Compact,
+        meter: Meter::Bars,
+        ..Components::BRACKET
+    },
+    density: Density::Comfortable,
+    layouts: &[
+        super::layouts::SIDEBAR.id,
+        super::layouts::CLASSIC.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
+};
+
+/// Deep indigo night with a violet accent.
+pub const MIDNIGHT: ThemeDef = ThemeDef {
+    id: "midnight",
+    label: "Midnight",
+    description: "Deep indigo surfaces with a violet accent, soft corners and raised cards.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#12121c"),
+        ("bg2", "#0e0e17"),
+        ("panel", "#181826"),
+        ("raise", "#1f1f30"),
+        ("text", "#e6e6f2"),
+        ("muted", "#a9a9c2"),
+        ("faint", "#8787a3"),
+        ("cyan", "#9d8cff"),
+        ("cyan2", "#c2b8ff"),
+        ("deep", "#4b3fb0"),
+        ("mint", "#7fd1a6"),
+        ("violet", "#e59ad6"),
+        ("amber", "#e8c06a"),
+        ("coral", "#f08a94"),
+        ("onAccent", "#15102e"),
+        ("onWarn", "#2a1d05"),
+        ("addText", "#bfe8d0"),
+        ("delText", "#f6c4c9"),
+        ("ink", "#e6e6f2"),
+        ("shadow", "#000000"),
+        ("line", "#262638"),
+        ("line2", "#36364d"),
+        ("wash", "rgba(230,230,242,0.04)"),
+        ("wash2", "rgba(230,230,242,0.07)"),
+        ("wash3", "rgba(230,230,242,0.11)"),
+        ("scrim", "rgba(5,5,12,0.6)"),
+        ("cyanWash", "rgba(157,140,255,0.1)"),
+        ("cyanWash2", "rgba(157,140,255,0.16)"),
+        ("cyanWash3", "rgba(157,140,255,0.24)"),
+    ],
+    label_tint: None,
+    syntax: &[
+        ("keyword", "#c2a5ff"),
+        ("comment", "#6f6f8c"),
+        ("string", "#a5e0b5"),
+        ("number", "#f5b97f"),
+        ("literal", "#f5b97f"),
+        ("function", "#8cb8ff"),
+        ("definition", "#8cb8ff"),
+        ("class", "#f0d08a"),
+        ("type", "#f0d08a"),
+        ("tag", "#f08a94"),
+        ("attribute", "#c2a5ff"),
+        ("property", "#b8c4e8"),
+        ("variable", "#e6e6f2"),
+        ("operator", "#8fd3e8"),
+        ("punctuation", "#a9a9c2"),
+        ("regexp", "#8fd3e8"),
+        ("escape", "#f5b97f"),
+        ("meta", "#6f6f8c"),
+        ("heading", "#8cb8ff"),
+        ("link", "#7fd1c8"),
+    ],
+    terminal: &[
+        ("black", "#181826"),
+        ("blue", "#8cb8ff"),
+        ("white", "#d5d5e6"),
+        ("brightRed", "#ffb0b8"),
+        ("brightGreen", "#a5e0b5"),
+        ("brightYellow", "#f5dc9a"),
+        ("brightBlue", "#b3d0ff"),
+        ("brightMagenta", "#d8c8ff"),
+        ("brightWhite", "#ffffff"),
+    ],
+    tokens: soft_tokens!("8px", "12px", "6px", "#2b2560", "#dcd6ff", SOFT_E1, SOFT_E2, SOFT_E3),
+    css: soft_css!("midnight"),
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--violet)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 14px 14px 14px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
+    look: MIDNIGHT_LOOK,
+};
+
+/// Forest structure: hairline controls, underline tabs, outline chips, tool calls as lines.
+const FOREST_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        shape: Shape::Round,
+        menu: MenuStyle::Grouped,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Outline,
+        row_hover: RowHover::Wash,
+        tool_row: ToolRow::Line,
+        ..Components::BRACKET
+    },
+    density: Density::Comfortable,
+    layouts: &[
+        super::layouts::CLASSIC.id,
+        super::layouts::RAIL.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
+};
+
+/// Green-black with a leaf accent.
+pub const FOREST: ThemeDef = ThemeDef {
+    id: "forest",
+    label: "Forest",
+    description:
+        "Green-black surfaces with a leaf-green accent, hairline controls and quiet tool lines.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#111513"),
+        ("bg2", "#0d110f"),
+        ("panel", "#171c19"),
+        ("raise", "#1e2521"),
+        ("text", "#e4ebe5"),
+        ("muted", "#a5b3a9"),
+        ("faint", "#84948a"),
+        ("cyan", "#7fc98f"),
+        ("cyan2", "#a9e0b4"),
+        ("deep", "#2f6b3f"),
+        ("mint", "#6fcfb8"),
+        ("violet", "#c0a8e0"),
+        ("amber", "#e6bd6a"),
+        ("coral", "#ee8f84"),
+        ("onAccent", "#0c2412"),
+        ("onWarn", "#2a1d05"),
+        ("addText", "#bfe3c6"),
+        ("delText", "#f4c5bf"),
+        ("ink", "#e4ebe5"),
+        ("shadow", "#000000"),
+        ("line", "#232b26"),
+        ("line2", "#323c36"),
+        ("wash", "rgba(228,235,229,0.04)"),
+        ("wash2", "rgba(228,235,229,0.07)"),
+        ("wash3", "rgba(228,235,229,0.11)"),
+        ("scrim", "rgba(4,8,6,0.6)"),
+        ("cyanWash", "rgba(127,201,143,0.09)"),
+        ("cyanWash2", "rgba(127,201,143,0.15)"),
+        ("cyanWash3", "rgba(127,201,143,0.23)"),
+    ],
+    label_tint: None,
+    syntax: &[
+        ("keyword", "#d6a8e0"),
+        ("comment", "#6b7a70"),
+        ("string", "#b5d88a"),
+        ("number", "#e8a87a"),
+        ("literal", "#e8a87a"),
+        ("function", "#8ec8e0"),
+        ("definition", "#8ec8e0"),
+        ("class", "#e6c77a"),
+        ("type", "#e6c77a"),
+        ("tag", "#ee8f84"),
+        ("attribute", "#d6a8e0"),
+        ("property", "#b5cdbd"),
+        ("variable", "#e4ebe5"),
+        ("operator", "#8fd0c0"),
+        ("punctuation", "#a5b3a9"),
+        ("regexp", "#8fd0c0"),
+        ("escape", "#e8a87a"),
+        ("meta", "#6b7a70"),
+        ("heading", "#a9e0b4"),
+        ("link", "#6fcfb8"),
+    ],
+    terminal: &[
+        ("black", "#171c19"),
+        ("blue", "#8ec8e0"),
+        ("white", "#d3ddd5"),
+        ("brightRed", "#f8b0a8"),
+        ("brightGreen", "#b5e6bf"),
+        ("brightYellow", "#f2d690"),
+        ("brightBlue", "#b3dcee"),
+        ("brightMagenta", "#d9c6f0"),
+        ("brightWhite", "#ffffff"),
+    ],
+    tokens: soft_tokens!(
+        "6px", "8px", "4px", "#1f3a27", "#c5eccd", CLEAN_FLAT, CLEAN_FLAT, CLEAN_MENU
+    ),
+    css: soft_css!("forest"),
+    peer: &[
+        ("peer-bubble-bg", "var(--raise)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--mint)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "var(--r-card)"),
+        ("peer-bubble-border", "2px solid var(--mint)"),
+    ],
+    look: FOREST_LOOK,
+};
+
+/// Dawn structure: pill controls, segmented tabs, raised cards and user bubbles; a sidebar first.
+const DAWN_LOOK: Look = Look {
+    components: Components {
+        shape: Shape::Pill,
+        select: SelectVariant::InlineText,
+        select_menu: SelectMenu::Cards,
+        card: CardVariant::Raised,
+        tabs: TabsVariant::Segmented,
+        chip: ChipVariant::Soft,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Bubble,
+        tool_row: ToolRow::Compact,
+        ..Components::BRACKET
+    },
+    density: Density::Comfortable,
+    layouts: &[
+        super::layouts::SIDEBAR.id,
+        super::layouts::CLASSIC.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
+};
+
+/// Rose-tinted light with a plum accent.
+pub const DAWN: ThemeDef = ThemeDef {
+    id: "dawn",
+    label: "Dawn",
+    description: "Rose-tinted light surfaces with a plum accent, pill controls and soft shadows.",
+    scheme: "light",
+    palette: &[
+        ("bg", "#fbf7f6"),
+        ("bg2", "#f4eeee"),
+        ("panel", "#ffffff"),
+        ("raise", "#f6f0f1"),
+        ("text", "#2a2228"),
+        ("muted", "#655a62"),
+        ("faint", "#73676f"),
+        ("cyan", "#b0447a"),
+        ("cyan2", "#8f3562"),
+        ("deep", "#6e2549"),
+        ("mint", "#2f7a4f"),
+        ("violet", "#6a4fb0"),
+        ("amber", "#8a5d00"),
+        ("coral", "#b3352d"),
+        ("onAccent", "#ffffff"),
+        ("onWarn", "#ffffff"),
+        ("addText", "#1f6037"),
+        ("delText", "#952c25"),
+        ("ink", "#2a2228"),
+        ("shadow", "#4a2f3d"),
+        ("line", "#ecdfe2"),
+        ("line2", "#d9c8cd"),
+        ("wash", "rgba(42,34,40,0.03)"),
+        ("wash2", "rgba(42,34,40,0.05)"),
+        ("wash3", "rgba(42,34,40,0.09)"),
+        ("scrim", "rgba(42,34,40,0.3)"),
+        ("cyanWash", "rgba(176,68,122,0.07)"),
+        ("cyanWash2", "rgba(176,68,122,0.12)"),
+        ("cyanWash3", "rgba(176,68,122,0.2)"),
+    ],
+    label_tint: GRAPHITE_LIGHT.label_tint,
+    syntax: GRAPHITE_LIGHT.syntax,
+    terminal: GRAPHITE_LIGHT.terminal,
+    tokens: soft_tokens!(
+        "10px", "14px", "8px", "#f8dbe8", "#6e2549", CLAUDE_E1, CLAUDE_E2, CLAUDE_E3
+    ),
+    css: soft_css!("dawn"),
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--violet)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 16px 16px 16px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
+    look: DAWN_LOOK,
+};
+
+/// Phosphor structure: the Bracket HUD stripped back to hairlines and text, in a compact rhythm.
+const PHOSPHOR_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Text,
+        tool_row: ToolRow::Line,
+        meter: Meter::Bars,
+        session_list: look::SessionList::Tech,
+        list_density: look::ListDensity::Compact,
+        ..Components::BRACKET
+    },
+    density: Density::Compact,
+    ..Look::BRACKET
+};
+
+/// Amber-on-black terminal: everything in the code face.
+pub const PHOSPHOR: ThemeDef = ThemeDef {
+    id: "phosphor",
+    label: "Phosphor",
+    description: "An amber terminal: warm black, cut corners and the code font everywhere.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#0b0a08"),
+        ("bg2", "#0f0d0a"),
+        ("panel", "#14110c"),
+        ("raise", "#1b1710"),
+        ("text", "#f1e6cf"),
+        ("muted", "#b8a988"),
+        ("faint", "#8f8166"),
+        ("cyan", "#ffb000"),
+        ("cyan2", "#ffd06b"),
+        ("deep", "#8a5a00"),
+        ("mint", "#9ccc65"),
+        ("violet", "#d7a8ff"),
+        ("amber", "#ff8f3f"),
+        ("coral", "#ff6b5e"),
+        ("onAccent", "#1a1000"),
+        ("onWarn", "#1f0d00"),
+        ("addText", "#cfe8a8"),
+        ("delText", "#ffc0b8"),
+        ("ink", "#ffe9c0"),
+        ("shadow", "#000000"),
+        ("scrim", "rgba(5,4,2,0.65)"),
+    ],
+    label_tint: None,
+    syntax: &[
+        ("keyword", "#ffb000"),
+        ("comment", "#7a6d55"),
+        ("string", "#c5d86d"),
+        ("number", "#ff8f3f"),
+        ("literal", "#ff8f3f"),
+        ("function", "#ffd06b"),
+        ("definition", "#ffd06b"),
+        ("class", "#e8c48a"),
+        ("type", "#e8c48a"),
+        ("tag", "#ff8f3f"),
+        ("attribute", "#d7a8ff"),
+        ("property", "#e0c9a0"),
+        ("variable", "#f1e6cf"),
+        ("operator", "#b8a988"),
+        ("punctuation", "#b8a988"),
+        ("regexp", "#c5d86d"),
+        ("escape", "#ff8f3f"),
+        ("meta", "#7a6d55"),
+        ("heading", "#ffd06b"),
+        ("link", "#9ccc65"),
+    ],
+    terminal: &[
+        ("black", "#14110c"),
+        ("blue", "#7fb4d8"),
+        ("white", "#e0d4ba"),
+        ("brightRed", "#ff9d94"),
+        ("brightGreen", "#c5e89a"),
+        ("brightYellow", "#ffd06b"),
+        ("brightBlue", "#a8d0ec"),
+        ("brightMagenta", "#e6c8ff"),
+        ("brightWhite", "#fff7e6"),
+    ],
+    tokens: &[
+        ("font-body", "var(--font-mono)"),
+        ("font-display", "var(--font-mono)"),
+        ("font-label", "var(--font-mono)"),
+        ("text-scale", "0.95"),
+        ("glow", "0.6"),
+        ("label-tracking", "1.2px"),
+    ],
+    css: "",
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan2)"),
+        ("peer-avatar-bg", "var(--cyan-wash2)"),
+        ("peer-avatar-fg", "var(--cyan2)"),
+        ("peer-bubble-radius", "0px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line2)"),
+    ],
+    look: PHOSPHOR_LOOK,
+};
+
 pub const THEMES: &[&ThemeDef] = &[
     &MATERIAL,
     &MATERIAL_LIGHT,
@@ -1010,6 +1426,10 @@ pub const THEMES: &[&ThemeDef] = &[
     &CLEAN_LIGHT,
     &CLAUDE,
     &CLAUDE_LIGHT,
+    &MIDNIGHT,
+    &FOREST,
+    &DAWN,
+    &PHOSPHOR,
 ];
 /// Fresh settings start on Material; a stored choice (Clean included) is kept.
 pub const DEFAULT_THEME_ID: &str = "material";
@@ -1043,6 +1463,118 @@ pub struct ThemeChoice {
     pub id: String,
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
+}
+
+/// Colour overrides set aside per theme id.
+pub type OverrideStash = BTreeMap<String, BTreeMap<String, String>>;
+
+/// `choice` moved to theme `to`. Colour overrides belong to the theme they were made on (a dark
+/// background pinned on a light theme would leave it unreadable): the current ones are set aside
+/// in `stash` under the old id and `to`'s come back. Look overrides follow the user.
+pub fn switch_theme(choice: &ThemeChoice, to: &str, stash: &mut OverrideStash) -> ThemeChoice {
+    let from = if choice.id.is_empty() {
+        DEFAULT_THEME_ID
+    } else {
+        choice.id.as_str()
+    };
+    if from == to {
+        return ThemeChoice {
+            id: to.to_owned(),
+            overrides: choice.overrides.clone(),
+        };
+    }
+    let (colours, mut overrides): (BTreeMap<_, _>, BTreeMap<_, _>) = choice
+        .overrides
+        .clone()
+        .into_iter()
+        .partition(|(_, v)| is_hex(v));
+    if colours.is_empty() {
+        stash.remove(from);
+    } else {
+        stash.insert(from.to_owned(), colours);
+    }
+    if let Some(saved) = stash.get(to) {
+        overrides.extend(saved.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    ThemeChoice {
+        id: to.to_owned(),
+        overrides,
+    }
+}
+
+/// The active choice as a theme anyone can edit and import (Settings → Appearance, or a plugin's
+/// `contributes.themes`): every colour with the user's overrides in it, the tokens, the syntax
+/// and terminal palettes, the component variants, the layouts and the density.
+pub fn export_spec(choice: &ThemeChoice) -> ThemeSpec {
+    let def = find_theme(&choice.id);
+    let map = |p: Pairs| -> BTreeMap<String, String> {
+        p.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let mut colors = map(def.palette);
+    for (k, v) in choice.overrides.iter().filter(|(_, v)| is_hex(v)) {
+        colors.insert(k.clone(), v.clone());
+        // Washes and tints pinned for the old colour would be wrong for the new one.
+        for (derived, from) in DERIVED_FROM {
+            if from == k {
+                colors.remove(*derived);
+            }
+        }
+    }
+    let name = def.id.rsplit('.').next().unwrap_or(def.id);
+    ThemeSpec {
+        id: format!("my-{name}"),
+        label: format!("My {}", def.label),
+        description: def.description.to_owned(),
+        scheme: Some(def.scheme.to_owned()),
+        extends: THEMES
+            .iter()
+            .any(|t| t.id == def.id)
+            .then(|| def.id.to_owned()),
+        colors,
+        tokens: map(def.tokens),
+        syntax: map(def.syntax),
+        terminal: map(def.terminal),
+        css: String::new(),
+        components: components_for(def, choice)
+            .attrs()
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        layouts: def.look.layouts.iter().map(|l| (*l).to_owned()).collect(),
+        density: Some(def.look.density.as_str().to_owned()),
+    }
+}
+
+/// The owner id of themes the user imported (`user.<id>`); no plugin can have it.
+pub const USER_OWNER: &str = "user";
+/// Most themes a user can keep.
+pub const MAX_USER_THEMES: usize = 24;
+
+/// A pasted theme, checked: JSON for one theme (or a plugin manifest's first), with an id and a
+/// label. Its raw CSS is dropped: a pasted theme is not trusted the way an installed plugin is,
+/// and it keeps the CSS of the theme it extends.
+pub fn parse_user_theme(json: &str) -> Result<ThemeSpec, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json.trim()).map_err(|e| format!("Not valid JSON: {e}"))?;
+    let v = v.pointer("/contributes/themes/0").cloned().unwrap_or(v);
+    let mut spec: ThemeSpec = serde_json::from_value(v).map_err(|e| format!("Not a theme: {e}"))?;
+    if !safe_name(&spec.id) {
+        return Err("The theme's id may only use letters, digits, '-', '_' and '.'.".to_owned());
+    }
+    if spec.label.trim().is_empty() {
+        return Err("The theme needs a label.".to_owned());
+    }
+    if let Some(base) = spec.extends.as_deref() {
+        if !THEMES.iter().any(|t| t.id == base) {
+            return Err(format!(
+                "It extends \"{base}\", which is not a built-in theme."
+            ));
+        }
+    }
+    spec.css.clear();
+    Ok(spec)
 }
 
 pub fn find_theme(id: &str) -> &'static ThemeDef {
@@ -1149,6 +1681,36 @@ fn leak(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
 
+/// Derived colour tokens and the palette key each comes from (`resolve`).
+const DERIVED_FROM: &[(&str, &str)] = &[
+    ("line", "ink"),
+    ("line2", "ink"),
+    ("wash", "ink"),
+    ("wash2", "ink"),
+    ("wash3", "ink"),
+    ("scrim", "bg"),
+    ("coralWash", "coral"),
+    ("cyanWash", "cyan"),
+    ("cyanWash2", "cyan"),
+    ("cyanWash3", "cyan"),
+    ("cyanDim", "cyan"),
+    ("mintDim", "mint"),
+];
+
+/// A contributed theme's palette: `base`'s with `colors` over it. A derived value the base pins
+/// (Material's accent washes) is dropped when the theme changes the colour it came from without
+/// setting it too, so it is derived from the new colour instead of keeping the base's tint.
+fn merge_palette(base: Pairs, colors: &BTreeMap<String, String>) -> Pairs {
+    let stale = |k: &str| {
+        DERIVED_FROM
+            .iter()
+            .any(|(d, from)| *d == k && colors.contains_key(*from) && !colors.contains_key(k))
+    };
+    let kept: Vec<(&'static str, &'static str)> =
+        base.iter().copied().filter(|(k, _)| !stale(k)).collect();
+    merge(Box::leak(kept.into_boxed_slice()), colors)
+}
+
 fn merge(base: Pairs, extra: &BTreeMap<String, String>) -> Pairs {
     let mut out: Vec<(&'static str, &'static str)> = base.to_vec();
     for (k, v) in extra {
@@ -1199,7 +1761,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         label: leak(spec.label.trim()),
         description: leak(spec.description.trim()),
         scheme,
-        palette: merge(base.palette, &spec.colors),
+        palette: merge_palette(base.palette, &spec.colors),
         label_tint: base.label_tint,
         syntax: merge(base.syntax, &spec.syntax),
         terminal: merge(base.terminal, &spec.terminal),
@@ -1451,6 +2013,9 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(r.get("cyan"), "#ff0000");
+        // Material Light pins its accent washes; a new accent gets washes of its own.
+        assert_eq!(r.get("cyanWash"), "rgba(255,0,0,0.1)");
+        assert_eq!(r.get("line"), "#dde0e5");
         assert_eq!(r.get("bg"), "#f3f4f6");
         assert_eq!(all().len(), THEMES.len() + 1);
         spec.label = "Paper 2".into();
@@ -1460,6 +2025,71 @@ mod tests {
         assert!(register("bad owner", &spec).is_none());
         retain_registered(&[]);
         assert_eq!(find_theme(&id).id, DEFAULT_THEME_ID);
+    }
+
+    #[test]
+    fn colour_overrides_stay_with_their_theme() {
+        let mut stash = OverrideStash::new();
+        let mut c = ThemeChoice {
+            id: "material".into(),
+            ..Default::default()
+        };
+        c.overrides.insert("bg".into(), "#000000".into());
+        c.overrides.insert("sessionList".into(), "tech".into());
+        let light = switch_theme(&c, "clean-light", &mut stash);
+        assert_eq!(light.id, "clean-light");
+        assert_eq!(light.overrides.get("bg"), None);
+        assert_eq!(light.overrides.get("sessionList").unwrap(), "tech");
+        assert_eq!(resolve(&light).get("bg"), "#ffffff");
+        let back = switch_theme(&light, "material", &mut stash);
+        assert_eq!(back, c);
+        // An unset id is the default theme.
+        let unset = ThemeChoice {
+            overrides: c.overrides.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            switch_theme(&unset, "material", &mut stash).overrides,
+            c.overrides
+        );
+    }
+
+    #[test]
+    fn exported_theme_imports_as_itself() {
+        let mut c = ThemeChoice {
+            id: "material".into(),
+            ..Default::default()
+        };
+        c.overrides.insert("cyan".into(), "#ff8800".into());
+        let spec = export_spec(&c);
+        assert_eq!(spec.extends.as_deref(), Some("material"));
+        assert_eq!(spec.colors.get("cyan").unwrap(), "#ff8800");
+        assert!(!spec.colors.contains_key("cyanWash"));
+        let json = serde_json::to_string_pretty(&spec).unwrap();
+        let parsed = parse_user_theme(&json).unwrap();
+        assert_eq!(parsed, spec);
+        let id = register(USER_OWNER, &parsed).unwrap();
+        assert_eq!(id, "user.my-material");
+        let t = find_theme(&id);
+        assert_eq!(t.look, MATERIAL.look);
+        assert_eq!(t.css, MATERIAL.css);
+        let r = resolve(&ThemeChoice {
+            id: id.clone(),
+            ..Default::default()
+        });
+        assert_eq!(r.get("cyan"), "#ff8800");
+        assert_eq!(r.get("cyanWash"), "rgba(255,136,0,0.1)");
+        assert_eq!(r.get("bg"), "#111317");
+        retain_registered(&[]);
+
+        // Pasted CSS is dropped; a plugin manifest's first theme is accepted.
+        let manifest =
+            r#"{"contributes":{"themes":[{"id":"p","label":"P","css":"body{display:none}"}]}}"#;
+        assert_eq!(parse_user_theme(manifest).unwrap().css, "");
+        assert!(parse_user_theme("{").is_err());
+        assert!(parse_user_theme(r#"{"id":"a b","label":"x"}"#).is_err());
+        assert!(parse_user_theme(r#"{"id":"a","label":" "}"#).is_err());
+        assert!(parse_user_theme(r#"{"id":"a","label":"A","extends":"nope"}"#).is_err());
     }
 
     #[test]
@@ -1526,15 +2156,30 @@ mod tests {
     }
 
     #[test]
-    fn new_themes_keep_text_contrast() {
-        for t in [&CLEAN, &CLEAN_LIGHT, &CLAUDE, &CLAUDE_LIGHT] {
+    fn builtin_themes_keep_text_contrast() {
+        let ratio = |a: &str, b: &str| {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for t in THEMES {
             let get = |k: &str| t.palette.iter().find(|(n, _)| *n == k).unwrap().1;
             for fg in ["text", "muted", "faint"] {
                 for bg in ["bg", "bg2", "panel", "raise"] {
-                    let (a, b) = (lum(get(fg)), lum(get(bg)));
-                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-                    assert!(ratio >= 4.5, "{} {fg} on {bg}: {ratio:.2}", t.id);
+                    let r = ratio(get(fg), get(bg));
+                    assert!(r >= 4.5, "{} {fg} on {bg}: {r:.2}", t.id);
                 }
+            }
+            // Status and accent colours carry icons and short labels: 3:1 on every surface.
+            for fg in ["cyan", "cyan2", "mint", "amber", "coral", "violet"] {
+                for bg in ["bg", "panel", "raise"] {
+                    let r = ratio(get(fg), get(bg));
+                    assert!(r >= 3.0, "{} {fg} on {bg}: {r:.2}", t.id);
+                }
+            }
+            // Button labels (bold, 13px and up) on their fills.
+            for (fg, bg) in [("onAccent", "cyan"), ("onWarn", "amber")] {
+                let r = ratio(get(fg), get(bg));
+                assert!(r >= 3.0, "{} {fg} on {bg}: {r:.2}", t.id);
             }
         }
     }
