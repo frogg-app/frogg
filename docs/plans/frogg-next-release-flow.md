@@ -197,7 +197,8 @@ Installed builds cannot be changed, so the old ones need a bridge:
   Linux client and `daemon-reuse` the Linux daemon bundles; publication waits on them, the
   metadata and verification. `next-late` attaches the Windows, macOS and Android clients and the
   other daemon targets from the same vetted run as each artifact lands (before or after
-  publication), and fails if the run ends without it.
+  publication). When GitHub never found a machine for that job, `next-late` starts it again, up to
+  five times; any other ending without the artifact fails.
   `scripts/release/attach-next-assets.mjs` uploads a platform's payloads and signatures, then its
   own electron-updater feed, then rewrites `frogg-next-latest.json` and the SHA256SUMS list from the
   release's assets (GitHub's digests and the uploaded `.sig` files) and repeats until they match

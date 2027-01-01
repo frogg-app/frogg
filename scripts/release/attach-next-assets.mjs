@@ -4,7 +4,9 @@
 //   node scripts/release/attach-next-assets.mjs --repo OWNER/REPO --tag vX.Y.Z-next.N --run ID \
 //     --artifact frogg-next-rs-windows-x64 --kind client|daemon --clobber true|false
 //
-// Waits for the artifact while the run is still going and fails if the run ends without it.
+// Waits for the artifact while the run is still going. If the run ends without it because GitHub never
+// found a machine for the job that makes it (the Mac ones run out), that job is started again, up to
+// MAX_RESTARTS times. Any other ending without the artifact fails.
 // A daemon bundle is uploaded as it is: the daemon's self-update only takes a release that carries
 // its own bundle. A client platform uploads its bundles and signatures, then its own
 // electron-updater feed, then rewrites the shared files (frogg-next-latest.json and the SHA256SUMS
@@ -56,6 +58,32 @@ export function checksumsFromAssets(assets, version) {
 export function sharedFilesCurrent({ feed, currentFeed, sums, currentSums }) {
   const platforms = (value) => JSON.stringify(value?.platforms ?? null);
   return platforms(feed) === platforms(currentFeed) && sums === currentSums;
+}
+
+/** How often a job that never got a machine is started again. GitHub gives up on each after 15 min. */
+export const MAX_RESTARTS = 5;
+
+/**
+ * The job of a finished run that should have made `artifact` but never got a machine, or null.
+ * GitHub ends such a job as cancelled, with no runner and no steps, and the run as failed. A run
+ * that a person cancelled leaves the same kind of jobs, but ends as cancelled: it stays down.
+ * @param {{ conclusion: string | null }} run
+ * @param {{ id: number, name: string, conclusion: string | null, runner_name?: string | null,
+ *   steps?: unknown[] }[]} jobs
+ * @param {string} artifact
+ */
+export function unstartedJob(run, jobs, artifact) {
+  if (run.conclusion === "cancelled") return null;
+  const target = artifact.replace(/^(frogg-next-rs|daemon-bundle)-/, "");
+  return (
+    jobs.find(
+      (job) =>
+        job.name.split(/[ /]+/).includes(target) &&
+        (job.conclusion === "cancelled" || job.conclusion === "failure") &&
+        !job.runner_name &&
+        !job.steps?.length,
+    ) ?? null
+  );
 }
 
 /** Prefix of the temporary name a shared file is uploaded under before it is swapped into place. */
@@ -175,26 +203,58 @@ function download(repo, tag, name, directory) {
   }
 }
 
-async function waitForArtifact(repo, run, artifact) {
+/**
+ * Waits until `run` has `artifact`, starting its job again when that never got a machine. `api` is
+ * injected for tests.
+ * @param {{ hasArtifact: () => boolean, run: () => { status: string, conclusion: string | null },
+ *   jobs: () => Parameters<typeof unstartedJob>[1], restart: (id: number) => void,
+ *   pause: () => Promise<unknown> }} api
+ * @param {string} artifact
+ */
+export async function waitForArtifact(api, artifact) {
+  let restarts = 0;
   for (;;) {
-    const artifacts = JSON.parse(
-      gh([
-        "api",
-        "--paginate",
-        "--slurp",
-        `repos/${repo}/actions/runs/${run}/artifacts?per_page=100`,
-      ]),
-    ).flatMap((page) => page.artifacts);
-    if (artifacts.some((entry) => entry.name === artifact && !entry.expired)) return;
-    const status = JSON.parse(gh(["api", `repos/${repo}/actions/runs/${run}`])).status;
-    if (status === "completed") {
-      throw new Error(
-        `CI run ${run} finished without ${artifact}; its job failed or was cancelled.`,
+    // Read before the artifacts: one uploaded between the two calls is then still seen.
+    const run = api.run();
+    if (api.hasArtifact()) return;
+    if (run.status === "completed") {
+      const job = restarts < MAX_RESTARTS ? unstartedJob(run, api.jobs(), artifact) : null;
+      if (!job) {
+        throw new Error(
+          `The CI run finished without ${artifact}; its job failed, was cancelled or never got a machine.`,
+        );
+      }
+      restarts += 1;
+      process.stdout.write(
+        `::warning::GitHub had no machine for "${job.name}"; starting it again (${restarts} of ${MAX_RESTARTS}).\n`,
       );
+      try {
+        api.restart(job.id);
+      } catch (error) {
+        // Another attach job may have restarted the run first. The next pass looks again.
+        process.stdout.write(`Could not start it again yet: ${error.message}\n`);
+      }
+    } else {
+      process.stdout.write(`Waiting for ${artifact} from the CI run...\n`);
     }
-    process.stdout.write(`Waiting for ${artifact} from CI run ${run}...\n`);
-    await sleep(60_000);
+    await api.pause();
   }
+}
+
+function ciRunApi(repo, run, artifact) {
+  const base = `repos/${repo}/actions/runs/${run}`;
+  const pages = (what) =>
+    JSON.parse(gh(["api", "--paginate", "--slurp", `${base}/${what}?per_page=100`])).flatMap(
+      (page) => page[what],
+    );
+  return {
+    hasArtifact: () =>
+      pages("artifacts").some((entry) => entry.name === artifact && !entry.expired),
+    run: () => JSON.parse(gh(["api", base])),
+    jobs: () => pages("jobs"),
+    restart: (id) => gh(["api", "-X", "POST", `repos/${repo}/actions/jobs/${id}/rerun`]),
+    pause: () => sleep(60_000),
+  };
 }
 
 function walk(directory) {
@@ -317,7 +377,7 @@ async function main() {
   if (!repo || !tag || !run || !artifact || (kind !== "client" && kind !== "daemon"))
     throw new Error("Usage: --repo --tag --run --artifact --kind client|daemon [--clobber]");
   const version = tag.replace(/^v/, "");
-  await waitForArtifact(repo, run, artifact);
+  await waitForArtifact(ciRunApi(repo, run, artifact), artifact);
   const work = mkdtempSync(path.join(os.tmpdir(), "next-attach-"));
   const bundles = path.join(work, "bundles");
   gh(["run", "download", run, "--repo", repo, "--name", artifact, "--dir", bundles]);

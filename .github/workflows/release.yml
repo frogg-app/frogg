@@ -897,6 +897,10 @@ jobs:
     if: needs.meta.outputs.reuse == 'true' && needs.next-core.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    # actions: write starts a CI job again that GitHub never found a machine for.
+    permissions:
+      contents: write
+      actions: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.meta.outputs.late_matrix) }}
