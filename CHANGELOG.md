@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Storage has one scan, and it is much faster (Frogg Next).** **Analyse** and **Run disk map** each
+  scanned the whole host and only one of them moved the "Scanned … ago" time. Now one scan feeds every
+  tab, and opening Storage runs it when the last is over an hour old. Files are read once instead of up
+  to four times and git is read alongside: a host with 172 worktrees went from 110 to 15 seconds.
+- **More to clean up, and you pick what (Frogg Next).** Each category in Storage › **Clean up** opens to
+  its items, with size and last use. Build folders of worktrees that are open but have nothing running
+  (Linux hosts) and worktrees that aren't merged yet can go too; branches always stay. What isn't
+  offered says why.
+- **Storage sizes that were wrong (Frogg Next).** Docker went missing when it was slow to answer, its
+  build cache promised more than pruning frees, and a project inside another was counted twice.
 - **The Linux .deb app updates itself (Frogg Next).** It downloads the update and installs it on
   restart, after asking for your administrator password, instead of opening the GitHub release page.
   The version you have now needs one last manual download.

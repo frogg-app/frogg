@@ -230,22 +230,16 @@ async fn text(cwd: &str, args: &[&str]) -> Option<String> {
     Some(out.stdout.trim_end().to_string())
 }
 
-async fn is_merged(repo: &str, head: &str, base: &str, ids: &storage::UpstreamPatchIds) -> bool {
+async fn is_merged(repo: &str, head: &str, base: &str) -> bool {
     let ancestor = ["merge-base", "--is-ancestor", head, base];
     git::run(repo, &ancestor, PROBE)
         .await
         .is_ok_and(|o| o.code == 0)
-        || storage::is_squash_or_rebase_merged(repo, head, base, Some(ids)).await
+        || storage::is_squash_or_rebase_merged(repo, head, base).await
 }
 
 /// The item for a worktree idle since before `cutoff`; None when it is not, or git cannot tell.
-async fn examine(
-    tree: &Tree,
-    bases: &[String],
-    agents: &[Activity],
-    cutoff: i64,
-    ids: &storage::UpstreamPatchIds,
-) -> Option<Item> {
+async fn examine(tree: &Tree, bases: &[String], agents: &[Activity], cutoff: i64) -> Option<Item> {
     let (busy, used, agent_id) = use_of(&tree.root, agents);
     if busy || used > cutoff {
         return None;
@@ -285,7 +279,7 @@ async fn examine(
         terminals: 0,
     };
     for base in bases {
-        if is_merged(&root, &head, base, ids).await {
+        if is_merged(&root, &head, base).await {
             item.base = Some(base.clone());
             if item.uncommitted > 0 {
                 item.kind = "uncommitted";
@@ -321,19 +315,17 @@ async fn examine(
 async fn check(deps: &storage::Deps, agents: &[Activity], idle_ms: i64, now: i64) -> Vec<Item> {
     let trees = trees(deps);
     let mut bases: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    let mut ids: BTreeMap<PathBuf, storage::UpstreamPatchIds> = BTreeMap::new();
     for t in &trees {
         if !bases.contains_key(&t.repo) {
             let refs = storage::base_refs(&t.repo, &deps.workspaces).await;
             bases.insert(t.repo.clone(), refs);
-            ids.insert(t.repo.clone(), Default::default());
         }
     }
-    let (bases, ids) = (&bases, &ids);
+    let bases = &bases;
     let work: Vec<_> = trees
         .iter()
         .map(|t| async move {
-            let one = examine(t, &bases[&t.repo], agents, now - idle_ms, &ids[&t.repo]);
+            let one = examine(t, &bases[&t.repo], agents, now - idle_ms);
             tokio::time::timeout(TREE_DEADLINE, one)
                 .await
                 .ok()

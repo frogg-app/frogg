@@ -148,11 +148,6 @@
   margin-left: auto;
   color: var(--text);
 }
-.sto-foot {
-  margin-top: auto;
-  font-size: calc(11.5px * var(--text-scale));
-  padding: 0 6px;
-}
 
 .sto-main {
   flex: 1;
@@ -690,7 +685,7 @@
   opacity: 0.3;
 }
 
-/* Clean up tab (views/panels/storage_clean.rs): Analyse results as tickable categories. */
+/* Clean up tab (views/panels/storage_clean.rs): categories that open to their items. */
 .sto-an {
   display: flex;
   flex-direction: column;
@@ -760,6 +755,73 @@
   text-align: right;
   color: var(--text);
 }
+.sto-an-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sto-an-group .sto-an-size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.sto-an-chev {
+  flex: none;
+  display: flex;
+  color: var(--faint);
+  transition: transform calc(0.15s * var(--motion)) var(--ease);
+}
+.sto-an-chev.none {
+  visibility: hidden;
+}
+.sto-an-group.open .sto-an-chev {
+  transform: rotate(90deg);
+}
+.sto-an-items {
+  max-height: 420px;
+  overflow-y: auto;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--wash);
+}
+.sto-an-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 30px 7px 28px;
+  cursor: pointer;
+  font-size: calc(12px * var(--text-scale));
+}
+.sto-an-item:hover {
+  background: var(--wash2);
+}
+.sto-an-item input[type="checkbox"] {
+  accent-color: var(--cyan);
+  flex: none;
+}
+.sto-an-item.off .sto-an-text > :first-child,
+.sto-an-item.off .sto-an-size {
+  color: var(--muted);
+}
+.sto-an-foot {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg);
+  padding: 10px 0;
+  align-items: center;
+}
+.sto-an-job {
+  flex: 1;
+  min-width: 0;
+}
 .sto-an-done {
   display: flex;
   flex-wrap: wrap;
@@ -777,16 +839,8 @@
 .sto-an-more .sto-item-path {
   flex: 1;
 }
-.sto-an-owned {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 4px;
-}
-.sto-an-owned .sto-row {
-  gap: 10px;
-  padding-bottom: 4px;
-  border-bottom: var(--bw) solid var(--line);
+.sto-an-owned summary {
+  color: var(--muted);
 }
 .sto-an-orow {
   display: flex;

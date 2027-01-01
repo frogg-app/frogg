@@ -4070,6 +4070,12 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096
+                      },
+                      "allowOpen": {
+                        "type": "boolean"
+                      },
+                      "allowUnmerged": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -4114,6 +4120,12 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096
+                      },
+                      "allowOpen": {
+                        "type": "boolean"
+                      },
+                      "allowUnmerged": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

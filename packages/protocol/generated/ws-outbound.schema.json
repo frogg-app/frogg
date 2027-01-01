@@ -40704,6 +40704,9 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "branchKept": {
+                              "type": "boolean"
                             }
                           },
                           "required": [
@@ -40975,6 +40978,9 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "branchKept": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
@@ -41026,6 +41032,9 @@
                                     ]
                                   },
                                   "inUse": {
+                                    "type": "boolean"
+                                  },
+                                  "idle": {
                                     "type": "boolean"
                                   }
                                 },
@@ -41110,6 +41119,9 @@
                                     "buildCacheBytes": {
                                       "type": "number"
                                     },
+                                    "buildCachePrunableBytes": {
+                                      "type": "number"
+                                    },
                                     "reclaimableBytes": {
                                       "type": "number"
                                     }
@@ -41130,6 +41142,55 @@
                             },
                             "froggHomeBytes": {
                               "type": "number"
+                            },
+                            "owned": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "exists": {
+                                    "type": "boolean"
+                                  },
+                                  "bytes": {
+                                    "type": "number"
+                                  },
+                                  "entryCount": {
+                                    "type": "number"
+                                  },
+                                  "truncated": {
+                                    "type": "boolean"
+                                  },
+                                  "cleanable": {
+                                    "type": "boolean"
+                                  },
+                                  "reclaimableBytes": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "path",
+                                  "exists",
+                                  "bytes",
+                                  "entryCount",
+                                  "truncated",
+                                  "cleanable",
+                                  "reclaimableBytes"
+                                ],
+                                "additionalProperties": false
+                              }
                             }
                           },
                           "required": [
@@ -41365,6 +41426,12 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 4096
+                            },
+                            "allowOpen": {
+                              "type": "boolean"
+                            },
+                            "allowUnmerged": {
+                              "type": "boolean"
                             }
                           },
                           "required": [

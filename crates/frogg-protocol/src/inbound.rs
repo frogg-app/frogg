@@ -2054,6 +2054,10 @@ pub struct DaemonStoragePreviewCleanupRequest {
 pub struct DaemonStoragePreviewCleanupRequestTargetsItem {
     pub kind: DaemonStoragePreviewCleanupRequestTargetsItemKind,
     pub path: String,
+    #[serde(rename = "allowOpen", skip_serializing_if = "Option::is_none")]
+    pub allow_open: Option<bool>,
+    #[serde(rename = "allowUnmerged", skip_serializing_if = "Option::is_none")]
+    pub allow_unmerged: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2079,6 +2083,10 @@ pub struct DaemonStorageRunCleanupRequest {
 pub struct DaemonStorageRunCleanupRequestTargetsItem {
     pub kind: DaemonStorageRunCleanupRequestTargetsItemKind,
     pub path: String,
+    #[serde(rename = "allowOpen", skip_serializing_if = "Option::is_none")]
+    pub allow_open: Option<bool>,
+    #[serde(rename = "allowUnmerged", skip_serializing_if = "Option::is_none")]
+    pub allow_unmerged: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

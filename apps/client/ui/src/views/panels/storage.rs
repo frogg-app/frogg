@@ -1,7 +1,7 @@
-//! Storage (design M, "Merged storage view"): the host gauge and category bar beside a Clean up
-//! tab (Analyse → tick categories → Clean selected) and the disk map: a nested map that grows
-//! block by block as the daemon's scan streams in, plus tables by project, worktree and session.
-//! The disk map runs only on request; its last result is cached per host and shown on open.
+//! Storage (design M, "Merged storage view"): the host gauge and category bar beside Clean up
+//! (`storage_clean.rs`), the disk map, a nested map that grows block by block as the daemon's scan
+//! streams in, and tables by project, worktree and session. One scan feeds all of them. Its last
+//! result is kept per host and shown on open; an old one is scanned again.
 //! Map cleanup is a dry-run preview in a sheet, then an explicit confirm that executes. Full
 //! width; stacks into one column when narrow.
 
@@ -118,14 +118,9 @@ fn node_action(
     let path = n.path.clone().unwrap_or_default();
     match n.kind.as_str() {
         "worktree" => match r.and_then(|r| r.worktrees.iter().find(|w| w.path == path)) {
-            Some(w) if w.cleanable => Ok((
-                "Preview removal".into(),
-                Target {
-                    kind: "worktree".into(),
-                    path,
-                },
-                true,
-            )),
+            Some(w) if w.cleanable || w.branch_kept => {
+                Ok(("Preview removal".into(), w.target(), true))
+            }
             Some(w) => Err(format!(
                 "Kept: {}",
                 disk::reason_text(w.clean_blocked_reason.as_deref().unwrap_or(""))
@@ -133,25 +128,19 @@ fn node_action(
             None => Err("State arrives with the finished scan.".into()),
         },
         "build_cache" => {
-            let busy = r
-                .and_then(|r| {
-                    r.build_caches
-                        .iter()
-                        .find(|c| c.path == path)
-                        .map(|c| c.in_use)
-                })
-                .unwrap_or(false);
-            if busy {
-                Err("In use by a live agent".into())
-            } else {
-                Ok((
+            let cache = r.and_then(|r| r.build_caches.iter().find(|c| c.path == path));
+            match cache {
+                Some(c) if c.in_use && !c.idle => Err("Something is using it".into()),
+                Some(c) => Ok((format!("Delete {title}"), c.target(), false)),
+                None => Ok((
                     format!("Delete {title}"),
                     Target {
                         kind: "build_cache".into(),
                         path,
+                        ..Target::default()
                     },
                     false,
-                ))
+                )),
             }
         }
         "docker" if n.id == "docker:build_cache" => Ok((
@@ -159,6 +148,7 @@ fn node_action(
             Target {
                 kind: "docker_build_cache".into(),
                 path: "docker".into(),
+                ..Target::default()
             },
             false,
         )),
@@ -168,6 +158,7 @@ fn node_action(
             Target {
                 kind: "path".into(),
                 path,
+                ..Target::default()
             },
             false,
         )),
@@ -215,20 +206,13 @@ pub fn StoragePanel() -> impl IntoView {
     let app = state::get();
     let s = store();
     let view_tab = RwSignal::new("clean".to_string());
-    // Open: status now (one statfs) and the last disk map cached for this host. The disk map
-    // itself (a full walk) runs only on request.
     Effect::new(move |_| {
         let _host = app.hosts.active_id.get();
         let ready = s.mock || crate::state::checkout::online();
         if !ready {
             return;
         }
-        untrack(|| {
-            s.load_status();
-            if s.report.get().is_none() && !s.scanning.get() && !s.mock {
-                s.load_cached();
-            }
-        });
+        untrack(|| s.open());
     });
     let host = move || {
         s.status
@@ -236,13 +220,7 @@ pub fn StoragePanel() -> impl IntoView {
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "this host".into())
     };
-    let cleaner = crate::state::disk_clean::store();
-    let free_up = Callback::new(move |_| {
-        view_tab.set("clean".into());
-        if cleaner.analysis.with_untracked(Option::is_none) {
-            cleaner.analyse();
-        }
-    });
+    let free_up = Callback::new(move |_| view_tab.set("clean".into()));
     view! {
         <div class="panel sto">
             <PanelHead title=Signal::derive(move || format!("Storage · {}", host()))>
@@ -252,13 +230,11 @@ pub fn StoragePanel() -> impl IntoView {
                         {format!("Freeing · {}/{} · {}", j.completed, j.total, short(j.bytes_freed))}
                     </button>
                 })}
-                <Button label="Free up space" kind=ButtonKind::Primary on_press=free_up />
             </PanelHead>
             <div class="sto-body">
                 <aside class="sto-side">
                     <Gauge />
                     <Breakdown />
-                    <p class="sto-foot faint">"Free space is instant; the breakdown fills in when you run the disk map."</p>
                 </aside>
                 <main class="sto-main">
                     <LowSpace on_free=free_up />
@@ -282,22 +258,20 @@ pub fn StoragePanel() -> impl IntoView {
                         <Picked />
                         <ScanState />
                         <Button
-                            label=Signal::derive(move || if s.report.with(Option::is_some) { "Rescan".to_string() } else { "Run disk map".to_string() })
+                            label=Signal::derive(move || if s.report.with(Option::is_some) { "Rescan".to_string() } else { "Scan".to_string() })
                             kind=ButtonKind::Ghost
                             icon=Ico::RefreshCw
                             disabled=Signal::derive(move || s.scanning.get())
-                            on_press=Callback::new(move |_| {
-                                let fresh = s.report.with_untracked(Option::is_some);
-                                if view_tab.get_untracked() == "clean" {
-                                    view_tab.set("map".into());
-                                }
-                                s.scan(fresh);
-                            })
+                            on_press=Callback::new(move |_| s.scan(true))
                         />
                     </div>
+                    <Show when=move || s.scanning.get()>
+                        <div class="sto-prog"><i style=move || format!("width:{:.1}%", scan_fraction().unwrap_or(0.0) * 100.0)></i></div>
+                    </Show>
                     {move || match view_tab.get().as_str() {
+                        "map" if s.scanning.get() => view! { <MapView /> }.into_any(),
+                        _ if s.report.with(Option::is_none) => view! { <NoScan /> }.into_any(),
                         "clean" => view! { <super::storage_clean::CleanUp /> }.into_any(),
-                        _ if !s.scanning.get() && s.report.with(Option::is_none) => view! { <NoDiskMap /> }.into_any(),
                         "projects" => view! { <ProjectsTable /> }.into_any(),
                         "worktrees" => view! { <WorktreeTable /> }.into_any(),
                         "sessions" => view! { <SessionsTable /> }.into_any(),
@@ -310,58 +284,76 @@ pub fn StoragePanel() -> impl IntoView {
     }
 }
 
-/// The map and tables before any disk map has run on this host.
+/// Every tab until this host's first scan is in.
 #[component]
-fn NoDiskMap() -> impl IntoView {
+fn NoScan() -> impl IntoView {
     let s = store();
     view! {
         <div class="sto-an-empty">
-            <b>"No disk map yet"</b>
-            <span class="faint">"The disk map walks every project, worktree, build cache and session on the host and shows where the space goes. It can take a while on a big host; the result is kept for next time."</span>
-            <Button label="Run disk map" kind=ButtonKind::Primary icon=Ico::HardDrive on_press=Callback::new(move |_| s.scan(false)) />
+            {move || if s.scanning.get() {
+                view! {
+                    <span class="sto-wait-dot"></span>
+                    <b>{scan_step_label}</b>
+                    <span class="faint">"Measuring projects, worktrees, build folders, sessions and Docker. The disk map fills in as it goes."</span>
+                }.into_any()
+            } else {
+                view! {
+                    <b>"Not scanned yet"</b>
+                    <span class="faint">"A scan measures projects, worktrees, build folders, sessions and Docker, and finds what can be removed. Nothing is deleted."</span>
+                    <Button label="Scan" kind=ButtonKind::Primary icon=Ico::HardDrive on_press=Callback::new(move |_| s.scan(true)) />
+                }.into_any()
+            }}
         </div>
     }
 }
 
-/// "SCANNING 24%" / "SCANNED" beside the header actions.
+/// "Scanning 24%" or "Scanned 5m ago", for every tab.
 #[component]
 fn ScanState() -> impl IntoView {
     let s = store();
+    let now = RwSignal::new(js_sys::Date::now());
+    let timer = set_interval_with_handle(
+        move || {
+            now.try_set(js_sys::Date::now());
+        },
+        std::time::Duration::from_secs(30),
+    );
+    on_cleanup(move || {
+        if let Ok(t) = timer {
+            t.clear();
+        }
+    });
     let label = move || {
+        now.track();
         if s.scanning.get() {
-            scan_step_label()
-        } else if s.report.with(|r| r.is_some()) {
-            match s.scanned_at.get() {
-                Some(t) => format!("Scanned {} ago", age(t)),
-                None => "Scanned".into(),
-            }
-        } else {
-            String::new()
+            return scan_step_label();
+        }
+        match s.scanned_at.get() {
+            Some(t) if js_sys::Date::now() - t < 60_000.0 => "Scanned just now".into(),
+            Some(t) => format!("Scanned {} ago", age(t)),
+            None => String::new(),
         }
     };
     view! { <span class="t-label sto-state" class:on=move || s.scanning.get()>{label}</span> }
 }
 
-/// What the scan is doing now, with counts: "Checking worktrees 12/80", "Measuring 40%".
+/// How far the scan is, 0 to 1; None while it is still looking for things to measure.
+fn scan_fraction() -> Option<f64> {
+    let s = store();
+    let total = s.total.get().filter(|t| *t > 1)?;
+    Some((s.completed.get() as f64 / total as f64).clamp(0.0, 1.0))
+}
+
 fn scan_step_label() -> String {
     let s = store();
-    let (done, total) = (s.completed.get(), s.total.get());
-    match (s.phase.get().as_str(), total) {
-        ("discovering", Some(t)) if t > 0 => format!("Checking worktrees {}/{t}", done.min(t)),
-        ("discovering", _) => "Finding worktrees".into(),
-        ("git", _) => {
-            let read = s.git_states.with(Vec::len);
-            let trees = s
-                .nodes
-                .with(|n| n.iter().filter(|n| n.kind == "worktree").count());
-            format!(
-                "Reading git state {}/{}",
-                read.min(trees.max(read)),
-                trees.max(read)
-            )
-        }
-        (_, Some(t)) if t > 0 => format!("Measuring {}%", (done * 100 / t).min(99)),
-        _ => "Scanning".into(),
+    let docker_next = || {
+        s.total.get().is_some_and(|t| s.completed.get() + 1 == t)
+            && s.nodes.with(|n| n.iter().all(|n| n.kind != "docker"))
+    };
+    match scan_fraction() {
+        None => "Looking for worktrees".into(),
+        Some(_) if docker_next() => "Waiting for Docker".into(),
+        Some(f) => format!("Scanning {:.0}%", (f * 100.0).min(99.0)),
     }
 }
 
@@ -490,9 +482,10 @@ fn LowSpace(on_free: Callback<()>) -> impl IntoView {
         } else {
             0.0
         };
-        let reclaim = s
-            .report
-            .with(|r| r.as_ref().map(|r| disk::cards(r).reclaimable));
+        let reclaim = s.report.with(|r| {
+            r.as_ref()
+                .map(|r| disk::cards(r, js_sys::Date::now()).reclaimable)
+        });
         Some(view! {
             <div class="sto-banner cut cut-stroke" role="alert">
                 <span class="sto-dot"></span>
@@ -517,8 +510,11 @@ fn Cards() -> impl IntoView {
             let disk = s.status.with(|st| st.as_ref().and_then(|s| s.disk.clone()));
             s.nodes.with(|n| disk::live_cards(n, disk.as_ref()))
         } else {
-            s.report
-                .with(|r| r.as_ref().map(disk::cards).unwrap_or_default())
+            s.report.with(|r| {
+                r.as_ref()
+                    .map(|r| disk::cards(r, js_sys::Date::now()))
+                    .unwrap_or_default()
+            })
         }
     });
     let gib = |v: f64| v / (1024.0 * 1024.0 * 1024.0);
@@ -540,7 +536,7 @@ fn Cards() -> impl IntoView {
     view! {
         <div class="sto-cards">
             {card("Frogg-managed", "worktrees · sessions · ~/.frogg", "", |c| c.managed)}
-            {card("Reclaimable now", "idle caches · merged worktrees", "ok", |c| c.reclaimable)}
+            {card("Reclaimable now", "build folders · worktrees · caches", "ok", |c| c.reclaimable)}
             {card("Not Frogg", "docker · system · other", "dim", |c| c.outside)}
         </div>
     }
@@ -695,7 +691,7 @@ fn MapView() -> impl IntoView {
                     .on(picked),
                 );
                 let mut e =
-                    Entry::item(label, move || s.preview(Some(vec![t.clone()]))).icon(Ico::Trash2);
+                    Entry::item(label, move || s.preview(vec![t.clone()])).icon(Ico::Trash2);
                 if danger {
                     e = e.danger();
                 }
@@ -1037,7 +1033,7 @@ fn SelBar(
                 } else {
                     ButtonKind::Primary
                 };
-                view! { {hint} <Button label=label kind=kind on_press=Callback::new(move |_| s.preview(Some(vec![t.clone()]))) /> }.into_any()
+                view! { {hint} <Button label=label kind=kind on_press=Callback::new(move |_| s.preview(vec![t.clone()])) /> }.into_any()
             }
             Some(Err(why)) if !why.is_empty() => {
                 view! { <span class="faint">{why}</span> }.into_any()
@@ -1070,7 +1066,7 @@ fn Picked() -> impl IntoView {
         (n > 0).then(|| view! {
             <span class="t-mono muted sto-small">{format!("{n} picked")}</span>
             <Button label="Clear" kind=ButtonKind::Ghost on_press=Callback::new(move |_| s.picked.set(vec![])) />
-            <Button label="Preview cleanup" kind=ButtonKind::Primary on_press=Callback::new(move |_| s.preview(Some(s.picked.get_untracked()))) />
+            <Button label="Preview cleanup" kind=ButtonKind::Primary on_press=Callback::new(move |_| s.preview(s.picked.get_untracked())) />
         })
     }
 }
@@ -1187,8 +1183,8 @@ fn WorktreeTable() -> impl IntoView {
             .report
             .with(|r| r.as_ref().map(|r| r.worktrees.clone()).unwrap_or_default());
         match filter.get().as_str() {
-            "cleanable" => ws.retain(|w| w.cleanable),
-            "kept" => ws.retain(|w| !w.cleanable),
+            "cleanable" => ws.retain(|w| w.cleanable || w.branch_kept),
+            "kept" => ws.retain(|w| !w.cleanable && !w.branch_kept),
             _ => {}
         }
         match sort.get().as_str() {
@@ -1225,7 +1221,8 @@ fn WorktreeTable() -> impl IntoView {
                     <tbody>
                         <For each=move || rows.get() key=|w| w.path.clone() let:w>
                             {
-                                let t = Target { kind: "worktree".into(), path: w.path.clone() };
+                                let t = w.target();
+                                let can_go = w.cleanable || w.branch_kept;
                                 let t2 = t.clone();
                                 let picked = Memo::new(move |_| s.picked.with(|p| p.contains(&t)));
                                 let idle = s.report.with_untracked(|r| {
@@ -1238,9 +1235,9 @@ fn WorktreeTable() -> impl IntoView {
                                 let creator = w.created_by.as_ref().map(|c| c.title.clone().unwrap_or_else(|| c.id.clone())).unwrap_or_else(|| "—".into());
                                 let creator_kind = w.created_by.as_ref().map(|c| match c.kind.as_str() { "frogg_agent" => "Frogg agent", "claude_agent" => "Claude agent", _ => "workspace" }).unwrap_or(if w.owner == "frogg" { "Frogg" } else { "external" });
                                 view! {
-                                    <tr class:picked=picked class:kept=!w.cleanable>
+                                    <tr class:picked=picked class:kept=!can_go>
                                         <td class="cb">
-                                            {w.cleanable.then(|| view! {
+                                            {can_go.then(|| view! {
                                                 <Checkbox aria_label="Pick for cleanup" checked=picked on_change=Callback::new(move |_| s.toggle_pick(t2.clone())) />
                                             })}
                                         </td>
@@ -1248,7 +1245,7 @@ fn WorktreeTable() -> impl IntoView {
                                             <div class="sto-cell-title t-mono">{disk::tail(&w.path).to_string()}</div>
                                             <div class="t-mono faint sto-small sto-trunc">{w.branch.clone().unwrap_or_else(|| "detached".into())}</div>
                                         </td>
-                                        <td><div class="sto-pills">{state_pills(&w, idle)}</div>{reason.map(|r| view! { <div class="faint sto-small">{format!("kept: {r}")}</div> })}</td>
+                                        <td><div class="sto-pills">{state_pills(&w, idle)}</div>{reason.filter(|_| !can_go).map(|r| view! { <div class="faint sto-small">{format!("kept: {r}")}</div> })}</td>
                                         <td class="t-mono muted">{age(w.last_activity_at)}</td>
                                         <td class="hide-narrow"><div class="sto-trunc">{creator}</div><div class="faint sto-small">{creator_kind}</div></td>
                                         <td class="n hide-narrow">{short(w.build_cache_bytes)}</td>
@@ -1336,7 +1333,7 @@ fn CleanupSheet() -> impl IntoView {
                                     {r.skipped.iter().map(|k| view! { <li><span class="sto-trunc">{k.path.clone()}</span><span class="faint">{disk::reason_text(&k.reason)}</span></li> }).collect_view()}
                                 </ul>
                             })}
-                            <div class="faint sto-small">"Branches are kept. The disk map refreshes."</div>
+                            <div class="faint sto-small">"Branches are kept."</div>
                         </div>
                         <div class="sto-clean-foot"><span class="sp"></span><Button label="Done" kind=ButtonKind::Primary on_press=close /></div>
                     }.into_any(),
@@ -1389,7 +1386,7 @@ fn CleanupSheet() -> impl IntoView {
                                     </div>
                                 })}
                                 <div class="sto-clean-foot">
-                                    <span class="faint sto-small">"Dirty, unmerged or in-use worktrees are never removed."</span>
+                                    <span class="faint sto-small">"Worktrees in use or with uncommitted changes are never removed."</span>
                                     <span class="sp"></span>
                                     <Button label="Cancel" kind=ButtonKind::Ghost on_press=close />
                                     <Button

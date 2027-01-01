@@ -52,6 +52,7 @@ pub mod setup_status;
 pub mod stash;
 pub mod storage;
 pub mod streams;
+mod tree_size;
 pub mod watch;
 pub mod worktree_create;
 pub mod worktrees;

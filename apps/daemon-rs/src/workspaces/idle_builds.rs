@@ -103,7 +103,7 @@ fn runs_from(dir: &Path) -> bool {
 /// Takes the locks a build holds (`target/[<triple>/]<profile>/.cargo-lock`), so one that starts
 /// meanwhile waits. None when a build has one, or that cannot be told.
 #[cfg(unix)]
-fn lock_builds(target: &Path) -> Option<Vec<std::fs::File>> {
+pub(super) fn lock_builds(target: &Path) -> Option<Vec<std::fs::File>> {
     use std::os::fd::AsRawFd;
     fn walk(dir: &Path, depth: usize, held: &mut Vec<std::fs::File>) -> Option<()> {
         for entry in std::fs::read_dir(dir).ok()? {
@@ -130,7 +130,7 @@ fn lock_builds(target: &Path) -> Option<Vec<std::fs::File>> {
 
 /// Windows refuses to delete what a build has open.
 #[cfg(not(unix))]
-fn lock_builds(_target: &Path) -> Option<Vec<std::fs::File>> {
+pub(super) fn lock_builds(_target: &Path) -> Option<Vec<std::fs::File>> {
     Some(Vec::new())
 }
 

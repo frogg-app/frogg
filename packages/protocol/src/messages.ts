@@ -2138,7 +2138,7 @@ export type DaemonStorageGetStatusRequest = z.infer<typeof DaemonStorageGetStatu
 export const DaemonStorageScanRequestSchema = z.object({
   type: z.literal("daemon.storage.scan.request"),
   requestId: z.string(),
-  /** Bypass the daemon's size cache. */
+  /** Scan again even if a report from the last few minutes is at hand. */
   refresh: z.boolean().optional(),
 });
 export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
@@ -2160,6 +2160,10 @@ export const StorageCleanupTargetSchema = z.object({
   kind: z.enum(["worktree", "build_cache", "docker_build_cache", "path"]),
   /** Absolute path; `"docker"` for docker_build_cache. */
   path: z.string().min(1).max(4096),
+  /** build_cache: also when its worktree is open, as long as nothing runs there. */
+  allowOpen: z.boolean().optional(),
+  /** worktree: also when its branch is not merged. The branch is kept. */
+  allowUnmerged: z.boolean().optional(),
 });
 export type StorageCleanupTarget = z.infer<typeof StorageCleanupTargetSchema>;
 
@@ -6875,8 +6879,10 @@ export const StorageWorktreeSchema = z.object({
     })
     .nullable(),
   cleanable: z.boolean(),
-  /** uncommitted | in_use | locked | unmerged | unknown_state; null when cleanable. */
+  /** uncommitted | in_use | locked | holds_worktree | unmerged | unknown_state; null when cleanable. */
   cleanBlockedReason: z.string().nullable(),
+  /** Blocked only as `unmerged`, and its branch keeps the commits: `allowUnmerged` removes it. */
+  branchKept: z.boolean().optional(),
 });
 
 /** Server push to the client that sent the scan request; precedes its response. */
@@ -6889,7 +6895,7 @@ export const DaemonStorageScanProgressSchema = z.object({
     phase: z.string(),
     node: StorageNodeSchema.nullable(),
     /**
-     * `git` phase: one worktree's git, age and merge state, streamed after every size is in.
+     * `git` phase: one worktree's git, age and merge state, as soon as it is read.
      * Absent on older daemons, which read git state before measuring.
      */
     worktree: StorageWorktreeSchema.nullable().optional(),
@@ -6930,6 +6936,8 @@ export const StorageReportSchema = z.object({
       worktreePath: z.string().nullable(),
       projectRoot: z.string().nullable(),
       inUse: z.boolean(),
+      /** In use only because it is open in Frogg, with nothing running: `allowOpen` removes it. */
+      idle: z.boolean().optional(),
     }),
   ),
   sessions: z.array(
@@ -6952,10 +6960,14 @@ export const StorageReportSchema = z.object({
       containersBytes: z.number(),
       volumesBytes: z.number(),
       buildCacheBytes: z.number(),
+      /** What pruning the build cache frees. */
+      buildCachePrunableBytes: z.number().optional(),
       reclaimableBytes: z.number(),
     })
     .nullable(),
   froggHomeBytes: z.number(),
+  /** Frogg's own areas, as `daemon.storage.list` gives them, without the worktrees. */
+  owned: z.array(OwnedStorageCategorySchema).optional(),
 });
 export type StorageReport = z.infer<typeof StorageReportSchema>;
 
