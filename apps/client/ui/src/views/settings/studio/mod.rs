@@ -329,7 +329,9 @@ impl<I: Iterator<Item = String>> FirstFree for I {}
 #[component]
 fn Preview(found: RwSignal<Option<Vec<Found>>>) -> impl IntoView {
     let s = studio();
-    let screen = RwSignal::new("desktop".to_owned());
+    let phone = crate::state::get().viewport.form_factor.get_untracked()
+        == crate::theme::layout::FormFactor::Phone;
+    let screen = RwSignal::new(if phone { "phone" } else { "desktop" }.to_owned());
     let frame = NodeRef::<html::Iframe>::new();
     let stage = NodeRef::<html::Div>::new();
     let size = Memo::new(move |_| {
