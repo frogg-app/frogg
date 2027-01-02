@@ -119,7 +119,8 @@ Every reply is read on a phone between other things. Optimise for a glance.
 ## Loop
 
 1. Group related messages (a screenshot or follow-up straight after its post is one item). A burst
-   shares one react, on its latest message: that is the `triage` default. Every follow-up that asks for
+   shares one react, on its latest message: that is the `triage` default. Replies marked "Continues
+   [reply ...]" are one message split in two: read them together and answer once. Every follow-up that asks for
    something gets a reply; a bare "sounds good" needs none. When several threads' news arrive at once,
    pass `--item <id>` for all but the latest.
 2. Classify each item:
