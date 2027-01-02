@@ -2,6 +2,7 @@
 //! A job gets its own processes, users and network (loopback only), the system's programs and
 //! libraries read-only, and nothing of the owner's files. It shares the PC's kernel, unlike in
 //! Windows Sandbox, so `filter` also takes away the kernel's riskier calls.
+//! Without a sandbox, by the owner's choice, only the scope is left.
 use super::*;
 use std::{
     ffi::OsString,
@@ -93,6 +94,11 @@ pub fn probe() -> Result<(), String> {
             why.trim()
         ));
     }
+    probe_bare()
+}
+
+/// What jobs need without a sandbox too.
+pub fn probe_bare() -> Result<(), String> {
     systemctl(&["show", "--property=Version"])
         .map_err(|e| format!("systemd isn't running for this user ({e})"))
 }
@@ -397,6 +403,7 @@ pub fn guest(
     runtime: &Path,
     packs: Option<&Path>,
     channel: &Path,
+    bare: bool,
 ) -> io::Result<Child> {
     let fd = unsafe { libc::memfd_create(c"filter".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -405,7 +412,11 @@ pub fn guest(
     let mut calls = unsafe { fs::File::from_raw_fd(fd) };
     calls.write_all(&filter())?;
     calls.rewind()?;
-    let mut c = plain("systemd-run");
+    let mut c = match bare {
+        false => plain("systemd-run"),
+        // As the owner would start it.
+        true => Command::new("systemd-run"),
+    };
     c.args(["--user", "--scope", "--quiet", "--collect", "--unit", UNIT])
         .arg(format!("--property=MemoryMax={memory_mb}M"))
         .args(
@@ -422,17 +433,43 @@ pub fn guest(
             quota(START_AT.load(Ordering::Relaxed))
         ))
         .args(spares_the_rest().then_some("--property=OOMPolicy=continue"))
-        .args(["--", "bwrap"])
-        .args(arguments(runtime, packs, channel))
+        .arg("--")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    unsafe {
-        c.pre_exec(move || match libc::dup2(calls.as_raw_fd(), FILTER_FD) {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        })
-    };
+    if bare {
+        crate::say!("WARNING: jobs run on this PC itself, WITHOUT a sandbox");
+        c.arg(runtime.join("frogg-worker-guest"))
+            .args([runtime, channel, &work(channel.parent().unwrap())])
+            .arg(packs.unwrap_or(Path::new("none")))
+            .env(compute_worker::HOST, "1")
+            .stdin(Stdio::piped());
+        // The helper goes with the worker. What a job started goes when the next worker cleans up.
+        unsafe {
+            c.pre_exec(
+                || match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+                    -1 => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                },
+            )
+        };
+    } else {
+        c.arg("bwrap").args(arguments(runtime, packs, channel));
+        unsafe {
+            c.pre_exec(move || match libc::dup2(calls.as_raw_fd(), FILTER_FD) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+    }
     let mut child = spawn(c)?;
+    if bare {
+        // Only reaches it once it is in the scope: systemd-run becomes the helper there.
+        if let Err(e) = go(&mut child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    }
     SAID.lock().unwrap().clear();
     let mut from = child.stderr.take().expect("piped");
     std::thread::spawn(move || {

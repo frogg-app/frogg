@@ -382,6 +382,27 @@ fn half_day() -> bool {
     crate::state::get().prefs.text("timeFormat") == "12"
 }
 
+/// "14:00–14:30" in the device's time zone, after the day when that isn't today.
+pub(crate) fn span_text(start: f64, end: f64) -> String {
+    let [from, to] = [start, end].map(|ms| js_sys::Date::new(&ms.into()));
+    let time = |d: &js_sys::Date| clock_text(d.get_hours(), d.get_minutes(), None, half_day());
+    let span = format!("{}–{}", time(&from), time(&to));
+    if day_key(&from) == day_key(&js_sys::Date::new_0()) {
+        return span;
+    }
+    format!("{}, {span}", day_text(&from))
+}
+
+/// "14:00" in the device's time zone, after the day when that isn't today.
+pub(crate) fn moment_text(at: f64) -> String {
+    let d = js_sys::Date::new(&at.into());
+    let time = clock_text(d.get_hours(), d.get_minutes(), None, half_day());
+    match day_key(&d) == day_key(&js_sys::Date::new_0()) {
+        true => time,
+        false => format!("{}, {time}", day_text(&d)),
+    }
+}
+
 /// "Thu 4 Dec 2026, 14:31:20" in the device's time zone.
 pub(super) fn full_time(iso: &str) -> Option<String> {
     let d = local_date(iso)?;

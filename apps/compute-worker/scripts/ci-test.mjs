@@ -1,6 +1,7 @@
 // End-to-end test of CI jobs on one Linux machine: hub, worker and guest, WITHOUT a sandbox.
 // Build first: CARGO_TARGET_DIR=target/dev cargo build --release --features dev-no-sandbox
 // Usage: node ci-test.mjs <runtime folder with node and playwright> [--online]
+//   [--programs <folder with an ordinary build> --bare]   the owner's choice of no sandbox, and Frogg's
 //   [--old-hub <program>] [--old-worker <folder with frogg-worker and frogg-worker-guest>]
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -27,7 +28,9 @@ const option = (name) => {
   const i = process.argv.indexOf(name);
   return i < 0 ? null : process.argv[i + 1];
 };
-const programs = path.join(import.meta.dirname, "..", "target", "dev", "release");
+const bare = process.argv.includes("--bare");
+const programs =
+  option("--programs") ?? path.join(import.meta.dirname, "..", "target", "dev", "release");
 const oldHub = option("--old-hub");
 const oldWorker = option("--old-worker");
 const runtime = path.resolve(process.argv[2]);
@@ -58,7 +61,7 @@ const configure = (more) => {
   writeFileSync(file, JSON.stringify({ ...old, ...settings, ...more }));
 };
 const cli = (...args) => spawnSync(hub, args, { env, encoding: "utf8" });
-configure({ link: cli("link", "127.0.0.1").stdout.trim() });
+configure({ link: cli("link", "127.0.0.1").stdout.trim(), noSandbox: bare });
 
 // A tool pack for this system, and a web server that stands for one on the LAN.
 mkdirSync(at("tool/bin"), { recursive: true });
@@ -115,13 +118,15 @@ createInterface({ input: hubRun.stdout }).on("line", (line) => {
   if (e.event === "reply") replies.get(e.id)?.(e.error);
 });
 let next = 1;
-const person = async (cmd, code) => {
+const person = async (cmd, code, refusal = null) => {
   const id = next++;
   const answer = new Promise((r) => replies.set(id, r));
   hubRun.stdin.write(`${JSON.stringify({ id, cmd, code })}\n`);
-  assert.equal(await answer, null, `${cmd} ${code}`);
+  const said = await answer;
+  if (refusal) assert.match(said ?? "", refusal);
+  else assert.equal(said, null, `${cmd} ${code}`);
 };
-const worker = start("worker", at("app/frogg-worker"), []);
+let worker = start("worker", at("app/frogg-worker"), []);
 async function until(what, ok, ms = 20000) {
   const end = Date.now() + ms;
   while (!(await ok())) {
@@ -229,7 +234,7 @@ const steps = {
   "wipes the sandbox after each job": async () => {
     await run("echo left > left; echo left > $HOME/left; sleep 98771 & sleep 0.2");
     await until("its processes to be gone", () => !alive("sleep 98771"), 3000);
-    assert.ok(!existsSync(at("worker/work")));
+    await until("its folder to be gone", () => !existsSync(at("worker/work")), 3000);
     const r = await run("ls; ls $HOME; ls ..");
     assert.doesNotMatch(r.out, /left/);
   },
@@ -417,6 +422,52 @@ const steps = {
     assert.ok(!logs.worker.includes("sleep 9877"), "commands may hold secrets too");
   },
 };
+/** An ordinary build, whose owner turned the sandbox off. */
+const choice = {
+  "a job without the sandbox keeps the control group and its limits": async () => {
+    configure({ acceptCi: true });
+    await until("CI on", async () => (await ci.workers())[0].state === "free");
+    const r = await run(
+      "pwd; g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); echo $g; cat $g/memory.max $g/cpu.max",
+    );
+    const [folder, group, memory, cpu] = r.out.split("\n");
+    assert.equal(folder, at("worker/work/w"));
+    assert.match(group, /frogg-worker-sandbox\.scope$/);
+    assert.match(memory, /^\d+$/);
+    assert.match(cpu, /^\d+ /);
+  },
+  "Frogg turns the sandbox on, and off only once the owner allows it": async () => {
+    const { code } = events.workers[0];
+    const sandboxed = (is) => () =>
+      events.workers[0]?.unsandboxed === !is && events.workers[0].sandbox?.known;
+    await person("sandbox-on", code);
+    await until("the sandbox", sandboxed(true));
+    // Some systems don't let Bubblewrap make one. Then no job may run, rather than without it.
+    const works = spawnSync(at("app/frogg-worker"), ["--check"], { env }).status === 0;
+    if (works) {
+      const inside = await run("pwd");
+      assert.equal(inside.out, "/work/w\n", JSON.stringify(inside));
+    } else {
+      console.log("skipped: a job in the sandbox, which this system can't start");
+      await until("the worker to refuse", () => /sandbox can/.test(events.workers[0].why));
+      assert.equal((await ci.workers())[0].state, "paused");
+    }
+    await person("sandbox-off", code, /owner has to allow/);
+    configure({ remoteSandbox: true });
+    await until("the permission", () => events.workers[0].sandbox.mayTurnOff);
+    await person("sandbox-off", code);
+    await until("no sandbox", sandboxed(false));
+    assert.equal((await run("pwd")).out, `${at("worker/work/w")}\n`);
+  },
+  "what a crashed worker left running goes when it starts again": async () => {
+    await ci.submit(sh("sleep 98790"));
+    await until("the command", () => alive("sleep 98790"));
+    worker.kill("SIGKILL");
+    await wait(500);
+    worker = start("worker", at("app/frogg-worker"), []);
+    await until("the command to be gone", () => !alive("sleep 98790"));
+  },
+};
 /** Old and new programs together: CI is off, all else as before. */
 const mixed = {
   "an old side never gets a message it doesn't know": async () => {
@@ -444,12 +495,16 @@ const mixed = {
   },
 };
 
+let picked = steps;
+if (oldHub || oldWorker) picked = mixed;
+else if (bare) picked = { ...steps, ...choice };
+
 let failed = false;
 try {
   await until("the worker's code", () => /code \S+/.test(logs.worker));
   assert.equal(cli("approve", logs.worker.match(/code (\S+)/)[1]).status, 0);
   await until("approval", () => /approved, ready/.test(logs.worker));
-  for (const [name, step] of Object.entries(oldHub || oldWorker ? mixed : steps)) {
+  for (const [name, step] of Object.entries(picked)) {
     const t = Date.now();
     await step();
     console.log(`ok: ${name} (${Date.now() - t} ms)`);
@@ -466,6 +521,7 @@ lan.closeAllConnections();
 await wait(1500);
 // Without a sandbox, the browser server outlives its worker.
 spawnSync("pkill", ["-f", `^${root}/`]);
+if (bare) spawnSync("systemctl", ["--user", "stop", "frogg-worker-sandbox.scope"]);
 await wait(500);
 rmSync(root, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

@@ -104,6 +104,8 @@ fn act(app: &Arc<App>, what: &str) {
         }
         "builds" => app.toggle_builds(),
         "ci" => app.toggle_ci(),
+        "bare" => app.toggle_sandbox(),
+        "bareRemote" => app.toggle_remote_sandbox(),
         "autostart" => start_with_pc(!starts_with_pc()),
         "log" => {
             open_log();

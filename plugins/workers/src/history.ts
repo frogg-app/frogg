@@ -6,6 +6,13 @@ import type { Computer } from "./view.ts";
 
 const STEP_MS = 30 * 60_000;
 export const POINTS = 48;
+
+/** Jobs per `step`, oldest first; the first one begins at `start`. Both in ms. */
+export interface Sent {
+  values: number[];
+  start: number;
+  step: number;
+}
 const SAVE_MS = 10_000;
 
 /** Browsers, builds and CI jobs apart: one can start in the moment another kind ends. */
@@ -64,10 +71,11 @@ export class History {
   }
 
   /** Jobs per half hour over the last day, oldest first. */
-  of(code: string): number[] {
+  of(code: string): Sent {
     const first = this.step() - POINTS + 1;
     const steps = this.sent.get(code);
-    return Array.from({ length: POINTS }, (_, i) => steps?.get(first + i) ?? 0);
+    const values = Array.from({ length: POINTS }, (_, i) => steps?.get(first + i) ?? 0);
+    return { values, start: first * STEP_MS, step: STEP_MS };
   }
 
   async save(): Promise<void> {

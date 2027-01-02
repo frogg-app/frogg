@@ -120,7 +120,9 @@ user returns.
   browsers only ever run inside the sandbox.
 - **No sandbox, by the owner's choice (0.8.3).** **Run jobs without the sandbox** in the worker's settings
   (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. Only the PC can turn
-  it on, never the daemon. It is off by default, the worker's status says "no sandbox", and Frogg shows it
+  it on, unless its owner also turns on **Let Frogg turn the sandbox off** (`remoteSandbox`, off by default). Then a
+  person can do it in Frogg, from the worker's dialog. The worker checks that itself. Turning the sandbox on again
+  from Frogg needs no permission. It is off by default, the worker's status says "no sandbox", and Frogg shows it
   on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
 - **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
@@ -147,7 +149,11 @@ Then:
   they mean to.
 - Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
 
-Code: `host` in `src/bin/frogg-worker/sandbox.rs`. Tested on Linux through the development build, which runs
+On Linux (after 0.8.11) jobs keep the systemd scope of the sandbox, without Bubblewrap: the limits for CPU, memory and
+processes hold, and all a job started ends with it. `frogg-worker --sandbox off` does it on a PC without a screen, and
+`--remote-sandbox on` lets Frogg do it.
+
+Code: `host` in `src/bin/frogg-worker/sandbox.rs`, and `guest` in `linux.rs`. Tested on Linux through the development build, which runs
 the same way. On a real PC a CI job started and ran, but none has finished yet.
 
 ## Phases
@@ -164,7 +170,7 @@ the same way. On a real PC a CI job started and ran, but none has finished yet.
 
 ## What is built
 
-`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours, `src/history.ts`), the download and pairing
+`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours that tells the time and count where you point, `src/history.ts`; a click opens a worker with its running and past jobs (`src/jobs.ts`), their source, and what this host gives it), the download and pairing
 link, settings, and a `browser_worker` agent tool. It runs the hub below. The popups use `ctx.ui.setNotice`, added
 to the plugin API for this.
 
@@ -328,7 +334,7 @@ it, a line of JSON a second, and reads what was pressed. It needs WebKitGTK 4.1,
 - **Tools:** GitHub's runner, Node and a Rust pack exist for Linux; builds also find what is installed in `/usr`.
 - **Updates:** the worker becomes the new version in the same process, since systemd would end one started beside it. At the
   next start, the installed one goes on to the newest in `versions`.
-- **No** arm64 package and no way to run without the sandbox yet.
+- **No** arm64 package yet.
 
 Code: `linux.rs` and `linux_pc.rs` in `src/bin/frogg-worker`, `linux/install.sh`. Tried on 2026-12-31 in a fresh Ubuntu 24.04
 VM: install, pairing, browsers, builds, the limits, and a worker that was killed. **Not yet tried:** a real desktop, a

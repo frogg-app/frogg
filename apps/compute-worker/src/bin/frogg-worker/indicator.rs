@@ -81,7 +81,13 @@ impl Indicator {
                     panel: Panel::new(self.app.clone()),
                 };
                 // The service starts before the desktop does: the icon comes when a status bar does.
-                match item.assume_sni_available(true).spawn() {
+                // It goes by its connection's own name. The usual one is made from the process ID, which
+                // an update keeps, and GNOME then takes the new icon for the old one and drops both.
+                match item
+                    .assume_sni_available(true)
+                    .disable_dbus_name(true)
+                    .spawn()
+                {
                     Ok(tray) => {
                         self.tray = Some(tray);
                         self.shown = Some(now);

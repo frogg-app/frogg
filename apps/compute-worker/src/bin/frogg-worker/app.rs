@@ -8,7 +8,7 @@ use crate::{
     say,
 };
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, CI, UPDATE, USAGE},
+    frame::{Frame, Kind, BUILDS, CI, SANDBOX, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Outbox,
@@ -77,6 +77,7 @@ pub struct App {
     hub_builds: AtomicBool,
     hub_ci: AtomicBool,
     hub_usage: AtomicBool,
+    hub_sandbox: AtomicBool,
     /// The running CI job's label. Outside `job`, which is locked while a sandbox starts.
     pub ci: Mutex<Option<String>>,
     /// The sandbox runs a CI job now, so its connections may pass.
@@ -121,11 +122,18 @@ fn connect(address: &str) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// Whether this build can run jobs without a sandbox.
+const CAN_GO_BARE: bool = cfg!(any(windows, target_os = "linux"));
+
 /// What this PC says about itself.
 fn about(no_sandbox: bool) -> serde_json::Value {
+    let mut features = vec![CI, USAGE, UPDATE];
+    if CAN_GO_BARE {
+        features.push(SANDBOX);
+    }
     serde_json::json!({
         "name": pc_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-        "arch": std::env::consts::ARCH, "features": [CI, USAGE, UPDATE],
+        "arch": std::env::consts::ARCH, "features": features,
         // Frogg shows it, so nobody sends a job here thinking it is contained.
         "unsandboxed": no_sandbox,
     })
@@ -186,6 +194,7 @@ impl App {
             hub_builds: AtomicBool::new(false),
             hub_ci: AtomicBool::new(false),
             hub_usage: AtomicBool::new(false),
+            hub_sandbox: AtomicBool::new(false),
             ci: Mutex::new(None),
             connects: AtomicBool::new(false),
             owner_paused: AtomicBool::new(false),
@@ -387,7 +396,7 @@ impl App {
     }
 
     /// Turns the sandbox off or on again, from the status window. `watch_pc` ends what runs the old way.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_sandbox(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.no_sandbox = !config.no_sandbox;
@@ -397,6 +406,41 @@ impl App {
             if config.no_sandbox { "OFF" } else { "on" }
         );
         Ok(())
+    }
+
+    /// Turns on or off whether Frogg may turn the sandbox off, from the status window.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub fn toggle_remote_sandbox(&self) -> io::Result<()> {
+        let mut config = self.config.lock().unwrap();
+        config.remote_sandbox = !config.remote_sandbox;
+        config::save(&config)?;
+        say!(
+            "Frogg may {} turn the sandbox off",
+            if config.remote_sandbox {
+                "now"
+            } else {
+                "no longer"
+            }
+        );
+        Ok(())
+    }
+
+    /// A person in Frogg turned the sandbox on or off. `watch_pc` does the rest, as for the owner.
+    fn ask_sandbox(&self, on: bool) {
+        let mut config = self.config.lock().unwrap();
+        let mut new = config.clone();
+        let done = match new.ask_sandbox(on) {
+            Ok(false) => return,
+            Ok(true) => config::save(&new).map_err(|e| e.to_string()),
+            Err(why) => Err(why.into()),
+        };
+        match done {
+            Ok(()) => {
+                *config = new;
+                say!("Frogg turned the sandbox {}", if on { "on" } else { "OFF" });
+            }
+            Err(e) => say!("the sandbox stays as it is: {e}"),
+        }
     }
 
     /// Uses a pairing link from now on. False when it isn't one.
@@ -531,6 +575,8 @@ impl App {
                     self.hub_ci.store(knows(CI.as_bytes()), Ordering::Relaxed);
                     self.hub_usage
                         .store(knows(USAGE.as_bytes()), Ordering::Relaxed);
+                    let sandbox = CAN_GO_BARE && knows(SANDBOX.as_bytes());
+                    self.hub_sandbox.store(sandbox, Ordering::Relaxed);
                     self.stage(Stage::Approved);
                     say!("approved, ready for work");
                     self.tell_state();
@@ -540,6 +586,7 @@ impl App {
                     return Err(io::Error::other("this PC was declined or removed in Frogg"));
                 }
                 Kind::Update if approved => crate::update::look_now(),
+                Kind::Sandbox if approved && CAN_GO_BARE => self.ask_sandbox(f.data == [1]),
                 Kind::Open if approved => {
                     if let Err(e) = self.open(f.stream) {
                         say!("refused a browser job: {e}");
@@ -596,6 +643,10 @@ impl App {
         if self.hub_ci.load(Ordering::Relaxed) {
             let on = runs && self.config.lock().unwrap().accept_ci;
             self.reply(&Frame::new(Kind::Ci, 0, [on.into()]));
+        }
+        if self.hub_sandbox.load(Ordering::Relaxed) {
+            let may = self.config.lock().unwrap().remote_sandbox;
+            self.reply(&Frame::new(Kind::Sandbox, 0, [may.into()]));
         }
     }
 
@@ -788,7 +839,7 @@ impl App {
 
     pub fn watch_pc(&self) {
         let (mut monitor, mut policy) = (pc::Monitor::default(), Policy::default());
-        let (mut told_cpu, mut told) = (0, (false, false));
+        let (mut told_cpu, mut told) = (0, (false, false, false));
         let mut bare = self.config.lock().unwrap().no_sandbox;
         monitor.read(bare);
         for tick in 0u64.. {
@@ -810,7 +861,7 @@ impl App {
             if config.no_sandbox != bare {
                 bare = config.no_sandbox;
                 // Nothing goes on the old way, and Frogg hears which way it is now.
-                self.stop_sandbox("the sandbox setting changed on this PC");
+                self.stop_sandbox("the sandbox setting changed");
                 if let Some(w) = self.link.lock().unwrap().take() {
                     w.close();
                 }
@@ -819,7 +870,11 @@ impl App {
                 std::mem::replace(&mut *self.verdict.lock().unwrap(), verdict.clone()) != verdict;
             self.halt
                 .store(matches!(verdict, Verdict::Pause(_)), Ordering::Relaxed);
-            let accepts = (config.accept_builds, config.accept_ci);
+            let accepts = (
+                config.accept_builds,
+                config.accept_ci,
+                config.remote_sandbox,
+            );
             if changed || accepts != told || tick % 10 == 0 {
                 self.tell_state();
             }
@@ -861,7 +916,7 @@ impl App {
                         }
                         if s.bare() != config.no_sandbox {
                             // One that was still starting when the setting changed.
-                            stop = Some("the sandbox setting changed on this PC".into());
+                            stop = Some("the sandbox setting changed".into());
                         } else if let Some(said) = s.ended() {
                             stop = Some(format!("the sandbox failed: {said}"));
                         } else if policy.over_limit(&now, cpu) {

@@ -1,4 +1,5 @@
-//! Owner settings. They live on this PC only; the daemon can't change them.
+//! Owner settings. They live on this PC only; the daemon can't change them, but for the sandbox where the
+//! owner allows that.
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf};
 
@@ -32,6 +33,8 @@ pub struct Config {
     /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
     /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
     pub no_sandbox: bool,
+    /// Lets Frogg turn the sandbox off from the host. Turning it on again needs no permission.
+    pub remote_sandbox: bool,
     /// Get newer Frogg Workers from Frogg's releases and start them, without being asked.
     pub auto_update: bool,
 }
@@ -55,6 +58,7 @@ impl Default for Config {
             accept_ci: false,
             pack_cache_mb: 6000,
             no_sandbox: false,
+            remote_sandbox: false,
             auto_update: true,
         }
     }
@@ -85,6 +89,16 @@ impl Config {
             _ => return false,
         }
         true
+    }
+
+    /// What Frogg asked for. Says whether that changed anything, or why it may not.
+    pub fn ask_sandbox(&mut self, on: bool) -> Result<bool, &'static str> {
+        if !on && !self.remote_sandbox {
+            return Err("this PC's owner doesn't let Frogg turn the sandbox off");
+        }
+        let changed = self.no_sandbox == on;
+        self.no_sandbox = !on;
+        Ok(changed)
     }
 
     /// What the settings page shows, by the same names. Never the pairing link.
@@ -161,7 +175,14 @@ mod tests {
         assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
         assert!(c.set("runOnBattery", 1) && c.run_on_battery);
         assert_eq!(before["noSandbox"], false);
-        for key in ["link", "acceptBuilds", "acceptCi", "noSandbox", "nope"] {
+        for key in [
+            "link",
+            "acceptBuilds",
+            "acceptCi",
+            "noSandbox",
+            "remoteSandbox",
+            "nope",
+        ] {
             assert!(!c.set(key, 1));
         }
         assert_eq!(c.link, "secret");
@@ -179,6 +200,17 @@ mod tests {
                 if key.starts_with("busy") { 10 } else { 7 }
             );
         }
+    }
+
+    #[test]
+    fn frogg_turns_the_sandbox_off_only_with_permission() {
+        let mut c = Config::default();
+        assert!(c.ask_sandbox(false).is_err() && !c.no_sandbox);
+        c.remote_sandbox = true;
+        assert!(c.ask_sandbox(false) == Ok(true) && c.no_sandbox);
+        assert_eq!(c.ask_sandbox(false), Ok(false));
+        c.remote_sandbox = false;
+        assert!(c.ask_sandbox(true) == Ok(true) && !c.no_sandbox);
     }
 
     #[test]

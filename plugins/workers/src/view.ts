@@ -1,6 +1,8 @@
 // What the panels, notices and agent tool say. Pure, so it is tested without a hub.
 import type { PluginNotice } from "@frogg/plugin-api";
 import type { Job } from "../client/runners.mjs";
+import type { Sent } from "./history.ts";
+import type { WorkerJob } from "./jobs.ts";
 import type { ToolState } from "./toolbox.ts";
 import type { OfferState } from "./worker-app.ts";
 
@@ -33,6 +35,22 @@ export interface Computer {
   /** It can be asked to update now, and how that goes, once it was asked. Missing from older hubs. */
   canUpdate?: boolean;
   update?: string | null;
+  /** The name it gives itself; `name` is the one set here, if any. */
+  pcName?: string;
+  settings?: Settings;
+  /** What its owner allows now. `slots`, `builds` and `ci` are what is left after the settings. */
+  /** Whether it can run without a sandbox, and whether its owner lets Frogg turn it off. */
+  sandbox?: { known: boolean; mayTurnOff: boolean };
+  offers?: { slots: number; builds: boolean; ci: boolean };
+}
+
+/** What a person set for a worker on this host. It only narrows what its owner allows. */
+export interface Settings {
+  name: string;
+  paused: boolean;
+  browsers: boolean;
+  builds: boolean;
+  ci: boolean;
 }
 
 export interface Usage {
@@ -82,7 +100,8 @@ export function status(c: Computer): string {
     c.ciJob && "1 CI job",
   ].filter(Boolean);
   if (work.length > 0) return work.join(", ");
-  return c.slots > 0 ? "Ready" : "Paused";
+  if (c.settings?.paused) return "Paused here";
+  return (c.offers?.slots ?? c.slots) > 0 ? "Ready" : "Paused";
 }
 
 const gb = (mb: number): string => {
@@ -139,11 +158,11 @@ export function older(a: string, b: string): boolean {
 }
 
 /** A line of the jobs a worker was sent. Apps that don't draw lines leave it out. */
-function sentLine(values: number[]) {
-  const all = values.reduce((a, b) => a + b, 0);
+function sentLine(sent: Sent) {
+  const all = sent.values.reduce((a, b) => a + b, 0);
   return {
     label: "Jobs",
-    values,
+    ...sent,
     text: `${all} in the last 24 hours`,
     detail: "Jobs sent to this worker, per half hour",
     tone: "info",
@@ -184,7 +203,139 @@ export function pairItems(host: string, code: { text: string; until: Date } | nu
   ];
 }
 
-export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: string) => number[]) {
+const KINDS = { browser: "Browser", build: "Build", ci: "CI job" };
+/** As many as are worth scrolling through. */
+const MAX_JOBS = 50;
+
+/** A worker's jobs as rows, in the order given. */
+export function jobRows(all: WorkerJob[]) {
+  return all.slice(0, MAX_JOBS).map((j) => {
+    const kind = KINDS[j.kind ?? "browser"];
+    let [badge, tone] = ["Running", "info"];
+    if (j.ended) [badge, tone] = j.ok === false ? ["Failed", "bad"] : ["Done", "good"];
+    return {
+      id: j.id,
+      title: j.title || kind,
+      subtitle: [j.title && kind, j.source, j.agent && "by an agent", j.ok === false && j.result]
+        .filter(Boolean)
+        .join(" · "),
+      badge,
+      tone,
+      start: j.started,
+      end: j.ended,
+      actions:
+        j.run && !j.ended
+          ? [
+              {
+                label: "Cancel",
+                method: "ci.cancel",
+                params: { code: j.run },
+                confirm: "Press again to cancel",
+              },
+            ]
+          : undefined,
+    };
+  });
+}
+
+function sandboxNote(c: Computer): string {
+  if (c.unsandboxed) return "off. Jobs run on the PC itself, as its owner";
+  if (!c.connected) return "on";
+  if (c.sandbox?.known)
+    return c.sandbox.mayTurnOff
+      ? "on"
+      : "on. To turn it off from here, first turn on **Let Frogg turn the sandbox off** in Frogg Worker on that PC";
+  const since = c.os === "windows" ? "0.8.10" : "0.8.11";
+  return `on. Turning it off from here needs a Frogg Worker newer than ${since}`;
+}
+
+/** Turns the sandbox on or off, where that can be done from here. */
+function sandboxActions(c: Computer) {
+  if (!c.connected || !c.sandbox?.known) return [];
+  const params = { code: c.code };
+  if (c.unsandboxed)
+    return [
+      {
+        label: "Turn sandbox on",
+        method: "workers.sandbox-on",
+        params,
+        confirm: "Ends its jobs. Press again",
+      },
+    ];
+  if (!c.sandbox.mayTurnOff) return [];
+  return [
+    {
+      label: "Turn sandbox off",
+      method: "workers.sandbox-off",
+      params,
+      confirm: "Jobs get full access to that PC, and those it runs end. Press again",
+    },
+  ];
+}
+
+/** What a click on a worker shows: more about it, and what this host gives it. */
+function dialog(c: Computer, jobs: WorkerJob[]) {
+  const set = c.settings;
+  if (c.state !== "approved" || !set) return undefined;
+  const { slots, builds, ci } = c.offers ?? { slots: 0, builds: false, ci: false };
+  const takes = [
+    slots > 0 && (slots === 1 ? "1 browser" : `${slots} browsers at once`),
+    builds && "builds",
+    ci && "CI jobs",
+  ].filter(Boolean);
+  const lines = [
+    `- **System:** ${system(c)}`,
+    c.version && `- **Frogg Worker:** ${c.version}${c.connected ? "" : " when it was added"}`,
+    set.name && c.pcName && `- **Name on the PC:** ${c.pcName}`,
+    `- **Code:** \`${c.code}\``,
+    c.connected && `- **Its owner allows now:** ${takes.join(", ") || "nothing"}`,
+    c.connected && c.why && `- **Right now:** ${c.why}`,
+    `- **Sandbox:** ${sandboxNote(c)}`,
+  ];
+  const kind = (key: string, title: string, allowed: boolean) => ({
+    key,
+    title,
+    type: "boolean",
+    ...(c.connected && !allowed
+      ? { description: "Its owner doesn't allow these now, in Frogg Worker on that PC." }
+      : {}),
+  });
+  return {
+    markdown: lines.filter(Boolean).join("\n"),
+    fields: [
+      {
+        key: "name",
+        title: "Name",
+        type: "string",
+        description: "Shown in Frogg. Empty: the PC's own name.",
+      },
+      {
+        key: "paused",
+        title: "Pause",
+        type: "boolean",
+        description: "It gets no new jobs from this host. Those it runs go on.",
+      },
+      // Whether there is room for one now says nothing about whether they are allowed.
+      kind("browsers", "Browsers", true),
+      kind("builds", "Builds", builds),
+      kind("ci", "CI jobs", ci),
+    ],
+    values: set,
+    actions: sandboxActions(c),
+    method: "workers.settings",
+    params: { code: c.code },
+    rowsTitle: "Jobs",
+    rowsEmpty: "No jobs in the last 7 days.",
+    rows: jobRows(jobs),
+  };
+}
+
+export function panelItems(
+  all: Computer[],
+  latest = "0.0.0",
+  sent?: (code: string) => Sent,
+  jobs?: (code: string) => WorkerJob[],
+) {
   const sorted = [...all].sort(
     (a, b) => RANK[a.state] - RANK[b.state] || label(a).localeCompare(label(b)),
   );
@@ -233,6 +384,7 @@ export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: stri
       badge: status(c),
       actions,
       meters: lines.length > 0 ? lines : undefined,
+      dialog: dialog(c, jobs?.(c.code) ?? []),
     };
   });
 }
@@ -525,7 +677,7 @@ export function buildHelp(all: Computer[], program: string, clientPort: number) 
       "--only <path> sends just part of the project, which is faster in a big repository.",
       "Exit code 75 means no computer ran it: run the command on this host instead.",
       taking.length === 0
-        ? "No computer takes builds now. Only its owner can allow them, in Frogg Worker's window on that computer."
+        ? "No computer takes builds now. Its owner allows them in Frogg Worker's window on that computer, and a person can turn them off for it in Frogg, under Workers."
         : "One build at a time per computer.",
     ],
   };

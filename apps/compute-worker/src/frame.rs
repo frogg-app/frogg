@@ -47,6 +47,9 @@ pub enum Kind {
     /// takes. The worker answers with how that goes, in words. Only sent to one that listed `UPDATE`
     /// in `Hello`.
     Update = 19,
+    /// Hub asks the worker to turn its sandbox on (1) or off (0). The worker tells the hub in the same
+    /// way whether its owner lets Frogg turn it off. Only between those that both know `SANDBOX`.
+    Sandbox = 20,
 }
 
 pub const BUILDS: &[u8] = b"builds";
@@ -56,6 +59,8 @@ pub const BUILDS_AND_CI: &[u8] = b"builds,ci";
 pub const CI: &str = "ci";
 pub const USAGE: &str = "usage";
 pub const UPDATE: &str = "update";
+/// Of a worker that can run without a sandbox, and of a hub that knows it.
+pub const SANDBOX: &str = "sandbox";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -106,6 +111,7 @@ impl Frame {
             17 => Kind::Net,
             18 => Kind::Usage,
             19 => Kind::Update,
+            20 => Kind::Sandbox,
             _ => return Err(bad("unknown frame kind")),
         };
         let stream = u32::from_le_bytes(bytes[1..5].try_into().unwrap());

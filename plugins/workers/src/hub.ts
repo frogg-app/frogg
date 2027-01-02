@@ -1,6 +1,7 @@
 // Runs the hub program (apps/compute-worker) and speaks its line-by-line JSON.
 import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
+import type { JobPart } from "./jobs.ts";
 import type { Ci, Computer } from "./view.ts";
 
 export interface HubOptions {
@@ -9,6 +10,10 @@ export interface HubOptions {
   onReady(key: string): void;
   onComputers(all: Computer[]): void;
   onCi(ci: Ci): void;
+  /** Part of what is known about a job. `id` counts from 1 in each run of the hub. */
+  onJob(id: number, part: JobPart): void;
+  /** The hub ended, and all its jobs with it. */
+  onEnd(): void;
   /** A computer used the pairing code, which is spent now. */
   onJoined(name: string): void;
   onLog(message: string): void;
@@ -20,6 +25,9 @@ export type Command =
   | "reject"
   | "remove"
   | "update"
+  | "settings"
+  | "sandbox-on"
+  | "sandbox-off"
   | "pair-code"
   | "provider-allow"
   | "provider-block"
@@ -61,6 +69,7 @@ export class Hub {
       ended = true;
       for (const done of this.pending.values()) done("Frogg Workers is restarting. Try again.");
       this.pending.clear();
+      o.onEnd();
       if (this.stopped) return;
       o.onComputers([]);
       o.onCi({ providers: [], jobs: [] });
@@ -86,6 +95,8 @@ export class Hub {
       this.options.onComputers(m.workers as Computer[]);
     } else if (m.event === "ci") {
       this.options.onCi(m as unknown as Ci);
+    } else if (m.event === "job") {
+      this.options.onJob(Number(m.id), m.job as JobPart);
     } else if (m.event === "joined") {
       this.options.onJoined(String(m.name));
     } else if (m.event === "log") {
@@ -98,7 +109,7 @@ export class Hub {
   }
 
   /** Resolves with what the command gives, which only `pair-code` does. */
-  async send(cmd: Command, code: string): Promise<string | undefined> {
+  async send(cmd: Command, code: string, extra?: unknown): Promise<string | undefined> {
     const child = this.child;
     if (!child?.stdin?.writable) throw new Error("Frogg Workers isn't running on this host.");
     const id = this.next++;
@@ -107,7 +118,7 @@ export class Hub {
         if (error) reject(new Error(error));
         else resolve(value);
       });
-      child.stdin!.write(`${JSON.stringify({ id, cmd, code })}\n`);
+      child.stdin!.write(`${JSON.stringify({ id, cmd, code, value: extra })}\n`);
     });
   }
 

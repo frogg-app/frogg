@@ -85,7 +85,7 @@ pub struct Run {
     changed: Condvar,
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::UNIX_EPOCH
         .elapsed()
         .map_or(0, |d| d.as_millis() as u64)
@@ -105,6 +105,25 @@ impl Run {
             "worker": l.worker, "created": self.created, "started": l.started, "ended": l.ended,
             "timeLimitMinutes": self.minutes,
         })
+    }
+
+    /// How it went on the computer that ran it last, for that computer's list of jobs.
+    fn result(&self) -> (Option<bool>, String) {
+        let l = self.live.lock().unwrap();
+        if l.state != State::Ended {
+            return (Some(false), "turned down, so it was sent on".into());
+        }
+        let why = match (l.reason, l.exit_code) {
+            ("exited", Some(code)) => return (Some(code == 0), format!("exit code {code}")),
+            ("cancelled", _) => "cancelled",
+            ("time-limit", _) => "over its time limit",
+            ("stopped-by-job", _) => "stopped by the job",
+            ("worker-stopped", _) => "stopped by the worker",
+            ("refused", _) => "turned down",
+            ("worker-lost", _) => "connection lost",
+            _ => "failed",
+        };
+        (Some(false), why.into())
     }
 
     fn change(&self, f: impl FnOnce(&mut Live)) {
@@ -388,10 +407,10 @@ impl Hub {
             let (link, bytes) = Link::new(id, egress);
             let link = Arc::new(link);
             p.run = Some(link.clone());
-            let name = if p.info.name.is_empty() {
+            let name = if p.prefs.name(&p.info).is_empty() {
                 code.clone()
             } else {
-                p.info.name.clone()
+                p.prefs.name(&p.info).to_owned()
             };
             return Some((name, p.writer.clone(), link, bytes, packs));
         }
@@ -408,7 +427,13 @@ impl Hub {
         packs: &[(String, ToolPack)],
     ) {
         self.report();
+        let from = self.providers.list().remove(&run.provider);
+        let source = from.map_or_else(|| run.provider.clone(), |p| p.name);
+        let what = json!({ "title": run.label, "source": source, "run": run.id });
+        self.job_starts(link.id, "ci", what);
         self.converse(run, spec, writer, link, bytes, packs);
+        let (ok, result) = run.result();
+        self.job_ends(link.id, ok, &result);
         // Its sandbox goes before the computer takes the next job, which comes after this message.
         let _ = writer.send(&Frame::new(Kind::Close, link.id, []));
         self.release(link);

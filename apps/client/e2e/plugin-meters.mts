@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
 import { panelItems, type Computer, type Usage } from "../../../plugins/workers/src/view.js";
+import type { WorkerJob } from "../../../plugins/workers/src/jobs.js";
 import {
   button,
   card,
@@ -41,6 +42,9 @@ const worker = (code: string, name: string, usage: Usage, over: Partial<Computer
   builds: true,
   ci: true,
   why: "PC is idle",
+  settings: { name: "", paused: false, browsers: true, builds: true, ci: true },
+  offers: { slots: 4, builds: true, ci: false },
+  sandbox: { known: true, mayTurnOff: true },
   ...over,
 });
 /** The rows with the first worker's CPU at `cpu`. */
@@ -48,6 +52,50 @@ const day = (from: string) => Array.from({ length: 48 }, (_, i) => Number(from[i
 const sent: Record<string, number[]> = {
   "gv7db-tsmq5": day("000000001342530001002468753102200000131425364213"),
 };
+const HALF_HOUR = 30 * 60_000;
+const start = (Math.floor(Date.now() / HALF_HOUR) - 47) * HALF_HOUR;
+const ago = (minutes: number) => Date.now() - minutes * 60_000;
+const ran = { id: "", worker: "gv7db-tsmq5", ok: true };
+const ranJobs: WorkerJob[] = [
+  {
+    ...ran,
+    id: "1",
+    kind: "ci",
+    title: "frogg-app/frogg: CI, windows-tests",
+    source: "GitHub Actions",
+    run: "ab12",
+    started: ago(4),
+  },
+  {
+    ...ran,
+    id: "2",
+    kind: "browser",
+    title: "plugin-meters.mts",
+    source: "frogg",
+    agent: true,
+    started: ago(2),
+  },
+  {
+    ...ran,
+    id: "3",
+    kind: "build",
+    title: "cargo build",
+    source: "frogg",
+    started: ago(30),
+    ended: ago(26.5),
+  },
+  {
+    ...ran,
+    id: "4",
+    kind: "browser",
+    title: "smoke.mts",
+    source: "site",
+    started: ago(1700),
+    ended: ago(1699),
+    ok: false,
+    result: "PC is in use",
+  },
+];
 const rows = (cpu: number) =>
   panelItems(
     [
@@ -65,7 +113,8 @@ const rows = (cpu: number) =>
       ),
     ],
     "0.6.0",
-    (code) => sent[code] ?? day(""),
+    (code) => ({ values: sent[code] ?? day(""), start, step: HALF_HOUR }),
+    (code) => (code === "gv7db-tsmq5" ? ranJobs : []),
   );
 
 await run(
@@ -85,6 +134,11 @@ await run(
         code: `export default function activate(ctx) {
         const states = ${JSON.stringify([rows(78), rows(52)])};
         let n = 0;
+        ctx.rpc.handle("workers.settings", ({ code, values }) => {
+          if (code !== "gv7db-tsmq5" || values.name !== "Den") throw new Error("wrong settings");
+          for (const s of states) s[1].title = "Den";
+          return { ok: true };
+        });
         ctx.rpc.handle("panel.workers.render", () => {
           setTimeout(() => ctx.ui.refreshPanel("workers"), 700);
           return { kind: "list", items: states[n++ % 2] };
@@ -122,6 +176,25 @@ await run(
       await of.getByRole("img", { name: text }).waitFor({ timeout: T });
     await shot(page, "1-desktop");
 
+    // Pointing at the line tells the time and the jobs there, also while the bars move.
+    const line = row.locator(".pn-meter-wide");
+    const text = line.locator(".pn-meter-text");
+    const box = await line.boundingBox();
+    if (!box) throw new Error("no line");
+    for (const [i, count] of [
+      [24, 7],
+      [47, 3],
+    ]) {
+      await page.mouse.move(box.x + (box.width * i) / 47 - 1, box.y + box.height - 8);
+      const shown = new RegExp(`\\d:[03]0( [AP]M)?–\\d+:[03]0( [AP]M)? · ${count}$`);
+      await until(`${count} jobs at ${i}`, async () => shown.test((await text.innerText()).trim()));
+      await page.waitForTimeout(900);
+      if (!shown.test((await text.innerText()).trim())) throw new Error("the time went away");
+      await shot(page, `1-desktop-point-${i}`);
+    }
+    await page.mouse.move(0, 0);
+    await until("the day again", async () => (await text.innerText()).includes("24 hours"));
+
     await row.getByRole("button", { name: "Remove" }).click();
     for (const value of ["78", "52", "78"])
       await until(
@@ -131,6 +204,27 @@ await run(
     if (!(await row.getByRole("button", { name: "Press again to remove" }).count()))
       throw new Error("the button forgot its first press");
 
+    // A click on a worker opens it. What is typed there stays while the bars move.
+    await row.locator(".pn-plugin-item-text").click();
+    const open = page.getByRole("dialog");
+    await open.getByText("frogg-app/frogg: CI, windows-tests").waitFor({ timeout: T });
+    if ((await open.locator(".pl-dialog-row").count()) !== 4) throw new Error("not four jobs");
+    await shot(page, "3-dialog");
+    const name = open.getByRole("textbox", { name: "Name" });
+    await name.fill("Den");
+    await page.waitForTimeout(1600);
+    if ((await name.inputValue()) !== "Den") throw new Error("the form was drawn again");
+    await open.getByRole("button", { name: "Save" }).click();
+    await open.getByText("Saved.").waitFor({ timeout: T });
+    await open.locator(".sheet-title", { hasText: "Den" }).waitFor({ timeout: T });
+    await open.getByRole("button", { name: "Save" }).scrollIntoViewIfNeeded();
+    await shot(page, "4-dialog-saved");
+    await open.getByRole("button", { name: "Turn sandbox off" }).click();
+    await open.getByRole("button", { name: /full access to that PC/ }).waitFor({ timeout: T });
+    await shot(page, "6-sandbox");
+    await page.keyboard.press("Escape");
+    await open.waitFor({ state: "detached", timeout: T });
+
     const phone = await (await context(true, await desktop.storageState())).newPage();
     await phone.goto(url);
     await phone.locator(".tab").first().waitFor({ timeout: T });
@@ -139,6 +233,9 @@ await run(
     await seg(phone, "Panels & commands").click();
     await phone.getByRole("meter").first().waitFor({ timeout: T });
     await shot(phone, "2-phone");
+    await phone.locator(".pn-plugin-item-open").first().click();
+    await phone.getByRole("dialog").waitFor({ timeout: T });
+    await shot(phone, "5-phone-dialog");
     console.log("ok");
   },
 );
